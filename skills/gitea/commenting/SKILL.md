@@ -6,18 +6,24 @@ allowed-tools: Bash(*/post-comment.sh *), Bash(*/list-comments.sh)
 
 ## Read the active issue/PR's comments
 
-Run the bundled reader with no argument:
+Run the bundled reader yourself through the Bash tool, with no argument:
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea-commenting/list-comments.sh"`
+```sh
+"${CLAUDE_PLUGIN_ROOT}/skills/gitea-commenting/list-comments.sh"
+```
 
 It prints each comment's author, time, and body. An issue/PR with no comments
 prints a single `no comments on …` line and succeeds.
 
 ## Post a comment to the active issue/PR
 
-Run the bundled helper, passing your message as its single argument:
+Run the bundled helper yourself through the Bash tool, **substituting your real
+message** for the placeholder. Never run it with the placeholder text — the helper
+rejects it and exits non-zero.
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea-commenting/post-comment.sh" "your comment text"`
+```sh
+"${CLAUDE_PLUGIN_ROOT}/skills/gitea-commenting/post-comment.sh" "<REPLACE WITH YOUR COMMENT>"
+```
 
 Both helpers read the issue/PR number and credentials from the environment afkd
 already merged into this run (`GITEA_PR_NUMBER`, then `GITEA_ISSUE_NUMBER`,

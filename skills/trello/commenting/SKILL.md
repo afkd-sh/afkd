@@ -6,18 +6,24 @@ allowed-tools: Bash(*/post-comment.sh *), Bash(*/list-comments.sh)
 
 ## Read the active card's comments
 
-Run the bundled reader with no argument:
+Run the bundled reader yourself through the Bash tool, with no argument:
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/trello-commenting/list-comments.sh"`
+```sh
+"${CLAUDE_PLUGIN_ROOT}/skills/trello-commenting/list-comments.sh"
+```
 
 It prints each comment's author, time, and text. A card with no comments prints a
 single `no comments on card …` line and succeeds.
 
 ## Post a comment to the active card
 
-Run the bundled helper, passing your message as its single argument:
+Run the bundled helper yourself through the Bash tool, **substituting your real
+message** for the placeholder. Never run it with the placeholder text — the helper
+rejects it and exits non-zero.
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/trello-commenting/post-comment.sh" "your comment text"`
+```sh
+"${CLAUDE_PLUGIN_ROOT}/skills/trello-commenting/post-comment.sh" "<REPLACE WITH YOUR COMMENT>"
+```
 
 Both helpers read the card id and board credentials from the environment afkd
 already merged into this run (`TRELLO_CARD_ID`, falling back to the card id under

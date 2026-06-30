@@ -26,6 +26,12 @@ if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then
 fi
 text="$1"
 
+# --- Refuse the SKILL.md placeholder: never post the fill-me-in example. ---
+if [ "$text" = "<REPLACE WITH YOUR COMMENT>" ]; then
+	echo "post-comment.sh: refusing to post the placeholder text; substitute your real comment" >&2
+	exit 2
+fi
+
 # --- Credentials + repo: required, from the inherited environment. ---
 token="${GITEA_TOKEN:-}"
 base="${GITEA_BASE_URL:-}"
