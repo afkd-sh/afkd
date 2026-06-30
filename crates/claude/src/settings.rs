@@ -115,19 +115,10 @@ fn validate_member(
         Some(value) if allowed.contains(&value) => Ok(Some(value.to_string())),
         Some(value) => Err(SettingsError {
             key: key.to_string(),
-            line: line_of(s, key),
+            line: s.line_of(key),
             problem: format!("`{value}` {problem_suffix}"),
         }),
     }
-}
-
-/// The source line a setting key appears on (`0` when absent).
-fn line_of(s: &SettingsTree, key: &str) -> usize {
-    s.entries()
-        .iter()
-        .find(|e| e.key == key)
-        .map(|e| e.line)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -131,9 +131,9 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .opt_scalar("pick_from")
             .unwrap_or_default()
             .to_string(),
-        max_in_flight: opt_u32(settings, "max_in_flight", 1)?,
-        max_attempts: opt_u32(settings, "max_attempts", 1)?,
-        poll_interval: opt_duration(settings, "poll_interval", Duration::from_secs(10))?,
+        max_in_flight: settings.opt_u32("max_in_flight", 1)?,
+        max_attempts: settings.opt_u32("max_attempts", 1)?,
+        poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
         on_start: parse_actions(settings.block("on_start"))?,
         on_finish: parse_actions(settings.block("on_finish"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
@@ -153,35 +153,6 @@ pub fn derive_board_id(address: &str) -> String {
         }
     }
     address.to_string()
-}
-
-/// Read an optional `u32` setting, defaulting when absent and erroring when
-/// present but not a non-negative integer.
-fn opt_u32(settings: &SettingsTree, key: &str, default: u32) -> Result<u32, SettingsError> {
-    if has(settings, key) {
-        settings.u32(key)
-    } else {
-        Ok(default)
-    }
-}
-
-/// Read an optional duration setting, defaulting when absent and erroring when
-/// present but unparseable.
-fn opt_duration(
-    settings: &SettingsTree,
-    key: &str,
-    default: Duration,
-) -> Result<Duration, SettingsError> {
-    if has(settings, key) {
-        settings.duration(key)
-    } else {
-        Ok(default)
-    }
-}
-
-/// Whether `settings` carries an entry for `key`.
-fn has(settings: &SettingsTree, key: &str) -> bool {
-    settings.entries().iter().any(|e| e.key == key)
 }
 
 /// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.

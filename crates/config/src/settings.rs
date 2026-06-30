@@ -228,6 +228,42 @@ impl SettingsTree {
         }
     }
 
+    /// Whether the tree carries an entry named `key`, of any shape.
+    ///
+    /// Distinct from [`Self::flag`], which is true only for a *bare* flag (no
+    /// value and no block); this is true for any entry with the key. It backs the
+    /// `opt_*` readers below — "is the key present at all?" — and the providers'
+    /// presence checks (e.g. a value-less `author_me` flag).
+    pub fn has(&self, key: &str) -> bool {
+        self.find(key).is_some()
+    }
+
+    /// An optional `u32` setting: `default` when the key is absent, else parsed by
+    /// [`Self::u32`] (erroring when present but not a non-negative integer).
+    pub fn opt_u32(&self, key: &str, default: u32) -> Result<u32, SettingsError> {
+        if self.has(key) {
+            self.u32(key)
+        } else {
+            Ok(default)
+        }
+    }
+
+    /// An optional duration setting: `default` when the key is absent, else parsed
+    /// by [`Self::duration`] (erroring when present but unparseable).
+    pub fn opt_duration(&self, key: &str, default: Duration) -> Result<Duration, SettingsError> {
+        if self.has(key) {
+            self.duration(key)
+        } else {
+            Ok(default)
+        }
+    }
+
+    /// The source line `key`'s entry appears on, or `0` when the key is absent —
+    /// the line a provider attaches to a diagnostic about that setting.
+    pub fn line_of(&self, key: &str) -> usize {
+        self.find(key).map(|e| e.line).unwrap_or(0)
+    }
+
     /// Whether a bare flag with `key` is present: an entry with no value and no
     /// block (ADR-0007 §3).
     pub fn flag(&self, key: &str) -> bool {
@@ -431,6 +467,63 @@ mod tests {
         assert!(t.flag("done"));
         assert!(!t.flag("model"));
         assert!(!t.flag("missing"));
+    }
+
+    #[test]
+    fn settings_has_reports_presence() {
+        // `has` is true for any present key — a scalar or a value-less flag — and
+        // false for an absent one (distinct from `flag`, which the flag-shaped
+        // entry below would also satisfy but the scalar would not).
+        let t = tree(vec![
+            ("model", Some(SettingsValue::Scalar("opus".into()))),
+            ("done", None),
+        ]);
+        assert!(t.has("model"));
+        assert!(t.has("done"));
+        assert!(!t.has("missing"));
+    }
+
+    #[test]
+    fn settings_opt_u32_defaults_and_parses() {
+        // Absent ⇒ the default; present-valid ⇒ the parsed value; present-invalid
+        // ⇒ an error on the setting's line (the `u32` error arm).
+        let t = tree(vec![
+            ("count", Some(SettingsValue::Scalar("3".into()))),
+            ("bad", Some(SettingsValue::Scalar("lots".into()))),
+        ]);
+        assert_eq!(t.opt_u32("missing", 1).unwrap(), 1);
+        assert_eq!(t.opt_u32("count", 1).unwrap(), 3);
+        assert!(t.opt_u32("bad", 1).is_err());
+    }
+
+    #[test]
+    fn settings_opt_duration_defaults_and_parses() {
+        // Absent ⇒ the default; present-valid ⇒ the parsed duration; present-invalid
+        // ⇒ an error (the `duration` error arm).
+        let t = tree(vec![
+            ("span", Some(SettingsValue::Scalar("30s".into()))),
+            ("bad", Some(SettingsValue::Scalar("soon".into()))),
+        ]);
+        let default = Duration::from_secs(10);
+        assert_eq!(t.opt_duration("missing", default).unwrap(), default);
+        assert_eq!(
+            t.opt_duration("span", default).unwrap(),
+            Duration::from_secs(30)
+        );
+        assert!(t.opt_duration("bad", default).is_err());
+    }
+
+    #[test]
+    fn settings_line_of_returns_line_or_zero() {
+        // A present key reports its source line; an absent one reports `0`.
+        let t = SettingsTree::from_entries(vec![SettingsEntry {
+            key: "effort".into(),
+            line: 7,
+            value: Some(SettingsValue::Scalar("high".into())),
+            block: None,
+        }]);
+        assert_eq!(t.line_of("effort"), 7);
+        assert_eq!(t.line_of("missing"), 0);
     }
 
     #[test]
