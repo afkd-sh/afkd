@@ -54,6 +54,21 @@ pub trait Reporter: Send + Sync {
     /// engine-measured fire duration up to the fault.
     fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration);
 
+    /// One `run_agent` step finished, carrying the provider-confirmed per-run usage
+    /// the front-end folds into its per-service + session token/cost counters: the
+    /// turn count, the total tokens consumed, and the run cost in USD. Each is `Some`
+    /// only when the provider's result envelope confirmed it (the
+    /// envelope-verification rule); the front-end adds only the present values. Fired
+    /// once per agent run, so a fire that runs several agents accumulates naturally —
+    /// orthogonal to `fire_ok`/`fire_failed`, which bound the whole fire.
+    fn agent_finished(
+        &self,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
+    );
+
     /// afkd's own trigger/service diagnostic fired (poll/claim/lifecycle/scratch) —
     /// not a fire fault; the front-end surfaces it as a visible error indicator
     /// without counting it as a failed fire.
@@ -79,6 +94,14 @@ impl Reporter for NoopReporter {
     fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
     fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
     fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+    fn agent_finished(
+        &self,
+        _service: &str,
+        _turns: Option<u32>,
+        _tokens: Option<u64>,
+        _cost: Option<f64>,
+    ) {
+    }
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
 }
@@ -159,6 +182,12 @@ impl ReportHandle {
         self.reporter.fire_failed(&self.service, reason, elapsed);
     }
 
+    /// Forward [`Reporter::agent_finished`] for the bound service.
+    pub fn agent_finished(&self, turns: Option<u32>, tokens: Option<u64>, cost: Option<f64>) {
+        self.reporter
+            .agent_finished(&self.service, turns, tokens, cost);
+    }
+
     /// Forward [`Reporter::service_error`] for the bound service.
     pub fn service_error(&self, reason: &str) {
         self.reporter.service_error(&self.service, reason);
@@ -215,6 +244,18 @@ mod tests {
                 .unwrap()
                 .push(format!("failed:{service}:{reason}:{}", elapsed.as_millis()));
         }
+        fn agent_finished(
+            &self,
+            service: &str,
+            turns: Option<u32>,
+            tokens: Option<u64>,
+            cost: Option<f64>,
+        ) {
+            self.0.lock().unwrap().push(format!(
+                "agent:{service}:{:?}:{:?}:{:?}",
+                turns, tokens, cost
+            ));
+        }
         fn service_error(&self, service: &str, reason: &str) {
             self.0
                 .lock()
@@ -238,6 +279,7 @@ mod tests {
         handle.step_entered("in_worktree");
         handle.fire_ok(Duration::from_millis(29));
         handle.fire_failed("boom", Duration::from_millis(7));
+        handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
         assert_eq!(
             *rec.0.lock().unwrap(),
@@ -248,6 +290,8 @@ mod tests {
                 // The engine-measured `elapsed` forwards verbatim through the handle.
                 "ok:svc:29",
                 "failed:svc:boom:7",
+                // The per-run usage forwards verbatim through the handle.
+                "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
             ],
         );
@@ -264,6 +308,7 @@ mod tests {
         reporter.step_entered("svc", "in_worktree");
         reporter.fire_ok("svc", Duration::from_millis(29));
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
     }
 

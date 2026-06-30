@@ -853,6 +853,18 @@ impl Reporter for RecordingReporter {
     fn fire_failed(&self, service: &str, reason: &str, _elapsed: Duration) {
         lock(&self.events).push(format!("fire_failed:{service}:{reason}"));
     }
+    fn agent_finished(
+        &self,
+        _service: &str,
+        _turns: Option<u32>,
+        _tokens: Option<u64>,
+        _cost: Option<f64>,
+    ) {
+        // Inert here: supervisor tests assert event order/identity by name, and a
+        // `run_agent` now emits this on every Finished — recording it would inject a
+        // spurious event into those exact-match vectors. The usage fold is covered by
+        // the tui model tests, not these.
+    }
     fn service_error(&self, service: &str, reason: &str) {
         lock(&self.events).push(format!("service_error:{service}:{reason}"));
     }

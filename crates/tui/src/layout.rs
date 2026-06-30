@@ -123,18 +123,28 @@ pub fn list_view(
     // around it stays lowercase prose (`draining N in-flight`, `up`, `service(s)`).
     let up = format_uptime(uptime);
     let svc = model.cards.len();
+    // The session usage counter (ADR usage feature): total tokens + cost across all
+    // services, folded from each `AgentFinished`. A descriptive clause (lowercase
+    // prose, like `up`/`service(s)`), placed before the config path so the run-state
+    // line reads left-to-right as identity → usage → where. Always shown — a session
+    // with no agent runs reads a calm `0 tok · $0.00`.
+    let usage = format!(
+        "{} tok · ${:.2}",
+        fmt_tokens(model.total_tokens()),
+        model.total_cost(),
+    );
     let header = match model.run_state {
         RunState::Quitting => format!(
-            "◓ Quitting · draining {} in-flight · up {up} · {}",
+            "◓ Quitting · draining {} in-flight · up {up} · {usage} · {}",
             model.in_flight_count(),
             model.config_path,
         ),
         RunState::Running => format!(
-            "● Running · {svc} service(s) · up {up} · {}",
+            "● Running · {svc} service(s) · up {up} · {usage} · {}",
             model.config_path,
         ),
         RunState::Stopped => format!(
-            "● Stopped · {svc} service(s) · up {up} · {}",
+            "● Stopped · {svc} service(s) · up {up} · {usage} · {}",
             model.config_path,
         ),
     };
@@ -384,6 +394,21 @@ fn format_uptime(d: std::time::Duration) -> String {
     }
 }
 
+/// Format a token count by magnitude, so the usage counter reads compactly at any
+/// scale: `<1000` verbatim (`"0"`, `"942"`), `<1_000_000` as thousands to one decimal
+/// (`"1.2k"`, `"12.3k"`), else millions to one decimal (`"2.3M"`). The chosen unit is
+/// the largest that keeps the leading number small (mirroring
+/// [`narrate::format_duration`](afkd_engine::narrate::format_duration)'s magnitude rule).
+pub(crate) fn fmt_tokens(n: u64) -> String {
+    if n < 1_000 {
+        format!("{n}")
+    } else if n < 1_000_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +446,50 @@ mod tests {
             v.header
         );
         assert!(v.header.contains("afkd.conf"));
+    }
+
+    #[test]
+    fn fmt_tokens_scales_by_magnitude() {
+        assert_eq!(fmt_tokens(0), "0");
+        assert_eq!(fmt_tokens(942), "942");
+        assert_eq!(fmt_tokens(1_234), "1.2k");
+        assert_eq!(fmt_tokens(12_345), "12.3k");
+        assert_eq!(fmt_tokens(2_300_000), "2.3M");
+    }
+
+    #[test]
+    fn header_shows_session_token_and_cost_total() {
+        // A fresh session reads a calm zero; after agent runs it sums tokens (by
+        // magnitude) and cost across services.
+        let mut m = model();
+        assert!(
+            view(&m, m.started).header.contains("0 tok · $0.00"),
+            "got {:?}",
+            view(&m, m.started).header
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "deploy_stage".into(),
+                turns: Some(2),
+                tokens: Some(1_200),
+                cost: Some(0.30),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "nightly_docs".into(),
+                turns: Some(1),
+                tokens: Some(300),
+                cost: Some(0.04),
+            },
+            m.started,
+        );
+        assert!(
+            view(&m, m.started).header.contains("1.5k tok · $0.34"),
+            "got {:?}",
+            view(&m, m.started).header
+        );
     }
 
     #[test]

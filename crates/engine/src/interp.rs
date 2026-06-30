@@ -387,18 +387,31 @@ impl<'a> Interpreter<'a> {
                     self.run_within_deadline(&task, variant.timeout, ctx.run_token.as_str());
                 let dur = self.clock.now().saturating_duration_since(start);
                 match outcome {
-                    Ok(RunOutcome::Finished { turns, cost }) => {
-                        // `(<turns>, <dur>, <cost>)`, omitting whichever of turns/cost
-                        // the envelope did not confirm; duration always shows.
+                    Ok(RunOutcome::Finished {
+                        turns,
+                        cost,
+                        tokens,
+                    }) => {
+                        // `(<turns>, <dur>, <tokens>, <cost>)`, omitting whichever of
+                        // turns/tokens/cost the envelope did not confirm; duration always
+                        // shows.
                         let mut parts = Vec::new();
                         if let Some(t) = turns {
                             parts.push(format!("{t} turns"));
                         }
                         parts.push(narrate::format_duration(dur));
+                        if let Some(tk) = tokens {
+                            parts.push(format!("{tk} tok"));
+                        }
                         if let Some(c) = cost {
                             parts.push(format!("${c:.2}"));
                         }
                         self.narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
+                        // Report the per-run usage to any attached observer (the dashboard
+                        // folds it into per-service + session token/cost totals). Emitted
+                        // here, where the envelope metadata is already in hand; one event
+                        // per `run_agent` step, so a multi-agent fire accumulates naturally.
+                        ctx.report.agent_finished(turns, tokens, cost);
                         Flow {
                             signal: Signal::Proceed,
                             cost: cost.unwrap_or(0.0),
@@ -2745,10 +2758,12 @@ mod tests {
         p.worker.push(RunOutcome::Finished {
             turns: Some(1),
             cost: Some(0.05),
+            tokens: None,
         });
         p.worker.push(RunOutcome::Finished {
             turns: Some(1),
             cost: Some(0.10),
+            tokens: None,
         });
         p.workflows.push(Workflow {
             name: "build".into(),
@@ -2868,6 +2883,7 @@ mod tests {
         p.worker.push(RunOutcome::Finished {
             turns: Some(3),
             cost: None,
+            tokens: None,
         });
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(joined.contains("[ RUN ] run_agent: coder"), "{joined}");
@@ -2878,8 +2894,8 @@ mod tests {
         );
     }
 
-    /// A `Finished` result renders `(<turns>, <dur>, <cost>)`, omitting whichever
-    /// of turns/cost the envelope did not confirm; duration always shows.
+    /// A `Finished` result renders `(<turns>, <dur>, <tokens>, <cost>)`, omitting
+    /// whichever of turns/tokens/cost the envelope did not confirm; duration always shows.
     #[test]
     fn run_agent_finished_renders_turns_dur_cost_omitting_absent() {
         for (outcome, expect) in [
@@ -2887,6 +2903,15 @@ mod tests {
                 RunOutcome::Finished {
                     turns: Some(3),
                     cost: Some(0.05),
+                    tokens: Some(1234),
+                },
+                "(3 turns, 0ms, 1234 tok, $0.05)",
+            ),
+            (
+                RunOutcome::Finished {
+                    turns: Some(3),
+                    cost: Some(0.05),
+                    tokens: None,
                 },
                 "(3 turns, 0ms, $0.05)",
             ),
@@ -2894,6 +2919,7 @@ mod tests {
                 RunOutcome::Finished {
                     turns: Some(3),
                     cost: None,
+                    tokens: None,
                 },
                 "(3 turns, 0ms)",
             ),
@@ -2901,6 +2927,7 @@ mod tests {
                 RunOutcome::Finished {
                     turns: None,
                     cost: None,
+                    tokens: None,
                 },
                 "(0ms)",
             ),

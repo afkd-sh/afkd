@@ -304,6 +304,19 @@ pub struct CardModel {
     /// The last **completed** fire (ADR-0034) for the info view's `Last fire` row, or
     /// `None` before the first fire.
     pub last_fire: Option<LastFire>,
+    /// Cumulative tokens consumed by this service's agent runs this session — summed
+    /// from each [`ServiceEvent::AgentFinished`] that carried a token total (the
+    /// envelope's `usage` block). One run with an unconfirmed total adds nothing;
+    /// session-only (reset on restart). The info view shows it, and
+    /// [`total_tokens`](DashboardModel::total_tokens) sums it across services for the
+    /// header.
+    pub tokens_total: u64,
+    /// Cumulative agent turns for this service this session, summed the same way from
+    /// each [`ServiceEvent::AgentFinished`]'s confirmed turn count.
+    pub turns_total: u64,
+    /// Cumulative agent run cost (USD) for this service this session, summed from each
+    /// [`ServiceEvent::AgentFinished`]'s confirmed cost.
+    pub cost_total: f64,
 }
 
 impl CardModel {
@@ -349,6 +362,9 @@ impl CardModel {
             started_at: None,
             state_entered_at: None,
             last_fire: None,
+            tokens_total: 0,
+            turns_total: 0,
+            cost_total: 0.0,
         }
     }
 }
@@ -965,6 +981,19 @@ impl DashboardModel {
         self.cards.iter().filter(|c| c.badge == Badge::Busy).count()
     }
 
+    /// The session's total tokens consumed across **all** services (every card, not
+    /// just the visible/filtered set) — the header's usage counter. Summed from the
+    /// per-card folds, so it carries the same envelope-confirmed-only semantics.
+    pub fn total_tokens(&self) -> u64 {
+        self.cards.iter().map(|c| c.tokens_total).sum()
+    }
+
+    /// The session's total agent cost (USD) across all services — the header's cost
+    /// counter, summed from the per-card folds.
+    pub fn total_cost(&self) -> f64 {
+        self.cards.iter().map(|c| c.cost_total).sum()
+    }
+
     /// The cards currently **visible** under the active filter (case-insensitive
     /// substring match on the service name), in config order, as a borrowing iterator
     /// (no `Vec` allocation). With no filter, every card is visible. This is the set
@@ -1279,6 +1308,28 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
+            ServiceEvent::AgentFinished {
+                service,
+                turns,
+                tokens,
+                cost,
+            } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Per-agent-run usage (orthogonal to the fire boundary): accumulate
+                    // only the values the provider envelope confirmed, so an unconfirmed
+                    // field adds nothing rather than a fabricated 0. A fire that runs
+                    // several agents folds in one event each. Session-only.
+                    if let Some(t) = tokens {
+                        card.tokens_total += t;
+                    }
+                    if let Some(t) = turns {
+                        card.turns_total += u64::from(t);
+                    }
+                    if let Some(c) = cost {
+                        card.cost_total += c;
+                    }
+                }
+            }
             ServiceEvent::Errored { service, reason } => {
                 if let Some(card) = self.card_mut(&service) {
                     // A swallowed trigger/service diagnostic — NOT a fire, and NOT a
@@ -1477,6 +1528,74 @@ mod tests {
 
     fn card<'a>(m: &'a DashboardModel, name: &str) -> &'a CardModel {
         m.cards.iter().find(|c| c.name == name).unwrap()
+    }
+
+    #[test]
+    fn agent_finished_accumulates_usage_per_service_and_totals_across_services() {
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "interval 30s", false),
+                CardModel::seed("b", "interval 30s", false),
+            ],
+        );
+        let t = m.started;
+        // Two agent runs on `a` (a multi-agent fire folds one event each), one on `b`.
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "a".into(),
+                turns: Some(2),
+                tokens: Some(1_000),
+                cost: Some(0.05),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "a".into(),
+                turns: Some(3),
+                tokens: Some(500),
+                cost: Some(0.02),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "b".into(),
+                turns: Some(1),
+                tokens: Some(250),
+                cost: Some(0.01),
+            },
+            t,
+        );
+        // Per service: `a` summed its two runs; `b` carries its one.
+        assert_eq!(card(&m, "a").tokens_total, 1_500);
+        assert_eq!(card(&m, "a").turns_total, 5);
+        assert!((card(&m, "a").cost_total - 0.07).abs() < 1e-9);
+        assert_eq!(card(&m, "b").tokens_total, 250);
+        // Session totals sum across every service.
+        assert_eq!(m.total_tokens(), 1_750);
+        assert!((m.total_cost() - 0.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn agent_finished_adds_only_envelope_confirmed_fields() {
+        // An unconfirmed field (`None`) adds nothing — never a fabricated 0 — so a run
+        // that reported only a cost leaves tokens/turns untouched.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "svc".into(),
+                turns: None,
+                tokens: None,
+                cost: Some(0.03),
+            },
+            m.started,
+        );
+        assert_eq!(card(&m, "svc").tokens_total, 0);
+        assert_eq!(card(&m, "svc").turns_total, 0);
+        assert!((card(&m, "svc").cost_total - 0.03).abs() < 1e-9);
     }
 
     #[test]
