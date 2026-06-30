@@ -1,0 +1,108 @@
+//! The single source of truth for the **format** of a service log's tagged
+//! narration lines (the overhaul of `crates/.../command.rs:109,187` into a column
+//! of `[ RUN ]`/`[ OK  ]`/`[ ERR ]`/`[ SIG ]` start/result lines).
+//!
+//! Three sites emit narration into the per-service log ring — the interpreter
+//! (every non-spawning step), the `ShellCommandRunner` (`run_cmd` start/exit), and
+//! the `GitWorktrees` adapter (the real worktree git commands) — and each owns the
+//! spawn it narrates around, so the format cannot live with any one of them without
+//! the other two drifting. It lives here, in the `engine` leaf both `system`
+//! adapters and the interpreter depend on, so all three render a byte-identical
+//! tag column and duration form.
+//!
+//! This module is **format only**: it holds no sink, names no step, and measures
+//! no time — the emit sites measure their own durations (the interpreter through
+//! its [`Clock`](crate::clock::Clock) seam, the adapters with `Instant`) and pass
+//! the result here to render.
+
+use std::time::Duration;
+
+/// Render a step/boundary `label` as the card's aligned, leading-space tag, e.g.
+/// `tag("RUN")` → `"[ RUN ]"`, `tag("OK")` → `"[ OK  ]"`, `tag("wf")` → `"[ wf  ]"`.
+///
+/// The inner field is a leading space plus the label, left-padded to width 5, so
+/// the bracket closes in a fixed column and the text after every tag starts in the
+/// same place regardless of label length (the aligned tag column). The eight forms
+/// the overhaul uses — `RUN`/`OK`/`ERR`/`SIG`/`wf`/`sbox`/`wt`/`if` — all fit the
+/// width; a longer label simply gets no padding (never truncated).
+pub fn tag(label: &str) -> String {
+    format!("[{:<5}]", format!(" {label}"))
+}
+
+/// Render a measured span by magnitude, so a result line reads naturally at any
+/// scale: `<1s` as whole milliseconds (`"5ms"`, `0` → `"0ms"`), `<60s` as seconds
+/// to two decimals (`"7.23s"`), `<60m` as `"{m}m{s}s"` (`"2m48s"`), else `"{h}h{m}m"`
+/// (`"1h3m"`). The chosen unit is the largest that keeps the leading number small.
+pub fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs == 0 {
+        // Sub-second: whole milliseconds (0 included → "0ms").
+        return format!("{}ms", d.as_millis());
+    }
+    if secs < 60 {
+        return format!("{:.2}s", d.as_secs_f64());
+    }
+    if secs < 3600 {
+        return format!("{}m{}s", secs / 60, secs % 60);
+    }
+    format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
+}
+
+/// The conventional name of POSIX signal `sig` (e.g. `15` → `"SIGTERM"`), so a
+/// signalled exit names the **real** signal rather than fabricating one. An
+/// unmapped number falls back to `"SIG{n}"` — still truthful, never invented.
+pub fn signal_name(sig: i32) -> String {
+    match sig {
+        1 => "SIGHUP".to_string(),
+        2 => "SIGINT".to_string(),
+        3 => "SIGQUIT".to_string(),
+        6 => "SIGABRT".to_string(),
+        9 => "SIGKILL".to_string(),
+        13 => "SIGPIPE".to_string(),
+        15 => "SIGTERM".to_string(),
+        other => format!("SIG{other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every tag the overhaul emits renders in its aligned, leading-space
+    /// form, so the text after the tag starts in one fixed column.
+    #[test]
+    fn tag_renders_aligned_leading_space_forms() {
+        assert_eq!(tag("RUN"), "[ RUN ]");
+        assert_eq!(tag("OK"), "[ OK  ]");
+        assert_eq!(tag("ERR"), "[ ERR ]");
+        assert_eq!(tag("SIG"), "[ SIG ]");
+        assert_eq!(tag("wf"), "[ wf  ]");
+        assert_eq!(tag("sbox"), "[ sbox]");
+        assert_eq!(tag("wt"), "[ wt  ]");
+        assert_eq!(tag("if"), "[ if  ]");
+        // Every form is the same width, so the trailing text aligns.
+        for label in ["RUN", "OK", "ERR", "SIG", "wf", "sbox", "wt", "if"] {
+            assert_eq!(tag(label).len(), 7, "{label}");
+        }
+    }
+
+    /// A duration renders in the largest unit that keeps the number small.
+    #[test]
+    fn format_duration_by_magnitude() {
+        assert_eq!(format_duration(Duration::from_millis(5)), "5ms");
+        assert_eq!(format_duration(Duration::ZERO), "0ms");
+        assert_eq!(format_duration(Duration::from_millis(7230)), "7.23s");
+        assert_eq!(format_duration(Duration::from_secs(168)), "2m48s");
+        assert_eq!(format_duration(Duration::from_secs(3780)), "1h3m");
+    }
+
+    /// A signal renders its conventional name; an unmapped one is `SIG{n}`,
+    /// never a fabricated name.
+    #[test]
+    fn signal_name_is_truthful() {
+        assert_eq!(signal_name(15), "SIGTERM");
+        assert_eq!(signal_name(9), "SIGKILL");
+        assert_eq!(signal_name(2), "SIGINT");
+        assert_eq!(signal_name(31), "SIG31");
+    }
+}

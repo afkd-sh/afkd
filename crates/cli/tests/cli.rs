@@ -1,0 +1,2053 @@
+//! End-to-end tests of the `afkd` binary: every routing mode and every
+//! run-mode configuration fault, asserting an output substring and the EXACT
+//! process exit code (0 success / 1 failure / 2 usage), per ADR-0003.
+//!
+//! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
+//! config is the absolute `$HOME/.afkd/afkd.conf` (no longer a CWD-relative
+//! `afkd.conf`), so a no-`[PATH]` invocation must NOT depend on the developer's
+//! real `$HOME`: every such test runs the binary with `HOME` pointed at a fresh
+//! temp home, seeded (or not) at `<home>/.afkd/afkd.conf`. Tests that operate
+//! on a *specific* file instead pass the explicit positional `[PATH]` (ADR-0018),
+//! which overrides the default and needs no `$HOME` control. No real worker is ever
+//! contacted — the run mode only describes services and the fault paths never reach
+//! the worker seam.
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command as StdCommand, Stdio};
+use std::time::Duration;
+use tempfile::TempDir;
+
+/// The compile-time version string the binary prints (e.g. `0.1.0`).
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A binary command whose working directory is `dir`. Used for the routing/info
+/// paths (help, version, no-args, unrecognized) that never load a config, and for
+/// explicit-`[PATH]` tests where the positional — not `$HOME` or the CWD —
+/// selects the file.
+fn cmd_in(dir: &TempDir) -> Command {
+    let mut c = Command::cargo_bin("afkd").expect("binary builds");
+    c.current_dir(dir.path());
+    // ADR-0020 §9: the home anchor is `$AFKD_HOME` (overriding `$HOME`), so a stray
+    // override in the developer's environment would silently redirect any config
+    // resolution. Pin it OFF here; the override is exercised only where a test sets it
+    // explicitly (`cmd_with_afkd_home`).
+    // `cmd_in` deliberately pins BOTH home anchors off ($AFKD_HOME and $HOME) so no
+    // test reads the developer's real env; a caller needing a default config must set
+    // $HOME/$AFKD_HOME explicitly.
+    c.env_remove("AFKD_HOME");
+    c.env_remove("HOME");
+    c
+}
+
+/// An empty directory — no configuration file present.
+fn empty_dir() -> TempDir {
+    TempDir::new().expect("tempdir")
+}
+
+/// A directory seeded with the named files (used to host an explicit-`[PATH]`
+/// config file the test names on the command line).
+fn dir_with(files: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    for (name, content) in files {
+        std::fs::write(dir.path().join(name), content).expect("write seed file");
+    }
+    dir
+}
+
+/// A directory whose CWD-level `afkd.conf` holds `content`. Used only by tests
+/// where the config is **never loaded** — the info paths (help/version/no-args,
+/// which ignore any config) and the surplus-`[PATH]` usage refusals (which exit 2
+/// at parse time, before any default is resolved). It proves a present-but-ignored
+/// config does not perturb those paths; it is NOT the ADR-0020 §2 default (that is
+/// `$HOME`-derived — see [`home_with_config`]).
+fn dir_with_config(content: &str) -> TempDir {
+    dir_with(&[("afkd.conf", content)])
+}
+
+/// A controlled **home** directory for the default-config tests: a fresh temp dir
+/// whose `.afkd/afkd.conf` holds `content`. Pointing the binary's `HOME` at
+/// this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command resolve the
+/// ADR-0020 §2 default to this seeded file — deterministic and independent of the
+/// developer's real `$HOME`.
+fn home_with_config(content: &str) -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    std::fs::write(&conf, content).expect("write default config");
+    home
+}
+
+/// An empty controlled **home**: `$HOME/.afkd/` either absent or without an
+/// `afkd.conf`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
+/// then read-fails on it (exit 1) — the moved-default analogue of the old empty
+/// working directory.
+fn empty_home() -> TempDir {
+    TempDir::new().expect("tempdir")
+}
+
+/// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
+/// neutral). A no-`[PATH]` invocation resolves its default config to
+/// `<home>/.afkd/afkd.conf` (ADR-0020 §2).
+fn cmd_with_home(home: &TempDir) -> Command {
+    let mut c = Command::cargo_bin("afkd").expect("binary builds");
+    c.current_dir(home.path());
+    c.env("HOME", home.path());
+    // ADR-0020 §9: `$AFKD_HOME` overrides `$HOME`, so a stray override in the
+    // developer's environment would shadow the controlled `$HOME` this helper pins.
+    // Remove it so the test resolves the seeded `<home>/.afkd/afkd.conf`.
+    c.env_remove("AFKD_HOME");
+    c
+}
+
+/// A binary command whose `$AFKD_HOME` is `home` and whose `$HOME` is **removed**
+/// (ADR-0020 §9): the `$HOME`-less escape hatch a no-`[PATH]` invocation resolves its
+/// default config / bootstrap target from. CWD is kept neutral at `home`.
+fn cmd_with_afkd_home(home: &TempDir) -> Command {
+    let mut c = Command::cargo_bin("afkd").expect("binary builds");
+    c.current_dir(home.path());
+    c.env("AFKD_HOME", home.path());
+    c.env_remove("HOME");
+    c
+}
+
+/// The default config path under a controlled home — `<home>/.afkd/afkd.conf`
+/// — as a display string, for asserting it appears in a renderer's output.
+fn default_conf_in(home: &TempDir) -> String {
+    home.path()
+        .join(".afkd")
+        .join("afkd.conf")
+        .display()
+        .to_string()
+}
+
+// --- routing modes ---------------------------------------------------------
+
+#[test]
+fn help_word_is_treated_as_a_config_path() {
+    // ADR-0029: `help` is not a reserved word — only `-h`/`--help` ask for help, so
+    // a bare `help` is the implicit run's config PATH. Against a seeded home the run
+    // bootstraps, then read-fails on the relative `help` file (exit 1) — NOT a usage
+    // refusal (exit 2).
+    cmd_with_home(&empty_home())
+        .arg("help")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "could not read main configuration file",
+        ));
+}
+
+#[test]
+fn help_long_flag_prints_usage_and_succeeds() {
+    cmd_in(&empty_dir())
+        .arg("--help")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd [PATH] [options]"))
+        .stdout(predicate::str::contains("afkd <command> [PATH]"))
+        .stdout(predicate::str::contains("COMMANDS"))
+        .stdout(predicate::str::contains(
+            "Poll the backlog for the next task",
+        ))
+        .stdout(predicate::str::contains("EXAMPLES"));
+}
+
+#[test]
+fn help_short_flag_prints_usage_and_succeeds() {
+    cmd_in(&empty_dir())
+        .arg("-h")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd [PATH] [options]"));
+}
+
+#[test]
+fn version_long_flag_prints_bare_version_and_succeeds() {
+    cmd_in(&empty_dir())
+        .arg("--version")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(VERSION));
+}
+
+#[test]
+fn version_short_flag_prints_bare_version_and_succeeds() {
+    cmd_in(&empty_dir())
+        .arg("-V")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(VERSION));
+}
+
+#[test]
+fn no_args_runs_the_default_config() {
+    // ADR-0029: a bare `afkd` runs the default config. A workflow-only (service-less)
+    // default loads, then the no-service refusal fires (exit 1) — proving bare →
+    // `run_mode` loaded the default, not the old usage screen (exit 2).
+    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+}
+
+#[test]
+fn no_args_loads_and_faults_on_a_broken_default() {
+    // ADR-0029: a bare `afkd` now LOADS the default (info-path-ignores-config no
+    // longer applies), so a malformed default config faults through the banner
+    // (exit 1) rather than printing usage.
+    cmd_with_home(&home_with_config("gibberish } {"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"));
+}
+
+#[test]
+fn no_args_with_no_home_anchor_fails_home_unset() {
+    // ADR-0029/0020: a bare run bootstraps first, like the `run` alias; with NEITHER
+    // home anchor set it cannot form the home ⇒ exit 1 naming both vars.
+    cmd_in(&empty_dir())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("$AFKD_HOME"))
+        .stderr(predicate::str::contains("$HOME"));
+}
+
+#[test]
+fn unknown_word_runs_as_a_config_path() {
+    // ADR-0029 (feedback §3): an unknown bare word is now a positional PATH for the
+    // implicit run, not a refusal. Against a seeded home the run bootstraps, then
+    // read-fails on `./frobnicate` (exit 1), NOT exit 2. The integration analogue of
+    // the parser's `unknown_word_is_treated_as_a_path`; uses a non-reserved typo to
+    // stay distinct from `help_word_is_treated_as_a_config_path`. Unknown *switches*
+    // still refuse — see `unrecognized_switch_refuses_and_exits_usage`.
+    cmd_with_home(&empty_home())
+        .arg("frobnicate")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "could not read main configuration file",
+        ));
+}
+
+#[test]
+fn unrecognized_switch_refuses_and_exits_usage() {
+    cmd_in(&empty_dir())
+        .arg("--bogus")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("--bogus"));
+}
+
+#[test]
+fn bare_path_runs_that_config() {
+    // ADR-0029: a bare positional PATH runs THAT file (the implicit run). A
+    // service-less file short-circuits to the no-service refusal (exit 1) — proving
+    // the positional reached `load` of that file. HOME is pinned at the dir so the
+    // mandatory bootstrap is deterministic.
+    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
+    cmd_in(&dir)
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .arg("other.conf")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+}
+
+#[test]
+fn bare_interactive_runs_and_is_not_refused() {
+    // ADR-0029: `-i` with no command word is the implicit run with the TUI. The
+    // no-service refusal precedes the TUI attach, so a service-less default gives
+    // exit 1 `No runnable service` — proving `-i` was accepted and routed to run
+    // (exit 2 would mean the flag was wrongly refused).
+    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+        .arg("-i")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+}
+
+#[test]
+fn run_alias_emits_deprecation_notice() {
+    // ADR-0029: the hidden `run` alias is behavior-compatible (same exit code +
+    // stdout) but adds ONE stderr deprecation line. A service-less default gives the
+    // same exit-1 no-service refusal as a bare run, plus the notice.
+    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ))
+        .stderr(predicate::str::contains("`run` is deprecated"));
+}
+
+#[test]
+fn validate_interactive_flag_is_refused() {
+    // ADR-0029: `-i` is run-only; with `validate` it is unrecognized input ⇒ exit 2.
+    cmd_in(&empty_dir())
+        .arg("validate")
+        .arg("-i")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("-i"));
+}
+
+// --- decision 6: info modes ignore a broken config -------------------------
+
+#[test]
+fn version_succeeds_even_with_a_broken_config_present() {
+    cmd_in(&dir_with_config("this is { not ) valid config"))
+        .arg("--version")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(VERSION));
+}
+
+#[test]
+fn help_succeeds_even_with_a_broken_config_present() {
+    cmd_in(&dir_with_config("workflow w {"))
+        .arg("--help")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd [PATH] [options]"));
+}
+
+// --- validate mode (ADR-0010): offline load + construct, then report -------
+//
+// `validate` drives the SAME load + `build_services` path `run` reaches, minus
+// the supervisor: it constructs the runtime, discards it, and reports. A clean
+// config exits 0 with a confirmation line; a config fault renders the structured
+// banner and exits 1; a usage problem exits 2. It must NOT enter the polling
+// mode — it returns immediately (the no-hang property below).
+
+#[test]
+fn validate_on_a_valid_config_succeeds_with_confirmation() {
+    // No `[PATH]` ⇒ the ADR-0020 §2 default: the binary resolves
+    // `<HOME>/.afkd/afkd.conf`, which `home_with_config` seeded.
+    cmd_with_home(&home_with_config(
+        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+    ))
+    .arg("validate")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains("afkd.conf"))
+    .stdout(predicate::str::contains("valid"));
+}
+
+#[test]
+fn validate_with_an_explicit_path_validates_that_file() {
+    // `validate PATH` validates the named file; the confirmation echoes it.
+    cmd_in(&dir_with(&[(
+        "other.conf",
+        r#"service s { trigger interval { } }"#,
+    )]))
+    .arg("validate")
+    .arg("other.conf")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains("other.conf: valid"));
+}
+
+#[test]
+fn validate_drives_wire_time_construction_not_just_load() {
+    // An unknown trigger kind is well-formed at the grammar level but fails in
+    // `build_services` — proving `validate` goes all the way through wire-time
+    // construction, exactly what `run` would catch at start-up.
+    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
+        .arg("validate")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("unknown trigger kind"));
+}
+
+#[test]
+fn validate_on_a_malformed_config_renders_the_banner_and_fails() {
+    cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
+        .arg("validate")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("unclosed block"));
+}
+
+#[test]
+fn validate_with_missing_config_reports_read_error_and_fails() {
+    // No `[PATH]`, controlled home with no `.afkd/afkd.conf` ⇒ the default
+    // resolves but read-fails (ADR-0020 §2/§3: validate is read-only, no bootstrap).
+    cmd_with_home(&empty_home())
+        .arg("validate")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains(
+            "could not read main configuration file",
+        ));
+}
+
+#[test]
+fn validate_with_surplus_argument_is_a_usage_refusal() {
+    // A second positional past the one PATH is unrecognized input ⇒ exit 2.
+    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+        .arg("validate")
+        .arg("a.conf")
+        .arg("b.conf")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("b.conf"));
+}
+
+#[test]
+fn validate_returns_immediately_without_polling() {
+    // The load-bearing property: `validate` is `run` MINUS the supervisor, so it
+    // must NOT block in the polling loop. We run it on a config with an interval
+    // service and require it to terminate well within a short budget — a `run`
+    // would block here until interrupted.
+    let home = home_with_config(
+        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+    );
+    let mut child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("validate")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd validate");
+
+    // Poll for prompt exit; if it is still alive after the budget, it hung.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("`validate` did not return promptly — it must not enter the polling mode");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0), "a valid config validates clean");
+}
+
+// --- doctor mode (ADR-0014 Slice A): validate + an (empty) readiness pass --
+//
+// `doctor` drives the SAME load + `build_services` front-half as `validate`
+// (an invalid config short-circuits to the structured banner, exit 1), then
+// reports host readiness. For Slice A the readiness pass is empty: a config that
+// constructs is — vacuously — ready, so it exits 0 with the valid + readiness
+// summary. Exit 3 (host not ready) is Slice B and never appears here.
+
+#[test]
+fn doctor_on_a_valid_config_succeeds_with_readiness_summary() {
+    cmd_with_home(&home_with_config(
+        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+    ))
+    .arg("doctor")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains("afkd.conf"))
+    .stdout(predicate::str::contains("valid"))
+    .stdout(predicate::str::contains("readiness: ok"));
+}
+
+#[test]
+fn doctor_with_an_explicit_path_diagnoses_that_file() {
+    // `doctor PATH` mirrors `validate PATH`: the confirmation echoes the file.
+    cmd_in(&dir_with(&[(
+        "other.conf",
+        r#"service s { trigger interval { } }"#,
+    )]))
+    .arg("doctor")
+    .arg("other.conf")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains("other.conf: valid"))
+    .stdout(predicate::str::contains("readiness: ok"));
+}
+
+#[test]
+fn doctor_short_circuits_an_invalid_config_through_the_banner() {
+    // An unknown trigger kind constructs-fails in `build_services`: doctor's
+    // front-half is validate's, so it surfaces the ConfigError banner and exits 1
+    // — it never reaches the readiness pass (ADR-0014 §3).
+    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
+        .arg("doctor")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("unknown trigger kind"))
+        .stdout(predicate::str::contains("readiness").not());
+}
+
+#[test]
+fn doctor_with_missing_config_reports_read_error_and_fails() {
+    cmd_with_home(&empty_home())
+        .arg("doctor")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains(
+            "could not read main configuration file",
+        ));
+}
+
+#[test]
+fn doctor_with_surplus_argument_is_a_usage_refusal() {
+    // A second positional past the one PATH is unrecognized input ⇒ exit 2.
+    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+        .arg("doctor")
+        .arg("a.conf")
+        .arg("b.conf")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("b.conf"));
+}
+
+#[test]
+fn doctor_exits_3_when_a_needed_tool_is_absent() {
+    // A config wiring a `claude` agent declares an executable readiness probe for
+    // `claude`. We run `doctor` with a PATH that does NOT contain `claude`, so the
+    // probe resolves nothing ⇒ host not ready ⇒ exit 3 with the gap listed
+    // (ADR-0014 §6/§8). The config itself is valid (it constructs), so this is the
+    // host-not-ready exit, deliberately distinct from a config fault (exit 1).
+    let empty = TempDir::new().expect("tempdir for an empty PATH");
+    cmd_with_home(&home_with_config(
+        r#"
+        agent coder { worker claude { } }
+        service s { trigger interval { } on_trigger { run_agent coder { prompt "hi" } } }
+        "#,
+    ))
+    .env("PATH", empty.path())
+    .arg("doctor")
+    .assert()
+    .code(3)
+    .stdout(predicate::str::contains("afkd.conf: valid"))
+    .stdout(predicate::str::contains("claude"))
+    .stdout(predicate::str::contains("FAILED"))
+    .stdout(predicate::str::contains("not ready"));
+}
+
+#[test]
+fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
+    // §6 "indeterminate counts as fail", guarded END-TO-END (not just at the unit
+    // level): a `claude` that RESOLVES on PATH (a +x file) but is NOT a runnable
+    // program (ENOEXEC garbage with no shebang) makes the benign probe spawn fail →
+    // ProbeOutcome::Indeterminate → !is_ready() → exit 3. The config is valid (it
+    // constructs), so this is the host-not-ready exit, distinct from a config fault.
+    use std::os::unix::fs::PermissionsExt;
+    let home = home_with_config(
+        r#"
+        agent coder { worker claude { } }
+        service s { trigger interval { } on_trigger { run_agent coder { prompt "hi" } } }
+        "#,
+    );
+    // A broken `claude` on PATH: resolvable (+x) but unrunnable (no valid format),
+    // so the probe RESOLVES it then fails to RUN it ⇒ indeterminate, not absent.
+    let bin_dir = TempDir::new().expect("tempdir for a broken claude on PATH");
+    let broken = bin_dir.path().join("claude");
+    std::fs::write(&broken, b"\x7fnot a runnable program").expect("write broken claude");
+    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+
+    cmd_with_home(&home)
+        .env("PATH", bin_dir.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("claude"))
+        // Slice C (ADR-0014 §12): a probe that COULD NOT RUN renders as UNKNOWN, not
+        // FAILED — distinct wording for "investigate the probe" vs "provision a tool".
+        // Both still gate exit 3 (asserted by `.code(3)` above), and the summary
+        // flags that some checks could not be determined.
+        .stdout(predicate::str::contains("UNKNOWN"))
+        .stdout(predicate::str::contains("FAILED").not())
+        .stdout(predicate::str::contains("could not be determined"))
+        .stdout(predicate::str::contains("not ready"));
+}
+
+#[test]
+fn doctor_on_a_ready_host_exits_0() {
+    // An interval-only config declares no host need (triggers contribute none —
+    // their only dependency is the network, out of scope). With nothing to probe
+    // the host is vacuously ready ⇒ exit 0 with the ready summary.
+    cmd_with_home(&home_with_config(r#"service s { trigger interval { } }"#))
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("readiness: ok"));
+}
+
+#[test]
+fn doctor_invalid_config_exits_1_without_probing() {
+    // An invalid config short-circuits to the ConfigError banner (exit 1) and is
+    // NEVER probed — even with a PATH that would fail a probe, the readiness block
+    // never appears (ADR-0014 §3). This proves exit 1 (config) ≠ exit 3 (host).
+    let empty = TempDir::new().expect("tempdir for an empty PATH");
+    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
+        .env("PATH", empty.path())
+        .arg("doctor")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stdout(predicate::str::contains("readiness").not());
+}
+
+#[test]
+fn doctor_returns_immediately_without_polling() {
+    // Like `validate`, `doctor` is `run` MINUS the supervisor: it must NOT block
+    // in the polling loop even on a config with an interval service.
+    let home = home_with_config(
+        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+    );
+    let mut child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("doctor")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd doctor");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("`doctor` did not return promptly — it must not enter the polling mode");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0), "a valid config is ready");
+}
+
+// --- run mode: supervised run + shutdown -----------------------------------
+//
+// `run` now BLOCKS in the supervisor until a keyboard interrupt, so these drive
+// real SIGINTs at the spawned binary. The signal handler turns the first
+// interrupt into a graceful drain (exit 0) and a second into a forced quit
+// (exit 130); children spawned in their own process groups are killed on the
+// forced path. Timings are generous to stay robust on a loaded machine.
+
+/// The path to the freshly built `afkd` binary.
+fn bin_path() -> std::path::PathBuf {
+    assert_cmd::cargo::cargo_bin("afkd")
+}
+
+/// Send SIGINT to a process by pid (the conventional keyboard interrupt).
+fn interrupt(pid: u32) {
+    StdCommand::new("kill")
+        .arg("-INT")
+        .arg(pid.to_string())
+        .status()
+        .expect("send SIGINT");
+}
+
+/// Poll for `path` to exist, up to `budget`. Returns whether it appeared — an
+/// observable "the work behind this marker has happened" signal, so the test never
+/// races on a fixed sleep.
+fn wait_for_file(path: &std::path::Path, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while std::time::Instant::now() < deadline {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    path.exists()
+}
+
+/// Wait for `child` to exit within `budget`, collecting its output; if it does not,
+/// SIGKILL it and panic — so a wedged drain fails the test loudly instead of hanging
+/// the whole binary (the `common::wait_or_kill` idiom, inlined for `cli.rs`).
+fn wait_or_kill(child: std::process::Child, budget: Duration) -> std::process::Output {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(budget) {
+        Ok(res) => res.expect("collect child output"),
+        Err(_) => {
+            let _ = StdCommand::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .status();
+            panic!("afkd run (pid {pid}) did not exit within {budget:?}");
+        }
+    }
+}
+
+/// Whether a process by pid is still alive (`kill -0` succeeds). A reaped/dead pid
+/// returns false; used to prove no orphan child survives a forced quit.
+fn pid_alive(pid: i32) -> bool {
+    StdCommand::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn run_describes_services_then_drains_gracefully_on_interrupt() {
+    let home = home_with_config(
+        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+    );
+    let child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Let it print the service plan and begin supervising, then interrupt once.
+    std::thread::sleep(Duration::from_millis(700));
+    interrupt(child.id());
+
+    let out = child.wait_with_output().expect("await exit");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("watcher"),
+        "describes the service: {stdout}"
+    );
+    assert!(stdout.contains("interval trigger"));
+    // The user is told it is stopping after current work.
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stopping after current work"));
+}
+
+#[test]
+fn second_interrupt_forces_exit_130() {
+    // A long in-flight command so the graceful drain cannot finish before the
+    // second interrupt arrives — forcing the kill-all + exit-130 path.
+    let home = home_with_config(
+        r#"service slow { trigger interval { every 1s } on_trigger { run_cmd "sleep 30" } }"#,
+    );
+    let child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Wait until the first run (sleep 30) is in flight, then interrupt twice.
+    std::thread::sleep(Duration::from_millis(1600));
+    interrupt(child.id()); // graceful: begins draining, waits on the sleep
+    std::thread::sleep(Duration::from_millis(500));
+    interrupt(child.id()); // forced: kill_all + exit 130
+
+    let out = child.wait_with_output().expect("await exit");
+    assert_eq!(
+        out.status.code(),
+        Some(130),
+        "forced quit exits 130; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
+    // A guarded `on_trigger` marks "started", then sleeps (so the fire is genuinely in
+    // flight when the interrupt lands), then marks "finished"; `cleanup` marks "torn".
+    // We wait for "started", interrupt ONCE, and assert exit 0 with BOTH the finished
+    // and torn markers present — the drain finished the fire AND ran cleanup.
+    let home = home_with_config(
+        r#"
+        service worker {
+          trigger interval { every 200ms }
+          on_trigger {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "sleep 1"
+              run_cmd "touch finished.marker"
+            }
+          }
+          cleanup { run_cmd "touch torn.marker" }
+        }
+        "#,
+    );
+    let child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Wait until a fire is genuinely in flight (started, now in its sleep).
+    assert!(
+        wait_for_file(&home.path().join("started.marker"), Duration::from_secs(10)),
+        "the first fire never started"
+    );
+    interrupt(child.id()); // one graceful interrupt, while busy
+
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "first interrupt is a graceful drain → exit 0; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        home.path().join("finished.marker").exists(),
+        "the in-flight fire must complete on a graceful drain"
+    );
+    assert!(
+        home.path().join("torn.marker").exists(),
+        "cleanup must run on a graceful drain"
+    );
+}
+
+#[test]
+fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
+    // SIGINT "forwarding" to children: the implemented mechanism is NOT a forwarded
+    // SIGINT but a process-group SIGKILL via `kill_all` on the FORCED (second-interrupt)
+    // path — each `run_cmd` runs in its own group (ShellCommandRunner), so the forced
+    // quit reaps the in-flight child and no orphan survives. A guarded fire records the
+    // shell's own pid (the group leader) then `exec`s a long `sleep`; after the forced
+    // quit we poll that pid until it is gone. (The matrix flags that literal per-child
+    // SIGINT forwarding is not the mechanism — group SIGKILL is.)
+    let home = home_with_config(
+        r#"
+        service worker {
+          trigger interval { every 200ms }
+          on_trigger {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "echo $$ > child.pid; exec sleep 30"
+            }
+          }
+        }
+        "#,
+    );
+    let child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Wait until the child has recorded its pid (it is now in the `exec sleep`).
+    let pidfile = home.path().join("child.pid");
+    assert!(
+        wait_for_file(&pidfile, Duration::from_secs(10)),
+        "the child never recorded its pid"
+    );
+    let child_pid: i32 = std::fs::read_to_string(&pidfile)
+        .expect("read child.pid")
+        .trim()
+        .parse()
+        .expect("child.pid is a number");
+    assert!(
+        pid_alive(child_pid),
+        "the child should be alive before quit"
+    );
+
+    // First interrupt → graceful drain begins (waits on the child, which ignores it).
+    // Second interrupt → forced: kill_all SIGKILLs the child's process group.
+    interrupt(child.id());
+    std::thread::sleep(Duration::from_millis(300));
+    interrupt(child.id());
+
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(130),
+        "second interrupt forces exit 130; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // No orphan: the in-flight child's process group was killed, so its pid dies.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while pid_alive(child_pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !pid_alive(child_pid),
+        "the forced quit must kill the in-flight child (pid {child_pid}); it outlived the daemon"
+    );
+}
+
+#[test]
+fn run_with_no_service_refuses_and_fails() {
+    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+}
+
+#[test]
+fn run_with_an_explicit_path_loads_that_file() {
+    // ADR-0018: `run PATH` loads the named file (not the default afkd.conf).
+    // A service-less config there short-circuits to the no-service refusal (exit
+    // 1) BEFORE the supervisor would ever block — proving the positional reached
+    // `load` and ran THAT file (an empty dir would instead read-error).
+    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
+    // `run` bootstraps `~/.afkd/` first (ADR-0020 §3), even with an explicit
+    // `[PATH]`; pin HOME at the temp dir so the seeding is deterministic and never
+    // touches the developer's real `$HOME`.
+    cmd_in(&dir)
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .arg("other.conf")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+}
+
+#[test]
+fn run_with_an_explicit_missing_path_reports_read_error() {
+    // ADR-0018: `run PATH` for a file that does not exist surfaces the same
+    // structured ConfigError read fault (exit 1) the default path does — naming
+    // the explicit file, proving the positional is what was opened.
+    let dir = empty_dir();
+    // `run` bootstraps `~/.afkd/` first (ADR-0020 §3); pin HOME at the temp dir so
+    // the seeding never touches the developer's real `$HOME`. The explicit missing
+    // `[PATH]` still drives the read-error after the (successful) bootstrap.
+    cmd_in(&dir)
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .arg("nope.conf")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains(
+            "could not read main configuration file",
+        ));
+}
+
+#[test]
+fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
+    // ADR-0020 §3/§4: `afkd run` against a temp `$HOME` with no pre-existing
+    // `~/.afkd` seeds the embedded config template and the bundled skill BEFORE
+    // loading. We pin HOME at a fresh temp dir (never the developer's real `$HOME`)
+    // and give no `[PATH]`, so `run` bootstraps, then loads the just-seeded default
+    // config. The seeded template is a valid multi-service config, so `run` would
+    // proceed to supervise and block — but the seeding has already happened by then,
+    // so we spawn it, wait for the files to appear, then kill it (deterministic).
+    let home = empty_home();
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    let skill = home
+        .path()
+        .join(".afkd")
+        .join("skills")
+        .join("trello")
+        .join("commenting");
+    let helper = skill.join("post-comment.sh");
+    let reader = skill.join("list-comments.sh");
+    assert!(!conf.exists(), "the home starts fresh (no config)");
+
+    // Null the child's stdout/stderr: the seeded template has a `trello` service
+    // that spams "401" while polling a placeholder board, which would fill a piped
+    // buffer and block the supervisor before we observe the files. We only assert on
+    // the seeded files on disk, so discarding the child's output is correct here.
+    let mut child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Poll for the seeded files (the bootstrap runs at the very top of `run`).
+    let mut seeded = false;
+    for _ in 0..50 {
+        if conf.is_file() && helper.is_file() {
+            seeded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(
+        seeded,
+        "run seeded the config + bundled skill into a fresh home"
+    );
+    // Both bundled helper scripts carry the executable bit (ADR-0020 §4).
+    for (name, path) in [("post-comment.sh", &helper), ("list-comments.sh", &reader)] {
+        let mode = std::fs::metadata(path)
+            .expect("helper metadata")
+            .permissions()
+            .mode();
+        assert!(
+            mode & 0o111 != 0,
+            "{name} must be executable (mode {mode:o})"
+        );
+    }
+}
+
+#[test]
+fn run_bootstraps_the_afkd_home_with_home_removed() {
+    // ADR-0020 §9: the `$HOME`-less escape hatch — the case that used to WRONGLY exit
+    // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, `afkd run`
+    // (no `[PATH]`) bootstraps `<AFKD_HOME>/.afkd/...` then loads the seeded
+    // default. We spawn, poll for the seeded files, then kill it (the seeded template
+    // is a valid blocking config). Output is nulled (the template's placeholder service
+    // spams; we assert only on the on-disk seed).
+    let home = empty_home();
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    let skill = home
+        .path()
+        .join(".afkd")
+        .join("skills")
+        .join("trello")
+        .join("commenting");
+    let helper = skill.join("post-comment.sh");
+    let reader = skill.join("list-comments.sh");
+    assert!(!conf.exists(), "the home starts fresh (no config)");
+
+    let mut child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("AFKD_HOME", home.path())
+        .env_remove("HOME")
+        .arg("run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn afkd run");
+
+    let mut seeded = false;
+    for _ in 0..50 {
+        if conf.is_file() && helper.is_file() {
+            seeded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(
+        seeded,
+        "run seeded `$AFKD_HOME/.afkd` even with `$HOME` removed (the §9 escape hatch)"
+    );
+    for (name, path) in [("post-comment.sh", &helper), ("list-comments.sh", &reader)] {
+        let mode = std::fs::metadata(path)
+            .expect("helper metadata")
+            .permissions()
+            .mode();
+        assert!(
+            mode & 0o111 != 0,
+            "{name} must be executable (mode {mode:o})"
+        );
+    }
+}
+
+#[test]
+fn run_with_surplus_argument_is_a_usage_refusal() {
+    // ADR-0018: at most one positional PATH, identical to `validate`/`doctor`; a
+    // second positional is unrecognized input ⇒ exit 2.
+    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+        .arg("run")
+        .arg("a.conf")
+        .arg("b.conf")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("b.conf"));
+}
+
+// --- run mode: configuration faults (ADR-0002 categories, all exit 1) ------
+
+/// Every fault renders the structured banner, the category-specific reason, and
+/// exits with the failure code.
+///
+/// The fault config is the **default** one (no `[PATH]`), so it is seeded under a
+/// controlled home at `<home>/.afkd/`: the main `afkd.conf` is the default the
+/// command resolves (ADR-0020 §2), and any sibling files (e.g. an `include` target)
+/// sit beside it so include resolution — relative to the main file's directory —
+/// still finds them.
+fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
+    let home = TempDir::new().expect("tempdir");
+    let conf_dir = home.path().join(".afkd");
+    std::fs::create_dir_all(&conf_dir).expect("mk .afkd");
+    for (name, content) in config_files {
+        std::fs::write(conf_dir.join(name), content).expect("write seed file");
+    }
+    cmd_with_home(&home)
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains(reason));
+}
+
+#[test]
+fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
+    // ADR-0020 §3: `run` (and ONLY `run`) seeds `~/.afkd/afkd.conf` BEFORE
+    // loading, so a no-`[PATH]` run on a never-run home no longer read-errors the way
+    // `validate`/`doctor` still do (they are read-only and do not bootstrap — see the
+    // `*_with_missing_config_reports_read_error` tests). It bootstraps the default and
+    // proceeds to supervise the seeded (valid) template; the seeding is asserted on
+    // disk in `run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill`. Here we
+    // prove the negative: the "could not read main configuration file" fault that the
+    // pre-bootstrap slice produced does NOT occur. Output is nulled because the seeded
+    // `trello` service spams while polling its placeholder board; we kill after a beat.
+    let home = empty_home();
+    let mut child = StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn afkd run");
+
+    // Give the bootstrap time to seed the default config (top of `run`).
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    let mut seeded = false;
+    for _ in 0..50 {
+        if conf.is_file() {
+            seeded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        seeded,
+        "run bootstrapped the default config rather than read-erroring on a fresh home"
+    );
+}
+
+#[test]
+fn run_with_a_typoed_property_suggests_a_correction() {
+    // The structured fault names the problem and appends ONE specific hint.
+    // Strictness for the core blocks (here, `service`) lives in the grammar;
+    // vendor agent/trigger keys are checked by their provider at wiring instead.
+    cmd_with_home(&home_with_config(
+        r#"service s { trigger interval { } rooot "/x" }"#,
+    ))
+    .arg("run")
+    .assert()
+    .code(1)
+    .stderr(predicate::str::contains("Could not load configuration:"))
+    .stderr(predicate::str::contains(
+        "unknown property in service block: rooot",
+    ))
+    .stderr(predicate::str::contains("Did you mean `root`?"));
+}
+
+#[test]
+fn config_error_has_no_blanket_fix_boilerplate() {
+    // The old two-line "check the file exists / is valid" boilerplate is gone:
+    // the message alone pinpoints the fault.
+    cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("unclosed block"))
+        .stderr(predicate::str::contains("Check that the configuration file exists.").not())
+        .stderr(predicate::str::contains("Verify the file is valid configuration.").not());
+}
+
+#[test]
+fn run_with_unclosed_block_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "workflow w {\n  run_cmd \"true\"\n")],
+        "unclosed block",
+    );
+}
+
+#[test]
+fn run_with_unexpected_brace_is_reported() {
+    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "unexpected brace");
+}
+
+#[test]
+fn run_with_unknown_definition_kind_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "gadget thing { }\n")],
+        "unknown definition kind",
+    );
+}
+
+#[test]
+fn run_with_service_without_trigger_is_reported() {
+    assert_run_fault(
+        &[(
+            "afkd.conf",
+            r#"service s { on_trigger { run_cmd "true" } }"#,
+        )],
+        "has no trigger",
+    );
+}
+
+#[test]
+fn run_with_unknown_trigger_kind_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "service s { trigger bogus { } }")],
+        "unknown trigger kind",
+    );
+}
+
+#[test]
+fn run_with_unknown_step_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "workflow w { flibbertigibbet }")],
+        "unknown step",
+    );
+}
+
+#[test]
+fn run_with_duplicate_top_level_name_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "workflow dup { }\nworkflow dup { }\n")],
+        "duplicate definition",
+    );
+}
+
+#[test]
+fn run_with_missing_include_is_reported() {
+    assert_run_fault(
+        &[("afkd.conf", "include \"does-not-exist.conf\"")],
+        "referenced file could not be read",
+    );
+}
+
+#[test]
+fn run_with_include_cycle_is_reported() {
+    assert_run_fault(
+        &[
+            ("afkd.conf", "include \"b.conf\""),
+            ("b.conf", "include \"afkd.conf\""),
+        ],
+        "reference cycle through",
+    );
+}
+
+// --- ADR-0020 §2: the default config is the $HOME-derived ~/.afkd/afkd.conf --
+
+#[test]
+fn no_path_validate_resolves_the_home_default_config() {
+    // The load-bearing ADR-0020 §2 behaviour: with no `[PATH]`, `validate` resolves
+    // `$HOME/.afkd/afkd.conf` — NOT a CWD-relative file. We seed the config under
+    // a controlled home and run from an UNRELATED CWD, so a pass proves the default
+    // came from `$HOME`, not the working directory. The confirmation echoes the full
+    // resolved home path (and a stray CWD `afkd.conf` would be ignored).
+    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    let elsewhere = empty_dir(); // a different CWD with no config of its own
+    Command::cargo_bin("afkd")
+        .expect("binary builds")
+        .current_dir(elsewhere.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(default_conf_in(&home)))
+        .stdout(predicate::str::contains("valid"));
+}
+
+#[test]
+fn no_path_command_with_home_unset_fails_exit_1_naming_home() {
+    // ADR-0020 §2/§9: with NEITHER home anchor set (`cmd_in` removes `$AFKD_HOME`,
+    // and we remove `$HOME`) the default cannot be formed. The structured `HomeUnset`
+    // fault flows through the same config banner the other faults use ⇒ exit 1, with a
+    // message naming BOTH vars so the operator knows what to set. (We also clear the
+    // CWD so there is no relative `afkd.conf` to mask the point — the default no
+    // longer falls back to a relative path.)
+    cmd_in(&empty_dir())
+        .env_remove("HOME")
+        .arg("validate")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("$AFKD_HOME"))
+        .stderr(predicate::str::contains("$HOME"));
+}
+
+#[test]
+fn validate_with_explicit_path_still_works_with_home_unset() {
+    // `validate` does NOT bootstrap (read-only diagnostic), so an explicit `[PATH]`
+    // needs no home anchor: with BOTH `$AFKD_HOME` and `$HOME` removed the file is
+    // read + validated verbatim (exit 0). This is `validate`'s read path — distinct
+    // from `run`, which ALWAYS bootstraps and so requires a home even with an explicit
+    // path (see `run_with_explicit_path_and_no_home_anchor_fails_exit_1`).
+    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
+    let explicit = dir.path().join("other.conf");
+    let explicit_str = explicit.display().to_string();
+    assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
+    Command::cargo_bin("afkd")
+        .expect("binary builds")
+        .current_dir(dir.path())
+        .env_remove("HOME")
+        .env_remove("AFKD_HOME")
+        .arg("validate")
+        .arg(&explicit_str)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("other.conf: valid"));
+}
+
+#[test]
+fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
+    // ADR-0020 §9: `run` ALWAYS bootstraps the resolved home BEFORE loading, even with
+    // an explicit `[PATH]` (the positional overrides only WHICH file is loaded, not
+    // whether a home is seeded). So with NEITHER `$AFKD_HOME` nor `$HOME` set, the
+    // bootstrap's `HomeUnset` aborts the run at exit 1 — naming both vars — BEFORE the
+    // explicit file is ever loaded. (This replaces the old expectation that an explicit
+    // path let `run` proceed with no home; the §9 escape hatch is now `$AFKD_HOME`.)
+    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
+    let explicit = dir.path().join("other.conf").display().to_string();
+    Command::cargo_bin("afkd")
+        .expect("binary builds")
+        .current_dir(dir.path())
+        .env_remove("HOME")
+        .env_remove("AFKD_HOME")
+        .arg("run")
+        .arg(&explicit)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Could not load configuration:"))
+        .stderr(predicate::str::contains("$AFKD_HOME"))
+        .stderr(predicate::str::contains("$HOME"));
+}
+
+#[test]
+fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
+    // ADR-0020 §9: the `$HOME`-less escape hatch. With `$HOME` removed but
+    // `$AFKD_HOME` set, `run` bootstraps THAT home, then loads the explicit `[PATH]`.
+    // The named file is service-less, so `run` short-circuits to the no-service refusal
+    // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran.
+    let afkd_home = TempDir::new().expect("tempdir");
+    let cfg = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
+    let explicit = cfg.path().join("other.conf").display().to_string();
+    Command::cargo_bin("afkd")
+        .expect("binary builds")
+        .current_dir(cfg.path())
+        .env("AFKD_HOME", afkd_home.path())
+        .env_remove("HOME")
+        .arg("run")
+        .arg(&explicit)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "No runnable service is configured.",
+        ));
+    // The bootstrap seeded the `$AFKD_HOME` home (config template present).
+    assert!(
+        afkd_home.path().join(".afkd").join("afkd.conf").is_file(),
+        "run seeded the $AFKD_HOME home before loading the explicit path"
+    );
+}
+
+#[test]
+fn no_path_validate_resolves_the_afkd_home_default_config() {
+    // ADR-0020 §9: with `$HOME` removed and `$AFKD_HOME` set, the no-`[PATH]` default
+    // resolves `$AFKD_HOME/.afkd/afkd.conf` — the override anchors the default.
+    // Seed the config under the override home and run from an UNRELATED CWD, proving the
+    // default came from `$AFKD_HOME`, not the working directory.
+    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    let elsewhere = empty_dir();
+    cmd_with_afkd_home(&home)
+        .current_dir(elsewhere.path())
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(default_conf_in(&home)))
+        .stdout(predicate::str::contains("valid"));
+}
+
+#[test]
+fn afkd_home_overrides_home_when_both_set() {
+    // ADR-0020 §9: when BOTH vars are set, `$AFKD_HOME` wins. Seed a VALID default
+    // under the override home and an INVALID one under `$HOME`; a clean validate of the
+    // override's path (exit 0, echoing the override's `afkd.conf`) proves `$HOME` was
+    // ignored — had `$HOME` won, the invalid config would have exit-1'd.
+    let override_home = home_with_config(r#"service s { trigger interval { } }"#);
+    let home = home_with_config(r#"service s { trigger bogus { } }"#);
+    Command::cargo_bin("afkd")
+        .expect("binary builds")
+        .current_dir(home.path())
+        .env("AFKD_HOME", override_home.path())
+        .env("HOME", home.path())
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(default_conf_in(&override_home)))
+        .stdout(predicate::str::contains("valid"));
+}
+
+// --- The bundled `list-comments.sh` reader (skill helper behavior) ----------
+//
+// Direct behavior tests for the new reader half of the `trello/commenting`
+// skill. The guard paths run with no network; the fetch paths drive the script
+// against a loopback stub via the `TRELLO_API_BASE` testing seam (the shell
+// analogue of `TrelloClient::with_base`), mirroring the stub pattern in
+// `crates/trello/src/client.rs`. The fetch/parse tests are skipped cleanly on a
+// host without `jq` rather than failing spuriously.
+
+/// The repo's bundled `list-comments.sh`, relative to this crate's manifest:
+/// `<root>/../../skills/trello/commenting/list-comments.sh`.
+fn list_comments_script() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("trello")
+        .join("commenting")
+        .join("list-comments.sh")
+}
+
+/// Whether `jq` is on PATH; the parse tests are skipped (not failed) without it.
+fn has_jq() -> bool {
+    StdCommand::new("sh")
+        .arg("-c")
+        .arg("command -v jq >/dev/null 2>&1")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Bind a loopback port and serve `body` as a single HTTP/1.1 `200 OK` reply to
+/// the first connection, returning the bound `http://127.0.0.1:<port>` base. The
+/// server thread is detached; the test reads its effect through the script's
+/// stdout.
+fn serve_once(body: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        // Drain the request head so curl's write completes before we reply.
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read header");
+            if line.trim_end().is_empty() {
+                break;
+            }
+        }
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).expect("write reply");
+        stream.flush().ok();
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+#[test]
+fn list_comments_errors_without_credentials() {
+    // No creds in the environment ⇒ a non-zero exit and a stderr message, before
+    // any network. Run with a cleared env so the developer's real creds
+    // never leak in.
+    let out = StdCommand::new("sh")
+        .arg(list_comments_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TRELLO_CARD_ID", "card123")
+        .output()
+        .expect("run list-comments.sh");
+    assert!(!out.status.success(), "missing creds is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TRELLO_API_KEY") && stderr.contains("TRELLO_TOKEN"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn list_comments_errors_without_a_card_id() {
+    // Creds present but no card id (no TRELLO_CARD_ID, no scratch dir) ⇒ a
+    // non-zero exit with a stderr message.
+    let out = StdCommand::new("sh")
+        .arg(list_comments_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TRELLO_API_KEY", "k")
+        .env("TRELLO_TOKEN", "t")
+        .output()
+        .expect("run list-comments.sh");
+    assert!(!out.status.success(), "missing card id is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no card id"),
+        "stderr explains the missing card id: {stderr:?}"
+    );
+}
+
+#[test]
+fn list_comments_renders_author_time_and_text() {
+    // Happy path through the base seam: the stub serves two comment actions — one
+    // with a `memberCreator.fullName`, one with only an `idMemberCreator` — and
+    // the reader prints each comment's author (full name where present, id where
+    // not), `date`, and text (decisions 2 & 3).
+    if !has_jq() {
+        eprintln!("skipping: jq not on PATH");
+        return;
+    }
+    let body = r#"[
+      {"idMemberCreator":"u1","memberCreator":{"fullName":"Ada Lovelace","username":"ada"},"date":"2026-06-26T04:29:11.000Z","data":{"text":"first comment"}},
+      {"idMemberCreator":"u2","date":"2026-06-26T05:00:00.000Z","data":{"text":"second comment"}}
+    ]"#;
+    let base = serve_once(body);
+    let out = StdCommand::new("sh")
+        .arg(list_comments_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TRELLO_API_KEY", "k")
+        .env("TRELLO_TOKEN", "t")
+        .env("TRELLO_CARD_ID", "card123")
+        .env("TRELLO_API_BASE", base)
+        .output()
+        .expect("run list-comments.sh");
+    assert!(
+        out.status.success(),
+        "the fetch succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Ada Lovelace"),
+        "full-name author: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("u2"),
+        "id-only author floors to the id: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("2026-06-26T04:29:11.000Z"),
+        "comment time: {stdout:?}"
+    );
+    assert!(stdout.contains("first comment"), "comment text: {stdout:?}");
+    assert!(
+        stdout.contains("second comment"),
+        "second comment text: {stdout:?}"
+    );
+}
+
+#[test]
+fn list_comments_reports_an_empty_card_as_success() {
+    // A card with zero comments is success, not an error: a single
+    // `no comments on card …` line and exit 0 (decision 4).
+    if !has_jq() {
+        eprintln!("skipping: jq not on PATH");
+        return;
+    }
+    let base = serve_once("[]");
+    let out = StdCommand::new("sh")
+        .arg(list_comments_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TRELLO_API_KEY", "k")
+        .env("TRELLO_TOKEN", "t")
+        .env("TRELLO_CARD_ID", "card123")
+        .env("TRELLO_API_BASE", base)
+        .output()
+        .expect("run list-comments.sh");
+    assert!(out.status.success(), "an empty card is success");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("no comments on card card123"),
+        "the empty-card line: {stdout:?}"
+    );
+}
+
+// --- The bundled `telegram/messaging` skill helpers (helper behavior) --------
+//
+// Direct behavior tests for the `telegram/messaging` skill's `send-message.sh`
+// and `read-messages.sh`. The guard paths run with no network; the network paths
+// drive each script against a loopback stub via the `TELEGRAM_API_BASE` testing
+// seam (the shell analogue of `TrelloClient::with_base`), mirroring the
+// `list-comments.sh` block above. No live Telegram call is ever made, and
+// `env_clear()` keeps the developer's real creds out of the test.
+
+/// The repo's bundled telegram helper named `script`, relative to this crate's
+/// manifest: `<root>/../../skills/telegram/messaging/<script>`.
+fn telegram_script(script: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("telegram")
+        .join("messaging")
+        .join(script)
+}
+
+/// The repo's bundled `send-message.sh`.
+fn send_message_script() -> PathBuf {
+    telegram_script("send-message.sh")
+}
+
+/// The repo's bundled `read-messages.sh`.
+fn read_messages_script() -> PathBuf {
+    telegram_script("read-messages.sh")
+}
+
+/// Like `serve_once`, but captures the request (head + body) so the test can
+/// assert on what the script sent. Binds a loopback port, replies once with
+/// `status` and `body`, and returns the bound base plus a handle the test reads
+/// the recorded request text from after the script exits.
+fn serve_once_capturing(
+    status: &'static str,
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        // Read the head, then exactly Content-Length bytes of body, so the full
+        // request (including the url-encoded form) is captured before we reply.
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        let mut content_length = 0usize;
+        loop {
+            if stream.read(&mut byte).unwrap_or(0) == 0 {
+                break;
+            }
+            buf.push(byte[0]);
+            if buf.ends_with(b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf);
+                for line in head.lines() {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                break;
+            }
+        }
+        let mut body_buf = vec![0u8; content_length];
+        if content_length > 0 {
+            stream.read_exact(&mut body_buf).ok();
+            buf.extend_from_slice(&body_buf);
+        }
+        *sink.lock().unwrap() = String::from_utf8_lossy(&buf).into_owned();
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).ok();
+        stream.flush().ok();
+    });
+    (format!("http://127.0.0.1:{port}"), captured)
+}
+
+#[test]
+fn send_message_errors_without_a_message() {
+    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
+    // before any network.
+    let out = StdCommand::new("sh")
+        .arg(send_message_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .output()
+        .expect("run send-message.sh");
+    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a message is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn send_message_errors_without_credentials() {
+    // A message is present but neither credential is set ⇒ exit 1 with a stderr
+    // line naming both missing vars, before any network.
+    let out = StdCommand::new("sh")
+        .arg(send_message_script())
+        .arg("done")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .expect("run send-message.sh");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TELEGRAM_BOT_TOKEN") && stderr.contains("TELEGRAM_CHAT_ID"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn send_message_posts_chat_id_and_text() {
+    // Happy path through the base seam: the script sends to /bot<token>/sendMessage
+    // with url-encoded chat_id and text, no parse_mode, exits 0 with its
+    // confirmation line, and never leaks the token to stdout.
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("sh")
+        .arg(send_message_script())
+        .arg("plan finished")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "secrettoken")
+        .env("TELEGRAM_CHAT_ID", "987654")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send-message.sh");
+    assert!(
+        out.status.success(),
+        "the send succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("/botsecrettoken/sendMessage"),
+        "the token is in the request path: {request:?}"
+    );
+    assert!(
+        request.contains("chat_id=987654"),
+        "chat_id is url-encoded in the body: {request:?}"
+    );
+    assert!(
+        request.contains("text=plan+finished") || request.contains("text=plan%20finished"),
+        "text is url-encoded in the body: {request:?}"
+    );
+    assert!(
+        !request.contains("parse_mode"),
+        "no parse_mode is sent: {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("sent a message to chat 987654"),
+        "the confirmation line: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn send_message_surfaces_an_http_failure() {
+    // A non-2xx reply ⇒ `curl --fail` yields non-zero; the script exits non-zero
+    // and prints a stderr failure line (fail-loud, no blind retry).
+    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"ok":false}"#);
+    let out = StdCommand::new("sh")
+        .arg(send_message_script())
+        .arg("blocked")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send-message.sh");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to send the message"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}
+
+// --- The bundled `read-messages.sh` reader (skill helper behavior) ------------
+//
+// A getUpdates body the reader parses: two incoming messages, one per chat, in
+// ascending update_id order (Telegram's order). Used across the render/filter/
+// limit/consume tests below.
+const GET_UPDATES_BODY: &str = r#"{"ok":true,"result":[
+  {"update_id":101,"message":{"message_id":1,"from":{"id":42,"first_name":"Alice"},"chat":{"id":987654,"type":"private"},"date":1700000000,"text":"first reply"}},
+  {"update_id":102,"message":{"message_id":2,"from":{"id":7,"first_name":"Bob"},"chat":{"id":111,"type":"private"},"date":1700000100,"text":"other chat"}}
+]}"#;
+
+/// Like `serve_once_capturing`, but accepts `n` sequential connections and replies
+/// to each with the same `status`/`body`, capturing the LAST request. The reader's
+/// consume path issues two requests (read, then advance the offset); this lets a
+/// test assert on the second one. The returned base is bound on loopback.
+fn serve_n_capturing_last(
+    n: usize,
+    status: &'static str,
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        for _ in 0..n {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            // Read the head, then exactly Content-Length bytes of body (0 for a
+            // GET), so the full request line + headers are captured before reply.
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            let mut content_length = 0usize;
+            loop {
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf);
+                    for line in head.lines() {
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    break;
+                }
+            }
+            if content_length > 0 {
+                let mut body_buf = vec![0u8; content_length];
+                stream.read_exact(&mut body_buf).ok();
+                buf.extend_from_slice(&body_buf);
+            }
+            *sink.lock().unwrap() = String::from_utf8_lossy(&buf).into_owned();
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(reply.as_bytes()).ok();
+            stream.flush().ok();
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), captured)
+}
+
+#[test]
+fn read_messages_errors_without_a_token() {
+    // No bot token ⇒ exit 1 with a stderr line naming the missing var, before any
+    // network.
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .expect("run read-messages.sh");
+    assert_eq!(out.status.code(), Some(1), "missing token exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TELEGRAM_BOT_TOKEN"),
+        "stderr names the missing token: {stderr:?}"
+    );
+}
+
+#[test]
+fn read_messages_errors_on_a_non_numeric_limit() {
+    // A non-numeric TELEGRAM_MESSAGE_LIMIT ⇒ the dedicated code 2, before any
+    // network.
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_MESSAGE_LIMIT", "lots")
+        .output()
+        .expect("run read-messages.sh");
+    assert_eq!(out.status.code(), Some(2), "a bad limit exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TELEGRAM_MESSAGE_LIMIT"),
+        "stderr names the offending var: {stderr:?}"
+    );
+}
+
+#[test]
+fn read_messages_renders_recent_messages() {
+    // Happy path: one getUpdates request to /bot<token>/getUpdates with no offset
+    // (the non-destructive peek), both messages rendered with sender + text, and
+    // the token never leaked to stdout.
+    let (base, captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "secrettoken")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(
+        out.status.success(),
+        "the read succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("/botsecrettoken/getUpdates"),
+        "the token is in the request path: {request:?}"
+    );
+    assert!(
+        !request.contains("offset="),
+        "the peek sends no offset (non-destructive): {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Alice") && stdout.contains("first reply"),
+        "the first message renders: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("Bob") && stdout.contains("other chat"),
+        "the second message renders: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn read_messages_filters_to_the_configured_chat() {
+    // With TELEGRAM_CHAT_ID set, only that chat's messages are shown.
+    let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "987654")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(out.status.success(), "the read succeeded");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("first reply") && !stdout.contains("other chat"),
+        "only the configured chat's message is shown: {stdout:?}"
+    );
+}
+
+#[test]
+fn read_messages_limit_keeps_only_the_most_recent() {
+    // TELEGRAM_MESSAGE_LIMIT=1 keeps only the last update in the list.
+    let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_MESSAGE_LIMIT", "1")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(out.status.success(), "the read succeeded");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("other chat") && !stdout.contains("first reply"),
+        "only the most recent message survives the limit: {stdout:?}"
+    );
+}
+
+#[test]
+fn read_messages_empty_is_success() {
+    // No pending updates ⇒ the dedicated empty line and a zero exit, not an error.
+    let (base, _captured) = serve_once_capturing("200 OK", r#"{"ok":true,"result":[]}"#);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(out.status.success(), "an empty queue is success");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("no messages"), "the empty line: {stdout:?}");
+}
+
+#[test]
+fn read_messages_consume_advances_the_offset() {
+    // With TELEGRAM_CONSUME_UPDATES set, after rendering the reader issues a second
+    // getUpdates carrying offset = max(update_id) + 1 to drop what it read.
+    let (base, captured) = serve_n_capturing_last(2, "200 OK", GET_UPDATES_BODY);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CONSUME_UPDATES", "1")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(
+        out.status.success(),
+        "the consume read succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("offset=103"),
+        "the second request advances past update_id 102: {request:?}"
+    );
+}
+
+#[test]
+fn read_messages_surfaces_an_http_failure() {
+    // A non-2xx reply (e.g. 409 when a webhook is set) ⇒ `curl --fail` yields
+    // non-zero; the reader exits non-zero with a stderr failure line.
+    let (base, _captured) = serve_once_capturing("409 Conflict", r#"{"ok":false}"#);
+    let out = StdCommand::new("sh")
+        .arg(read_messages_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read-messages.sh");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to read updates"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}

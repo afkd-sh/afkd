@@ -1,0 +1,23 @@
+[package]
+name = "afkd-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd orchestration: config loading, the service plan, the run-mode entry, and the exit-intent outcome."
+
+[dependencies]
+afkd-config.workspace = true
+afkd-engine.workspace = true
+afkd-sandbox.workspace = true
+afkd-system.workspace = true
+afkd-claude.workspace = true
+afkd-trello.workspace = true
+afkd-gitea.workspace = true
+afkd-bwrap.workspace = true
+afkd-tui.workspace = true
+thiserror.workspace = true
+include_dir.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

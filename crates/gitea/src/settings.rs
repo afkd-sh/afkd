@@ -1,0 +1,476 @@
+//! Validate a [`Trigger`]'s generic settings into a typed [`GiteaConfig`], and the
+//! provider-internal lifecycle vocabulary (ADR-0031).
+//!
+//! Pure: no I/O, no network. Each trigger factory calls [`issue_config`] /
+//! [`pr_review_config`] once at construction, so a bad setting becomes a
+//! configuration error (with a source line) before any poll. The two kinds share
+//! one config struct where their keys overlap (`base_url`/`repo`/`org`/`token`/…)
+//! and reject against different allow-lists. [`LifecycleAction`] is Gitea
+//! vocabulary the core no longer owns (ADR-0006), parsed with the same
+//! flatten-to-leaf approach `crates/trello` uses.
+//!
+//! [`Trigger`]: afkd_config::Trigger
+
+use std::time::Duration;
+
+use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+
+/// A lifecycle action performed on an issue/PR at a moment in its life. The
+/// settings parser flattens an `on_*` block into a flat, ordered list of these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleAction {
+    /// Assign the issue/PR to the bot (the PAT's own user).
+    AssignMe,
+    /// Clear the issue/PR's assignees (release for a human).
+    Unassign,
+    /// Add a named label.
+    LabelAdd(String),
+    /// Remove a named label (resolved to its id before the by-id delete).
+    LabelRemove(String),
+    /// Close the issue (state → `closed`).
+    Close,
+}
+
+/// A validated Gitea trigger configuration, parsed from the generic settings tree
+/// the grammar built for the `trigger gitea { … }` / `trigger gitea_pr_review { … }`
+/// block. One struct covers the union of both kinds' keys.
+///
+/// `Debug` is **hand-written** (not derived) so the `token` field never reaches a
+/// log/diagnostic: a derived `Debug` would render it verbatim, and this struct is
+/// exactly the kind of thing that ends up in a `{:?}` someday.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct GiteaConfig {
+    /// The Gitea instance base URL (e.g. `https://gitea.example.com`).
+    pub base_url: String,
+    /// The single repository to poll, as `owner/name` (empty when polling an org).
+    pub repo: String,
+    /// The org to poll every repo of (empty when polling a single repo).
+    pub org: String,
+    /// The personal access token (empty when not given).
+    pub token: String,
+    /// The eligibility source label (issue trigger only; empty when not given).
+    pub source_label: String,
+    /// Restrict the PR-review trigger to the bot's own PRs (PR trigger only).
+    pub author_me: bool,
+    /// How many work units run at once; defaults to one.
+    pub max_in_flight: u32,
+    /// How many attempts are made per unit; defaults to one.
+    pub max_attempts: u32,
+    /// How often the forge is polled; defaults to thirty seconds.
+    pub poll_interval: Duration,
+    /// Actions performed (in order) when work on a unit begins.
+    pub on_start: Vec<LifecycleAction>,
+    /// Actions performed when a unit's work finishes successfully.
+    pub on_finish: Vec<LifecycleAction>,
+    /// Actions performed when a unit's work fails.
+    pub on_fail: Vec<LifecycleAction>,
+}
+
+/// Redact `token` so a `{:?}` of a [`GiteaConfig`] can never spill it into a log
+/// line; presence is shown as `<set>`/`<unset>` so the config stays debuggable.
+impl std::fmt::Debug for GiteaConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "<unset>" } else { "<set>" };
+        f.debug_struct("GiteaConfig")
+            .field("base_url", &self.base_url)
+            .field("repo", &self.repo)
+            .field("org", &self.org)
+            .field("token", &redact(&self.token))
+            .field("source_label", &self.source_label)
+            .field("author_me", &self.author_me)
+            .field("max_in_flight", &self.max_in_flight)
+            .field("max_attempts", &self.max_attempts)
+            .field("poll_interval", &self.poll_interval)
+            .field("on_start", &self.on_start)
+            .field("on_finish", &self.on_finish)
+            .field("on_fail", &self.on_fail)
+            .finish()
+    }
+}
+
+/// The issue trigger's full key set: the shared keys plus `source_label`.
+const ALLOWED_ISSUE_KEYS: &[&str] = &[
+    "base_url",
+    "repo",
+    "org",
+    "token",
+    "source_label",
+    "max_in_flight",
+    "max_attempts",
+    "poll_interval",
+    "on_start",
+    "on_finish",
+    "on_fail",
+];
+
+/// The PR-review trigger's full key set: the shared keys plus `author_me` (and,
+/// notably, **not** `source_label`).
+const ALLOWED_PR_KEYS: &[&str] = &[
+    "base_url",
+    "repo",
+    "org",
+    "token",
+    "author_me",
+    "max_in_flight",
+    "max_attempts",
+    "poll_interval",
+    "on_start",
+    "on_finish",
+    "on_fail",
+];
+
+/// The lifecycle actions an `on_*` block recognizes.
+const LIFECYCLE_KEYS: &[&str] = &[
+    "assign_me",
+    "unassign",
+    "label_add",
+    "label_remove",
+    "close",
+];
+
+/// Validate `settings` into a [`GiteaConfig`] for the **issue** trigger, or report
+/// the first bad setting. Allows `source_label`; rejects `author_me`.
+pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> {
+    settings.reject_unknown(ALLOWED_ISSUE_KEYS)?;
+    let mut cfg = shared_config(settings)?;
+    cfg.source_label = settings
+        .opt_scalar("source_label")
+        .unwrap_or_default()
+        .to_string();
+    Ok(cfg)
+}
+
+/// Validate `settings` into a [`GiteaConfig`] for the **PR-review** trigger, or
+/// report the first bad setting. Allows the `author_me` flag; rejects
+/// `source_label`.
+pub fn pr_review_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> {
+    settings.reject_unknown(ALLOWED_PR_KEYS)?;
+    let mut cfg = shared_config(settings)?;
+    cfg.author_me = has(settings, "author_me");
+    Ok(cfg)
+}
+
+/// The shared validation body: the keys both kinds carry, plus the "exactly one of
+/// `repo`/`org`" rule.
+fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> {
+    let repo = settings.opt_scalar("repo").unwrap_or_default().to_string();
+    let org = settings.opt_scalar("org").unwrap_or_default().to_string();
+    require_exactly_one_target(settings, &repo, &org)?;
+    Ok(GiteaConfig {
+        base_url: settings
+            .opt_scalar("base_url")
+            .unwrap_or_default()
+            .to_string(),
+        repo,
+        org,
+        token: settings.opt_scalar("token").unwrap_or_default().to_string(),
+        source_label: String::new(),
+        author_me: false,
+        max_in_flight: opt_u32(settings, "max_in_flight", 1)?,
+        max_attempts: opt_u32(settings, "max_attempts", 1)?,
+        poll_interval: opt_duration(settings, "poll_interval", Duration::from_secs(30))?,
+        on_start: parse_actions(settings.block("on_start"))?,
+        on_finish: parse_actions(settings.block("on_finish"))?,
+        on_fail: parse_actions(settings.block("on_fail"))?,
+    })
+}
+
+/// Enforce that **exactly one** of `repo`/`org` is set: the trigger polls either a
+/// single repo or every repo of an org, never both and never neither.
+fn require_exactly_one_target(
+    settings: &SettingsTree,
+    repo: &str,
+    org: &str,
+) -> Result<(), SettingsError> {
+    match (repo.is_empty(), org.is_empty()) {
+        (false, true) | (true, false) => Ok(()),
+        (true, true) => Err(SettingsError {
+            key: "repo".to_string(),
+            line: settings_line(settings),
+            problem: "a gitea trigger needs exactly one of `repo` or `org` (neither was set)"
+                .to_string(),
+        }),
+        (false, false) => Err(SettingsError {
+            key: "org".to_string(),
+            line: entry_line(settings, "org"),
+            problem: "a gitea trigger takes exactly one of `repo` or `org` (both were set)"
+                .to_string(),
+        }),
+    }
+}
+
+/// The line of the first entry (for a block-level fault), or 0 when empty.
+fn settings_line(settings: &SettingsTree) -> usize {
+    settings.entries().first().map(|e| e.line).unwrap_or(0)
+}
+
+/// The line of `key`'s entry, or 0 when absent.
+fn entry_line(settings: &SettingsTree, key: &str) -> usize {
+    settings
+        .entries()
+        .iter()
+        .find(|e| e.key == key)
+        .map(|e| e.line)
+        .unwrap_or(0)
+}
+
+/// Read an optional `u32` setting, defaulting when absent and erroring when
+/// present but not a non-negative integer.
+fn opt_u32(settings: &SettingsTree, key: &str, default: u32) -> Result<u32, SettingsError> {
+    if has(settings, key) {
+        settings.u32(key)
+    } else {
+        Ok(default)
+    }
+}
+
+/// Read an optional duration setting, defaulting when absent and erroring when
+/// present but unparseable.
+fn opt_duration(
+    settings: &SettingsTree,
+    key: &str,
+    default: Duration,
+) -> Result<Duration, SettingsError> {
+    if has(settings, key) {
+        settings.duration(key)
+    } else {
+        Ok(default)
+    }
+}
+
+/// Whether `settings` carries an entry for `key`.
+fn has(settings: &SettingsTree, key: &str) -> bool {
+    settings.entries().iter().any(|e| e.key == key)
+}
+
+/// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.
+///
+/// Each entry is a lifecycle action: a bare `assign_me`/`unassign`/`close` flag,
+/// or a `label_add`/`label_remove` whose own scalar value names the label. An
+/// absent block is an empty list.
+fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, SettingsError> {
+    let Some(tree) = block else {
+        return Ok(Vec::new());
+    };
+    tree.reject_unknown(LIFECYCLE_KEYS)?;
+    let mut actions = Vec::with_capacity(tree.entries().len());
+    for entry in tree.entries() {
+        let action = match entry.key.as_str() {
+            "assign_me" => LifecycleAction::AssignMe,
+            "unassign" => LifecycleAction::Unassign,
+            "close" => LifecycleAction::Close,
+            "label_add" => LifecycleAction::LabelAdd(label_name(entry, "label_add")?),
+            "label_remove" => LifecycleAction::LabelRemove(label_name(entry, "label_remove")?),
+            other => {
+                // reject_unknown already guards this, so it is unreachable in
+                // practice; fault defensively rather than silently dropping it.
+                return Err(SettingsError {
+                    key: other.to_string(),
+                    line: entry.line,
+                    problem: format!("unknown lifecycle action `{other}`"),
+                });
+            }
+        };
+        actions.push(action);
+    }
+    Ok(actions)
+}
+
+/// Read a `label_add`/`label_remove` entry's scalar value as the label name, or
+/// fault when it is missing.
+fn label_name(entry: &SettingsEntry, key: &str) -> Result<String, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(name)) => Ok(name.clone()),
+        _ => Err(SettingsError {
+            key: key.to_string(),
+            line: entry.line,
+            problem: format!("`{key}` expects a label name"),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scalar(key: &str, value: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
+
+    fn flag(key: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: None,
+        }
+    }
+
+    fn block(key: &str, entries: Vec<SettingsEntry>) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: Some(SettingsTree::from_entries(entries)),
+        }
+    }
+
+    fn tree(entries: Vec<SettingsEntry>) -> SettingsTree {
+        SettingsTree::from_entries(entries)
+    }
+
+    #[test]
+    fn issue_config_reads_scalars_and_defaults() {
+        let cfg = issue_config(&tree(vec![
+            scalar("base_url", "https://gitea.example.com"),
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
+            scalar("source_label", "afkd/ready"),
+            scalar("max_in_flight", "2"),
+            scalar("poll_interval", "1m"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.repo, "acme/widgets");
+        assert_eq!(cfg.source_label, "afkd/ready");
+        assert_eq!(cfg.max_in_flight, 2);
+        assert_eq!(cfg.poll_interval, Duration::from_secs(60));
+        // Unspecified attempts default to one.
+        assert_eq!(cfg.max_attempts, 1);
+    }
+
+    #[test]
+    fn pr_review_config_reads_author_me_flag() {
+        let cfg = pr_review_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            flag("author_me"),
+        ]))
+        .expect("valid");
+        assert!(cfg.author_me);
+    }
+
+    #[test]
+    fn pr_review_rejects_source_label() {
+        // `source_label` is an issue-only key; under the PR allow-list it is an
+        // unknown setting (not silently ignored).
+        let err = pr_review_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("source_label", "afkd/ready"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "source_label");
+    }
+
+    #[test]
+    fn exactly_one_of_repo_or_org_is_required() {
+        // Neither set.
+        let err = issue_config(&tree(vec![scalar("token", "t")])).unwrap_err();
+        assert!(err.problem.contains("neither"), "{}", err.problem);
+        // Both set.
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("org", "acme"),
+        ]))
+        .unwrap_err();
+        assert!(err.problem.contains("both"), "{}", err.problem);
+        // Org alone is fine.
+        assert!(issue_config(&tree(vec![scalar("org", "acme")])).is_ok());
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_a_hint() {
+        let err = issue_config(&tree(vec![scalar("reepo", "x")])).unwrap_err();
+        assert_eq!(err.key, "reepo");
+        assert!(
+            err.problem.contains("did you mean `repo`"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn lifecycle_block_parses_in_order_with_label_names() {
+        let cfg = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            block(
+                "on_start",
+                vec![flag("assign_me"), scalar("label_add", "afkd/claimed")],
+            ),
+            block(
+                "on_fail",
+                vec![scalar("label_remove", "afkd/claimed"), flag("unassign")],
+            ),
+            block("on_finish", vec![flag("close")]),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_start,
+            vec![
+                LifecycleAction::AssignMe,
+                LifecycleAction::LabelAdd("afkd/claimed".into()),
+            ]
+        );
+        assert_eq!(
+            cfg.on_fail,
+            vec![
+                LifecycleAction::LabelRemove("afkd/claimed".into()),
+                LifecycleAction::Unassign,
+            ]
+        );
+        assert_eq!(cfg.on_finish, vec![LifecycleAction::Close]);
+    }
+
+    #[test]
+    fn label_add_without_a_name_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            block("on_start", vec![flag("label_add")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "label_add");
+        assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    #[test]
+    fn unknown_lifecycle_action_is_rejected() {
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            block("on_start", vec![flag("teleport")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "teleport");
+    }
+
+    #[test]
+    fn debug_redacts_the_token() {
+        // The token must never render verbatim in `{:?}` — only as presence.
+        let cfg = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "SECRET-PAT-abc123"),
+        ]))
+        .expect("valid");
+        let shown = format!("{cfg:?}");
+        assert!(
+            !shown.contains("SECRET-PAT-abc123"),
+            "token leaked into Debug: {shown}"
+        );
+        assert!(shown.contains("<set>"), "presence should show: {shown}");
+        // An unset token reads as `<unset>`, not an empty string.
+        let empty = issue_config(&tree(vec![scalar("org", "acme")])).expect("valid");
+        assert!(format!("{empty:?}").contains("<unset>"));
+    }
+
+    #[test]
+    fn malformed_max_in_flight_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("max_in_flight", "lots"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "max_in_flight");
+    }
+}

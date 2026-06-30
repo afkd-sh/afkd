@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+# Release build of the workspace.
+exec cargo build --release

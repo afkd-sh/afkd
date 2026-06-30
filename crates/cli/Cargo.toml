@@ -1,0 +1,22 @@
+[package]
+name = "afkd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd: turn tasks from a configurable source into AI-driven changes (the thin CLI binary)."
+
+[[bin]]
+name = "afkd"
+path = "src/main.rs"
+
+[dependencies]
+afkd-app.workspace = true
+anyhow.workspace = true
+lexopt.workspace = true
+termcolor.workspace = true
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"

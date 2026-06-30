@@ -1,0 +1,630 @@
+//! The system-side host-readiness **probe executor** (ADR-0014 §7/§9): the
+//! OS-touching half of the readiness seam, turning a construct's OS-free
+//! [`HostRequirement`] declarations into verdicts against the **real** host.
+//!
+//! This is the execution counterpart to the OS-free declaration in
+//! `afkd-engine` ([`afkd_engine::readiness`]), mirroring the confinement
+//! seam's split (ADR-0008/0011 §6): the engine/providers *declare* a need as data,
+//! and this module *executes* it — PATH resolution, a benign `--version`-class
+//! spawn, a `Confiner` confine dry-run — and nothing here is config-aware or
+//! vendor-aware. The wiring (`afkd-app`) gathers the declarations and drives
+//! [`probe_host`].
+//!
+//! ## Contract: time-bounded, fault-isolated, collect-all (ADR-0014 §6)
+//!
+//! - **Time-bounded.** A probe that spawns waits at most [`PROBE_TIMEOUT`]; a hung
+//!   binary is killed (through the same chokepoint's group escalation) and reported
+//!   **indeterminate**, never left to stall the command.
+//! - **Fault-isolated.** A probe that errors or panics is **caught**
+//!   ([`std::panic::catch_unwind`]) and turned into a clean **indeterminate**
+//!   outcome — never an uncaught panic or stack trace. One bad probe cannot sink
+//!   the others.
+//! - **Collect-all.** Every requirement is probed and every gap reported in one
+//!   pass; this never stops at the first failure.
+//! - **Indeterminate counts as not-ready** for the gate (ADR-0014 §6): a gate
+//!   cannot certify what it could not check. The *outcome* records the distinction
+//!   (ready / not-ready / indeterminate); collapsing it to the exit code is the
+//!   caller's job.
+//!
+//! ## Reuses the single spawn chokepoint
+//!
+//! The executable probe spawns through the **one** spawn chokepoint
+//! ([`crate::subprocess::ChildProcessGroups::spawn_in_group`]) — no second spawn
+//! path — so the benign probe is group-tracked and killable exactly like a real
+//! launch. The confinable probe spawns **nothing**: it composes the stack
+//! (`afkd_sandbox::compose`) and asks the platform-selected
+//! [`afkd_sandbox::Confiner`] for a [`LaunchPlan`](afkd_engine::sandbox::LaunchPlan)
+//! (a dry-run of the ADR-0011 §5
+//! fail-closed check, without spawning the workload).
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use afkd_engine::readiness::HostRequirement;
+use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
+use afkd_sandbox::{compose, Confiner};
+
+use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+
+/// How long a spawning probe is allowed to run before it is killed and reported
+/// **indeterminate** (ADR-0014 §6: a hung probe cannot stall the command). A
+/// benign `--version`-class call returns near-instantly; this is the generous
+/// ceiling that catches a wedged binary.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether the host satisfied one probe (ADR-0014 §6). The gate collapses the
+/// three to two (ready ⇒ pass; the other two ⇒ fail), but the executor keeps the
+/// distinction so the caller can render *why* (Slice C polish).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    /// The tool resolved and ran / the backend can confine the policy here.
+    Ready,
+    /// The tool is absent or unrunnable / no backend can confine here. A
+    /// determinate **no** — the host lacks the capability.
+    NotReady,
+    /// The probe itself could not run (spawn errored, timed out, panicked,
+    /// permission denied). "Could not determine" — counted as **fail** by the gate
+    /// (ADR-0014 §6), distinct in wording from `NotReady`.
+    Indeterminate,
+}
+
+impl ProbeOutcome {
+    /// Whether this outcome **passes** the readiness gate (ADR-0014 §6): only
+    /// [`ProbeOutcome::Ready`] passes; both [`ProbeOutcome::NotReady`] and
+    /// [`ProbeOutcome::Indeterminate`] fail (a gate cannot certify what it could
+    /// not check).
+    pub fn is_ready(self) -> bool {
+        matches!(self, ProbeOutcome::Ready)
+    }
+}
+
+/// One probed requirement: a short label, its [`ProbeOutcome`], and a
+/// human-readable reason for a gap (ADR-0014 §8). The reason is truthful but its
+/// wording polish is Slice C.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeFinding {
+    /// A short label naming what was probed (e.g. the program name, or `sandbox`).
+    pub label: String,
+    /// Whether the host satisfied it.
+    pub outcome: ProbeOutcome,
+    /// A human-readable reason — the success detail for a ready probe, or the gap
+    /// for a not-ready / indeterminate one (ADR-0014 §8).
+    pub reason: String,
+}
+
+/// The structured host-readiness verdict over a config's gathered requirements
+/// (ADR-0014 §4/§8): one [`ProbeFinding`] per probe, in declaration order. Carries
+/// the collect-all result; the caller maps it to the exit code (0 ready / 3 not).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadinessReport {
+    /// One finding per probed requirement, in the order the requirements were
+    /// gathered from the constructed graph (ADR-0014 §7).
+    pub findings: Vec<ProbeFinding>,
+}
+
+impl ReadinessReport {
+    /// Whether **every** probe passed the gate (ADR-0014 §6): the host is ready iff
+    /// no finding is not-ready or indeterminate. An empty report (no requirement
+    /// declared anywhere) is vacuously ready.
+    pub fn is_ready(&self) -> bool {
+        self.findings.iter().all(|f| f.outcome.is_ready())
+    }
+}
+
+/// Probe the real host for every gathered [`HostRequirement`], collecting **all**
+/// findings in one pass (ADR-0014 §6) — the system-side execution the wiring
+/// drives after gathering declarations from the constructed graph (§7/§9).
+///
+/// `confiner` is the platform-selected backend (`Some`) or `None` when this
+/// platform has no confinement backend; it is consulted only by a
+/// [`HostRequirement::Confinable`] probe. `process_groups` is the shared spawn
+/// chokepoint a [`HostRequirement::Executable`] probe spawns its benign call
+/// through — the same and only spawn path (ADR-0014 §3).
+///
+/// Each probe is **time-bounded** and **fault-isolated**: a hang is killed and a
+/// panic/error caught, both reported [`ProbeOutcome::Indeterminate`] (ADR-0014
+/// §6), so one bad probe never sinks the others or the command.
+pub fn probe_host(
+    requirements: &[HostRequirement],
+    confiner: Option<&dyn Confiner>,
+    process_groups: &Arc<ChildProcessGroups>,
+) -> ReadinessReport {
+    let findings = requirements
+        .iter()
+        .map(|req| probe_one(req, confiner, process_groups))
+        .collect();
+    ReadinessReport { findings }
+}
+
+/// Probe one requirement, catching any panic into a clean indeterminate finding
+/// (ADR-0014 §6 fault isolation) so a misbehaving probe never escapes as a stack
+/// trace or sinks the pass.
+fn probe_one(
+    req: &HostRequirement,
+    confiner: Option<&dyn Confiner>,
+    process_groups: &Arc<ChildProcessGroups>,
+) -> ProbeFinding {
+    let label = label_of(req);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
+        HostRequirement::Executable {
+            program,
+            probe_args,
+        } => probe_executable(program, probe_args, process_groups),
+        HostRequirement::Confinable(stack) => probe_confinable(stack, confiner),
+    }));
+    match caught {
+        Ok((outcome, reason)) => ProbeFinding {
+            label,
+            outcome,
+            reason,
+        },
+        // A probe that panicked is caught and turned into a clean indeterminate
+        // (ADR-0014 §6: robustness is reporting cleanly, not passing leniently).
+        Err(_) => ProbeFinding {
+            label,
+            outcome: ProbeOutcome::Indeterminate,
+            reason: "the readiness probe panicked and could not complete".to_string(),
+        },
+    }
+}
+
+/// A short label for a requirement's finding row (ADR-0014 §8): the program name
+/// for an executable probe, `sandbox` for the confinement probe.
+fn label_of(req: &HostRequirement) -> String {
+    match req {
+        HostRequirement::Executable { program, .. } => program.clone(),
+        HostRequirement::Confinable(_) => "sandbox".to_string(),
+    }
+}
+
+/// Probe an executable requirement: resolve it on `PATH`, then spawn it with its
+/// benign probe args through the one chokepoint, time-bounded (ADR-0014 §3/§12).
+///
+/// - not found on `PATH` ⇒ **not-ready** (a determinate "absent");
+/// - found but the benign run fails to spawn / times out ⇒ **indeterminate**
+///   (could not determine — a present-but-unrunnable binary);
+/// - found and the benign run completes (any exit status) ⇒ **ready** (it
+///   resolved and is runnable — the lean per §12 is resolve + benign run, not an
+///   exit-code assertion on `--version`).
+fn probe_executable(
+    program: &str,
+    probe_args: &[String],
+    process_groups: &Arc<ChildProcessGroups>,
+) -> (ProbeOutcome, String) {
+    let Some(resolved) = which_on_path(program) else {
+        return (
+            ProbeOutcome::NotReady,
+            format!("`{program}` was not found on PATH"),
+        );
+    };
+
+    // Spawn the benign probe through the single chokepoint (no second spawn path),
+    // unsandboxed (an empty stack), capturing its output so an unattended probe
+    // never blocks on stdio. Time-bound the wait; a hang is killed + indeterminate.
+    let spec = SpawnSpec::new(program)
+        .args(probe_args.to_vec())
+        .stdio(SpawnStdio::PipedCapture);
+    match run_bounded(process_groups, &spec) {
+        Ok(()) => (
+            ProbeOutcome::Ready,
+            format!("resolved at {} and runnable", resolved.display()),
+        ),
+        Err(BoundedError::SpawnFailed(why)) => (
+            ProbeOutcome::Indeterminate,
+            format!("`{program}` is on PATH but could not be run: {why}"),
+        ),
+        Err(BoundedError::TimedOut) => (
+            ProbeOutcome::Indeterminate,
+            format!(
+                "`{program}` did not respond to a benign probe within {}s",
+                PROBE_TIMEOUT.as_secs()
+            ),
+        ),
+    }
+}
+
+/// Probe a confinement requirement: compose the stack and ask the
+/// platform-selected backend for a dry-run launch plan (ADR-0014 §7) — the
+/// ADR-0011 §5 fail-closed check, **without spawning** the workload.
+///
+/// - a backend confines the composed policy ⇒ **ready**;
+/// - no backend on this platform (the policy needs confinement) ⇒ **not-ready**
+///   (the fail-closed condition, surfaced before a run);
+/// - a backend **rejects** the policy ⇒ **not-ready** (it cannot confine *this*
+///   policy here);
+/// - the policy is malformed past load (composition errors) ⇒ **indeterminate**.
+fn probe_confinable(
+    stack: &SandboxStack,
+    confiner: Option<&dyn Confiner>,
+) -> (ProbeOutcome, String) {
+    // No structural dirs at probe time: this is a capability dry-run, not a real
+    // spawn, so there is no working dir / scratch dir to fold in.
+    let composed = match compose(stack, &SpawnDirs::default()) {
+        Ok(composed) => composed,
+        Err(err) => {
+            return (
+                ProbeOutcome::Indeterminate,
+                format!("the sandbox policy could not be composed: {err}"),
+            )
+        }
+    };
+    let Some(resolved) = composed else {
+        // An empty stack composes to None ⇒ nothing to confine. A Confinable
+        // requirement is only declared for a non-empty stack, so this is defensive;
+        // treat "nothing to confine" as ready.
+        return (
+            ProbeOutcome::Ready,
+            "no confinement needed for this policy".to_string(),
+        );
+    };
+    match confiner {
+        // A backend can produce a plan ⇒ it can confine this policy here.
+        Some(confiner) => match confiner.confine(&resolved) {
+            Ok(_plan) => (
+                ProbeOutcome::Ready,
+                "a confinement backend can confine this policy on this host".to_string(),
+            ),
+            Err(err) => (
+                ProbeOutcome::NotReady,
+                format!("the confinement backend cannot confine this policy here: {err}"),
+            ),
+        },
+        // No backend on this platform, but the policy needs confinement: this is
+        // the ADR-0011 §5 fail-closed condition, surfaced ahead of the run.
+        None => (
+            ProbeOutcome::NotReady,
+            "no confinement backend is available to confine this policy on this host".to_string(),
+        ),
+    }
+}
+
+/// Why a bounded benign run did not complete cleanly.
+enum BoundedError {
+    /// The spawn itself failed (the binary is present but could not be executed).
+    SpawnFailed(String),
+    /// The run exceeded [`PROBE_TIMEOUT`] and was killed.
+    TimedOut,
+}
+
+/// Spawn `spec` through the chokepoint and wait at most [`PROBE_TIMEOUT`], reaping
+/// it on a thread so the wait can be bounded; on timeout, kill the group through
+/// the chokepoint's escalation and return [`BoundedError::TimedOut`].
+///
+/// Any exit status counts as "ran" (ADR-0014 §12: the lean is resolve + benign
+/// run, not an exit-code assertion) — only a spawn failure or a timeout is a gap.
+fn run_bounded(
+    process_groups: &Arc<ChildProcessGroups>,
+    spec: &SpawnSpec,
+) -> Result<(), BoundedError> {
+    run_bounded_with(process_groups, spec, PROBE_TIMEOUT)
+}
+
+/// [`run_bounded`] with an explicit `timeout` — split out so a test can drive the
+/// timed-out branch quickly without waiting the full [`PROBE_TIMEOUT`].
+fn run_bounded_with(
+    process_groups: &Arc<ChildProcessGroups>,
+    spec: &SpawnSpec,
+    timeout: Duration,
+) -> Result<(), BoundedError> {
+    let token = format!("doctor-probe-{}", std::process::id());
+    let (mut child, pgid) = process_groups
+        .spawn_in_group(&token, spec, &SandboxStack::default())
+        .map_err(|e| BoundedError::SpawnFailed(e.to_string()))?;
+
+    // Reap on a thread so the parent can bound the wait. The child's stdout/stderr
+    // are piped (and dropped here): a benign `--version` call writes little, so the
+    // pipe buffer never fills before the brief run exits.
+    let (tx, rx) = mpsc::channel();
+    let reaper = thread::spawn(move || {
+        let status = child.wait();
+        let _ = tx.send(status);
+    });
+
+    let result = match rx.recv_timeout(timeout) {
+        // The child exited within the budget — any status counts as "ran".
+        Ok(_status) => Ok(()),
+        // It hung: kill its group through the chokepoint's escalation (the same
+        // single kill path a deadline uses) so the reaper unblocks and the probe
+        // returns promptly rather than stalling the command.
+        Err(_) => {
+            use afkd_engine::process::ProcessGroups;
+            process_groups.kill_group(&token);
+            Err(BoundedError::TimedOut)
+        }
+    };
+    let _ = reaper.join();
+    process_groups.deregister(pgid);
+    result
+}
+
+/// Look up `program` on `PATH`, returning the first executable match — a minimal,
+/// dependency-free `which` (the same shape the confinement wiring uses for its own
+/// backend probe). OS-touching, so it lives here on the system side, never in the
+/// engine declaration.
+fn which_on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let candidate = dir.join(program);
+        is_executable_file(&candidate).then_some(candidate)
+    })
+}
+
+/// Whether `path` is a regular file the current user may execute (`+x`). A best
+/// guess sufficient for a `PATH` probe; the benign spawn is the real test.
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
+    use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
+    use afkd_sandbox::ResolvedPolicy;
+
+    /// A single-element stack setting `network none` — composes to a real policy.
+    fn sandboxed_stack() -> SandboxStack {
+        SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "network".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("none".into())),
+                block: None,
+            },
+        ]))])
+    }
+
+    /// A confiner that always confines (the "backend available + works" case).
+    struct AlwaysConfines;
+    impl Confiner for AlwaysConfines {
+        fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            Ok(LaunchPlan::identity())
+        }
+    }
+
+    /// A confiner that always rejects (the "backend present but can't confine
+    /// THIS policy here" case).
+    struct AlwaysRejects;
+    impl Confiner for AlwaysRejects {
+        fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            Err(ConfinementError::new("cannot honor on this platform"))
+        }
+    }
+
+    fn exe(program: &str, args: &[&str]) -> HostRequirement {
+        HostRequirement::Executable {
+            program: program.to_string(),
+            probe_args: args.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn outcome_gate_only_ready_passes() {
+        assert!(ProbeOutcome::Ready.is_ready());
+        assert!(!ProbeOutcome::NotReady.is_ready());
+        assert!(!ProbeOutcome::Indeterminate.is_ready());
+    }
+
+    #[test]
+    fn an_empty_report_is_vacuously_ready() {
+        let report = probe_host(&[], None, &ChildProcessGroups::new());
+        assert!(report.is_ready());
+        assert!(report.findings.is_empty());
+    }
+
+    #[test]
+    fn a_resolvable_runnable_executable_is_ready() {
+        // `true` is ubiquitous and exits 0 immediately — resolve + benign run.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(&[exe("true", &[])], None, &pg);
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert_eq!(report.findings[0].label, "true");
+        assert!(report.is_ready());
+    }
+
+    #[test]
+    fn a_runnable_but_failing_exit_is_still_ready() {
+        // `false` exits non-zero, but it RESOLVED and RAN — the lean is resolve +
+        // benign run, not an exit-code assertion (ADR-0014 §12).
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(&[exe("false", &[])], None, &pg);
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+    }
+
+    #[test]
+    fn a_missing_executable_is_not_ready() {
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[exe("definitely-not-a-real-binary-xyz", &["--version"])],
+            None,
+            &pg,
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert!(report.findings[0].reason.contains("not found on PATH"));
+        assert!(!report.is_ready());
+    }
+
+    #[test]
+    fn bounded_run_returns_ok_for_a_fast_benign_run() {
+        // The default-timeout path: a fast benign run completes within budget.
+        let pg = ChildProcessGroups::new();
+        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
+        assert!(run_bounded(&pg, &spec).is_ok());
+    }
+
+    #[test]
+    fn bounded_run_reports_spawn_failure_for_a_missing_program() {
+        // A spawn that cannot start (nonexistent program) is a SpawnFailed gap,
+        // which a present-but-unrunnable executable maps to indeterminate.
+        let pg = ChildProcessGroups::new();
+        let bad =
+            SpawnSpec::new("definitely-not-a-real-binary-xyz").stdio(SpawnStdio::PipedCapture);
+        assert!(matches!(
+            run_bounded(&pg, &bad),
+            Err(BoundedError::SpawnFailed(_))
+        ));
+    }
+
+    #[test]
+    fn bounded_run_kills_and_times_out_a_hung_probe() {
+        // A probe that hangs past the (here tiny) timeout is killed through the
+        // chokepoint's group escalation and reported TimedOut — the time-bound
+        // (ADR-0014 §6). Driven with an explicit short timeout so the test is fast.
+        let pg = ChildProcessGroups::new();
+        let spec = SpawnSpec::new("sleep")
+            .arg("30")
+            .stdio(SpawnStdio::PipedCapture);
+        let started = std::time::Instant::now();
+        let result = run_bounded_with(&pg, &spec, Duration::from_millis(200));
+        assert!(matches!(result, Err(BoundedError::TimedOut)));
+        // It returned promptly (killed), not after the full sleep.
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_present_but_unrunnable_executable_is_indeterminate() {
+        use std::os::unix::fs::PermissionsExt;
+        // A file that resolves on PATH (mode +x) but is NOT a valid program:
+        // garbage bytes with no shebang exec with ENOEXEC, so the benign spawn
+        // fails — the present-but-unrunnable not-ready case mapped to indeterminate
+        // (could not determine), exactly the §12 case worth catching.
+        let dir = tempfile::TempDir::new().unwrap();
+        let prog = "afkd-broken-probe";
+        let file = dir.path().join(prog);
+        std::fs::write(&file, b"\x7fnot a real binary").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Prepend the temp dir to PATH so the probe resolves it, then run.
+        let old_path = std::env::var_os("PATH");
+        let new_path = match &old_path {
+            Some(p) => {
+                let mut paths = vec![dir.path().to_path_buf()];
+                paths.extend(std::env::split_paths(p));
+                std::env::join_paths(paths).unwrap()
+            }
+            None => dir.path().as_os_str().to_os_string(),
+        };
+        // SAFETY: single-threaded test mutation of PATH, restored below.
+        std::env::set_var("PATH", &new_path);
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(&[exe(prog, &["--version"])], None, &pg);
+        match old_path {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
+        assert!(report.findings[0].reason.contains("could not be run"));
+    }
+
+    #[test]
+    fn confinable_ready_when_a_backend_confines() {
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[HostRequirement::Confinable(sandboxed_stack())],
+            Some(&AlwaysConfines),
+            &pg,
+        );
+        assert_eq!(report.findings[0].label, "sandbox");
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert!(report.is_ready());
+    }
+
+    #[test]
+    fn confinable_not_ready_when_no_backend() {
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(&[HostRequirement::Confinable(sandboxed_stack())], None, &pg);
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert!(report.findings[0].reason.contains("no confinement backend"));
+        assert!(!report.is_ready());
+    }
+
+    #[test]
+    fn confinable_not_ready_when_backend_rejects() {
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[HostRequirement::Confinable(sandboxed_stack())],
+            Some(&AlwaysRejects),
+            &pg,
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert!(report.findings[0].reason.contains("cannot confine"));
+    }
+
+    #[test]
+    fn confinable_indeterminate_when_policy_is_malformed() {
+        // A stack that composes-errors (an unknown intent key slipped past load)
+        // is indeterminate — the probe could not determine confinability.
+        let bad = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "bogus_key".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("x".into())),
+                block: None,
+            },
+        ]))]);
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[HostRequirement::Confinable(bad)],
+            Some(&AlwaysConfines),
+            &pg,
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
+    }
+
+    #[test]
+    fn collect_all_reports_every_gap_in_one_pass() {
+        // A mixed batch: one ready, one missing tool, one unconfinable policy —
+        // all three findings present, in declaration order, none short-circuited.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[
+                exe("true", &[]),
+                exe("definitely-not-a-real-binary-xyz", &[]),
+                HostRequirement::Confinable(sandboxed_stack()),
+            ],
+            None,
+            &pg,
+        );
+        assert_eq!(report.findings.len(), 3);
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert_eq!(report.findings[1].outcome, ProbeOutcome::NotReady);
+        assert_eq!(report.findings[2].outcome, ProbeOutcome::NotReady);
+        assert!(!report.is_ready());
+    }
+
+    #[test]
+    fn a_panicking_probe_is_caught_as_indeterminate() {
+        // Fault isolation: a confiner that panics is caught and turned into a clean
+        // indeterminate finding — never an uncaught panic (ADR-0014 §6).
+        struct Panics;
+        impl Confiner for Panics {
+            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                panic!("probe blew up");
+            }
+        }
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[HostRequirement::Confinable(sandboxed_stack())],
+            Some(&Panics),
+            &pg,
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
+        assert!(report.findings[0].reason.contains("panicked"));
+    }
+
+    #[test]
+    fn which_finds_a_ubiquitous_program() {
+        assert!(which_on_path("sh").is_some());
+        assert!(which_on_path("definitely-not-a-real-binary-xyz").is_none());
+    }
+}

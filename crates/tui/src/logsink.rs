@@ -1,0 +1,295 @@
+//! The log-capture adapter over the engine's [`LogSink`] seam (ADR-0027) — the
+//! **sibling of [`ChannelReporter`](crate::event::ChannelReporter)**.
+//!
+//! Where today a service's prefixed output streams to the real `stdout`/`stderr`,
+//! the interactive front-end installs a [`ChannelLogSink`] instead: each prefixed
+//! line is transcribed onto an `mpsc` channel as a [`LogLine`], drained by the
+//! shell's tick loop into the per-service [`LogRing`](crate::logring::LogRing) the
+//! log view reads. Nothing reaches the terminal, so the `ratatui` alternate screen
+//! is never corrupted.
+//!
+//! Each sink is **bound to one service name** (like a
+//! [`ReportHandle`](afkd_engine::report::ReportHandle) binds a name): the engine
+//! `LogSink::write_line` carries only the stream + bytes, so the service identity is
+//! stamped here, at construction, by the wiring that builds one sink per service over
+//! one shared `SyncSender`. The channel is **bounded and best-effort**: a full or
+//! closed channel drops the line rather than ever blocking or panicking a service fire
+//! (ADR-0027).
+
+use std::sync::mpsc::SyncSender;
+
+use afkd_engine::log::{LogSink, LogStream};
+
+/// One captured log line, tagged with the service it came from and its stream. The
+/// shell folds it into that service's [`LogRing`](crate::logring::LogRing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    /// The service whose output this line is.
+    pub service: String,
+    /// Which standard stream the line came from.
+    pub stream: LogStream,
+    /// The fully-prefixed line text (the `[service-name]` label already stamped),
+    /// decoded lossily from the child's bytes and with the trailing newline trimmed
+    /// so the view stores one logical line per ring entry.
+    pub line: String,
+}
+
+/// The [`LogSink`] the app attaches per service: every prefixed line is transcribed
+/// to a [`LogLine`] (tagged with this sink's bound `service`) and sent on the shared
+/// **bounded** channel. The [`SyncSender`] is already `Sync` (rustc ≥ 1.96), so the
+/// sink needs no `Mutex` — one service's stdout and stderr drains share the bare sender
+/// across threads. A send that fails — the receiver (the shell) is gone
+/// (`TrySendError::Disconnected`) or the bounded channel is full
+/// (`TrySendError::Full`) — **drops** the line: the log view is a best-effort observer,
+/// never back-pressure on the run (ADR-0027). `try_send` never blocks, so a chatty
+/// service whose lines outrun the shell's drain loses a line rather than stalling its
+/// fire.
+pub struct ChannelLogSink {
+    service: String,
+    tx: SyncSender<LogLine>,
+}
+
+impl ChannelLogSink {
+    /// Build a sink that tags every captured line with `service` and sends it on `tx`,
+    /// the bounded log channel's [`SyncSender`].
+    pub fn new(service: impl Into<String>, tx: SyncSender<LogLine>) -> Self {
+        Self {
+            service: service.into(),
+            tx,
+        }
+    }
+}
+
+impl LogSink for ChannelLogSink {
+    /// Decode the bytes lossily, trim the single trailing newline so one ring entry is
+    /// one logical line, then [`sanitize`] the text. Sanitization is the **universal,
+    /// no-bypass printable-cell guarantee**: every interactive line passes through this
+    /// one inner sink, so the stored `line` is guaranteed free of ANSI escapes and
+    /// embedded control bytes — the corruption that desyncs `ratatui`'s cell model from
+    /// the terminal cannot reach the log view.
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // Decode lossily (the view renders text) and trim the single trailing newline
+        // so one ring entry is one logical line. A `\r\n` pair loses both.
+        let text = String::from_utf8_lossy(line);
+        let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
+        let log = LogLine {
+            service: self.service.clone(),
+            stream,
+            line: sanitize(trimmed),
+        };
+        // Best-effort (ADR-0027): `try_send` returns immediately. A full bounded
+        // channel (`Full`) or a gone receiver (`Disconnected`) drops the line — never
+        // block, never panic, never fault the fire.
+        let _ = self.tx.try_send(log);
+    }
+}
+
+/// Turn one already-trailing-trimmed logical line into printable, single-logical-line
+/// text so every surviving char is a renderable cell. A pure `&str → String` transform
+/// (one allocation), total over its input, so it preserves ADR-0027's best-effort,
+/// no-panic semantics:
+///
+/// - **ANSI CSI/SGR**: an `ESC` (`\x1b`) followed by `[` opens a CSI; the whole sequence
+///   is dropped up to and including its final byte in `@`..=`~` (0x40–0x7E), covering SGR
+///   `…m` and every other CSI form. An unterminated CSI is dropped to end of line.
+/// - **Other escapes / lone `ESC`**: any other `\x1b` drops just the `ESC` byte (no
+///   OSC/DCS state machine); its payload, if any, is then handled per-char below.
+/// - **Tab** (`\t`) becomes a single space.
+/// - **All other C0 controls** (0x00–0x1F) **and DEL** (0x7F) are dropped — this is where
+///   an *embedded* `\r` is neutralized in place, so `foo\rbar` renders as `foobar`.
+/// - Every other char — all printable Unicode, including multi-byte — passes unchanged.
+fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => {
+                // A CSI (`ESC [`) runs to its final byte in 0x40–0x7E; consume the
+                // whole sequence, including an unterminated one (to end of line). Any
+                // other escape drops just the `ESC`, leaving its payload to fall through.
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for p in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&p) {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\t' => out.push(' '),
+            c if (c as u32) < 0x20 || c == '\x7f' => {} // other C0 controls + DEL: drop
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_engine::log::StampingSink;
+    use afkd_engine::logclock::{LogClock, StampTime};
+    use std::sync::mpsc;
+    use std::sync::Arc;
+
+    /// A fixed-instant clock so the stamped bytes are deterministic — mirrors the
+    /// `engine::log` test double.
+    struct FixedClock(StampTime);
+
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    fn fixed() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }
+    }
+
+    /// A generously-sized bounded channel for the tests that only check tagging /
+    /// trimming (never the full-drop edge), matching the production `sync_channel`.
+    fn channel() -> (
+        std::sync::mpsc::SyncSender<LogLine>,
+        std::sync::mpsc::Receiver<LogLine>,
+    ) {
+        mpsc::sync_channel(64)
+    }
+
+    #[test]
+    fn each_line_is_tagged_with_the_bound_service_and_stream() {
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("deploy_stage", tx);
+        sink.write_line(LogStream::Stdout, b"[deploy_stage] hello\n");
+        sink.write_line(LogStream::Stderr, b"[deploy_stage] oops\n");
+        let got: Vec<LogLine> = rx.try_iter().collect();
+        assert_eq!(
+            got,
+            vec![
+                LogLine {
+                    service: "deploy_stage".into(),
+                    stream: LogStream::Stdout,
+                    line: "[deploy_stage] hello".into(),
+                },
+                LogLine {
+                    service: "deploy_stage".into(),
+                    stream: LogStream::Stderr,
+                    line: "[deploy_stage] oops".into(),
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn the_trailing_newline_is_trimmed_to_one_logical_line() {
+        // Both a `\r\n` and a `\r`-only terminator collapse to one logical entry: the
+        // trailing trim drops the terminator, so each yields exactly one `LogLine` .
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, b"line\r\n");
+        sink.write_line(LogStream::Stdout, b"line\r");
+        let got: Vec<LogLine> = rx.try_iter().collect();
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|l| l.line == "line"));
+    }
+
+    #[test]
+    fn an_embedded_carriage_return_collapses_in_place() {
+        // An *embedded* `\r` (not the terminator) is neutralized in place, so the
+        // stored line carries no literal `\r` and reads as one logical line.
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, b"[svc] foo\rbar\n");
+        let line = rx.recv().unwrap().line;
+        assert_eq!(line, "[svc] foobar");
+        assert!(!line.contains('\r'));
+    }
+
+    #[test]
+    fn ansi_escape_sequences_are_stripped() {
+        // SGR colour escapes are removed wholesale — neither the `ESC` byte nor the
+        // bracketed parameters survive into the rendered cell text.
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, b"\x1b[31mred\x1b[0m\n");
+        let line = rx.recv().unwrap().line;
+        assert_eq!(line, "red");
+        assert!(!line.contains('\x1b'));
+        assert!(!line.contains("[31m"));
+        assert!(!line.contains("[0m"));
+    }
+
+    #[test]
+    fn tabs_become_single_spaces() {
+        // A tab is mapped to one space, so no `\t` reaches the cell model (its
+        // tab-stop expansion is the terminal's job, which the log view never reaches).
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, b"a\tb\n");
+        let line = rx.recv().unwrap().line;
+        assert_eq!(line, "a b");
+        assert!(!line.contains('\t'));
+    }
+
+    #[test]
+    fn a_send_after_the_receiver_drops_is_silently_ignored() {
+        // Best-effort (ADR-0027): a closed channel must never block or panic a fire.
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        drop(rx);
+        sink.write_line(LogStream::Stdout, b"[svc] dropped\n"); // no panic
+    }
+
+    #[test]
+    fn a_full_bounded_channel_drops_without_blocking_or_panicking() {
+        // ADR-0027 best-effort under backpressure: a bounded channel whose receiver
+        // has not drained must DROP further lines (never block the fire, never panic).
+        // A capacity-1 channel filled once cannot accept a second line — and the
+        // `try_send` returns at once rather than parking the writer.
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, b"[svc] first\n"); // fills the one slot
+                                                              // The channel is now full; this line is dropped, not blocked-on.
+        sink.write_line(LogStream::Stdout, b"[svc] dropped-overflow\n");
+        // Exactly the first line is retained; the overflow was dropped best-effort.
+        let got: Vec<LogLine> = rx.try_iter().collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].line, "[svc] first");
+    }
+
+    #[test]
+    fn a_multiline_write_yields_one_logline_per_physical_line_through_the_stamping_sink() {
+        // The capture boundary (`StampingSink` → `ChannelLogSink`) must
+        // never store an embedded newline. A single multi-line `write_line` is
+        // decomposed into one stamped `LogLine` per physical line, each newline-free.
+        // Fails against HEAD-before-the-fix (one merged entry holding an interior `\n`).
+        let (tx, rx) = channel();
+        let stamping = StampingSink::new(
+            Arc::new(FixedClock(fixed())),
+            Arc::new(ChannelLogSink::new("svc", tx)),
+        );
+        stamping.write_line(LogStream::Stdout, b"[svc] a\nb\nc\n");
+        let got: Vec<LogLine> = rx.try_iter().collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].line, "260626 17:42:09.123 [svc] a");
+        assert_eq!(got[1].line, "260626 17:42:09.123 b");
+        assert_eq!(got[2].line, "260626 17:42:09.123 c");
+        assert!(got.iter().all(|l| !l.line.contains('\n')));
+    }
+
+    #[test]
+    fn non_utf8_bytes_are_decoded_lossily_without_panic() {
+        let (tx, rx) = channel();
+        let sink = ChannelLogSink::new("svc", tx);
+        sink.write_line(LogStream::Stdout, &[0xFF, b'\n']);
+        // The replacement char is fine; the point is no panic and a line arrives.
+        assert!(!rx.recv().unwrap().line.is_empty());
+    }
+}

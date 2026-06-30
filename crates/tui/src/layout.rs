@@ -1,0 +1,1257 @@
+//! **Pure** dashboard layout: a [`DashboardModel`] (plus the current instant,
+//! passed as data) → a neutral [`ListView`] the shell turns into `ratatui` widgets
+//! (ADR-0025).
+//!
+//! No TTY, no clock, and **no `ratatui` types**: `now` arrives as a parameter so
+//! uptime/elapsed are plain arithmetic, and the result is a framework-agnostic value
+//! (header string, a [`Row`] per service, footer string). The shell ([`shell`]) is
+//! the lone module that maps this into a `ratatui` `Table`; keeping the layout
+//! neutral preserves the ADR-0024 boundary (the pure core is unit-tested without a
+//! terminal *and* without the render crate).
+//!
+//! [`shell`]: crate::shell
+
+use std::time::Instant;
+
+use crate::model::{Badge, DashboardModel, Filter, RunState};
+use crate::sparkline::{sparkline, SparkStyle};
+
+#[cfg(test)]
+use crate::sparkline::DEFAULT_SPARK_STYLE;
+
+/// The column headers for the list body, in render order. The shell aligns the
+/// body cells under these.
+///
+/// **Casing rule (ADR-0032).** Column headers are *labels*, so they are **Title
+/// Case** (`State`/`Service`/…) — the k9s/lazygit convention. The `#` index keeps its
+/// symbol. Status *state words* (see [`Badge::label`](crate::model::Badge::label)) and
+/// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
+/// each is a named status *value*. Only connector prose, the keybinding hints, the brand
+/// `afkd`, and the spelled `stale`/`orphan` config-state words (footer/help/info) stay
+/// lowercase.
+pub const COLUMN_HEADERS: [&str; 8] = [
+    "#", "State", "Service", "Trigger", "Runs", "Errors", "Activity", "Elapsed",
+];
+
+/// One rendered service row: the per-cell strings the shell drops into a `ratatui`
+/// `Row`, plus the [`Badge`] — the single source for the `state` cell: the shell
+/// derives the glyph/label (via [`Badge::glyph`]/[`Badge::label`]) and styles from
+/// it, with no duplicated strings to drift.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The 1-based row index (the `#` cell).
+    pub index: String,
+    /// The service name.
+    pub service: String,
+    /// The trigger·cadence label.
+    pub trigger: String,
+    /// The run-total cell (e.g. `142`) — the bare count of fires.
+    pub runs: String,
+    /// The failure-count cell (e.g. `4`) — the display string only; the shell decides
+    /// its colour from [`fail_count`](Self::fail_count), not by parsing this.
+    pub fails: String,
+    /// The raw failure count, carried as **data** so the shell styles the `fails` cell
+    /// (red when `> 0`) without re-parsing the string. Colour lives in the shell
+    /// (ADR-0024 boundary): the neutral `Row` carries only `String`/`u64`, never a hue.
+    pub fail_count: u64,
+    /// The activity sparkline string: the steady-cadence in-flight-elapsed samples
+    /// the shell drives (see [`crate::model::DashboardModel::sample_activity`]). A busy
+    /// service's bars rise while a fire runs; an idle service pushes a flat baseline —
+    /// so a column of these reads as a comparable time series, not per-fire bursts. Sized
+    /// to the resolved Activity-column width the shell threads into [`list_view`] (the
+    /// flex-width policy, ADR-0036): the pure layer still produces the final string. The
+    /// liveness gate splits the rendering (ADR-0036): an **alive** service (its display
+    /// badge is live/transitional) renders a continuous baseline low line and is padded to
+    /// the full column width; a **stopped/dead** service may render blank or short.
+    pub activity: String,
+    /// The `elapsed` cell: the time elapsed in the current in-flight fire for a busy
+    /// service, `—` when not busy. It is honestly *elapsed*, not next-fire timing — the
+    /// seam is clock-free (the front-end owns the clock).
+    pub elapsed: String,
+    /// The badge this row carries, for the shell's styling.
+    pub badge: Badge,
+    /// Whether the running service drifted from the config-of-record (ADR-0028): the
+    /// shell renders a trailing `*` sigil on the name. A flag, not a badge — it coexists
+    /// with any running state.
+    pub stale: bool,
+    /// Whether the service was removed from the config but is still running (ADR-0028):
+    /// the shell renders a trailing `!` sigil on the name. A flag, not a badge — the
+    /// orphan keeps its running badge.
+    pub orphan: bool,
+}
+
+/// The whole neutral list view: a pinned header line, the column header labels, the
+/// service [`Row`]s, and a footer hint. The shell pins the header/footer and flexes
+/// the body to fill the terminal height (ADR-0025).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListView {
+    /// The global header line (running state · service count · uptime · config path).
+    pub header: String,
+    /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
+    pub rows: Vec<Row>,
+    /// The selected row index over `rows` (the visible set), clamped. The shell syncs
+    /// ratatui's `TableState` selection from this — the model stays the source of
+    /// truth. `None` only when `rows` is empty.
+    pub selected: Option<usize>,
+    /// The selection-aware footer line (ADR-0025 §footer): the selected service name +
+    /// state and the keybinding hints. While filtering it shows the filter prompt.
+    pub footer: String,
+}
+
+/// Lay the dashboard out into a neutral [`ListView`]: a header (running state,
+/// service count, uptime, config path), one [`Row`] per service, then the footer
+/// hint. The shell renders this as a full-height `ratatui` `Table`.
+///
+/// `now` is the instant to measure uptime/elapsed against (the shell's tick clock);
+/// the model itself holds no clock. `style` selects the sparkline glyphs, and
+/// `activity_width` is the resolved Activity-column width the shell computes from the
+/// terminal geometry and threads in as data (ADR-0036) — the sparkline fills exactly that
+/// many cells, so no `ratatui`/TTY type enters the pure core. The shell owns the flex/pin
+/// and scrolling.
+pub fn list_view(
+    model: &DashboardModel,
+    now: Instant,
+    style: SparkStyle,
+    activity_width: usize,
+) -> ListView {
+    let uptime = now.saturating_duration_since(model.started);
+    // The header is a TOTAL match over the run state (slice 5): quitting announces the
+    // drain + its in-flight count (ADR-0026 frame); running/stopped lead with the dot +
+    // service count. `◓`/`●` are the same width-1 glyphs the rows show. The run-state
+    // word is a named status *value*, so it is **capitalized** (`Running`/`Stopped`/
+    // `Quitting`) — ADR-0032, the same rule as [`Badge::label`]. The descriptive clause
+    // around it stays lowercase prose (`draining N in-flight`, `up`, `service(s)`).
+    let up = format_uptime(uptime);
+    let svc = model.cards.len();
+    let header = match model.run_state {
+        RunState::Quitting => format!(
+            "◓ Quitting · draining {} in-flight · up {up} · {}",
+            model.in_flight_count(),
+            model.config_path,
+        ),
+        RunState::Running => format!(
+            "● Running · {svc} service(s) · up {up} · {}",
+            model.config_path,
+        ),
+        RunState::Stopped => format!(
+            "● Stopped · {svc} service(s) · up {up} · {}",
+            model.config_path,
+        ),
+    };
+
+    // Rows reflect only the VISIBLE (filtered) services, renumbered 1..N over the
+    // matches (ADR-0025 filter). Selection indexes over this same set.
+    let rows: Vec<Row> = model
+        .visible_cards()
+        .enumerate()
+        .map(|(i, card)| {
+            let runs = card.fires.to_string();
+            // The Errors cell is the bare failure count: a healthy service reads a calm
+            // `0`, never a scary secondary number. afkd's own swallowed trigger diagnostics
+            // (the `errors` tally) are deliberately kept out of the list row and surfaced
+            // only in the info view's `Diagnostics (swallowed)` row, so a background poll
+            // hiccup never makes an idle service look broken (ADR-0030 §B). The shell styles
+            // this cell red when `fail > 0`, dim otherwise.
+            let fails = card.fail.to_string();
+            // The ring is `VecDeque`-backed (it can wrap), so collect its small window
+            // (≤ the card's ring capacity) into a contiguous `Vec` for the sparkline.
+            let magnitudes: Vec<u32> = card.ring.iter().copied().collect();
+            // While quitting, render each card by its REAL drain state (ADR-0026 quit
+            // frame): the engine emits `service_paused(true)` per service as its thread
+            // joins, settling its card to `Badge::Stopped` via the normal fold. A card
+            // that has already settled stays `stopped`; every other card is still
+            // draining (or not yet confirmed stopped — an idle card whose `Paused(true)`
+            // has not landed) and renders `stopping`. Not quitting → the stored badge.
+            // `elapsed_cell` is left to key off `in_flight_since`, so a still-draining
+            // busy card keeps its elapsed time and a settled card shows `—`.
+            let badge = if model.is_quitting() {
+                match card.badge {
+                    Badge::Stopped => Badge::Stopped,
+                    _ => Badge::Stopping,
+                }
+            } else {
+                card.badge
+            };
+            // Gate the sparkline baseline on the DISPLAY badge (ADR-0036): an alive lane
+            // renders a baseline low line and fills the column; a stopped/dead lane may go
+            // blank. Deriving from the display badge keeps it consistent with the row —
+            // while quitting a settled card (`Stopped`) goes blank, a still-draining one
+            // (`Stopping`) keeps its baseline.
+            let alive = badge.is_alive();
+            let activity = sparkline(&magnitudes, style, activity_width, alive);
+            let elapsed = elapsed_cell(card, now);
+            Row {
+                index: (i + 1).to_string(),
+                service: card.name.clone(),
+                trigger: card.trigger_label.clone(),
+                runs,
+                fails,
+                fail_count: card.fail,
+                activity,
+                elapsed,
+                badge,
+                // The ADR-0028 reconcile flags ride the row so the shell can render the
+                // trailing `*`/`!` name sigils. They are suppressed while quitting (the
+                // rows show per-card `stopping`/`stopped` drain progress then — a transient
+                // drain frame, not a config-state surface).
+                stale: !model.is_quitting() && card.stale,
+                orphan: !model.is_quitting() && card.orphan,
+            }
+        })
+        .collect();
+
+    let selected = if rows.is_empty() {
+        None
+    } else {
+        Some(model.selected_index())
+    };
+
+    ListView {
+        header,
+        footer: footer(model, &rows, selected, now),
+        rows,
+        selected,
+    }
+}
+
+/// The `elapsed` cell: for a **busy** service, the time elapsed in the current fire
+/// (front-end clock minus the in-flight start). Otherwise a dash — next-fire timing
+/// is a config/scheduler concern not yet surfaced through the seam (ADR-0025 leaves
+/// next-fire for when the scheduler exposes it), so an idle service shows `—`.
+fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
+    match card.in_flight_since {
+        Some(since) => format_elapsed(now.saturating_duration_since(since)),
+        None => "—".to_string(),
+    }
+}
+
+/// Format an elapsed duration as human text, the **two largest** units: `"45s"` under
+/// a minute, `"1m 2s"` under an hour, `"4h 3m"` under a day, else `"3d 4h"`. A coarse
+/// per-fire elapsed reads better as words than as a clock; this is deliberately
+/// distinct from [`format_uptime`], which stays a running-clock `MM:SS` (a continuously
+/// ticking uptime reads naturally as a stopwatch).
+///
+/// Shared (`pub(crate)`) with the info view's `total run time` row (ADR-0030) so the two
+/// word-form duration surfaces never drift. (The log view's own `format_elapsed` is a
+/// *different*, clock-form formatter and stays separate.)
+pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else if secs < 86_400 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}d {}h", secs / 86_400, (secs % 86_400) / 3600)
+    }
+}
+
+/// The selection-aware footer (ADR-0025 §footer). Resolved **highest-precedence-first
+/// via early returns** (slice 5), so the four affordances coexist without ambiguity:
+///
+/// 1. **quitting** (`model.is_quitting()`): the drain prompt
+///    `Quitting…  draining <N> service(s)   q again to force-kill` (ADR-0026 frame),
+///    reporting the **count** still in flight (the same `in_flight_count()` aggregate the
+///    header shows, so the two surfaces agree), pluralized, degrading to a bare
+///    `draining…` at zero. It wins over everything — once the drain has begun, no other
+///    footer is relevant and a second `q` raises the force-confirm modal.
+/// 2. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
+///    — so the user sees what they are typing and that a filter is on.
+/// 3. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
+///    summary, a parse/refusal error, the pinned startup refusal). It sits at the
+///    contextual level — it replaces the contextual footer but loses to the drain prompt
+///    and the live filter-typing prompt. A timed flash auto-expires, at which point the
+///    footer reverts to the byte-for-byte same contextual string below.
+/// 4. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
+///    selected service (`▸ N name · state` plus the keybinding hints). An `Active`
+///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
+///    filter never makes the contextual footer unreachable. No rows (an empty model,
+///    or a filter matching nothing) yields just the hints + that affordance.
+///
+/// `s`/`x` are **active and gated** by the selected service's state (ADR-0026): the
+/// live key reads `[s]`/`[x]` and is shown only when it applies — `s` only when the
+/// service is stopped/ERR, `x` only when idle/busy; an inactive control key is
+/// omitted, not dimmed. `[Ctrl-R]` reloads the config (ADR-0028), `l` opens the log
+/// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
+/// help, `q` quits.
+fn footer(model: &DashboardModel, rows: &[Row], selected: Option<usize>, now: Instant) -> String {
+    // Precedence 1 — quitting owns the footer: the drain prompt reporting how many
+    // services are still in flight (the same `in_flight_count()` aggregate the header
+    // shows, so the two surfaces agree), pluralized, with a bare `draining…` at zero. A
+    // second `q` raises the force-confirm modal (ADR-0026 §quit-reuses-the-machine).
+    if model.is_quitting() {
+        let target = match model.in_flight_count() {
+            0 => "draining…".to_string(),
+            1 => "draining 1 service".to_string(),
+            n => format!("draining {n} services"),
+        };
+        return format!("Quitting…  {target}   q again to force-kill");
+    }
+    // Precedence 2 — while typing, the prompt owns the footer.
+    if let Filter::Typing(needle) = model.ui.filter() {
+        return format!("/ filter: {needle}_");
+    }
+    // Precedence 3 — a live transient flash replaces the contextual footer. Placed before
+    // the contextual build so expiry reverts to the byte-for-byte same contextual string.
+    if let Some(msg) = model.flash_message(now) {
+        return msg.to_string();
+    }
+    // Off / Active: the contextual footer, with a compact Esc-clear affordance when
+    // Active (kept short to stay near the 74-col target frame).
+    let affordance = match model.ui.filter() {
+        Filter::Active(needle) => format!(" · /{needle} (esc)"),
+        _ => String::new(),
+    };
+    match selected.and_then(|i| rows.get(i)) {
+        Some(row) => {
+            // The whole hint sequence is one joined vec so spacing stays correct by
+            // construction for 0/1/2 live control keys: an empty `control_hints`
+            // leaves exactly the `· {label}   [r] restart …` 3-space prefix, no gap.
+            let mut hints = control_hints(row.badge);
+            hints.extend([
+                "[r] restart",
+                "[ctrl-r] reload",
+                "[l] log",
+                "[i] info",
+                "/ find",
+                "? help",
+                "q quit",
+            ]);
+            // Spell the config-state out for the selected service (the row's compact
+            // `*`/`!` sigil has no room for a word). Mutually exclusive, lowercase tag.
+            let name = if row.stale {
+                format!("{} (stale)", row.service)
+            } else if row.orphan {
+                format!("{} (orphan)", row.service)
+            } else {
+                row.service.clone()
+            };
+            format!(
+                "▸ {} {} · {}   {}{affordance}",
+                row.index,
+                name,
+                row.badge.label(),
+                hints.join("  "),
+            )
+        }
+        // No selection: start/stop/restart need a selection, so they are omitted; the
+        // remaining keys are all global.
+        None => {
+            let globals = [
+                "[ctrl-r] reload",
+                "[l] log",
+                "[i] info",
+                "/ find",
+                "? help",
+                "q quit",
+            ]
+            .join("  ");
+            format!("{globals}{affordance}")
+        }
+    }
+}
+
+/// The live `s`/`x` control hints for the selected service's `badge` (ADR-0026 §key
+/// gating): a control key is emitted **only when it applies** and is omitted
+/// otherwise — never rendered as a dimmed hint. `[s] start` is present only when the
+/// service is stopped/ERR; `[x] stop` only when idle/busy. Returns 0, 1, or 2 tokens.
+fn control_hints(badge: Badge) -> Vec<&'static str> {
+    let mut hints = Vec::new();
+    if badge.can_start() {
+        hints.push("[s] start");
+    }
+    if badge.can_stop() {
+        hints.push("[x] stop");
+    }
+    hints
+}
+
+/// Format an uptime as `Dd HH:MM:SS` over a day, `H:MM:SS` over an hour, else
+/// `MM:SS`. Kept as a **running-clock** format (deliberately *not* the word-form of
+/// [`format_elapsed`]): a continuously ticking uptime reads naturally as a stopwatch,
+/// whereas a coarse per-fire elapsed reads better as human words.
+fn format_uptime(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    if days > 0 {
+        format!("{days}d {h:02}:{m:02}:{s:02}")
+    } else if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::ServiceEvent;
+    use crate::model::CardModel;
+    use std::time::Duration;
+
+    fn model() -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("nightly_docs", "interval·1h", true),
+            ],
+        )
+    }
+
+    fn view(m: &DashboardModel, now: Instant) -> ListView {
+        // The tests assert column offsets/names and cell content, not glyphs, so they use
+        // the default style and a representative Activity width.
+        list_view(m, now, DEFAULT_SPARK_STYLE, 16)
+    }
+
+    #[test]
+    fn header_names_running_state_service_count_uptime_and_config_path() {
+        let m = model();
+        let now = m.started + Duration::from_secs(75);
+        let v = view(&m, now);
+        assert!(v.header.contains("Running"));
+        assert!(v.header.contains("2 service(s)"));
+        assert!(
+            v.header.contains("01:15"),
+            "uptime mm:ss, got {:?}",
+            v.header
+        );
+        assert!(v.header.contains("afkd.conf"));
+    }
+
+    #[test]
+    fn uptime_renders_days_over_a_day() {
+        let m = model();
+        let now = m.started + Duration::from_secs(3 * 86_400 + 4 * 3600 + 12 * 60);
+        let v = view(&m, now);
+        assert!(v.header.contains("up 3d 04:12"), "got {:?}", v.header);
+    }
+
+    #[test]
+    fn one_row_per_service_with_each_field_and_one_based_index() {
+        let m = model();
+        let v = view(&m, m.started);
+        assert_eq!(v.rows.len(), 2);
+        assert_eq!(v.rows[0].index, "1");
+        assert_eq!(v.rows[0].service, "deploy_stage");
+        assert_eq!(v.rows[0].trigger, "manual");
+        assert_eq!(v.rows[1].index, "2");
+        assert_eq!(v.rows[1].service, "nightly_docs");
+        assert_eq!(v.rows[1].trigger, "interval·1h");
+    }
+
+    #[test]
+    fn columns_are_the_adr_target_order() {
+        // Labels are Title Case (the `#` index keeps its symbol); `Activity` replaced
+        // the old `history` column (it now samples in-flight activity on a cadence).
+        assert_eq!(
+            COLUMN_HEADERS,
+            ["#", "State", "Service", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
+        );
+    }
+
+    #[test]
+    fn an_empty_model_yields_a_header_and_no_rows() {
+        let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        let v = view(&m, m.started);
+        assert!(v.rows.is_empty());
+        assert!(v.header.contains("0 service(s)"));
+    }
+
+    #[test]
+    fn many_services_each_get_a_row() {
+        let cards = (0..40)
+            .map(|i| CardModel::seed(format!("svc_{i}"), "manual", false))
+            .collect();
+        let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
+        let v = view(&m, m.started);
+        assert_eq!(v.rows.len(), 40);
+        assert_eq!(v.rows[39].index, "40");
+    }
+
+    #[test]
+    fn a_fresh_card_renders_the_starting_badge_glyph_and_label() {
+        let m = model();
+        let v = view(&m, m.started);
+        // A freshly seeded card is `starting` (arming) until `service_armed` lands it idle.
+        assert_eq!(v.rows[0].badge, Badge::Starting);
+        assert_eq!(v.rows[0].badge.label(), "Starting");
+        assert_eq!(v.rows[0].badge.glyph(), '◌');
+    }
+
+    #[test]
+    fn badges_render_the_state_vocabulary() {
+        assert_eq!(Badge::Starting.label(), "Starting");
+        assert_eq!(Badge::Idle.label(), "Idle");
+        assert_eq!(Badge::Busy.label(), "Busy");
+        assert_eq!(Badge::Stopping.label(), "Stopping");
+        assert_eq!(Badge::Stopped.label(), "Stopped");
+        assert_eq!(Badge::Crashed.label(), "Crashed");
+        assert_eq!(Badge::Exiting.label(), "Exiting");
+        // All glyphs are the single-width geometric set the table alignment depends on.
+        for b in [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+            Badge::Exiting,
+        ] {
+            assert!(['●', '►', '✗', '◓', '◒', '◌'].contains(&b.glyph()));
+        }
+    }
+
+    #[test]
+    fn state_glyphs_are_pinned_to_narrow_codepoints() {
+        // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN, not a true
+        // width proof — it pins each state-cell glyph to a known codepoint so a careless
+        // swap to a wide/emoji form is caught. The geometric family chosen in slice 5 is
+        // East Asian Width Narrow and carries no emoji-variation sequence, so on a normal
+        // terminal it renders width-1. ONE honest caveat: `●` (U+25CF) is EAW=Ambiguous,
+        // so a CJK-wide terminal *may* render it double-width; the single-width guarantee
+        // is best-effort (holds on non-CJK / ambiguous=narrow terminals, the common
+        // default). `●` is kept because it is the ADR-0025 idle dot; the rest are
+        // unambiguously Narrow. The old `▶`(U+25B6) / `◐`(U+25D0) were EAW=Ambiguous +
+        // emoji-presentation and are gone (the forbidden check below pins that).
+        let pinned = [
+            ('●', 0x25CF), // idle     — BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
+            ('►', 0x25BA), // busy     — BLACK RIGHT-POINTING POINTER (EAW=N, range 25B8..25BB)
+            ('✗', 0x2717), // crashed  — BALLOT X (EAW=N)
+            ('◓', 0x25D3), // stopping/exiting — CIRCLE WITH UPPER HALF BLACK (EAW=N)
+            ('◒', 0x25D2), // stopped  — CIRCLE WITH LOWER HALF BLACK (EAW=N)
+            ('◌', 0x25CC), // starting — DOTTED CIRCLE (EAW=N)
+        ];
+        for (glyph, codepoint) in pinned {
+            assert_eq!(
+                glyph as u32, codepoint,
+                "glyph {glyph:?} drifted from its pinned codepoint"
+            );
+            // A single `char` is always one Unicode scalar; the pin above is the
+            // regression guard. All chosen glyphs are in the BMP (≤ 3 UTF-8 bytes).
+            assert!(glyph.len_utf8() <= 3, "BMP glyph, one cell");
+        }
+        // The chosen busy/exiting/stop glyphs are NOT the banned emoji-presentation
+        // ambiguous forms.
+        for forbidden in ['▶', '◐'] {
+            assert!(
+                ![Badge::Busy, Badge::Exiting, Badge::Starting, Badge::Stopped]
+                    .iter()
+                    .any(|b| b.glyph() == forbidden),
+                "the emoji-presentation glyph {forbidden:?} must not appear in a state cell",
+            );
+        }
+    }
+
+    #[test]
+    fn runs_and_fails_cells_split_fires_and_failures() {
+        let mut m = model();
+        let t = m.started;
+        // One ok, then one failed → 2 fires, 1 fail.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "deploy_stage".into(),
+                elapsed: Duration::ZERO,
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireFailed {
+                service: "deploy_stage".into(),
+                reason: "boom".into(),
+                elapsed: Duration::ZERO,
+            },
+            t,
+        );
+        let v = view(&m, t);
+        assert_eq!(v.rows[0].runs, "2");
+        assert_eq!(v.rows[0].fails, "1");
+        assert_eq!(v.rows[0].fail_count, 1);
+        // A transient fire fault does NOT change service state: the service stays armed
+        // and returns to `idle`; only the fail count records the fault.
+        assert_eq!(v.rows[0].badge, Badge::Idle);
+        assert_eq!(v.rows[0].badge.label(), "Idle");
+        assert_eq!(v.rows[0].badge.glyph(), '●');
+    }
+
+    #[test]
+    fn fails_cell_is_the_bare_failure_count_even_with_diagnostics() {
+        let mut m = model();
+        let t = m.started;
+        // A healthy card with no failures → a calm bare `0`.
+        assert_eq!(view(&m, t).rows[0].fails, "0");
+        // A swallowed trigger diagnostic bumps the internal `errors` tally but does NOT
+        // surface in the list row: the Errors cell stays the bare `fail` count, so a
+        // healthy service that merely had a background poll hiccup never reads as broken
+        // (the healthy-service invariant, ADR-0030 §B).
+        m.apply(
+            ServiceEvent::Errored {
+                service: "deploy_stage".into(),
+                reason: "afkd: board unreachable".into(),
+            },
+            t,
+        );
+        let v = view(&m, t);
+        assert_eq!(
+            v.rows[0].fails, "0",
+            "the cell is still the bare fail count"
+        );
+        assert_eq!(v.rows[0].fail_count, 0);
+        // No `· err M` dual number is ever emitted, for any count.
+        assert!(
+            !v.rows[0].fails.contains("· err") && !v.rows[0].fails.contains("err "),
+            "no diagnostic suffix in the list row: {:?}",
+            v.rows[0].fails
+        );
+        // A swallowed diagnostic is transient: it does NOT change service state (the card
+        // keeps its prior badge).
+        assert_eq!(v.rows[0].badge, Badge::Starting);
+    }
+
+    #[test]
+    fn elapsed_shows_time_for_a_busy_service_and_a_dash_otherwise() {
+        let mut m = model();
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        // 134s into the current fire → "2m 14s" elapsed (word-form, two largest units).
+        let v = view(&m, t + Duration::from_secs(134));
+        assert_eq!(v.rows[0].badge, Badge::Busy);
+        assert_eq!(v.rows[0].badge.label(), "Busy");
+        assert_eq!(v.rows[0].elapsed, "2m 14s");
+        // The idle service shows a dash (no in-flight clock).
+        assert_eq!(v.rows[1].elapsed, "—");
+    }
+
+    #[test]
+    fn footer_advertises_reload_and_restart() {
+        // The overhaul re-labels reload to `[ctrl-r]` and keeps restart (`[r]`); the
+        // footer also advertises `? help` now.
+        let m = model();
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("quit"));
+        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        // ADR-0030: `[i] info` rides alongside `[l] log` in the contextual footer.
+        assert!(v.footer.contains("[l] log"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
+        assert!(v.footer.contains("? help"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn rows_carry_stale_and_orphan_flags_from_the_cards() {
+        // ADR-0028: a stale/orphan card surfaces the flags on its row so the shell can
+        // render the small tags. The flags are independent of the badge.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "deploy_stage".into(),
+                stale: true,
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "nightly_docs".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.rows[0].stale, "the running drifted service is stale");
+        assert!(!v.rows[0].orphan);
+        assert!(
+            v.rows[1].orphan,
+            "the removed-but-running service is orphan"
+        );
+    }
+
+    #[test]
+    fn quitting_suppresses_the_stale_and_orphan_tags() {
+        // While quitting every row is the `exiting` overlay; the reconcile tags are
+        // suppressed so the drain frame is not cluttered with config-state hints.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "nightly_docs".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert!(
+            v.rows.iter().all(|r| !r.stale && !r.orphan),
+            "tags suppressed while quitting"
+        );
+    }
+
+    #[test]
+    fn rows_reflect_only_visible_services_renumbered_under_a_filter() {
+        let mut m = model();
+        // Filter to the docs service; the one match renumbers to 1.
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let v = view(&m, m.started);
+        assert_eq!(v.rows.len(), 1);
+        assert_eq!(v.rows[0].index, "1");
+        assert_eq!(v.rows[0].service, "nightly_docs");
+        assert_eq!(v.selected, Some(0));
+    }
+
+    #[test]
+    fn the_selected_index_is_carried_and_clamped() {
+        let mut m = model();
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        let v = view(&m, m.started);
+        assert_eq!(v.selected, Some(1));
+    }
+
+    #[test]
+    fn contextual_footer_names_the_selected_service_and_state() {
+        let mut m = model();
+        // Make deploy_stage busy, select it (row 1), and check the footer frame.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.starts_with("▸ 1 deploy_stage · Busy"),
+            "got {:?}",
+            v.footer
+        );
+        // Busy → stop is live, start is omitted (not dimmed to `(s)`).
+        assert!(v.footer.contains("[x] stop"));
+        assert!(!v.footer.contains("[s] start"));
+        assert!(!v.footer.contains("(s)"));
+        assert!(v.footer.contains("[l] log"));
+        assert!(v.footer.contains("/ find"));
+        assert!(v.footer.contains("q quit"));
+    }
+
+    #[test]
+    fn contextual_footer_hides_start_when_unavailable_shows_only_stop() {
+        let mut m = model();
+        // Busy → only stop applies; start is omitted, neither key shows a `(…)` form.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("[x] stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn contextual_footer_shows_start_when_available_and_hides_stop() {
+        let mut m = model();
+        // Crashed → only start applies; stop is omitted, neither key shows a `(…)` form.
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "init faulted".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn contextual_footer_hides_both_control_keys_for_starting() {
+        // The default seeded/selected card is `Starting` (both gates false): neither
+        // control key shows, the always-on keys do, and spacing stays clean — the empty
+        // control segment leaves exactly the 3-space `· Starting   [r] restart` prefix.
+        let m = model();
+        let v = view(&m, m.started);
+        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
+        assert!(v.footer.contains("q quit"), "got {:?}", v.footer);
+        assert!(
+            v.footer.contains("· Starting   [r] restart"),
+            "got {:?}",
+            v.footer
+        );
+        assert!(
+            !v.footer.contains("    "),
+            "no four-space gap: {:?}",
+            v.footer
+        );
+    }
+
+    #[test]
+    fn the_footer_shows_the_filter_prompt_while_filtering() {
+        let mut m = model();
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let v = view(&m, m.started);
+        assert_eq!(v.footer, "/ filter: dep_");
+    }
+
+    #[test]
+    fn the_footer_is_contextual_after_confirming_a_filter() {
+        // The confirm bug: a confirmed (Active) filter must NOT leave the footer stuck
+        // on the typing prompt — it returns to the contextual footer plus an
+        // Esc-clear affordance.
+        let mut m = model();
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        let v = view(&m, m.started);
+        // Not the typing prompt.
+        assert!(!v.footer.starts_with("/ filter:"), "got {:?}", v.footer);
+        // The contextual footer for the surviving match (deploy_stage renumbered to 1).
+        assert!(
+            v.footer.starts_with("▸ 1 deploy_stage"),
+            "got {:?}",
+            v.footer
+        );
+        assert!(v.footer.contains("q quit"));
+        // The active-filter affordance (compact: needle + esc-clear hint) is present.
+        assert!(v.footer.contains("/dep"), "got {:?}", v.footer);
+        assert!(v.footer.contains("(esc)"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn an_empty_visible_set_carries_no_selection_and_a_plain_footer() {
+        let mut m = model();
+        // A filter matching nothing.
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let v = view(&m, m.started);
+        assert!(v.rows.is_empty());
+        // Still typing → the prompt shows.
+        assert_eq!(v.footer, "/ filter: zzz_");
+        // Clearing the filter with no rows would leave selected None for an empty model.
+        let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        let ev = view(&empty, empty.started);
+        assert_eq!(ev.selected, None);
+        assert!(ev.footer.contains("q quit"));
+        // ADR-0030: the no-selection footer also advertises `[l] log` and `[i] info`.
+        assert!(ev.footer.contains("[l] log"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("[i] info"), "got {:?}", ev.footer);
+        // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
+        // stop, and restart all need a selection, so none appear in any form.
+        assert!(!ev.footer.contains("(s) start"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("(x) stop"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("(r) restart"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[s] start"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[x] stop"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[r] restart"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("(s)"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("(x)"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("(r)"), "got {:?}", ev.footer);
+        // Still shows the global keys, with clean spacing (no doubled-gap run).
+        assert!(ev.footer.contains("[ctrl-r] reload"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("/ find"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("? help"), "got {:?}", ev.footer);
+        assert!(
+            !ev.footer.contains("    "),
+            "no four-space gap: {:?}",
+            ev.footer
+        );
+    }
+
+    #[test]
+    fn a_flash_shows_in_the_footer_without_flipping_the_header() {
+        let mut m = model();
+        let t0 = m.started;
+        m.flash("refused: bad sandbox", t0);
+        let v = view(&m, t0);
+        assert_eq!(v.footer, "refused: bad sandbox");
+        // A transient flash does NOT flip the header to stopped — the run-state is
+        // explicit (`Running`), not inferred from a flash.
+        assert!(v.header.contains("Running"));
+        assert!(!v.header.contains("Stopped"));
+    }
+
+    #[test]
+    fn flash_replaces_then_reverts_to_the_exact_footer() {
+        let mut m = model();
+        let t0 = m.started;
+        // The baseline contextual footer with no flash set.
+        let baseline = view(&m, t0).footer;
+        m.flash("Config unchanged", t0);
+        // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
+        assert_eq!(view(&m, t0).footer, "Config unchanged");
+        assert_eq!(
+            view(
+                &m,
+                t0 + crate::model::FLASH_TIMEOUT - Duration::from_secs(1)
+            )
+            .footer,
+            "Config unchanged"
+        );
+        assert_eq!(
+            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer,
+            baseline,
+            "expiry reverts to the exact pre-flash contextual footer"
+        );
+    }
+
+    #[test]
+    fn a_new_flash_resets_the_timer() {
+        let mut m = model();
+        let t0 = m.started;
+        m.flash("first", t0);
+        let t1 = t0 + Duration::from_secs(2);
+        m.flash("second", t1);
+        // Past the first post's window, but inside the second's, the second is live (A5).
+        assert_eq!(view(&m, t0 + crate::model::FLASH_TIMEOUT).footer, "second");
+    }
+
+    #[test]
+    fn flash_loses_to_quitting_and_typing() {
+        // Precedence (R6): a flash replaces the contextual footer but loses to the drain
+        // prompt and the live filter-typing prompt.
+        let mut m = model();
+        m.flash("a flash", m.started);
+        m.begin_quitting();
+        assert!(
+            view(&m, m.started).footer.starts_with("Quitting…"),
+            "quitting beats a flash: {:?}",
+            view(&m, m.started).footer
+        );
+
+        let mut m = model();
+        m.flash("a flash", m.started);
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        assert!(
+            view(&m, m.started).footer.starts_with("/ filter:"),
+            "typing beats a flash: {:?}",
+            view(&m, m.started).footer
+        );
+    }
+
+    #[test]
+    fn selected_stale_row_footer_spells_it_out() {
+        // The selected service's contextual footer spells the config-state out (the row's
+        // compact `*`/`!` sigil has no room for a word).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "deploy_stage".into(),
+                stale: true,
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("deploy_stage (stale)"),
+            "got {:?}",
+            v.footer
+        );
+
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("deploy_stage (orphan)"),
+            "got {:?}",
+            v.footer
+        );
+    }
+
+    #[test]
+    fn the_header_indicator_follows_explicit_run_state_not_a_notice() {
+        let mut m = model();
+        m.run_state = RunState::Stopped;
+        let v = view(&m, m.started);
+        assert!(v.header.contains("Stopped"), "got {:?}", v.header);
+    }
+
+    // ---- ADR-0026 slice 5: quitting-mode render + footer precedence -----------
+
+    #[test]
+    fn quitting_renders_draining_cards_stopping_and_settled_cards_stopped() {
+        // ADR-0026 quit frame: while quitting, each row renders its REAL drain state, not
+        // a uniform `exiting`. A still-draining busy card reads `stopping` and keeps its
+        // elapsed time; a card the engine has settled (`Paused(true)` → `Stopped`) reads
+        // `stopped` and shows `—`. The header still announces the drain with the in-flight
+        // count.
+        let mut m = model();
+        // deploy_stage busy (in-flight), nightly_docs armed then idle.
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Armed {
+                service: "nightly_docs".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        // The idle card settles first: the engine emits `service_paused(true)` for it as
+        // its drain thread joins, while the busy card is still draining its in-flight fire.
+        m.apply(
+            ServiceEvent::Paused {
+                service: "nightly_docs".into(),
+                paused: true,
+            },
+            m.started,
+        );
+        // 134s into the busy card's in-flight fire, so its elapsed cell is non-`—`.
+        let now = m.started + Duration::from_secs(134);
+        let v = view(&m, now);
+
+        // The still-draining busy card: `stopping`, with its elapsed time intact.
+        let busy = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
+        assert_eq!(
+            busy.badge,
+            Badge::Stopping,
+            "a still-draining card is stopping"
+        );
+        assert_eq!(
+            busy.elapsed, "2m 14s",
+            "a draining busy card keeps its elapsed"
+        );
+
+        // The settled idle card: `stopped`, with `—` (nothing in flight).
+        let settled = v.rows.iter().find(|r| r.service == "nightly_docs").unwrap();
+        assert_eq!(settled.badge, Badge::Stopped, "a settled card is stopped");
+        assert_eq!(settled.elapsed, "—", "a settled card shows no elapsed");
+
+        // The header still announces quitting + the one in-flight service. The run-state
+        // word is capitalized (ADR-0032); the `draining 1 in-flight` connector clause is
+        // deliberately still lowercase (a pin that the recase did not bleed into prose).
+        assert!(v.header.contains("◓ Quitting"), "got {:?}", v.header);
+        assert!(
+            v.header.contains("draining 1 in-flight"),
+            "got {:?}",
+            v.header
+        );
+    }
+
+    #[test]
+    fn quitting_shows_not_yet_stopped_card_as_stopping() {
+        // The prompt-settle path: an idle card whose `Paused(true)` has not yet arrived
+        // renders `stopping` while quitting (not `stopped`) — every non-`Stopped` card is
+        // treated as still draining until the engine confirms its stop.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        let row = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
+        assert_eq!(row.badge, Badge::Stopping);
+        assert_eq!(row.badge.label(), "Stopping");
+        assert_eq!(row.badge.glyph(), '◓');
+        // The stored badge under the overlay is untouched (the fold is unchanged).
+        let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
+        assert_eq!(card.badge, Badge::Idle);
+    }
+
+    #[test]
+    fn quitting_footer_reports_the_drain_count() {
+        // The footer reports the COUNT still in flight (from the header's aggregate), not
+        // a service name. One busy service → `draining 1 service`, never `deploy_stage`.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert!(v.footer.starts_with("Quitting…"), "got {:?}", v.footer);
+        assert!(
+            v.footer.contains("draining 1 service"),
+            "got {:?}",
+            v.footer
+        );
+        assert!(!v.footer.contains("deploy_stage"), "got {:?}", v.footer);
+        // The drain prompt now points at the confirm modal, not the old `Q` key.
+        assert!(
+            v.footer.contains("q again to force-kill"),
+            "got {:?}",
+            v.footer
+        );
+        assert!(!v.footer.contains("[Q] force-quit"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("kill all now"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn quitting_footer_pluralizes_the_drain_count() {
+        // Two busy services → the plural `draining 2 services` (singular is covered by
+        // `quitting_footer_reports_the_drain_count` with one in flight).
+        let mut m = model();
+        for svc in ["deploy_stage", "nightly_docs"] {
+            m.apply(
+                ServiceEvent::Armed {
+                    service: svc.into(),
+                },
+                m.started,
+            );
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: svc.into(),
+                },
+                m.started,
+            );
+        }
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("draining 2 services"),
+            "got {:?}",
+            v.footer
+        );
+    }
+
+    #[test]
+    fn quitting_footer_reads_a_bare_draining_when_nothing_in_flight() {
+        // Idle services only: nothing is in flight, so the footer degrades to a bare
+        // `draining…` with no `draining 0`.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("draining…"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("draining 0"), "got {:?}", v.footer);
+        assert!(v.footer.contains("q again to force-kill"));
+    }
+
+    #[test]
+    fn footer_precedence_is_quitting_over_typing_over_contextual() {
+        // Precedence (slice 5): quitting > filter-typing > normal contextual.
+        let mut m = model();
+        // Begin typing a filter AND begin quitting: quitting must win.
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        // Sanity: typing alone would show the filter prompt.
+        assert!(view(&m, m.started).footer.starts_with("/ filter:"));
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        // Quitting overrides the typing prompt.
+        assert!(
+            v.footer.starts_with("Quitting…"),
+            "quitting beats typing: {:?}",
+            v.footer
+        );
+        assert!(!v.footer.starts_with("/ filter:"));
+    }
+
+    #[test]
+    fn in_flight_count_tracks_busy_cards() {
+        let mut m = model();
+        assert_eq!(m.in_flight_count(), 0);
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "nightly_docs".into(),
+            },
+            m.started,
+        );
+        assert_eq!(m.in_flight_count(), 1);
+        // The fire completing clears it — the count falls with no new engine event.
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "nightly_docs".into(),
+                elapsed: Duration::ZERO,
+            },
+            m.started,
+        );
+        assert_eq!(m.in_flight_count(), 0);
+    }
+
+    #[test]
+    fn format_elapsed_uses_word_forms_with_the_two_largest_units() {
+        // Sub-minute → bare seconds.
+        assert_eq!(format_elapsed(Duration::from_secs(45)), "45s");
+        // Under an hour → minutes + seconds.
+        assert_eq!(format_elapsed(Duration::from_secs(62)), "1m 2s");
+        assert_eq!(format_elapsed(Duration::from_secs(2 * 60 + 14)), "2m 14s");
+        // Under a day → hours + minutes (seconds dropped: the two largest units).
+        assert_eq!(
+            format_elapsed(Duration::from_secs(4 * 3600 + 3 * 60 + 9)),
+            "4h 3m"
+        );
+        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1h 0m");
+        // At/over a day → days + hours.
+        assert_eq!(
+            format_elapsed(Duration::from_secs(3 * 86_400 + 4 * 3600)),
+            "3d 4h"
+        );
+        assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1d 0h");
+    }
+}

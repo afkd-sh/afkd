@@ -1,0 +1,17 @@
+[package]
+name = "afkd-claude"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd Claude worker provider: the real engine::Worker that spawns `claude` into a tracked process group and races its per-run deadline. The only worker vendor."
+
+[dependencies]
+afkd-config.workspace = true
+afkd-engine.workspace = true
+afkd-system.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+afkd-sandbox.workspace = true
+tempfile = "3"

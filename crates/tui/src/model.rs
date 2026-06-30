@@ -1,0 +1,3284 @@
+//! The **pure** dashboard view-model and its event reducer (ADR-0024).
+//!
+//! No TTY and no clock: timestamps arrive as data (the shell stamps each event
+//! with its arrival [`Instant`] and passes it to [`DashboardModel::apply`]), so
+//! the whole model is a deterministic fold over [`ServiceEvent`]s and is
+//! unit-tested without a terminal.
+
+use std::time::{Duration, Instant};
+
+use crate::event::ServiceEvent;
+use crate::history::FireRing;
+use crate::logring::LogRing;
+use crate::logsink::LogLine;
+
+/// The **minimum** sparkline window — what a very narrow terminal keeps (ADR-0036). The
+/// per-card ring is now sized to the Activity column (deep enough that a full ring fills
+/// the whole column, [`set_ring_capacity`](DashboardModel::set_ring_capacity)), but never
+/// below this floor: at the 1 s `SAMPLE_CADENCE` a 256-sample window is ~4¼ minutes, long
+/// enough that several fires/idle gaps stay visible even on a narrow terminal. A bare card
+/// with no model context seeds at this floor; the shell floors its width-derived capacity
+/// against it.
+pub(crate) const RING_CAPACITY_FLOOR: usize = 256;
+
+/// A service's current lifecycle state badge.
+///
+/// The six service states form a total machine: a service begins
+/// [`Starting`](Badge::Starting) (arming — its `init` is running), lifts to
+/// [`Idle`](Badge::Idle) on `service_armed`, and a fire moves it to
+/// [`Busy`](Badge::Busy) and back to `Idle`. A control stop drives it
+/// [`Stopping`](Badge::Stopping) → [`Stopped`](Badge::Stopped); a `Start` re-arms it
+/// `Stopped`/`Crashed` → `Starting`. An **involuntary** exit (an `init` fault,
+/// [`ServiceEvent::Crashed`]) lands it [`Crashed`](Badge::Crashed) — the terminal
+/// alarm, distinct from a voluntary `Stopped`.
+///
+/// `Starting` and `Stopping` are the two **transitional** states. They are sourced
+/// front-end side: the dashboard owns the control channel, so it sets them
+/// optimistically (at launch / when it sends a `Start`/`Stop`), and the engine's
+/// existing `service_armed` / `service_paused(true)` events confirm the terminal
+/// `Idle` / `Stopped`.
+///
+/// A **transient** fire fault no longer changes state (it bumps the Errors column and
+/// the service stays `Idle`); only an unrecoverable exit reaches `Crashed`.
+///
+/// [`Exiting`](Badge::Exiting) is retained as a valid badge/glyph but is **no longer
+/// produced by the quit overlay**: the quit frame now shows **per-card** drain progress
+/// (ADR-0026). As each service's thread joins, the engine emits `service_paused(true)`,
+/// which settles that card to [`Stopped`](Badge::Stopped) through the normal fold; the
+/// layout renders every not-yet-settled card as [`stopping`](Badge::Stopping) while
+/// quitting. The stored badge is still untouched by the overlay (it only reads it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    /// Arming: the thread is spawning / `init` is running, before it goes `Idle`. A
+    /// **transitional** state (the initial seed at launch, and where a re-`Start` lands).
+    Starting,
+    /// Armed and waiting for the next fire.
+    Idle,
+    /// A fire is in flight.
+    Busy,
+    /// A control stop is in flight: its drain has begun, not yet confirmed `Stopped`. A
+    /// **transitional** state, set optimistically when the dashboard sends the `Stop`.
+    Stopping,
+    /// Voluntarily stopped (a control `Stop`, or a reconcile-added service not yet
+    /// started). Terminal until a `Start` re-arms it.
+    Stopped,
+    /// Exited **involuntarily** — its `init` faulted ([`ServiceEvent::Crashed`]). The
+    /// terminal alarm state; a `Start` recovers it. Distinct from a transient fire
+    /// fault, which leaves the service `Idle`.
+    Crashed,
+    /// Draining toward a graceful quit (displayed as `exit`, ADR-0025/ADR-0026). Not a
+    /// stored state a fold ever sets. Retained as a valid badge/glyph, but **no longer
+    /// produced by the quit overlay**: the quit frame now renders each card by its real
+    /// per-service drain state (`stopping`/`stopped`), so nothing substitutes `Exiting`
+    /// any more (see [`DashboardModel::is_quitting`] and the type-level note above).
+    Exiting,
+}
+
+impl Badge {
+    /// The label rendered in the list's `state` cell: the full state word
+    /// (`Starting` / `Idle` / `Busy` / `Stopping` / `Stopped` / `Crashed` / `Exiting`).
+    ///
+    /// **Casing system (ADR-0032).** A status *state word* is a named status **value**,
+    /// exactly like the Title-Case column labels ([`COLUMN_HEADERS`]), so it leads with a
+    /// capital — the lone definition feeding the list cell, the contextual footer, and the
+    /// info/log titles, so capitalizing here lands uniformly on every status surface. What
+    /// stays lowercase is true connector prose, keybinding hints, the brand `afkd`, and the
+    /// `stale`/`orphan` config-state tags — not status values. The `Crashed` alarm still
+    /// carries its alarm in the red+bold style and the word, not in caps beyond the lead.
+    /// The labels are full words (not the old jammed 4-char abbreviations), so the `state`
+    /// column is sized to the widest (`Stopping`/`Starting`); casing leaves width unchanged.
+    ///
+    /// [`COLUMN_HEADERS`]: crate::layout::COLUMN_HEADERS
+    pub fn label(self) -> &'static str {
+        match self {
+            Badge::Starting => "Starting",
+            Badge::Idle => "Idle",
+            Badge::Busy => "Busy",
+            Badge::Stopping => "Stopping",
+            Badge::Stopped => "Stopped",
+            Badge::Crashed => "Crashed",
+            Badge::Exiting => "Exiting",
+        }
+    }
+
+    /// Whether `s` (start) applies to a service in this state (ADR-0026 §key gating):
+    /// only a **stopped** or **crashed** (terminal) service can be started — never a
+    /// transitional `starting`/`stopping` or an already-live one.
+    pub fn can_start(self) -> bool {
+        matches!(self, Badge::Stopped | Badge::Crashed)
+    }
+
+    /// Whether `x` (stop) applies to a service in this state (ADR-0026 §key gating):
+    /// only a live **idle** or **busy** service can be stopped — not one already
+    /// `stopping`/`stopped` or terminal.
+    pub fn can_stop(self) -> bool {
+        matches!(self, Badge::Idle | Badge::Busy)
+    }
+
+    /// Whether the service is **alive** for the sparkline baseline gate (ADR-0036): the
+    /// four live/transitional states (`Starting`/`Idle`/`Busy`/`Stopping`) render a
+    /// baseline low line under the Activity column, while the terminal / not-running
+    /// states (`Stopped`/`Crashed`/`Exiting`) may render blank. The single source of the
+    /// alive ⟹ baseline gate `layout.rs` feeds to [`sparkline`](crate::sparkline::sparkline).
+    pub fn is_alive(self) -> bool {
+        matches!(
+            self,
+            Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping
+        )
+    }
+
+    /// The leading status glyph for the `state` cell. Alignment is load-bearing, so
+    /// the set is the geometric narrow family: `●` idle, `►` busy, `✗` crashed, `◓`
+    /// stopping/exiting (half-filled = draining/in-transition), `◒` stopped, `◌`
+    /// starting (dotted circle = forming/not-yet-armed). `►` (U+25BA, EAW *Narrow*,
+    /// range `25B8..25BB`), the half-circles
+    /// `◓`/`◒` (U+25D3/U+25D2), and `◌` (U+25CC) are East Asian Width *Narrow* and carry
+    /// **no** emoji-variation sequence, unlike the old `▶`/`◐` (U+25B6/U+25D0, EAW
+    /// *Ambiguous* with emoji-presentation), which an emoji-first terminal could render
+    /// wide and shift every column to their right.
+    ///
+    /// `stopping` and `exiting` share `◓` (both are drains): a per-service control stop
+    /// and the whole-dashboard quit overlay never apply to the same cell at once, so the
+    /// glyph never has to tell them apart.
+    ///
+    /// One caveat, honestly recorded: `●` (U+25CF, BLACK CIRCLE) is itself EAW
+    /// *Ambiguous* — a CJK-wide terminal may render it double-width. The single-width
+    /// guarantee is therefore **best-effort**: it holds on non-CJK terminals and on any
+    /// terminal configured ambiguous=narrow (the common default). `●` is kept because it
+    /// is the conventional idle dot the ADR-0025 frame uses; the other glyphs are all
+    /// unambiguously Narrow.
+    pub fn glyph(self) -> char {
+        match self {
+            Badge::Starting => '◌',
+            Badge::Idle => '●',
+            Badge::Busy => '►',
+            Badge::Stopping => '◓',
+            Badge::Stopped => '◒',
+            Badge::Crashed => '✗',
+            Badge::Exiting => '◓',
+        }
+    }
+}
+
+/// The run's lifecycle state for the dashboard header (slice 5). A **single** total
+/// state replaces the old `running: bool` + `quitting: bool` pair, which encoded four
+/// combinations for three legal states (the fourth — not-running *and* not-quitting —
+/// was meaningless). The header renders via a total `match` over this, so no illegal
+/// pair can reach the screen.
+///
+/// The transitions are a one-way DAG: a run begins [`Running`](RunState::Running), `q`
+/// moves it to [`Quitting`](RunState::Quitting) (one-way — a second `q` raises the
+/// force-confirm modal that sequels it), and a config that never armed any service (a
+/// refused build) is seeded [`Stopped`](RunState::Stopped). There is no path back to
+/// `Running`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// The supervisor is live; services are armed and firing.
+    Running,
+    /// `q` was pressed: the graceful drain is in flight (ADR-0026). One-way.
+    Quitting,
+    /// The run never started (a refused build) or has fully stopped — the dashboard is
+    /// shown only to surface the pinned refusal flash, with no live supervisor behind it.
+    Stopped,
+}
+
+/// The outcome of a **completed** fire (ADR-0034): the compact word the info view's
+/// `Last fire` row shows inside its parenthetical (`(ok, 4s)` / `(failed, …)`). A
+/// terse value, not a status state word — the casing system (ADR-0032) reserves the
+/// capital lead for status *states*, so this stays lowercase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireOutcome {
+    /// The fire finished cleanly ([`ServiceEvent::FireOk`]).
+    Ok,
+    /// The fire faulted ([`ServiceEvent::FireFailed`]).
+    Failed,
+}
+
+impl FireOutcome {
+    /// The lowercase outcome word for the info view's `Last fire` parenthetical
+    /// (`ok`/`failed`).
+    pub fn word(self) -> &'static str {
+        match self {
+            FireOutcome::Ok => "ok",
+            FireOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// A **completed** fire's record (ADR-0034), the source of the info view's `Last fire`
+/// row: when it finished, whether it succeeded, and how long it ran. Recorded by
+/// [`complete_fire`](DashboardModel::complete_fire) on each `FireOk`/`FireFailed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastFire {
+    /// The completion instant (the arrival `at` of the `FireOk`/`FireFailed`).
+    pub at: Instant,
+    /// Whether the fire finished cleanly or faulted.
+    pub outcome: FireOutcome,
+    /// The engine-measured fire duration carried on the completion event.
+    pub duration: Duration,
+}
+
+/// One service's card in the dashboard.
+#[derive(Debug, Clone)]
+pub struct CardModel {
+    /// The service name.
+    pub name: String,
+    /// The trigger kind + cadence label (e.g. `"interval 30s"`), seeded from config.
+    pub trigger_label: String,
+    /// The **expanded** trigger string for the info view's `Trigger` row (ADR-0034):
+    /// the kind plus each present setting (`interval · every 30s`), formatted app-side
+    /// and handed across pre-rendered (the settings tree never enters the pure core).
+    /// Defaults to [`trigger_label`](Self::trigger_label) (the bare-kind fallback the
+    /// app overwrites); kinds outside the expansion set keep that bare value.
+    pub trigger_detail: String,
+    /// Whether the service applies an `in_sandbox`/`in_worktree` scope, seeded from
+    /// config (ADR-0024 §0.5) — the sandbox/net indicator source, never probed.
+    // retained for ADR-0026 sandbox/net indicator (control seam slice consumes it)
+    pub confined: bool,
+    /// The current state badge.
+    pub badge: Badge,
+    /// The most recent breadcrumb (the step last entered / last failure reason).
+    // retained for ADR-0027 log capture (the `l` log view surfaces it)
+    pub breadcrumb: String,
+    /// Total fires observed (ok + fail).
+    pub fires: u64,
+    /// Fires that faulted.
+    pub fail: u64,
+    /// afkd's own swallowed trigger/service diagnostics ([`ServiceEvent::Errored`]):
+    /// poll/claim/lifecycle/scratch faults that are **not** fires, counted separately so
+    /// a swallowed trigger error reads as a visible non-idle signal without inflating the
+    /// per-fire `fail` count.
+    pub errors: u64,
+    /// When the in-flight fire started (cleared on completion).
+    pub in_flight_since: Option<Instant>,
+    /// The reason of the most recent fault, if any — set from a faulted fire
+    /// ([`ServiceEvent::FireFailed`]) or a swallowed trigger/service diagnostic
+    /// ([`ServiceEvent::Errored`]), `None` until the first fault. The `i` info view
+    /// surfaces it as the "last error" line (ADR-0030). Distinct from `breadcrumb`,
+    /// which is overloaded (last step entered *or* last failure reason) and so cannot
+    /// honestly stand in for a fault-only record.
+    pub last_error: Option<String>,
+    /// Cumulative wall time of **completed** fires this session (ADR-0030): the
+    /// engine-measured `elapsed` carried on each completion event is added in
+    /// [`complete_fire`](DashboardModel::complete_fire).
+    /// This is the persistent fold; a still-in-flight fire's elapsed time is *not* stored
+    /// here (it folds in only on completion). The `i` info view adds the live in-flight
+    /// remainder (`now - in_flight_since`) at render time so its "total run time" line is
+    /// honest for a busy service (see [`crate::infoview::info_view`]).
+    pub busy_total: Duration,
+    /// The monotonic `busy_elapsed` value captured at the last
+    /// [`sample_activity`](DashboardModel::sample_activity) call — the per-card baseline
+    /// the next tick's delta subtracts (ADR-0036). `busy_elapsed(now) = busy_total +
+    /// in_flight_since.map(|s| now − s)`; because `complete_fire` folds a finished fire's
+    /// full duration into `busy_total`, a fire that starts and finishes between two
+    /// samples is still captured here at the next sample — no dropped sub-tick fire, no
+    /// double-count across the in-flight boundary. Seeded `ZERO` (a fresh card has
+    /// `busy_total == 0` and no in-flight fire, so `busy_elapsed == 0`); reads `busy_total`
+    /// only, leaving its ADR-0030 info-view meaning untouched.
+    pub busy_sampled: Duration,
+    /// Recent per-interval busy samples (ms) for the card's sparkline.
+    pub ring: FireRing,
+    /// The service's bounded scrollback of recent log lines (ADR-0027): the `l` log
+    /// view reads this. Fed one line per captured prefixed output / fault line,
+    /// drop-oldest.
+    pub log: LogRing,
+    /// Whether the running service's effective definition drifted from the current
+    /// config-of-record (ADR-0028): a small `stale` tag rendered beside the state cell.
+    /// A **flag**, not a [`Badge`], so it can coexist with any running state (a busy
+    /// service can be stale); cleared when the service is restarted onto the new config.
+    pub stale: bool,
+    /// Whether the service was removed from the config but is still running (ADR-0028):
+    /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
+    /// orphan keeps its running badge; cleared when a returning id re-adopts it.
+    pub orphan: bool,
+    /// When the service last (re)started — the anchor for the info view's `Started` row
+    /// (ADR-0034). Stamped at seed (to the model launch instant) and re-stamped on each
+    /// `Starting` (re)start. `None` only on a never-seeded card; the info view falls back
+    /// to the model launch instant defensively.
+    pub started_at: Option<Instant>,
+    /// When the card entered its **current** badge — the anchor for the info view's
+    /// `State`-row "duration in state" (ADR-0034). Maintained in one place via
+    /// [`enter`](CardModel::enter), which stamps it only on a real badge change (a no-op
+    /// transition does not reset the duration). `None` only on a never-seeded card.
+    pub state_entered_at: Option<Instant>,
+    /// The last **completed** fire (ADR-0034) for the info view's `Last fire` row, or
+    /// `None` before the first fire.
+    pub last_fire: Option<LastFire>,
+}
+
+impl CardModel {
+    /// Set the state `badge`, stamping [`state_entered_at`](Self::state_entered_at)
+    /// **only when the badge actually changes** (ADR-0034). Every badge write in the
+    /// fold routes through here, so the info view's "duration in state" is maintained in
+    /// exactly one place — and a no-op transition (the same badge re-applied) can never
+    /// spuriously reset it.
+    fn enter(&mut self, badge: Badge, at: Instant) {
+        if self.badge != badge {
+            self.badge = badge;
+            self.state_entered_at = Some(at);
+        }
+    }
+
+    /// Seed a card from config (badges/counters start empty; the service is `Starting`
+    /// — arming — until `service_armed` lifts it to `idle`). The reconcile-`Added` path
+    /// overrides the badge to `Stopped` for a service that is not auto-started.
+    pub fn seed(name: impl Into<String>, trigger_label: impl Into<String>, confined: bool) -> Self {
+        // The info-view `trigger_detail` defaults to the bare list label (the kind, or
+        // `interval 30s`); the app overwrites it with the expanded string (ADR-0034).
+        let trigger_label = trigger_label.into();
+        Self {
+            name: name.into(),
+            trigger_detail: trigger_label.clone(),
+            trigger_label,
+            confined,
+            badge: Badge::Starting,
+            breadcrumb: String::new(),
+            fires: 0,
+            fail: 0,
+            errors: 0,
+            in_flight_since: None,
+            last_error: None,
+            busy_total: Duration::ZERO,
+            busy_sampled: Duration::ZERO,
+            ring: FireRing::new(RING_CAPACITY_FLOOR),
+            log: LogRing::default(),
+            stale: false,
+            orphan: false,
+            // The timing anchors are stamped to the launch/add instant by
+            // `DashboardModel::seed` / the `Added` fold; a bare seed has none yet.
+            started_at: None,
+            state_entered_at: None,
+            last_fire: None,
+        }
+    }
+}
+
+/// A pure UI intent: a key translated by the shell into a model operation. The
+/// shell maps a `crossterm` `KeyEvent` to one of these (no `crossterm` type leaks
+/// into the pure model), then the model applies it via pure methods — so every
+/// selection/filter transition is unit-testable without a terminal (ADR-0025 §key
+/// handling, "one source of truth").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiIntent {
+    /// Move the selection one visible row up (clamped at the top; no wrap).
+    SelectUp,
+    /// Move the selection one visible row down (clamped at the bottom; no wrap).
+    SelectDown,
+    /// Jump to the 1-based visible row `n`; ignored if `0` or greater than the
+    /// visible count.
+    SelectIndex(usize),
+    /// Jump the selection to the first visible row (`g`).
+    SelectFirst,
+    /// Jump the selection to the last visible row (`G`).
+    SelectLast,
+    /// Begin filter typing: prime an empty filter so the footer shows the prompt and
+    /// every service stays visible until a character is typed (`/`).
+    FilterBegin,
+    /// Append a character to the filter string (only while typing a filter).
+    FilterPush(char),
+    /// Delete the last filter character (only while typing a filter).
+    FilterPop,
+    /// Confirm the typed filter: keep filtering but return to list navigation
+    /// (`Typing(s)` → `Active(s)`, or `Off` if the needle is empty).
+    FilterConfirm,
+    /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
+    FilterClear,
+    /// Toggle the log view for the **selected** service (`l`): enter `Log{name}` from
+    /// the list, or return to the list from the log view (ADR-0027). A no-op in the
+    /// list view when no service is selected.
+    LogToggle,
+    /// Leave the log view back to the list (`Esc` in the log view); a no-op in the
+    /// list view (the list's own `Esc` is the filter-clear intent).
+    LogExit,
+    /// Scroll the log view up one line (`i`/`↑`), toward older lines — disengages
+    /// follow. A no-op outside the log view.
+    LogScrollUp,
+    /// Scroll the log view down one line (`j`/`↓`), toward newer lines. A no-op outside
+    /// the log view.
+    LogScrollDown,
+    /// Scroll the log view up half a viewport (`Ctrl-U`), toward older lines —
+    /// disengages follow. A no-op outside the log view.
+    LogHalfPageUp,
+    /// Scroll the log view down half a viewport (`Ctrl-D`), toward newer lines. A no-op
+    /// outside the log view.
+    LogHalfPageDown,
+    /// Scroll the log view up a full viewport (`PageUp`), toward older lines —
+    /// disengages follow. A no-op outside the log view.
+    LogPageUp,
+    /// Scroll the log view down a full viewport (`PageDown`), toward newer lines. A no-op
+    /// outside the log view.
+    LogPageDown,
+    /// Jump to the top of the log (`g`) — disengages follow. A no-op outside the log
+    /// view.
+    LogTop,
+    /// Jump to the bottom of the log (`G`) and engage follow. A no-op outside the log
+    /// view.
+    LogBottom,
+    /// Toggle follow/tail (`f`): when engaged, new lines auto-scroll to the bottom. A
+    /// no-op outside the log view.
+    LogFollowToggle,
+    /// Toggle the info/detail view for the **selected** service (`i`, ADR-0030): enter
+    /// `Info{name}` from the list, or return to the list from the info view. A no-op in
+    /// the list view when no service is selected (mirrors [`LogToggle`](UiIntent::LogToggle)).
+    InfoToggle,
+    /// Leave the info view back to the list (`Esc` in the info view); a no-op elsewhere
+    /// (mirrors [`LogExit`](UiIntent::LogExit)).
+    InfoExit,
+    /// Toggle the `?` help overlay (open from any base view, or close it again). The
+    /// overlay legend is keyed off the current base view.
+    HelpToggle,
+    /// Close the `?` help overlay (`Esc`); a no-op when it is not open.
+    HelpClose,
+}
+
+/// The **pure** filter state, the single source of truth for filtering (ADR-0025).
+/// The shell holds **no** parallel input-mode flag; it asks the model whether it is
+/// [typing](Filter::is_typing) to decide if a keystroke is filter input or a list
+/// command.
+///
+/// - `Off` — no filter; every service is visible.
+/// - `Typing(s)` — `/` was pressed; keystrokes append to `s` and the footer shows
+///   the prompt. An empty `Typing("")` still shows everything.
+/// - `Active(s)` — Enter-confirmed: the list is still filtered by `s`, but the user
+///   is navigating again (the contextual footer returns).
+///
+/// Both `Typing` and `Active` filter by their needle; only `Off` shows all.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Filter {
+    /// No filter is set.
+    #[default]
+    Off,
+    /// Capturing keystrokes after `/`; the footer shows the prompt.
+    Typing(String),
+    /// Enter-confirmed; still filtering but back in list navigation.
+    Active(String),
+}
+
+impl Filter {
+    /// The needle to filter by, if any (`None` when [`Off`](Filter::Off)). Both
+    /// `Typing` and `Active` filter by their string.
+    pub fn needle(&self) -> Option<&str> {
+        match self {
+            Filter::Off => None,
+            Filter::Typing(s) | Filter::Active(s) => Some(s.as_str()),
+        }
+    }
+
+    /// Whether the filter is mid-typing (the shell routes keystrokes to it).
+    pub fn is_typing(&self) -> bool {
+        matches!(self, Filter::Typing(_))
+    }
+
+    /// Begin typing an empty filter (`/`). A no-op if already typing.
+    fn begin(&mut self) {
+        if !self.is_typing() {
+            *self = Filter::Typing(String::new());
+        }
+    }
+
+    /// Append a character (only while typing).
+    fn push(&mut self, c: char) {
+        if let Filter::Typing(s) = self {
+            s.push(c);
+        }
+    }
+
+    /// Backspace the last character (only while typing).
+    fn pop(&mut self) {
+        if let Filter::Typing(s) = self {
+            s.pop();
+        }
+    }
+
+    /// Confirm the typed filter (Enter): `Typing(s)` → `Active(s)`, or `Off` if the
+    /// needle is empty. A no-op when not typing.
+    fn confirm(&mut self) {
+        if let Filter::Typing(s) = self {
+            *self = if s.is_empty() {
+                Filter::Off
+            } else {
+                Filter::Active(std::mem::take(s))
+            };
+        }
+    }
+
+    /// Clear the filter back to `Off` (Esc), from either typing or active.
+    fn clear(&mut self) {
+        *self = Filter::Off;
+    }
+}
+
+/// Which view the dashboard is showing (ADR-0027): the service **list** (the
+/// default) or a single service's **log** with scrollback. `l` toggles between them;
+/// the held `service` name is the log being shown. Pure state — the shell reads it to
+/// pick which renderable to draw and which key table to translate.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// The full-height service list (ADR-0025).
+    #[default]
+    List,
+    /// A single service's live log with scrollback (ADR-0027).
+    Log {
+        /// The service whose log is shown.
+        service: String,
+    },
+    /// A single service's static info/detail page (ADR-0030).
+    Info {
+        /// The service whose detail is shown.
+        service: String,
+    },
+}
+
+impl ViewMode {
+    /// The service being logged, if in the log view.
+    pub fn log_service(&self) -> Option<&str> {
+        match self {
+            ViewMode::Log { service } => Some(service.as_str()),
+            ViewMode::List | ViewMode::Info { .. } => None,
+        }
+    }
+
+    /// Whether the log view is active.
+    pub fn is_log(&self) -> bool {
+        matches!(self, ViewMode::Log { .. })
+    }
+
+    /// The service being detailed, if in the info view (ADR-0030).
+    pub fn info_service(&self) -> Option<&str> {
+        match self {
+            ViewMode::Info { service } => Some(service.as_str()),
+            ViewMode::List | ViewMode::Log { .. } => None,
+        }
+    }
+
+    /// Whether the info view is active (ADR-0030).
+    pub fn is_info(&self) -> bool {
+        matches!(self, ViewMode::Info { .. })
+    }
+}
+
+/// The **pure** scroll state of the log view (ADR-0027), a **sum type** that makes the
+/// invalid state unrepresentable: the view is either [`Following`](LogScroll::Following)
+/// the live bottom (no stored offset — there is nothing to remember while tailing) or
+/// [`Frozen`](LogScroll::Frozen) at a specific top-line offset. The old `{top, follow}`
+/// pair could encode a meaningless "following with a stale top"; this cannot. All
+/// scroll math — clamping at top/bottom, the visible window, the scrollbar thumb — is
+/// derived from this against a line count + viewport height (see [`crate::logview`]),
+/// so it is unit-tested without a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogScroll {
+    /// Auto-scrolling to the bottom as new lines arrive (`f`/`G`, the fresh-log
+    /// default). A scroll-up disengages it into [`Frozen`](LogScroll::Frozen).
+    Following,
+    /// Frozen at a manual scroll position: `top` is the 0-based index of the top
+    /// visible line, clamped to a valid range on every query against the current line
+    /// count + viewport. A scroll-down that reaches the bottom re-engages following.
+    Frozen {
+        /// The stored top-line offset (clamped on read).
+        top: usize,
+    },
+}
+
+impl Default for LogScroll {
+    /// A fresh log view starts **following** at the bottom — opening a log shows the
+    /// latest output, tailing live (ADR-0027).
+    fn default() -> Self {
+        LogScroll::Following
+    }
+}
+
+impl LogScroll {
+    /// Whether the view is following (tailing) the live bottom.
+    pub fn is_following(&self) -> bool {
+        matches!(self, LogScroll::Following)
+    }
+
+    /// The greatest valid top-line offset for `lines` total lines in a `viewport` of
+    /// rows: `lines - viewport`, or `0` when everything fits. The bottom of the
+    /// scrollable range.
+    fn max_top(lines: usize, viewport: usize) -> usize {
+        lines.saturating_sub(viewport.max(1))
+    }
+
+    /// The effective top-line offset to render at, given `lines` total and a
+    /// `viewport` height. While **following**, this pins to the bottom (`max_top`) so
+    /// new lines stay in view; while **frozen** it is the stored offset clamped into
+    /// range.
+    pub fn top_line(&self, lines: usize, viewport: usize) -> usize {
+        let max = Self::max_top(lines, viewport);
+        match self {
+            LogScroll::Following => max,
+            LogScroll::Frozen { top } => (*top).min(max),
+        }
+    }
+
+    /// Scroll up by `n` lines (toward older output), clamped at the top. Disengages
+    /// follow — the user took manual control of the viewport. One-line `k`/`↑` is
+    /// `n == 1`; half/full-page paging passes a larger step (see
+    /// [`apply_intent`](DashboardModel::apply_intent)).
+    fn scroll_up_by(&mut self, n: usize, lines: usize, viewport: usize) {
+        // Resolve the current effective top first (following pins to the bottom), so a
+        // scroll-up from a followed view steps off the bottom rather than from row 0.
+        let cur = self.top_line(lines, viewport);
+        *self = LogScroll::Frozen {
+            top: cur.saturating_sub(n),
+        };
+    }
+
+    /// Scroll down by `n` lines (toward newer output), clamped at the bottom. Re-engages
+    /// follow once it reaches the bottom (so paging to the end resumes tailing). One-line
+    /// `j`/`↓` is `n == 1`.
+    fn scroll_down_by(&mut self, n: usize, lines: usize, viewport: usize) {
+        let max = Self::max_top(lines, viewport);
+        let cur = self.top_line(lines, viewport);
+        let next = cur.saturating_add(n).min(max);
+        // Reaching the bottom re-engages tailing; otherwise stay frozen at `next`.
+        *self = if next >= max {
+            LogScroll::Following
+        } else {
+            LogScroll::Frozen { top: next }
+        };
+    }
+
+    /// Jump to the top (`g`): the first line, follow disengaged.
+    fn jump_top(&mut self) {
+        *self = LogScroll::Frozen { top: 0 };
+    }
+
+    /// Jump to the bottom (`G`): pin to the last page and engage follow.
+    fn jump_bottom(&mut self) {
+        *self = LogScroll::Following;
+    }
+
+    /// Toggle follow (`f`): engaging it snaps the view to the bottom on the next
+    /// render (via [`top_line`](LogScroll::top_line)); disengaging it freezes the
+    /// current effective top so the view does not jump.
+    fn toggle_follow(&mut self, lines: usize, viewport: usize) {
+        *self = match self {
+            // Freeze where we are looking before releasing the tail.
+            LogScroll::Following => LogScroll::Frozen {
+                top: self.top_line(lines, viewport),
+            },
+            LogScroll::Frozen { .. } => LogScroll::Following,
+        };
+    }
+}
+
+/// The half-page scroll step (`Ctrl-U`/`Ctrl-D`) for a `viewport` of rows: half the
+/// viewport, at least one line so a zero/one-row viewport still moves.
+fn half_page(viewport: usize) -> usize {
+    (viewport / 2).max(1)
+}
+
+/// The full-page scroll step (`PageUp`/`PageDown`) for a `viewport` of rows: a whole
+/// viewport, at least one line.
+fn full_page(viewport: usize) -> usize {
+    viewport.max(1)
+}
+
+/// The **pure** local UI state the model owns: the selected visible row and the
+/// [`Filter`]. Selection is an index over the **currently visible (filtered)** rows —
+/// the shell renumbers and clamps through these, never holding the state itself
+/// (ADR-0025: selection/filter live in the pure core).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiState {
+    /// The selected row, indexed over the **visible** (filtered) set. Clamped to the
+    /// visible count on every query; defaults to the first row.
+    selected: usize,
+    /// The filter state (the single source of truth for filtering).
+    filter: Filter,
+    /// Which view is shown — the list (default) or a service's log (ADR-0027).
+    view: ViewMode,
+    /// The log view's scroll/follow state (ADR-0027), reset each time a log is opened.
+    log_scroll: LogScroll,
+    /// The most recent log-view viewport height (visible log rows), stamped by the
+    /// shell each frame via [`DashboardModel::set_log_viewport`]. Scroll ops clamp
+    /// against it; `0`/unknown is treated as one row so clamping never divides by
+    /// zero. Held here so the pure scroll math (driven by `apply_intent`) has the
+    /// viewport without the layout/shell owning scroll state.
+    log_viewport: usize,
+    /// Whether the `?` help overlay is open. A capturing overlay drawn on top of the
+    /// current base view; defaults closed.
+    help_open: bool,
+    /// Whether the force-confirm modal is up — the `ConfirmForce` half of the quit
+    /// machine. Only mutable through the invariant-enforcing methods on
+    /// [`DashboardModel`] (`request_force`/`cancel_force`/`begin_quitting`), which keep
+    /// `confirm_force ⟹ is_quitting`; defaults closed.
+    confirm_force: bool,
+}
+
+impl UiState {
+    /// The raw selected index (over the visible set), **before** clamping. Use
+    /// [`clamped_selected`](UiState::clamped_selected) for a render-safe value.
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// The filter state (the single source of truth for filtering).
+    pub fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
+    /// The current view mode (list or a service's log, ADR-0027).
+    pub fn view(&self) -> &ViewMode {
+        &self.view
+    }
+
+    /// The log view's scroll/follow state (ADR-0027).
+    pub fn log_scroll(&self) -> &LogScroll {
+        &self.log_scroll
+    }
+
+    /// The selected index clamped to a visible set of `visible` rows: the last row
+    /// when the set shrank past the selection, `0` for an empty set. Internal to the
+    /// select ops; external callers route through
+    /// [`DashboardModel::selected_index`](DashboardModel::selected_index).
+    fn clamped_selected(&self, visible: usize) -> usize {
+        if visible == 0 {
+            0
+        } else {
+            self.selected.min(visible - 1)
+        }
+    }
+
+    /// Move the selection up one row (clamped at the top; no wrap).
+    fn select_up(&mut self, visible: usize) {
+        let cur = self.clamped_selected(visible);
+        self.selected = cur.saturating_sub(1);
+    }
+
+    /// Move the selection down one row (clamped at the bottom; no wrap).
+    fn select_down(&mut self, visible: usize) {
+        if visible == 0 {
+            self.selected = 0;
+            return;
+        }
+        let cur = self.clamped_selected(visible);
+        self.selected = (cur + 1).min(visible - 1);
+    }
+
+    /// Jump to the 1-based visible row `n`; ignored if `n` is `0` or exceeds the
+    /// visible count.
+    fn select_index(&mut self, n: usize, visible: usize) {
+        if n >= 1 && n <= visible {
+            self.selected = n - 1;
+        }
+    }
+
+    /// Jump to the first visible row (`g`).
+    fn select_first(&mut self) {
+        self.selected = 0;
+    }
+
+    /// Jump to the last visible row (`G`); the empty set stays at `0`.
+    fn select_last(&mut self, visible: usize) {
+        self.selected = visible.saturating_sub(1);
+    }
+}
+
+/// How long a timed [`Flash`] stays visible before it auto-expires (R1). A single
+/// tunable constant, mirroring [`SAMPLE_CADENCE`](crate::shell)'s role in the shell: a
+/// ~3–4 s band is long enough to read a one-line reload summary, short enough that it
+/// gets out of the way. Pinned flashes ([`pin_flash`](DashboardModel::pin_flash)) ignore
+/// it entirely.
+pub(crate) const FLASH_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// A transient one-line message surfaced in the footer (a reload summary, a parse
+/// failure, the no-supervisor startup refusal). Feature-agnostic: the flash names
+/// nothing reload-specific, it is merely the channel those callers post to.
+///
+/// `posted_at == Some(t)` is a **timed** flash posted at `t` — it auto-expires once
+/// [`FLASH_TIMEOUT`] has elapsed. `posted_at == None` is a **pinned** flash that never
+/// expires (the startup refusal, which leaves the run stopped with nothing else to say).
+#[derive(Debug, Clone)]
+pub struct Flash {
+    /// The line to show.
+    pub message: String,
+    /// When it was posted, or `None` for a pinned (never-expiring) flash.
+    pub posted_at: Option<Instant>,
+}
+
+/// The whole dashboard: header state plus one card per service.
+#[derive(Debug, Clone)]
+pub struct DashboardModel {
+    /// The config path the run loaded (shown in the header).
+    pub config_path: String,
+    /// When the dashboard attached (for the header uptime; the layout subtracts it
+    /// from a `now` passed in as data, so the model holds no clock).
+    pub started: Instant,
+    /// Seconds since local midnight **at the launch instant** ([`started`](Self::started))
+    /// — the wall-clock anchor the info view projects every time of day from (ADR-0034).
+    /// The pure core never reads a clock: the app stamps this once at seed via
+    /// [`set_started_tod`](Self::set_started_tod), and any later instant `t`'s time of
+    /// day is pure arithmetic — `(started_tod + (t − started).as_secs()) mod 86_400` —
+    /// over data already in the model. Defaults to `0` until the app sets the real anchor.
+    pub started_tod: u32,
+    /// One card per configured service, in config order.
+    pub cards: Vec<CardModel>,
+    /// The run's lifecycle state (running / quitting / stopped) — the single total
+    /// source for the header indicator, replacing the old `running`+`quitting` bool
+    /// pair. Set to [`Quitting`](RunState::Quitting) by
+    /// [`begin_quitting`](DashboardModel::begin_quitting) (`q`, ADR-0026): once
+    /// quitting, each service renders its real per-card drain progress
+    /// ([`stopping`](Badge::Stopping) until the engine confirms its stop, then
+    /// [`stopped`](Badge::Stopped)), the header shows `◓ quitting · draining N in-flight`,
+    /// and the footer becomes the force-quit prompt. Pure UI state; the actual drain is
+    /// the existing supervisor shutdown machine, not anything this flag drives.
+    pub run_state: RunState,
+    /// The current transient footer message, if any — a reload summary, a parse/refusal
+    /// error, or the pinned startup refusal. `None` when there is nothing to surface.
+    /// Posting overwrites; a timed flash auto-expires (see [`Flash`]), so the footer
+    /// reverts to its contextual line on its own.
+    pub flash: Option<Flash>,
+    /// The pure local UI state (selection + filter). Survives event folds; the shell
+    /// drives it via [`apply_intent`](DashboardModel::apply_intent).
+    pub ui: UiState,
+    /// The session high-water sparkline-ring capacity: the deepest Activity window seen
+    /// this run. Initialised to [`RING_CAPACITY_FLOOR`], ratcheted up (never down) by
+    /// [`set_ring_capacity`](Self::set_ring_capacity) as the terminal widens, and the depth
+    /// a newly-`Added` card adopts so every card's ring stays a comparable time series.
+    pub ring_capacity: usize,
+}
+
+impl DashboardModel {
+    /// Seed the model from config: the config path, the attach instant, and a card
+    /// per service.
+    pub fn seed(
+        config_path: impl Into<String>,
+        started: Instant,
+        mut cards: Vec<CardModel>,
+    ) -> Self {
+        // Stamp every card's timing anchors to the launch instant so a card living in a
+        // model always has them (ADR-0034) — the info view never has to special-case a
+        // missing anchor for a seeded card.
+        for card in &mut cards {
+            card.started_at = Some(started);
+            card.state_entered_at = Some(started);
+        }
+        Self {
+            config_path: config_path.into(),
+            started,
+            started_tod: 0,
+            cards,
+            run_state: RunState::Running,
+            flash: None,
+            ui: UiState::default(),
+            ring_capacity: RING_CAPACITY_FLOOR,
+        }
+    }
+
+    /// Set the wall-clock anchor — [`started_tod`](Self::started_tod), seconds since
+    /// local midnight at launch (ADR-0034). The app reads the real clock **once**,
+    /// post-seed, and hands the value in as data, so the pure core stays clock-free.
+    pub fn set_started_tod(&mut self, secs: u32) {
+        self.started_tod = secs;
+    }
+
+    /// Whether the dashboard has entered **quitting** mode (`q`, ADR-0026): the
+    /// graceful drain is in flight. Derived from [`run_state`](Self::run_state); the
+    /// shell/app read this rather than the enum directly.
+    pub fn is_quitting(&self) -> bool {
+        self.run_state == RunState::Quitting
+    }
+
+    /// Enter **quitting** mode (`q`, ADR-0026): the graceful drain has begun. Pure UI
+    /// state — it moves [`run_state`](Self::run_state) to [`Quitting`](RunState::Quitting)
+    /// (one-way; there is no transition back to `Running`) so the layout renders each
+    /// service's real per-card drain progress (`stopping`/`stopped`, driven by the engine's
+    /// per-service `service_paused(true)` as each thread joins) and the footer becomes the
+    /// force-quit prompt. It also
+    /// returns to the **list** view (leaving any open log) so the user sees the
+    /// drain-progress frame the ADR-0026 quitting target shows, and it **clears any
+    /// in-progress filter typing** (P0-A): once quitting, the shell must not route keys
+    /// into the filter. It also clears the `?` help and force-confirm overlays — the
+    /// drain frame owns the screen; only the force-confirm modal may re-appear, via
+    /// [`request_force`](Self::request_force). It drives **no** drain itself: the app
+    /// raises the first interrupt onto the existing supervisor shutdown machine in
+    /// parallel. Idempotent (a second `q` is a no-op; pressing `q` again raises the
+    /// confirm modal).
+    pub fn begin_quitting(&mut self) {
+        self.run_state = RunState::Quitting;
+        // Drop back to the list so the quitting frame (drain progress) is visible.
+        self.ui.view = ViewMode::List;
+        // Clear any active filter typing so `is_filter_typing()` is false while quitting.
+        self.ui.filter = Filter::Off;
+        // The drain frame owns the screen: drop both overlays. Only the force-confirm
+        // modal may re-appear, and only via `request_force` (which re-checks the invariant).
+        self.ui.help_open = false;
+        self.ui.confirm_force = false;
+    }
+
+    /// Whether the `?` help overlay is open (the shell draws it on top of the current
+    /// base view; the translator captures keys while it is up).
+    pub fn is_help_open(&self) -> bool {
+        self.ui.help_open
+    }
+
+    /// Toggle the `?` help overlay (`?`): open it from any base view, or close it again.
+    pub fn toggle_help(&mut self) {
+        self.ui.help_open = !self.ui.help_open;
+    }
+
+    /// Close the `?` help overlay (`Esc`); a no-op when it is not open.
+    pub fn close_help(&mut self) {
+        self.ui.help_open = false;
+    }
+
+    /// Whether the force-confirm modal is up — the `ConfirmForce` state of the quit
+    /// machine (the pair `(Quitting, confirm_force)`). The shell draws the modal iff this
+    /// is true, and routes keys through the capturing confirm translator.
+    pub fn is_confirming_force(&self) -> bool {
+        self.ui.confirm_force
+    }
+
+    /// Raise the force-confirm modal — the `Draining → ConfirmForce` transition (a second
+    /// `q`/`Ctrl-C` while quitting). It is a **no-op unless already quitting**, which is
+    /// the sole entry into `ConfirmForce` and keeps the invariant `confirm_force ⟹
+    /// is_quitting` (so the illegal `confirm_force && !quitting` triple is unreachable).
+    pub fn request_force(&mut self) {
+        if self.is_quitting() {
+            self.ui.confirm_force = true;
+        }
+    }
+
+    /// Dismiss the force-confirm modal back to plain `Draining` (`n`/`Esc`).
+    pub fn cancel_force(&mut self) {
+        self.ui.confirm_force = false;
+    }
+
+    /// The names of every still-in-flight (busy) service, in config order — the body of
+    /// the force-confirm modal (the work a forced kill would interrupt). Mirrors
+    /// [`in_flight_count`](Self::in_flight_count) at the name level.
+    pub fn in_flight_services(&self) -> impl Iterator<Item = &str> {
+        self.cards
+            .iter()
+            .filter(|c| c.badge == Badge::Busy)
+            .map(|c| c.name.as_str())
+    }
+
+    /// How many services are still **in-flight** (busy) — the drain count the quitting
+    /// header reports (`draining N in-flight`). Derived from the stored badges (a
+    /// service with a fire in flight is [`Busy`](Badge::Busy)); as each fire completes
+    /// the existing `FireOk`/`FireFailed` fold clears it, so the count falls without
+    /// any new engine event. Idle/stopped/starting services have no in-flight fire.
+    pub fn in_flight_count(&self) -> usize {
+        self.cards.iter().filter(|c| c.badge == Badge::Busy).count()
+    }
+
+    /// The cards currently **visible** under the active filter (case-insensitive
+    /// substring match on the service name), in config order, as a borrowing iterator
+    /// (no `Vec` allocation). With no filter, every card is visible. This is the set
+    /// selection indexes over and the layout renumbers `1..N` (ADR-0025 filter).
+    pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
+        let needle = self.ui.filter().needle().map(str::to_lowercase);
+        self.cards.iter().filter(move |c| match &needle {
+            None => true,
+            Some(needle) => c.name.to_lowercase().contains(needle.as_str()),
+        })
+    }
+
+    /// How many cards are visible under the active filter — counted **without**
+    /// allocating a `Vec` (the needle is lower-cased once, matches are counted). Used
+    /// wherever only the count is needed (e.g. clamping in [`apply_intent`]).
+    pub fn visible_count(&self) -> usize {
+        match self.ui.filter().needle() {
+            None => self.cards.len(),
+            Some(needle) => {
+                let needle = needle.to_lowercase();
+                self.cards
+                    .iter()
+                    .filter(|c| c.name.to_lowercase().contains(needle.as_str()))
+                    .count()
+            }
+        }
+    }
+
+    /// The selected row index over the **visible** set, clamped to the visible count
+    /// (the last row when the set shrank past the selection, `0` for an empty set).
+    /// The single selection accessor external callers (layout/footer) route through;
+    /// clamping during select ops stays internal to [`apply_intent`].
+    pub fn selected_index(&self) -> usize {
+        self.ui.selected.min(self.visible_count().saturating_sub(1))
+    }
+
+    /// Whether the user is mid-typing a filter (the shell routes keystrokes to it
+    /// rather than treating them as list commands). The single source of truth lives
+    /// in the model's [`Filter`]; the shell holds no parallel flag.
+    pub fn is_filter_typing(&self) -> bool {
+        self.ui.filter().is_typing()
+    }
+
+    /// The selected card (over the visible/filtered set), if any. `None` only when no
+    /// card is visible (empty model or a filter matching nothing).
+    pub fn selected_card(&self) -> Option<&CardModel> {
+        let idx = self.selected_index();
+        self.visible_cards().nth(idx)
+    }
+
+    /// Stamp the log view's viewport height (visible log rows), called by the shell
+    /// each frame so the pure scroll math (in [`apply_intent`](Self::apply_intent))
+    /// clamps against the real height (ADR-0027). The model holds no terminal; this is
+    /// the data hand-off, exactly as `now` is passed to the layout.
+    pub fn set_log_viewport(&mut self, height: usize) {
+        self.ui.log_viewport = height;
+    }
+
+    /// Stamp the wanted sparkline-ring capacity, derived shell-side from the Activity
+    /// column width and handed in as a plain `usize` each frame (ADR-0036) — the data
+    /// hand-off, exactly like [`set_log_viewport`]; the model holds no terminal. It is a
+    /// **resize-wider grow**: a `capacity` no larger than the current high-water is ignored
+    /// (the ring never shrinks, so a narrower terminal keeps the deeper history), otherwise
+    /// the high-water ratchets up and **every** card's ring grows to it — uniformly, so all
+    /// rings stay a comparable time series. Growing preserves every retained sample (see
+    /// [`FireRing::grow_to`](crate::history::FireRing::grow_to)).
+    pub fn set_ring_capacity(&mut self, capacity: usize) {
+        if capacity <= self.ring_capacity {
+            return;
+        }
+        self.ring_capacity = capacity;
+        for card in &mut self.cards {
+            card.ring.grow_to(capacity);
+        }
+    }
+
+    /// Whether the dashboard is currently showing a service's log view (ADR-0027). The
+    /// shell reads this to choose the log renderable + key table.
+    pub fn is_log_view(&self) -> bool {
+        self.ui.view.is_log()
+    }
+
+    /// The card whose log is currently shown, if in the log view (ADR-0027).
+    pub fn log_card(&self) -> Option<&CardModel> {
+        let service = self.ui.view.log_service()?;
+        self.cards.iter().find(|c| c.name == service)
+    }
+
+    /// Whether the dashboard is currently showing a service's info/detail view
+    /// (ADR-0030). The shell reads this to choose the info renderable + key table.
+    pub fn is_info_view(&self) -> bool {
+        self.ui.view.is_info()
+    }
+
+    /// The card whose detail is currently shown, if in the info view (ADR-0030).
+    pub fn info_card(&self) -> Option<&CardModel> {
+        let service = self.ui.view.info_service()?;
+        self.cards.iter().find(|c| c.name == service)
+    }
+
+    /// How many log lines the log view's service currently holds (its
+    /// [`LogRing`](crate::logring::LogRing) length), or `0` outside the log view / for
+    /// an unknown service. The line count the scroll math clamps against.
+    fn log_line_count(&self) -> usize {
+        self.log_card().map(|c| c.log.len()).unwrap_or(0)
+    }
+
+    /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state,
+    /// clamped against the **current** visible count. No `crossterm` types reach
+    /// here, so the transitions are unit-tested without a terminal.
+    pub fn apply_intent(&mut self, intent: UiIntent) {
+        let visible = self.visible_count();
+        // Log-view scroll math clamps against the live line count + the stamped
+        // viewport; resolved once here so the borrow of `self.ui` below is clean.
+        let lines = self.log_line_count();
+        let viewport = self.ui.log_viewport;
+        match intent {
+            UiIntent::SelectUp => self.ui.select_up(visible),
+            UiIntent::SelectDown => self.ui.select_down(visible),
+            UiIntent::SelectIndex(n) => self.ui.select_index(n, visible),
+            UiIntent::SelectFirst => self.ui.select_first(),
+            UiIntent::SelectLast => self.ui.select_last(visible),
+            UiIntent::FilterBegin => self.ui.filter.begin(),
+            UiIntent::FilterPush(c) => self.ui.filter.push(c),
+            UiIntent::FilterPop => self.ui.filter.pop(),
+            UiIntent::FilterConfirm => self.ui.filter.confirm(),
+            UiIntent::FilterClear => self.ui.filter.clear(),
+            UiIntent::LogToggle => self.toggle_log_view(),
+            UiIntent::LogExit => self.exit_log_view(),
+            UiIntent::LogScrollUp => {
+                if self.ui.view.is_log() {
+                    self.ui.log_scroll.scroll_up_by(1, lines, viewport);
+                }
+            }
+            UiIntent::LogScrollDown => {
+                if self.ui.view.is_log() {
+                    self.ui.log_scroll.scroll_down_by(1, lines, viewport);
+                }
+            }
+            UiIntent::LogHalfPageUp => {
+                if self.ui.view.is_log() {
+                    self.ui
+                        .log_scroll
+                        .scroll_up_by(half_page(viewport), lines, viewport);
+                }
+            }
+            UiIntent::LogHalfPageDown => {
+                if self.ui.view.is_log() {
+                    self.ui
+                        .log_scroll
+                        .scroll_down_by(half_page(viewport), lines, viewport);
+                }
+            }
+            UiIntent::LogPageUp => {
+                if self.ui.view.is_log() {
+                    self.ui
+                        .log_scroll
+                        .scroll_up_by(full_page(viewport), lines, viewport);
+                }
+            }
+            UiIntent::LogPageDown => {
+                if self.ui.view.is_log() {
+                    self.ui
+                        .log_scroll
+                        .scroll_down_by(full_page(viewport), lines, viewport);
+                }
+            }
+            UiIntent::LogTop => {
+                if self.ui.view.is_log() {
+                    self.ui.log_scroll.jump_top();
+                }
+            }
+            UiIntent::LogBottom => {
+                if self.ui.view.is_log() {
+                    self.ui.log_scroll.jump_bottom();
+                }
+            }
+            UiIntent::LogFollowToggle => {
+                if self.ui.view.is_log() {
+                    self.ui.log_scroll.toggle_follow(lines, viewport);
+                }
+            }
+            UiIntent::InfoToggle => self.toggle_info_view(),
+            UiIntent::InfoExit => self.exit_info_view(),
+            UiIntent::HelpToggle => self.toggle_help(),
+            UiIntent::HelpClose => self.close_help(),
+        }
+    }
+
+    /// Toggle the log view for the **selected** service (`l`, ADR-0027): from the list,
+    /// enter `Log{selected}` with a fresh (following) scroll; from a log, return to the
+    /// list. A no-op in the list view when nothing is selected.
+    fn toggle_log_view(&mut self) {
+        if self.ui.view.is_log() {
+            self.exit_log_view();
+        } else if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
+            self.ui.view = ViewMode::Log { service: name };
+            self.ui.log_scroll = LogScroll::default();
+        }
+    }
+
+    /// Return to the list view (`l`/`Esc` in the log view); a no-op when already in the
+    /// list.
+    fn exit_log_view(&mut self) {
+        self.ui.view = ViewMode::List;
+    }
+
+    /// Toggle the info view for the **selected** service (`i`, ADR-0030): from the list,
+    /// enter `Info{selected}`; from the info view, return to the list. A no-op in the
+    /// list view when nothing is selected. The info view is a static detail page, so
+    /// there is no scroll state to reset (unlike [`toggle_log_view`](Self::toggle_log_view)).
+    fn toggle_info_view(&mut self) {
+        if self.ui.view.is_info() {
+            self.exit_info_view();
+        } else if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
+            self.ui.view = ViewMode::Info { service: name };
+        }
+    }
+
+    /// Return to the list view (`i`/`Esc` in the info view); a no-op when already in the
+    /// list (ADR-0030).
+    fn exit_info_view(&mut self) {
+        self.ui.view = ViewMode::List;
+    }
+
+    /// Find a card by service name (mutable).
+    fn card_mut(&mut self, service: &str) -> Option<&mut CardModel> {
+        self.cards.iter_mut().find(|c| c.name == service)
+    }
+
+    /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
+    /// Unknown service names (a card we were not seeded with) are ignored. A following
+    /// log view auto-scrolls to the new bottom on the next render (the scroll state is
+    /// derived from the live line count), so no scroll bookkeeping is needed here.
+    pub fn apply_log(&mut self, line: LogLine) {
+        if let Some(card) = self.card_mut(&line.service) {
+            card.log.push(line.line);
+        }
+    }
+
+    /// Fold one observed event into the model, stamped with its arrival instant
+    /// `at`. Unknown service names (a card we were not seeded with) are ignored.
+    pub fn apply(&mut self, event: ServiceEvent, at: Instant) {
+        match event {
+            ServiceEvent::Armed { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The engine confirms the service is armed: settle it `Idle`. Lift
+                    // from `Starting` (the launch/restart transitional) — and recover a
+                    // `Stopped`/`Crashed` card a re-arm landed on — but never downgrade a
+                    // `Busy` card (a fire already in flight settles via its own ok/fail).
+                    if card.badge != Badge::Busy {
+                        card.enter(Badge::Idle, at);
+                    }
+                    // A successful (re-)arm lands the service on the current config, so
+                    // it is no longer stale (ADR-0028 restart-clears-stale).
+                    card.stale = false;
+                }
+            }
+            ServiceEvent::Paused { service, paused } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The engine confirms the off-loaded control stop completed: settle
+                    // the (optimistically `Stopping`) card to the terminal `Stopped`.
+                    // `paused == false` is the resume mirror → back to `Idle`.
+                    let badge = if paused { Badge::Stopped } else { Badge::Idle };
+                    card.enter(badge, at);
+                }
+            }
+            ServiceEvent::FireStarted { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    card.enter(Badge::Busy, at);
+                    card.in_flight_since = Some(at);
+                    card.breadcrumb.clear();
+                }
+            }
+            ServiceEvent::StepEntered {
+                service,
+                breadcrumb,
+            } => {
+                if let Some(card) = self.card_mut(&service) {
+                    card.breadcrumb = breadcrumb;
+                }
+            }
+            ServiceEvent::FireOk { service, elapsed } => {
+                if let Some(card) = self.card_mut(&service) {
+                    card.fires += 1;
+                    Self::complete_fire(card, at, FireOutcome::Ok, elapsed);
+                    // Settle a completed fire back to `Idle` — but only from `Busy`. If a
+                    // control `Stop` already moved the card to `Stopping` mid-fire, leave
+                    // it draining; its `Paused`(true) confirmation will land it `Stopped`.
+                    if card.badge == Badge::Busy {
+                        card.enter(Badge::Idle, at);
+                    }
+                }
+            }
+            ServiceEvent::FireFailed {
+                service,
+                reason,
+                elapsed,
+            } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // A **transient** fire fault (ADR-0030): it does NOT change service
+                    // state — the service stays armed and returns to `Idle`. The fault is
+                    // surfaced only as the bumped Errors count + the "last error" line.
+                    card.fires += 1;
+                    card.fail += 1;
+                    Self::complete_fire(card, at, FireOutcome::Failed, elapsed);
+                    if card.badge == Badge::Busy {
+                        card.enter(Badge::Idle, at);
+                    }
+                    card.breadcrumb = reason.clone();
+                    // Record the fault reason for the info view's "last error" line (ADR-0030).
+                    card.last_error = Some(reason);
+                }
+            }
+            ServiceEvent::Errored { service, reason } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // A swallowed trigger/service diagnostic — NOT a fire, and NOT a
+                    // crash: `fires`/`fail` and the service **state** are untouched. It is
+                    // a transient fault surfaced only via the Errors count + breadcrumb +
+                    // "last error" line, so a non-fire trigger error never masquerades as
+                    // a state change.
+                    card.errors += 1;
+                    card.breadcrumb = reason.clone();
+                    // Record the fault reason for the info view's "last error" line (ADR-0030).
+                    card.last_error = Some(reason);
+                }
+            }
+            ServiceEvent::Crashed { service, reason } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // An **involuntary** exit (an `init` fault): the service is no longer
+                    // running. Unlike a transient fault this DOES change state — to the
+                    // terminal `Crashed` alarm, which `s` (can_start) recovers. Also bump
+                    // the Errors count + record the reason so the crash is legible in the
+                    // Errors column and the info view's "last error" line.
+                    card.errors += 1;
+                    card.enter(Badge::Crashed, at);
+                    card.in_flight_since = None;
+                    card.breadcrumb = reason.clone();
+                    card.last_error = Some(reason);
+                }
+            }
+            // --- optimistic transitional group (ADR-0026): app-synthesized, folded
+            // here so the in-flight start/stop transition stays in the one reducer. ---
+            ServiceEvent::Starting { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The dashboard sent a `Start` (gated to a stopped/crashed card):
+                    // reflect it arming until `Armed` settles it `idle`. A `Start` is a
+                    // (re)start, so it re-anchors the info view's `Started` row (ADR-0034).
+                    card.enter(Badge::Starting, at);
+                    card.started_at = Some(at);
+                }
+            }
+            ServiceEvent::Stopping { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The dashboard sent a `Stop` (gated to an idle/busy card): reflect it
+                    // draining until `Paused(true)` settles it `stopped`.
+                    card.enter(Badge::Stopping, at);
+                }
+            }
+            // --- reconcile group (ADR-0028): app-synthesized, folded here so every
+            // model transition stays in the one reducer. ---
+            ServiceEvent::Added {
+                service,
+                trigger_label,
+                trigger_detail,
+                confined,
+            } => {
+                // Inserted as Stopped (not auto-started): seed a fresh card and set its
+                // badge to `Stopped` so it renders `stopped` and `s` (can_start) works —
+                // a `Starting` card could not be started.
+                let mut card = CardModel::seed(service, trigger_label, confined);
+                card.trigger_detail = trigger_detail;
+                // A bare seed starts at the floor; a card added after a resize adopts the
+                // current high-water depth so it stays a comparable time series with its
+                // peers (ADR-0036), not a stale 256.
+                card.ring.grow_to(self.ring_capacity);
+                // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
+                // `state_entered_at` as the badge moves Starting → Stopped.
+                card.started_at = Some(at);
+                card.enter(Badge::Stopped, at);
+                self.cards.push(card);
+            }
+            ServiceEvent::Orphaned { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Flag only — the running badge is untouched (an orphan keeps running).
+                    card.orphan = true;
+                }
+            }
+            ServiceEvent::Adopted { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Re-bound to its running instance; stale is set separately.
+                    card.orphan = false;
+                }
+            }
+            ServiceEvent::StaleChanged { service, stale } => {
+                if let Some(card) = self.card_mut(&service) {
+                    card.stale = stale;
+                }
+            }
+        }
+    }
+
+    /// Mark the in-flight fire as finished: fold the **engine-measured** `duration`
+    /// carried on the completion event into `busy_total` (the cumulative completed-fire
+    /// runtime the info view reports, ADR-0030), record it as the `last_fire` (its
+    /// instant, `outcome`, and duration — the info view's `Last fire` row, ADR-0034), and
+    /// clear the in-flight marker. `at` is the completion instant (already carried by the
+    /// `FireOk`/`FireFailed` arms) and stays the `last_fire.at`; `duration` is the
+    /// authoritative fire span the engine timed, folded instead of `at - in_flight_since`
+    /// so a fire that starts and finishes inside one drain window (its arrival gap ≈ 0)
+    /// still contributes its real ms. The `in_flight_since.is_some()` guard keeps a stray
+    /// completion with no in-flight fire folding nothing. The exact fire count still
+    /// advances via those arms (the `Runs` cell); the per-fire *duration* is no longer
+    /// stored on the ring — the sparkline now samples per-interval busy activity on a
+    /// steady cadence (see [`sample_activity`](Self::sample_activity)), so the ring is fed
+    /// uniformly across all services rather than only when one fires.
+    fn complete_fire(card: &mut CardModel, at: Instant, outcome: FireOutcome, duration: Duration) {
+        if card.in_flight_since.is_some() {
+            card.busy_total += duration;
+            card.last_fire = Some(LastFire {
+                at,
+                outcome,
+                duration,
+            });
+        }
+        card.in_flight_since = None;
+    }
+
+    /// Sample every card's current activity onto its ring, one magnitude per call —
+    /// the **steady-cadence** sparkline driver (the shell calls this on a fixed
+    /// interval, passing `now` as data so the core stays clock-free). For each card the
+    /// magnitude is the **per-interval busy delta** measured by a monotonic accumulator:
+    /// `busy_elapsed(now) = busy_total + in_flight_since.map(|s| now − s)` is the total
+    /// busy time accrued by `now`, and the pushed delta is `busy_elapsed(now) −
+    /// busy_sampled` (the value captured at the previous sample), in ms. The new baseline
+    /// is then `busy_elapsed(now)`. While a fire runs uninterrupted the delta is ≈ one
+    /// cadence; while idle it is `0`, so a window spanning a busy↔idle transition holds
+    /// both and the chart moves. Because **every** ring advances by exactly one per call, a
+    /// column of sparklines is a comparable time series across services under one cadence.
+    ///
+    /// Unlike the old `max(in_flight_since, last_sample)` clamp, a fire shorter than one
+    /// cadence is **not dropped**: [`complete_fire`](Self::complete_fire) folds its full
+    /// duration into `busy_total`, so a fire that starts and finishes between two samples
+    /// still lands its ms in the next sample's delta via the `busy_total` term — and a fire
+    /// spanning the in-flight boundary is split across samples with no loss and no
+    /// double-count. The column is still an at-a-glance activity *trend*; `Runs` remains
+    /// the exact count.
+    pub fn sample_activity(&mut self, now: Instant) {
+        for card in &mut self.cards {
+            // The total busy time accrued by `now`: the cumulative completed-fire runtime
+            // plus the still-in-flight remainder. Monotonically non-decreasing per card.
+            let now_elapsed = card.busy_total
+                + card
+                    .in_flight_since
+                    .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+            // The per-interval delta is the rise since the last sample; advance the baseline.
+            let delta = now_elapsed.saturating_sub(card.busy_sampled);
+            card.ring.push(delta.as_millis() as u32);
+            card.busy_sampled = now_elapsed;
+        }
+    }
+
+    /// Post a **timed** transient flash, stamped at `now`. Posting always overwrites, so a
+    /// new message replaces the old one and resets its expiry window (A5). Clock-free: the
+    /// instant arrives as data, exactly like [`sample_activity`](Self::sample_activity).
+    pub fn flash(&mut self, message: impl Into<String>, now: Instant) {
+        self.flash = Some(Flash {
+            message: message.into(),
+            posted_at: Some(now),
+        });
+    }
+
+    /// Post a **pinned** flash that never auto-expires — used only by the no-supervisor
+    /// startup refusal (R5), which leaves the run stopped with nothing else to render.
+    pub fn pin_flash(&mut self, message: impl Into<String>) {
+        self.flash = Some(Flash {
+            message: message.into(),
+            posted_at: None,
+        });
+    }
+
+    /// The live flash message as of `now`, or `None` if there is none or a timed one has
+    /// expired. The pure expiry decision (A2): a pinned flash is always live; a timed one
+    /// is live while `now` is within [`FLASH_TIMEOUT`] of its post. Read-only — an expired
+    /// flash simply stops being reported, it is not mutated on read.
+    pub fn flash_message(&self, now: Instant) -> Option<&str> {
+        let flash = self.flash.as_ref()?;
+        match flash.posted_at {
+            None => Some(&flash.message),
+            Some(posted_at) if now.saturating_duration_since(posted_at) < FLASH_TIMEOUT => {
+                Some(&flash.message)
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn model() -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "interval 30s", false)],
+        )
+    }
+
+    fn card<'a>(m: &'a DashboardModel, name: &str) -> &'a CardModel {
+        m.cards.iter().find(|c| c.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_card_begins_starting_until_armed() {
+        let m = model();
+        // A freshly seeded card is `starting` (arming) until `service_armed` lands it idle.
+        assert_eq!(card(&m, "svc").badge, Badge::Starting);
+    }
+
+    #[test]
+    fn armed_lifts_starting_to_idle() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Idle);
+    }
+
+    #[test]
+    fn fire_started_sets_busy_and_in_flight() {
+        let mut m = model();
+        let t = Instant::now();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Busy);
+        assert_eq!(c.in_flight_since, Some(t));
+    }
+
+    #[test]
+    fn step_entered_updates_the_breadcrumb() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::StepEntered {
+                service: "svc".into(),
+                breadcrumb: "▶ coder".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").breadcrumb, "▶ coder");
+    }
+
+    #[test]
+    fn fire_ok_increments_counts_and_returns_to_idle() {
+        let mut m = model();
+        let start = Instant::now();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::ZERO,
+            },
+            start + Duration::from_millis(50),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Idle);
+        assert_eq!((c.fires, c.fail), (1, 0));
+        // Completing a fire clears the in-flight marker but no longer pushes a per-fire
+        // duration: the sparkline is now fed by `sample_activity` on a steady cadence,
+        // so the ring stays empty until a sample is taken.
+        assert_eq!(c.in_flight_since, None);
+        assert_eq!(c.ring.len(), 0);
+    }
+
+    #[test]
+    fn fire_failed_counts_the_failure_and_returns_to_idle() {
+        // A transient fire fault does NOT change service state (ADR-0030): the service
+        // stays armed and returns to `idle`; only the fail count + breadcrumb record it.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::FireFailed {
+                service: "svc".into(),
+                reason: "boom".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Idle);
+        assert_eq!((c.fires, c.fail), (1, 1));
+        assert_eq!(c.breadcrumb, "boom");
+    }
+
+    #[test]
+    fn service_error_counts_an_error_without_changing_state_or_counting_a_fail() {
+        // A swallowed trigger diagnostic (not a fire, not a crash): it bumps `errors` and
+        // the breadcrumb but leaves the service **state** untouched — `fires`/`fail` stay
+        // 0 and the badge does not change (the card was `starting`).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Errored {
+                service: "svc".into(),
+                reason: "afkd: board unreachable".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Starting);
+        assert_eq!(c.errors, 1);
+        assert_eq!((c.fires, c.fail), (0, 0));
+        assert_eq!(c.breadcrumb, "afkd: board unreachable");
+    }
+
+    #[test]
+    fn service_error_does_not_clobber_an_in_flight_fire() {
+        // A diagnostic raised mid-fire (e.g. an attempt-comment post failure) bumps
+        // `errors` and the breadcrumb but leaves the busy badge intact.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Errored {
+                service: "svc".into(),
+                reason: "afkd: post failed".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Busy);
+        assert_eq!(c.errors, 1);
+    }
+
+    #[test]
+    fn a_crash_sets_the_terminal_badge_and_can_restart() {
+        // An involuntary exit (an `init` fault) lands the service in the terminal
+        // `crashed` alarm: distinct from a transient fault, it DOES change state, bumps
+        // the Errors count + records the reason, and is startable (`s` recovers it).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "init failed: boom".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Crashed);
+        assert!(c.badge.can_start());
+        assert_eq!(c.errors, 1);
+        assert_eq!((c.fires, c.fail), (0, 0));
+        assert_eq!(c.last_error.as_deref(), Some("init failed: boom"));
+    }
+
+    #[test]
+    fn stop_sends_stopping_then_paused_confirms_stopped() {
+        // The optimistic transitional flow (ADR-0026): a `Stopping` edge (the dashboard
+        // sent a `Stop`) shows `stopping`, and the engine's `Paused(true)` confirmation
+        // settles the terminal `stopped`.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopped);
+    }
+
+    #[test]
+    fn an_in_flight_fire_completing_does_not_unstick_a_stopping_card() {
+        // If a `Stop` lands while a fire is in flight, the fire's own ok/fail completion
+        // must NOT flip the draining card back to idle — it stays `stopping` until the
+        // engine confirms `stopped`.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+    }
+
+    #[test]
+    fn sample_activity_advances_every_ring_uniformly() {
+        // Two cards: one busy (a fire in flight), one idle. Each `sample_activity` call
+        // pushes exactly one magnitude onto EVERY ring (uniform cadence), so the rings
+        // grow together; the busy ring's samples rise (> 0) while the idle ring's are all
+        // 0 (flat baseline).
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("busy_svc", "manual", false),
+                CardModel::seed("idle_svc", "manual", false),
+            ],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "busy_svc".into(),
+            },
+            start,
+        );
+        // Sample N times at increasing instants.
+        let n = 5;
+        for i in 1..=n {
+            m.sample_activity(start + Duration::from_secs(i));
+        }
+        let busy = card(&m, "busy_svc");
+        let idle = card(&m, "idle_svc");
+        // Both rings advanced by N (uniform cadence).
+        assert_eq!(busy.ring.len(), n as usize);
+        assert_eq!(idle.ring.len(), n as usize);
+        // The busy ring is a FLAT PLATEAU bounded to one cadence: with 1 s spacing and a
+        // fire started at `m.started`, each per-interval delta is exactly 1000 ms — no
+        // cumulative push, so the sequence is not the old monotonically rising staircase.
+        let busy_vals: Vec<u32> = busy.ring.iter().copied().collect();
+        assert!(
+            busy_vals.iter().all(|&v| v == 1000),
+            "busy samples are a one-cadence plateau: {busy_vals:?}"
+        );
+        assert!(
+            !busy_vals.windows(2).all(|w| w[1] > w[0]),
+            "busy samples are NOT a rising staircase: {busy_vals:?}"
+        );
+        // The idle ring reads a flat 0 baseline.
+        let idle_vals: Vec<u32> = idle.ring.iter().copied().collect();
+        assert!(
+            idle_vals.iter().all(|&v| v == 0),
+            "idle samples are flat 0: {idle_vals:?}"
+        );
+    }
+
+    #[test]
+    fn seeded_card_ring_starts_at_the_floor() {
+        // A freshly seeded model's card rings start at the minimum window (the floor a
+        // narrow terminal keeps).
+        let m = model();
+        assert_eq!(card(&m, "svc").ring.capacity(), RING_CAPACITY_FLOOR);
+        assert_eq!(m.ring_capacity, RING_CAPACITY_FLOOR);
+    }
+
+    #[test]
+    fn set_ring_capacity_grows_every_card_and_preserves_samples() {
+        // A wider Activity column deepens EVERY card's ring uniformly, retaining the
+        // samples each ring already holds.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("b", "manual", false),
+            ],
+        );
+        let start = m.started;
+        for i in 1..=3 {
+            m.sample_activity(start + Duration::from_secs(i));
+        }
+        let before: Vec<Vec<u32>> = m
+            .cards
+            .iter()
+            .map(|c| c.ring.iter().copied().collect())
+            .collect();
+        let bigger = RING_CAPACITY_FLOOR + 1024;
+        m.set_ring_capacity(bigger);
+        for (card, samples) in m.cards.iter().zip(&before) {
+            assert_eq!(card.ring.capacity(), bigger, "every ring grows uniformly");
+            let after: Vec<u32> = card.ring.iter().copied().collect();
+            assert_eq!(&after, samples, "retained samples are unchanged");
+        }
+    }
+
+    #[test]
+    fn set_ring_capacity_keeps_high_water_on_shrink() {
+        // The high-water never shrinks: a narrower terminal draws fewer cells from the same
+        // deeper ring, so the retained history survives.
+        let mut m = model();
+        m.set_ring_capacity(2048);
+        m.set_ring_capacity(300);
+        assert_eq!(m.ring_capacity, 2048);
+        for card in &m.cards {
+            assert_eq!(
+                card.ring.capacity(),
+                2048,
+                "the ring stays at the high-water"
+            );
+        }
+    }
+
+    #[test]
+    fn added_card_adopts_current_high_water_capacity() {
+        // A card added after a resize adopts the high-water depth, not the stale floor, so
+        // it is a comparable time series with its peers.
+        let mut m = model();
+        let high_water = RING_CAPACITY_FLOOR + 1024;
+        m.set_ring_capacity(high_water);
+        m.apply(
+            ServiceEvent::Added {
+                service: "late".into(),
+                trigger_label: "manual".into(),
+                trigger_detail: "manual".into(),
+                confined: false,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "late").ring.capacity(), high_water);
+    }
+
+    #[test]
+    fn busy_to_idle_transition_drops_to_zero() {
+        // A busy→idle transition must make the chart move. Under the accumulator the first
+        // post-completion sample captures the residual busy *tail* (the busy time between
+        // the previous sample and the `FireOk`, folded into `busy_total`), so it is > 0 —
+        // the old immediate-drop bug is fixed. Only a *fully idle* interval afterwards
+        // reads 0, so the window holds both the residual tail and a true 0.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start,
+        );
+        m.sample_activity(start + Duration::from_secs(1));
+        m.sample_activity(start + Duration::from_secs(2));
+        // Complete the fire mid-interval, then sample: this bin captures the residual tail
+        // (+2..+2.5 s = 500 ms) via `busy_total`, not an immediate 0. The carried
+        // `elapsed` (2500 ms) matches the observed span, so the fold is behaviour-neutral.
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(2500),
+            },
+            start + Duration::from_millis(2500),
+        );
+        m.sample_activity(start + Duration::from_secs(3));
+        // A subsequent fully-idle interval reads a true 0.
+        m.sample_activity(start + Duration::from_secs(4));
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        assert_eq!(
+            vals.last(),
+            Some(&0),
+            "the fully-idle sample reads 0: {vals:?}"
+        );
+        assert_eq!(
+            vals[vals.len() - 2],
+            500,
+            "the residual-tail bin is the in-interval busy, not an immediate 0: {vals:?}"
+        );
+        assert!(
+            vals.iter().any(|&v| v > 0) && vals.contains(&0),
+            "window holds both non-zero and 0: {vals:?}"
+        );
+    }
+
+    #[test]
+    fn idle_to_busy_transition_is_nonzero() {
+        // An idle→busy transition must make the chart move: once a fire starts, the next
+        // sample reads non-zero, so the window holds both a 0 and a non-zero.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.sample_activity(start + Duration::from_secs(1)); // idle: 0
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start + Duration::from_millis(1500),
+        );
+        m.sample_activity(start + Duration::from_secs(2)); // busy: > 0
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        assert!(
+            vals.last().is_some_and(|&v| v > 0),
+            "post-start sample is non-zero: {vals:?}"
+        );
+        assert!(
+            vals.iter().any(|&v| v > 0) && vals.contains(&0),
+            "window holds both 0 and non-zero: {vals:?}"
+        );
+    }
+
+    #[test]
+    fn first_busy_sample_is_bounded_to_one_interval() {
+        // The opening delta is bounded to ≈ one interval: `busy_sampled` starts at `ZERO`
+        // and the first `busy_elapsed` only counts from `in_flight_since`, so the delta is
+        // the in-interval busy portion — never the whole elapsed-since-start.
+        // (a) Session opening: a fire in flight since attach, first sample at +1 s ⇒ 1000,
+        // one interval, not a multiple of uptime.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start,
+        );
+        m.sample_activity(start + Duration::from_secs(1));
+        assert_eq!(
+            card(&m, "svc").ring.iter().last().copied(),
+            Some(1000),
+            "opening sample is bounded to one interval"
+        );
+
+        // (b) Mid-interval fire start: advance `busy_sampled` (it stays at `ZERO` across
+        // five idle samples), start a fire at +5.5 s, sample at +6 s ⇒ 500 — only the
+        // in-interval busy portion.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        for i in 1..=5 {
+            m.sample_activity(start + Duration::from_secs(i));
+        }
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start + Duration::from_millis(5500),
+        );
+        m.sample_activity(start + Duration::from_secs(6));
+        assert_eq!(
+            card(&m, "svc").ring.iter().last().copied(),
+            Some(500),
+            "mid-interval start contributes only its in-interval portion"
+        );
+    }
+
+    #[test]
+    fn sub_tick_fire_is_not_dropped() {
+        // A fire that both starts and finishes strictly between two samples must not
+        // vanish. The old `max(in_flight_since, last_sample)` clamp pushed 0 (the fire was
+        // already over by the next sample); the accumulator captures its full duration via
+        // `busy_total` at the next sample.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        // Establish a baseline at +1 s (idle ⇒ 0).
+        m.sample_activity(start + Duration::from_secs(1));
+        // A 400 ms fire entirely inside the +1..+2 interval.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start + Duration::from_millis(1200),
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(400),
+            },
+            start + Duration::from_millis(1600),
+        );
+        m.sample_activity(start + Duration::from_secs(2));
+        assert_eq!(
+            card(&m, "svc").ring.iter().last().copied(),
+            Some(400),
+            "the sub-tick fire's 400 ms lands in exactly one bin, not 0"
+        );
+    }
+
+    #[test]
+    fn busy_spanning_a_boundary_splits_without_loss() {
+        // A fire spanning several sample boundaries is split across bins with no loss
+        // and no double-count. A 2000 ms fire (+0.5..+2.5 s) sampled at +1, +2, +3 yields
+        // deltas 500, 1000, 500 — the last bin is the residual tail captured via
+        // `busy_total` after `FireOk` clears `in_flight_since`.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start + Duration::from_millis(500),
+        );
+        m.sample_activity(start + Duration::from_secs(1));
+        m.sample_activity(start + Duration::from_secs(2));
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(2000),
+            },
+            start + Duration::from_millis(2500),
+        );
+        m.sample_activity(start + Duration::from_secs(3));
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        assert_eq!(
+            vals,
+            vec![500, 1000, 500],
+            "split into three bins: {vals:?}"
+        );
+        assert_eq!(
+            vals.iter().sum::<u32>(),
+            2000,
+            "the deltas sum to the true busy with no loss or double-count: {vals:?}"
+        );
+        // No bin exceeds the true busy accrued in its interval ([0.5,1]=500, [1,2]=1000,
+        // [2,3]=500, the fire ending at +2.5).
+        assert!(
+            vals[0] <= 500 && vals[1] <= 1000 && vals[2] <= 500,
+            "{vals:?}"
+        );
+    }
+
+    /// A single-card model for the carried-duration sparkline tests.
+    fn one(name: &str) -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(name, "manual", false)],
+        )
+    }
+
+    #[test]
+    fn short_fire_same_drain_window_is_visible() {
+        // A 29 ms fire whose `FireStarted` and `FireOk` land in
+        // the SAME drain window (no sample between, arrival gap ≈ 0) must still be visible.
+        // Today's `at - in_flight_since` fold would yield 0 here (the bug); folding the
+        // engine-measured `elapsed` lands the real 29 ms in the next sample's bin.
+        let mut m = one("svc");
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(29),
+            },
+            t, // same instant: the arrival gap carries nothing — only `elapsed` does
+        );
+        m.sample_activity(t + Duration::from_secs(1));
+        assert_eq!(
+            card(&m, "svc").ring.iter().last().copied(),
+            Some(29),
+            "the same-window fire's 29 ms lands in the bin, not 0"
+        );
+        // And it renders above the alive baseline (a flat-idle bin renders the floor only).
+        let busy =
+            crate::sparkline::sparkline(&[29], crate::sparkline::SparkStyle::Braille, 1, true);
+        let baseline =
+            crate::sparkline::sparkline(&[0], crate::sparkline::SparkStyle::Braille, 1, true);
+        assert_ne!(
+            busy, baseline,
+            "the 29 ms bin renders above the alive baseline"
+        );
+    }
+
+    #[test]
+    fn same_carried_duration_yields_same_busy_total_regardless_of_arrival_gap() {
+        // The fold is over the carried duration, not a subtraction of arrival instants.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("prompt", "manual", false),
+                CardModel::seed("laggy", "manual", false),
+            ],
+        );
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "prompt".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "prompt".into(),
+                elapsed: Duration::from_millis(40),
+            },
+            t, // instant arrival
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "laggy".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "laggy".into(),
+                elapsed: Duration::from_millis(40),
+            },
+            t + Duration::from_secs(5), // a 5 s arrival gap the fold must ignore
+        );
+        assert_eq!(card(&m, "prompt").busy_total, Duration::from_millis(40));
+        assert_eq!(
+            card(&m, "laggy").busy_total,
+            Duration::from_millis(40),
+            "the arrival gap does not inflate the busy total — only the carried duration counts"
+        );
+    }
+
+    #[test]
+    fn single_short_fire_renders_above_baseline() {
+        // An idle baseline, then a 29 ms fire fully
+        // inside one interval, sampled at the interval's end. The bin reads 29 and its alive
+        // Braille render sits above the baseline the idle bins render.
+        let mut m = one("svc");
+        let t = m.started;
+        m.sample_activity(t + Duration::from_secs(1)); // idle baseline ⇒ 0
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_millis(1200),
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(29),
+            },
+            t + Duration::from_millis(1300),
+        );
+        m.sample_activity(t + Duration::from_secs(2));
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        assert_eq!(
+            vals,
+            vec![0, 29],
+            "an idle bin then the 29 ms fire bin: {vals:?}"
+        );
+        // The alive render of the real ring differs from a flat-idle ring of the same length:
+        // the busy bin is ≥ 1 notch above the continuous baseline floor.
+        let rendered =
+            crate::sparkline::sparkline(&vals, crate::sparkline::SparkStyle::Braille, 8, true);
+        let flat =
+            crate::sparkline::sparkline(&[0, 0], crate::sparkline::SparkStyle::Braille, 8, true);
+        assert_ne!(
+            rendered, flat,
+            "the short fire lifts the chart above baseline"
+        );
+    }
+
+    #[test]
+    fn spanning_fire_folds_exactly_the_carried_duration() {
+        // A fire spanning two sample boundaries whose carried `elapsed` (2100 ms) is the
+        // authoritative total — deliberately a touch longer than the naive `at - since`
+        // (2000 ms wall span). The provisional in-flight bins plus the residual-tail bin sum
+        // to exactly the carried duration, with no negative or dropped delta.
+        let mut m = one("svc");
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_millis(500),
+        );
+        m.sample_activity(t + Duration::from_secs(1)); // provisional: 500
+        m.sample_activity(t + Duration::from_secs(2)); // provisional: 1000
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(2100), // authoritative, ≠ the 2000 ms span
+            },
+            t + Duration::from_millis(2500),
+        );
+        m.sample_activity(t + Duration::from_secs(3)); // residual tail: 2100 - 1500 = 600
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        assert_eq!(
+            vals,
+            vec![500, 1000, 600],
+            "split into three bins: {vals:?}"
+        );
+        assert_eq!(
+            vals.iter().sum::<u32>(),
+            2100,
+            "the bins sum to exactly the carried duration, not the wall span: {vals:?}"
+        );
+        assert!(
+            vals.iter().all(|&v| v <= 2100),
+            "no bin and no delta is negative or over-large: {vals:?}"
+        );
+    }
+
+    #[test]
+    fn repeated_short_fires_show_periodic_bumps() {
+        // A card firing a short 29 ms fire each cycle, with
+        // a busy sample then an idle sample per cycle, draws periodic bumps — alternating
+        // non-zero and zero bins — while an idle card stays flat 0.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("tick", "manual", false),
+                CardModel::seed("idle", "manual", false),
+            ],
+        );
+        let start = m.started;
+        for i in 0..3 {
+            let base = start + Duration::from_secs(2 * i);
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: "tick".into(),
+                },
+                base,
+            );
+            m.apply(
+                ServiceEvent::FireOk {
+                    service: "tick".into(),
+                    elapsed: Duration::from_millis(29),
+                },
+                base, // start + complete in one window
+            );
+            m.sample_activity(base + Duration::from_secs(1)); // captures the 29 ms fire
+            m.sample_activity(base + Duration::from_secs(2)); // an idle window ⇒ 0
+        }
+        let tick: Vec<u32> = card(&m, "tick").ring.iter().copied().collect();
+        assert_eq!(
+            tick,
+            vec![29, 0, 29, 0, 29, 0],
+            "each fired interval bumps the chart, idle intervals drop to 0: {tick:?}"
+        );
+        let distinct: std::collections::HashSet<u32> = tick.iter().copied().collect();
+        assert!(
+            distinct.len() >= 2 && tick.iter().any(|&v| v > 0),
+            "the ring is not flat — it has a bump per fired interval: {tick:?}"
+        );
+        // The contrast: a never-fired card's ring is a flat 0 baseline.
+        let idle: Vec<u32> = card(&m, "idle").ring.iter().copied().collect();
+        assert!(
+            idle.iter().all(|&v| v == 0),
+            "the idle card stays flat 0: {idle:?}"
+        );
+    }
+
+    #[test]
+    fn badge_is_alive_gates_the_baseline() {
+        // The single predicate `layout.rs` feeds to `sparkline`. The four
+        // live/transitional states render a baseline; the terminal / not-running states
+        // may render blank.
+        for badge in [Badge::Starting, Badge::Idle, Badge::Busy, Badge::Stopping] {
+            assert!(badge.is_alive(), "{badge:?} is alive");
+        }
+        for badge in [Badge::Stopped, Badge::Crashed, Badge::Exiting] {
+            assert!(!badge.is_alive(), "{badge:?} is not alive");
+        }
+    }
+
+    #[test]
+    fn an_init_fault_crashes_rather_than_staying_idle() {
+        // An init fault now emits `service_crashed` (no `armed`, no fire): the card lands
+        // in the terminal `crashed` alarm — visibly distinct from a healthy idle service.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "init failed, skipping its work: boom".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Crashed);
+        assert_ne!(c.badge, Badge::Idle);
+    }
+
+    fn five() -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("nightly_docs", "interval·1h", false),
+                CardModel::seed("poll_inbox", "hourly·:15", false),
+                CardModel::seed("standup_prep", "daily·09:00", false),
+                CardModel::seed("rebuild_docs", "watch·docs/", false),
+            ],
+        )
+    }
+
+    #[test]
+    fn selection_defaults_to_the_first_row() {
+        let m = five();
+        assert_eq!(m.selected_index(), 0);
+        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+    }
+
+    #[test]
+    fn down_moves_and_clamps_at_the_bottom() {
+        let mut m = five();
+        for _ in 0..4 {
+            m.apply_intent(UiIntent::SelectDown);
+        }
+        assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+        // One more is a no-op (no wrap).
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+    }
+
+    #[test]
+    fn up_moves_and_clamps_at_the_top() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
+        // Past the top stays at the top (no wrap).
+        m.apply_intent(UiIntent::SelectUp);
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+    }
+
+    #[test]
+    fn number_jump_selects_the_one_based_visible_row() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(3));
+        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
+        m.apply_intent(UiIntent::SelectIndex(1));
+        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+    }
+
+    #[test]
+    fn number_jump_out_of_range_is_ignored() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(2));
+        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
+        // 9 exceeds the 5 visible rows → ignored, selection unchanged.
+        m.apply_intent(UiIntent::SelectIndex(9));
+        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
+        // 0 is never a valid 1-based row → ignored.
+        m.apply_intent(UiIntent::SelectIndex(0));
+        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
+    }
+
+    #[test]
+    fn selection_clamps_when_the_set_shrinks_and_survives_growth() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(5)); // last row
+        assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+        // Shrink: drop to two cards → selection clamps to the last visible (idx 1).
+        m.cards.truncate(2);
+        assert_eq!(m.selected_index(), 1);
+        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
+        // The raw index is preserved, so re-growing restores the deeper selection.
+        let restored = five();
+        m.cards = restored.cards;
+        assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+    }
+
+    #[test]
+    fn selection_survives_an_event_fold() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(4));
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        // Folding an event does not disturb the selection.
+        assert_eq!(m.selected_card().unwrap().name, "standup_prep");
+    }
+
+    #[test]
+    fn filter_substring_match_is_case_insensitive() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "DOC".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        let names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
+        assert_eq!(names, vec!["nightly_docs", "rebuild_docs"]);
+    }
+
+    #[test]
+    fn filter_renumbers_and_clamps_the_selection() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(5)); // rebuild_docs in the full list
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "poll".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        // Only one match remains → selection clamps onto it (was idx 4).
+        assert_eq!(m.visible_count(), 1);
+        let names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
+        assert_eq!(names, vec!["poll_inbox"]);
+        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
+        // The first (and only) visible row renumbers to 1.
+        assert_eq!(m.selected_index(), 0);
+    }
+
+    #[test]
+    fn esc_clears_the_filter() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), 2);
+        m.apply_intent(UiIntent::FilterClear);
+        assert_eq!(m.ui.filter(), &Filter::Off);
+        assert_eq!(m.visible_count(), 5);
+    }
+
+    #[test]
+    fn confirm_keeps_filtering_but_leaves_typing() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert!(m.is_filter_typing());
+        m.apply_intent(UiIntent::FilterConfirm);
+        // Still filtered (Active), but no longer typing.
+        assert!(!m.is_filter_typing());
+        assert_eq!(m.ui.filter(), &Filter::Active("doc".to_string()));
+        assert_eq!(m.visible_count(), 2);
+    }
+
+    #[test]
+    fn confirm_an_empty_needle_turns_the_filter_off() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        m.apply_intent(UiIntent::FilterConfirm);
+        assert_eq!(m.ui.filter(), &Filter::Off);
+        assert_eq!(m.visible_count(), 5);
+    }
+
+    #[test]
+    fn push_and_pop_are_inert_when_not_typing() {
+        let mut m = five();
+        // Active (not typing): push/pop must not edit the needle.
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        m.apply_intent(UiIntent::FilterConfirm);
+        m.apply_intent(UiIntent::FilterPush('x'));
+        m.apply_intent(UiIntent::FilterPop);
+        assert_eq!(m.ui.filter(), &Filter::Active("doc".to_string()));
+    }
+
+    #[test]
+    fn backspace_edits_the_filter() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "docs".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), 2);
+        m.apply_intent(UiIntent::FilterPop); // "doc" still matches both
+        assert_eq!(m.ui.filter(), &Filter::Typing("doc".to_string()));
+        assert_eq!(m.visible_count(), 2);
+    }
+
+    #[test]
+    fn begin_filter_sets_an_empty_filter_showing_everything() {
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        assert_eq!(m.ui.filter(), &Filter::Typing(String::new()));
+        assert!(m.is_filter_typing());
+        assert_eq!(m.visible_count(), 5);
+    }
+
+    #[test]
+    fn visible_count_matches_visible_cards() {
+        let mut m = five();
+        assert_eq!(m.visible_count(), m.visible_cards().count());
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), m.visible_cards().count());
+        assert_eq!(m.visible_count(), 2);
+    }
+
+    #[test]
+    fn selected_index_clamps_to_the_visible_set() {
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(5)); // raw idx 4
+        assert_eq!(m.selected_index(), 4);
+        // Filter to a single match → the clamp pins selected_index to 0.
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "poll".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), 1);
+        assert_eq!(m.selected_index(), 0);
+    }
+
+    // ---- ADR-0027 log view: view-mode toggle + scroll/follow -----------------
+
+    use crate::logsink::LogLine;
+    use afkd_engine::log::LogStream;
+
+    /// A model with `n` log lines pushed to the selected service, then the log opened
+    /// with a stamped viewport.
+    fn opened_log(lines: usize, viewport: usize) -> DashboardModel {
+        let mut m = five();
+        for i in 0..lines {
+            m.apply_log(LogLine {
+                service: "deploy_stage".into(),
+                stream: LogStream::Stdout,
+                line: format!("line {i}"),
+            });
+        }
+        m.set_log_viewport(viewport);
+        m.apply_intent(UiIntent::LogToggle);
+        m
+    }
+
+    #[test]
+    fn l_toggles_into_and_out_of_the_log_view_for_the_selected_service() {
+        let mut m = five(); // selection on row 0 = deploy_stage
+        assert!(!m.is_log_view());
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(m.is_log_view());
+        assert_eq!(m.ui.view().log_service(), Some("deploy_stage"));
+        // `l` again toggles back to the list.
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(!m.is_log_view());
+    }
+
+    #[test]
+    fn esc_exits_the_log_view() {
+        let mut m = five();
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(m.is_log_view());
+        m.apply_intent(UiIntent::LogExit);
+        assert!(!m.is_log_view());
+    }
+
+    #[test]
+    fn opening_a_log_starts_following_at_the_bottom() {
+        let m = opened_log(50, 10);
+        assert!(m.ui.log_scroll().is_following());
+        // Following pins the top to the last page: 50 - 10 = 40.
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 40);
+    }
+
+    #[test]
+    fn scrolling_up_disengages_follow_and_clamps_at_the_top() {
+        let mut m = opened_log(50, 10);
+        m.apply_intent(UiIntent::LogScrollUp);
+        assert!(
+            !m.ui.log_scroll().is_following(),
+            "scroll-up disengages follow"
+        );
+        // Many ups clamp at the very top (offset 0).
+        for _ in 0..100 {
+            m.apply_intent(UiIntent::LogScrollUp);
+        }
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 0);
+    }
+
+    #[test]
+    fn scrolling_down_to_the_bottom_reengages_follow() {
+        let mut m = opened_log(50, 10);
+        m.apply_intent(UiIntent::LogTop); // top, follow off
+        assert!(!m.ui.log_scroll().is_following());
+        for _ in 0..100 {
+            m.apply_intent(UiIntent::LogScrollDown);
+        }
+        // Reaching the bottom re-engages tailing and clamps at max_top (40).
+        assert!(m.ui.log_scroll().is_following());
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 40);
+    }
+
+    #[test]
+    fn g_and_shift_g_jump_to_top_and_bottom() {
+        let mut m = opened_log(50, 10);
+        m.apply_intent(UiIntent::LogTop);
+        assert!(!m.ui.log_scroll().is_following());
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 0);
+        m.apply_intent(UiIntent::LogBottom);
+        assert!(m.ui.log_scroll().is_following());
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 40);
+    }
+
+    #[test]
+    fn f_toggles_follow_freezing_the_view_on_disengage() {
+        let mut m = opened_log(50, 10);
+        assert!(m.ui.log_scroll().is_following());
+        m.apply_intent(UiIntent::LogFollowToggle);
+        assert!(!m.ui.log_scroll().is_following());
+        // Disengaging froze the effective top at the bottom (40), not 0.
+        assert_eq!(m.ui.log_scroll().top_line(50, 10), 40);
+        m.apply_intent(UiIntent::LogFollowToggle);
+        assert!(m.ui.log_scroll().is_following());
+    }
+
+    #[test]
+    fn log_intents_are_inert_in_the_list_view() {
+        let mut m = five();
+        // Not in the log view: scroll/follow intents do nothing (no panic, no state).
+        let before = m.ui.log_scroll().clone();
+        m.apply_intent(UiIntent::LogScrollUp);
+        m.apply_intent(UiIntent::LogFollowToggle);
+        m.apply_intent(UiIntent::LogExit); // a no-op in the list
+        assert_eq!(m.ui.log_scroll(), &before);
+        assert!(!m.is_log_view());
+    }
+
+    #[test]
+    fn apply_log_routes_lines_to_the_named_service_ring_drop_oldest() {
+        let mut m = five();
+        for i in 0..3 {
+            m.apply_log(LogLine {
+                service: "poll_inbox".into(),
+                stream: LogStream::Stdout,
+                line: format!("l{i}"),
+            });
+        }
+        let card = m.cards.iter().find(|c| c.name == "poll_inbox").unwrap();
+        assert_eq!(
+            card.log.iter().cloned().collect::<Vec<_>>(),
+            vec!["l0", "l1", "l2"]
+        );
+        // An unknown service's line is ignored (no panic, no stray card).
+        m.apply_log(LogLine {
+            service: "ghost".into(),
+            stream: LogStream::Stdout,
+            line: "x".into(),
+        });
+    }
+
+    #[test]
+    fn begin_quitting_sets_the_flag_and_is_idempotent() {
+        // `q` enters quitting mode (ADR-0026); a second `q` is a no-op here — the force
+        // path is the confirm modal's `y`, not a distinct key. The stored badges are
+        // untouched — the quit frame reads them, it never folds `Exiting` into a card.
+        let mut m = five();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        assert!(!m.is_quitting());
+        m.begin_quitting();
+        assert!(m.is_quitting());
+        assert_eq!(m.run_state, RunState::Quitting);
+        // Idempotent.
+        m.begin_quitting();
+        assert!(m.is_quitting());
+        // The fold is unchanged: deploy_stage is still busy under the overlay.
+        assert_eq!(card(&m, "deploy_stage").badge, Badge::Busy);
+        // No card ever stores Exiting (no fold sets it; the quit frame only reads badges).
+        assert!(m.cards.iter().all(|c| c.badge != Badge::Exiting));
+    }
+
+    #[test]
+    fn quitting_returns_to_the_list_view_so_the_drain_frame_shows() {
+        // If `q` is pressed inside the log view, quitting drops back to the list so the
+        // ADR-0026 drain-progress frame is visible.
+        let mut m = five();
+        m.apply_intent(UiIntent::LogToggle); // open a service's log
+        assert!(m.is_log_view());
+        m.begin_quitting();
+        assert!(!m.is_log_view(), "quitting returns to the list view");
+        assert!(m.is_quitting());
+    }
+
+    #[test]
+    fn quitting_clears_active_filter_typing_so_force_quit_is_reachable() {
+        // P0-A: if `q` (Ctrl-C) is pressed while typing a filter, quitting must clear the
+        // filter so `is_filter_typing()` is false — otherwise the shell keeps routing keys
+        // into the filter and a second `q` (the one that raises the force-confirm modal)
+        // would be swallowed as a `FilterPush('q')`, leaving the force path dead.
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert!(m.is_filter_typing(), "typing a filter before quitting");
+        m.begin_quitting();
+        assert!(m.is_quitting());
+        // The filter is cleared, so the shell routes a second `q` through the list table to
+        // the confirm modal rather than swallowing it into the filter.
+        assert!(
+            !m.is_filter_typing(),
+            "quitting clears filter typing (P0-A)"
+        );
+        assert_eq!(m.ui.filter(), &Filter::Off);
+    }
+
+    #[test]
+    fn select_first_last_move_the_selection() {
+        // `g`/`G` jump the selection to the first/last visible row.
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectIndex(3));
+        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
+        m.apply_intent(UiIntent::SelectLast);
+        assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+        m.apply_intent(UiIntent::SelectFirst);
+        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+    }
+
+    #[test]
+    fn half_and_full_page_scroll_steps() {
+        // The paging intents step by viewport/2 (half) and viewport (full), clamped, off
+        // the followed bottom. With 100 lines, viewport 10, max_top is 90.
+        let mut m = opened_log(100, 10);
+        assert!(m.ui.log_scroll().is_following());
+        // Half-page up from the bottom: 90 - 5 = 85.
+        m.apply_intent(UiIntent::LogHalfPageUp);
+        assert!(!m.ui.log_scroll().is_following());
+        assert_eq!(m.ui.log_scroll().top_line(100, 10), 85);
+        // Full-page up: 85 - 10 = 75.
+        m.apply_intent(UiIntent::LogPageUp);
+        assert_eq!(m.ui.log_scroll().top_line(100, 10), 75);
+        // Half-page down: 75 + 5 = 80.
+        m.apply_intent(UiIntent::LogHalfPageDown);
+        assert_eq!(m.ui.log_scroll().top_line(100, 10), 80);
+        // Full-page down reaches the bottom and re-engages follow (80 + 10 = 90 = max_top).
+        m.apply_intent(UiIntent::LogPageDown);
+        assert!(m.ui.log_scroll().is_following());
+        assert_eq!(m.ui.log_scroll().top_line(100, 10), 90);
+        // The paging intents are inert outside the log view.
+        let mut list = five();
+        let before = list.ui.log_scroll().clone();
+        list.apply_intent(UiIntent::LogHalfPageUp);
+        list.apply_intent(UiIntent::LogPageDown);
+        assert_eq!(list.ui.log_scroll(), &before);
+    }
+
+    #[test]
+    fn request_force_only_fires_while_quitting() {
+        // The `confirm_force ⟹ is_quitting` invariant (ADR-0026): `request_force` is a
+        // no-op when Running, sets the modal when Quitting, and `cancel_force` clears it.
+        let mut m = five();
+        assert!(!m.is_confirming_force());
+        m.request_force();
+        assert!(
+            !m.is_confirming_force(),
+            "request_force is a no-op while not quitting"
+        );
+        m.begin_quitting();
+        m.request_force();
+        assert!(
+            m.is_confirming_force(),
+            "request_force fires while quitting"
+        );
+        m.cancel_force();
+        assert!(!m.is_confirming_force(), "cancel_force clears the modal");
+        // begin_quitting also clears a raised modal (the drain frame owns the screen).
+        m.request_force();
+        assert!(m.is_confirming_force());
+        m.begin_quitting();
+        assert!(!m.is_confirming_force(), "begin_quitting clears the modal");
+    }
+
+    #[test]
+    fn in_flight_services_names_the_busy_cards() {
+        // The modal body source: the names of every busy (in-flight) service, in config
+        // order — the work a forced kill would interrupt.
+        let mut m = five();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "poll_inbox".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        let names: Vec<_> = m.in_flight_services().collect();
+        assert_eq!(names, vec!["deploy_stage", "poll_inbox"]);
+    }
+
+    #[test]
+    fn toggle_help_opens_and_closes() {
+        // The `?` help overlay flag: toggle opens then closes; `close_help` is an explicit
+        // close; `begin_quitting` drops an open help overlay.
+        let mut m = five();
+        assert!(!m.is_help_open());
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(m.is_help_open());
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(!m.is_help_open());
+        // HelpClose is idempotent and an explicit close.
+        m.apply_intent(UiIntent::HelpToggle);
+        m.apply_intent(UiIntent::HelpClose);
+        assert!(!m.is_help_open());
+        // Quitting clears an open help overlay.
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(m.is_help_open());
+        m.begin_quitting();
+        assert!(!m.is_help_open(), "quitting drops the help overlay");
+    }
+
+    #[test]
+    fn an_unknown_service_event_is_ignored() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "ghost".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        // The known card is untouched; no panic on the unknown one.
+        assert_eq!(card(&m, "svc").fires, 0);
+    }
+
+    // ---- ADR-0030 info view: detail toggle + busy_total / last_error fold -----
+
+    #[test]
+    fn i_opens_the_info_view_for_the_selected_service() {
+        let mut m = five(); // selection on row 0 = deploy_stage
+        assert!(!m.is_info_view());
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(m.is_info_view());
+        assert_eq!(m.ui.view().info_service(), Some("deploy_stage"));
+        assert_eq!(m.info_card().unwrap().name, "deploy_stage");
+    }
+
+    #[test]
+    fn i_toggles_back_to_the_list() {
+        let mut m = five();
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(m.is_info_view());
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(!m.is_info_view());
+    }
+
+    #[test]
+    fn esc_exits_the_info_view() {
+        let mut m = five();
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(m.is_info_view());
+        m.apply_intent(UiIntent::InfoExit);
+        assert!(!m.is_info_view());
+    }
+
+    #[test]
+    fn info_toggle_is_a_no_op_with_nothing_selected() {
+        // A filter matching nothing → no selected card → `i` is inert (stays in the list).
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), 0);
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(
+            !m.is_info_view(),
+            "info toggle is a no-op with nothing selected"
+        );
+    }
+
+    #[test]
+    fn info_and_log_views_are_independent() {
+        // Opening the info view does not enter the log view, and vice-versa; the two
+        // view states are mutually exclusive (the second toggle replaces the first).
+        let mut m = five();
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(m.is_info_view() && !m.is_log_view());
+        // Exit info, then open the log: info is gone.
+        m.apply_intent(UiIntent::InfoExit);
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(m.is_log_view() && !m.is_info_view());
+    }
+
+    #[test]
+    fn quitting_drops_the_info_view() {
+        // `begin_quitting` forces the list view, so an open info view is dropped onto the
+        // ADR-0026 drain frame (the existing reset covers the new variant).
+        let mut m = five();
+        m.apply_intent(UiIntent::InfoToggle);
+        assert!(m.is_info_view());
+        m.begin_quitting();
+        assert!(!m.is_info_view(), "quitting returns to the list view");
+        assert!(m.is_quitting());
+    }
+
+    #[test]
+    fn busy_total_accumulates_completed_fire_durations() {
+        let mut m = model();
+        let t = Instant::now();
+        // First fire: 50ms.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(50),
+            },
+            t + Duration::from_millis(50),
+        );
+        assert_eq!(card(&m, "svc").busy_total, Duration::from_millis(50));
+        // Second fire: +30ms (a failed fire still counts its wall time).
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_millis(100),
+        );
+        m.apply(
+            ServiceEvent::FireFailed {
+                service: "svc".into(),
+                reason: "boom".into(),
+                elapsed: Duration::from_millis(30),
+            },
+            t + Duration::from_millis(130),
+        );
+        assert_eq!(card(&m, "svc").busy_total, Duration::from_millis(80));
+        // An in-flight (not-yet-completed) fire does not count toward the total.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_millis(200),
+        );
+        assert_eq!(
+            card(&m, "svc").busy_total,
+            Duration::from_millis(80),
+            "in-flight time is excluded until the fire completes"
+        );
+    }
+
+    #[test]
+    fn last_error_is_set_by_fire_failed_and_errored_and_none_before() {
+        let mut m = model();
+        assert_eq!(card(&m, "svc").last_error, None);
+        m.apply(
+            ServiceEvent::FireFailed {
+                service: "svc".into(),
+                reason: "fire boom".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").last_error.as_deref(), Some("fire boom"));
+        // A later swallowed diagnostic overwrites it with the fresher reason.
+        m.apply(
+            ServiceEvent::Errored {
+                service: "svc".into(),
+                reason: "afkd: board unreachable".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(
+            card(&m, "svc").last_error.as_deref(),
+            Some("afkd: board unreachable")
+        );
+    }
+
+    // ---- ADR-0034 info-view timing: started_at / state_entered_at / last_fire ----
+
+    #[test]
+    fn started_at_is_seeded_and_reanchored_on_a_restart() {
+        // Seed stamps `started_at` to the launch instant; a `Starting` (re)start re-anchors
+        // it to the start edge (ADR-0034).
+        let m = model();
+        assert_eq!(card(&m, "svc").started_at, Some(m.started));
+        let mut m = m;
+        let restart = m.started + Duration::from_secs(60);
+        m.apply(
+            ServiceEvent::Starting {
+                service: "svc".into(),
+            },
+            restart,
+        );
+        assert_eq!(card(&m, "svc").started_at, Some(restart));
+    }
+
+    #[test]
+    fn state_entered_at_advances_on_a_real_change_but_not_on_a_no_op() {
+        // `state_entered_at` is re-stamped only when the badge actually changes, so the
+        // info view's "duration in state" does not reset on a no-op transition (ADR-0034).
+        let mut m = model();
+        let t = m.started;
+        // Starting → Idle: a real change re-anchors.
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            t + Duration::from_secs(1),
+        );
+        assert_eq!(
+            card(&m, "svc").state_entered_at,
+            Some(t + Duration::from_secs(1))
+        );
+        // Idle → Busy → Idle: each real change re-anchors.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_secs(2),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Busy);
+        assert_eq!(
+            card(&m, "svc").state_entered_at,
+            Some(t + Duration::from_secs(2))
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::ZERO,
+            },
+            t + Duration::from_secs(3),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Idle);
+        assert_eq!(
+            card(&m, "svc").state_entered_at,
+            Some(t + Duration::from_secs(3))
+        );
+        // A second `Armed` (Idle → Idle) is a no-op: the anchor must NOT move.
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            t + Duration::from_secs(9),
+        );
+        assert_eq!(
+            card(&m, "svc").state_entered_at,
+            Some(t + Duration::from_secs(3)),
+            "a no-op badge write does not reset the state-entered anchor"
+        );
+    }
+
+    #[test]
+    fn last_fire_records_outcome_and_duration_on_ok_and_failed() {
+        let mut m = model();
+        let t = m.started;
+        assert_eq!(card(&m, "svc").last_fire, None);
+        // An ok fire of 4s.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_secs(4),
+            },
+            t + Duration::from_secs(4),
+        );
+        let fire = card(&m, "svc").last_fire.expect("a completed fire");
+        assert_eq!(fire.outcome, FireOutcome::Ok);
+        assert_eq!(fire.duration, Duration::from_secs(4));
+        assert_eq!(fire.at, t + Duration::from_secs(4));
+        // A later failed fire overwrites it with the fresher outcome + duration.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t + Duration::from_secs(10),
+        );
+        m.apply(
+            ServiceEvent::FireFailed {
+                service: "svc".into(),
+                reason: "boom".into(),
+                elapsed: Duration::from_secs(3),
+            },
+            t + Duration::from_secs(13),
+        );
+        let fire = card(&m, "svc").last_fire.expect("a completed fire");
+        assert_eq!(fire.outcome, FireOutcome::Failed);
+        assert_eq!(fire.duration, Duration::from_secs(3));
+    }
+
+    // ---- ADR-0028 cold reload: stale/orphan flags + reconcile fold -----------
+
+    #[test]
+    fn added_event_appends_a_stopped_card_that_can_start() {
+        // A reload "added" service appends a card seeded `Stopped` (renders `stopped`),
+        // not auto-started — and `s` (can_start) applies so it can be started.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Added {
+                service: "fresh".into(),
+                trigger_label: "interval 5s".into(),
+                trigger_detail: "interval · every 5s".into(),
+                confined: true,
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "fresh");
+        assert_eq!(
+            c.badge,
+            Badge::Stopped,
+            "added card is Stopped, not autostarted"
+        );
+        assert_eq!(c.trigger_label, "interval 5s");
+        assert_eq!(c.trigger_detail, "interval · every 5s");
+        assert!(c.confined);
+        assert!(
+            c.badge.can_start(),
+            "an added (stopped) card can be started"
+        );
+        assert!(!c.stale && !c.orphan);
+    }
+
+    #[test]
+    fn orphaned_sets_the_flag_and_keeps_the_running_badge() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert!(c.orphan, "orphaned sets the flag");
+        assert_eq!(c.badge, Badge::Busy, "the orphan keeps its running badge");
+    }
+
+    #[test]
+    fn adopted_clears_orphan() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(card(&m, "svc").orphan);
+        m.apply(
+            ServiceEvent::Adopted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(!card(&m, "svc").orphan, "adopted re-binds → orphan cleared");
+    }
+
+    #[test]
+    fn stale_changed_sets_and_clears_the_flag() {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: true,
+            },
+            Instant::now(),
+        );
+        assert!(card(&m, "svc").stale);
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: false,
+            },
+            Instant::now(),
+        );
+        assert!(!card(&m, "svc").stale);
+    }
+
+    #[test]
+    fn restart_arms_and_clears_stale() {
+        // A restart lands the service on the current config: applying StaleChanged{true}
+        // then a subsequent Armed clears stale (ADR-0028 restart-clears-stale).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: true,
+            },
+            Instant::now(),
+        );
+        assert!(card(&m, "svc").stale);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(!card(&m, "svc").stale, "a (re-)arm clears stale");
+    }
+
+    #[test]
+    fn stale_coexists_with_a_busy_badge() {
+        // Stale is a flag, not a badge: a busy service can be stale at once.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: true,
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Busy);
+        assert!(c.stale, "a busy service can be stale");
+    }
+
+    #[test]
+    fn flash_posts_resets_timer_and_expires() {
+        let mut m = model();
+        let t0 = Instant::now();
+        m.flash("Config unchanged", t0);
+        // Live for the whole window, gone at the boundary (R1: boundary behaviour, not a
+        // hard-coded duration literal).
+        assert_eq!(m.flash_message(t0), Some("Config unchanged"));
+        assert_eq!(
+            m.flash_message(t0 + FLASH_TIMEOUT - Duration::from_millis(1)),
+            Some("Config unchanged")
+        );
+        assert_eq!(m.flash_message(t0 + FLASH_TIMEOUT), None);
+
+        // Posting again resets the window: a flash at t0+2s is still live well past the
+        // first post's expiry (A5).
+        let t1 = t0 + Duration::from_secs(2);
+        m.flash("Config reloaded: no changes", t1);
+        assert_eq!(
+            m.flash_message(t0 + FLASH_TIMEOUT),
+            Some("Config reloaded: no changes")
+        );
+        assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT), None);
+    }
+
+    #[test]
+    fn pin_flash_never_expires() {
+        let mut m = model();
+        m.pin_flash("no supervisor configured");
+        let t0 = Instant::now();
+        assert_eq!(m.flash_message(t0), Some("no supervisor configured"));
+        // Arbitrarily far ahead a pinned flash is still live (R5).
+        assert_eq!(
+            m.flash_message(t0 + FLASH_TIMEOUT * 1000),
+            Some("no supervisor configured")
+        );
+    }
+}

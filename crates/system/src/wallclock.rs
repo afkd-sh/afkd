@@ -1,0 +1,175 @@
+//! The real [`WallClock`] adapter: civil time over the OS clock and an IANA tz
+//! database (ADR-0016 §5/§7).
+//!
+//! This is the **only** place in the system that names a timezone library. The
+//! engine defines the [`WallClock`] port and the `daily`/`hourly` schedule
+//! arithmetic; this adapter answers the one question the engine cannot — "what civil
+//! date-time is it in IANA zone `tz`?" — by reading the real clock
+//! ([`jiff::Timestamp::now`]) and projecting it into the named zone
+//! ([`jiff::tz::TimeZone`]).
+//!
+//! The chosen library is **jiff**: it bundles its own concatenated IANA database
+//! (the `tzdb-bundle-platform`/`tzdb-concatenated` default features), so civil-time
+//! resolution is self-contained and reproducible — it does not depend on the host
+//! shipping `/usr/share/zoneinfo` — while still honoring `TZ`/system-local when the
+//! config names no zone. An unknown or empty zone name falls back to the
+//! system-local zone, matching the DSL default (`timezone` ⇒ system local).
+//!
+//! The pure projection (a [`jiff::Timestamp`] + a resolved [`jiff::tz::TimeZone`] →
+//! a [`CivilTime`]) is factored out so it is unit-tested against a fixed instant and
+//! a fixed zone, with no dependence on the real wall clock.
+
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
+
+use afkd_engine::wallclock::{CivilTime, WallClock, Weekday};
+
+/// A [`WallClock`] reading the real OS clock and resolving zones against jiff's
+/// bundled IANA database.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemWallClock;
+
+impl SystemWallClock {
+    /// The real system wall clock.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl WallClock for SystemWallClock {
+    fn civil_now(&self, tz: &str) -> CivilTime {
+        civil_at(Timestamp::now(), &resolve_zone(tz))
+    }
+}
+
+/// Resolve an IANA zone name to a [`TimeZone`], falling back to the system-local
+/// zone for an empty name (the DSL default) or an unknown name (a zone the bundled
+/// database does not carry — better to run in local time than to panic at a missing
+/// zone file). This is the sole tz-library use; the engine/config name no zone API.
+fn resolve_zone(tz: &str) -> TimeZone {
+    if tz.is_empty() {
+        return TimeZone::system();
+    }
+    TimeZone::get(tz).unwrap_or_else(|_| TimeZone::system())
+}
+
+/// Project a [`Timestamp`] into a zone as the engine's [`CivilTime`] — the pure
+/// half, unit-testable with a fixed instant and zone (no real clock).
+fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
+    let z = now.to_zoned(zone.clone());
+    CivilTime {
+        year: i32::from(z.year()),
+        month: z.month() as u8,
+        day: z.day() as u8,
+        hour: z.hour() as u8,
+        minute: z.minute() as u8,
+        second: z.second() as u8,
+        weekday: weekday_of(z.weekday()),
+    }
+}
+
+/// Map jiff's [`jiff::civil::Weekday`] (via its Monday-zero offset) to the engine's
+/// [`Weekday`]. The offset is `0..=6` Mon→Sun, the same order the engine uses.
+fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
+    match w.to_monday_zero_offset() {
+        0 => Weekday::Mon,
+        1 => Weekday::Tue,
+        2 => Weekday::Wed,
+        3 => Weekday::Thu,
+        4 => Weekday::Fri,
+        5 => Weekday::Sat,
+        // jiff's offset is total over 0..=6; 6 is the only remaining value (Sun).
+        _ => Weekday::Sun,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parse an RFC-3339 instant for the projection tests.
+    fn ts(s: &str) -> Timestamp {
+        s.parse().expect("a valid timestamp")
+    }
+
+    #[test]
+    fn projects_an_instant_into_a_named_zone() {
+        // 2026-06-24T12:00:00Z is 14:00 in Amsterdam (CEST, +02:00) on a Wednesday.
+        let zone = TimeZone::get("Europe/Amsterdam").expect("zone in the bundled db");
+        let civil = civil_at(ts("2026-06-24T12:00:00Z"), &zone);
+        assert_eq!(civil.year, 2026);
+        assert_eq!(civil.month, 6);
+        assert_eq!(civil.day, 24);
+        assert_eq!(civil.hour, 14); // +02:00 summer offset
+        assert_eq!(civil.minute, 0);
+        assert_eq!(civil.second, 0);
+        assert_eq!(civil.weekday, Weekday::Wed);
+    }
+
+    #[test]
+    fn utc_zone_keeps_the_instant_unshifted() {
+        let zone = TimeZone::get("UTC").expect("UTC");
+        let civil = civil_at(ts("2026-06-24T09:30:45Z"), &zone);
+        assert_eq!(civil.hour, 9);
+        assert_eq!(civil.minute, 30);
+        assert_eq!(civil.second, 45);
+    }
+
+    #[test]
+    fn winter_offset_differs_from_summer_for_the_same_zone() {
+        // In January Amsterdam is CET (+01:00), so 12:00Z is 13:00 local.
+        let zone = TimeZone::get("Europe/Amsterdam").expect("zone");
+        let civil = civil_at(ts("2026-01-15T12:00:00Z"), &zone);
+        assert_eq!(civil.hour, 13);
+    }
+
+    #[test]
+    fn each_weekday_maps_through() {
+        // Seven consecutive UTC days from a known Monday cover every weekday arm.
+        let zone = TimeZone::get("UTC").expect("UTC");
+        let expected = [
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+            Weekday::Sun,
+        ];
+        // 2026-06-22 is a Monday.
+        for (i, want) in expected.iter().enumerate() {
+            let day = 22 + i;
+            let civil = civil_at(ts(&format!("2026-06-{day:02}T00:00:00Z")), &zone);
+            assert_eq!(&civil.weekday, want, "day {day}");
+        }
+    }
+
+    #[test]
+    fn empty_zone_resolves_to_the_system_zone() {
+        // An empty name (the DSL default) resolves without error to the local zone.
+        let _ = resolve_zone("");
+        // An unknown name also falls back rather than panicking.
+        let _ = resolve_zone("Not/AZone");
+    }
+
+    #[test]
+    fn known_zone_resolves_to_itself() {
+        // A real IANA name resolves to that zone (proved by the offset projection).
+        let zone = resolve_zone("UTC");
+        let civil = civil_at(ts("2026-06-24T08:00:00Z"), &zone);
+        assert_eq!(civil.hour, 8);
+    }
+
+    #[test]
+    fn civil_now_reads_the_real_clock_in_utc() {
+        // Smoke-test the real path: a UTC read yields a plausible civil time (the
+        // adapter does not panic and fills every field).
+        let civil = SystemWallClock::new().civil_now("UTC");
+        assert!(civil.year >= 2024);
+        assert!(civil.month >= 1 && civil.month <= 12);
+        assert!(civil.day >= 1 && civil.day <= 31);
+        assert!(civil.hour <= 23);
+        assert!(civil.minute <= 59);
+        assert!(civil.second <= 59);
+    }
+}

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/config",
+    "crates/engine",
+    "crates/sandbox",
+    "crates/system",
+    "crates/claude",
+    "crates/trello",
+    "crates/gitea",
+    "crates/bwrap",
+    "crates/tui",
+    "crates/app",
+    "crates/cli",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/afkd-sh/afkd"
+
+[workspace.dependencies]
+afkd-config = { path = "crates/config" }
+afkd-engine = { path = "crates/engine" }
+afkd-sandbox = { path = "crates/sandbox" }
+afkd-system = { path = "crates/system" }
+afkd-claude = { path = "crates/claude" }
+afkd-trello = { path = "crates/trello" }
+afkd-gitea = { path = "crates/gitea" }
+afkd-bwrap = { path = "crates/bwrap" }
+afkd-tui = { path = "crates/tui" }
+afkd-app = { path = "crates/app" }
+
+thiserror = "2"
+anyhow = "1"
+lexopt = "0.3"
+termcolor = "1"
+include_dir = "0.7"
+crossterm = "0.28"

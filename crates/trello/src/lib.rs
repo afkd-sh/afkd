@@ -1,0 +1,36 @@
+//! afkd **Trello** board+trigger provider (ADR-0006 §3).
+//!
+//! The real [`afkd_engine::trigger::Trigger`] for a Trello board: it claims
+//! cards over the Trello REST API, drives the claim/resume/attempt/lifecycle
+//! logic, and fires the service's [`afkd_engine::step::StepsRunner`] once per
+//! claimed card. The network REST mapping lives behind a mockable
+//! [`board::BoardClient`] seam (with an in-memory `MockBoard` for offline tests), so
+//! the trigger's logic is unit-tested with no network. This is the single
+//! Trello-aware crate — the engine and config never name it; only the wiring
+//! crate ([`afkd-app`]) reaches it, behind the trigger seam.
+//!
+//! [`afkd-app`]: https://docs.rs/afkd-app
+//!
+//! The crate DAG points one way (`config ◀ engine ◀ trello`): it implements the
+//! engine's trigger seam using only engine seams + `ureq` + std (it spawns no
+//! children, so it needs no `system` edge). It parses/validates its settings from
+//! the generic [`afkd_config::SettingsTree`] and owns its own
+//! [`ListPosition`]/[`LifecycleAction`] vocabulary — the core names no vendor.
+
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![warn(missing_docs)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod board;
+pub mod client;
+pub mod settings;
+pub mod trigger;
+
+pub use board::{BoardClient, BoardError, Card, Comment};
+pub use client::TrelloClient;
+pub use settings::{board_config, derive_board_id, BoardConfig, LifecycleAction, ListPosition};
+pub use trigger::TrelloTrigger;
+
+/// The trigger-kind token this provider serves (ADR-0006 §3). The config root
+/// stores only an opaque `kind` string; this literal lives in the vendor crate.
+pub const TRIGGER_KIND: &str = "trello";

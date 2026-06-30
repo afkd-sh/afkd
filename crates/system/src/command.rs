@@ -1,0 +1,657 @@
+//! The real [`CommandRunner`] adapter: run a shell command line in the run's
+//! working directory, in its own tracked process group.
+
+use std::io::BufReader;
+use std::sync::Arc;
+
+use afkd_engine::command::{CommandRunner, CommandStatus};
+use afkd_engine::context::RunContext;
+use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+
+use crate::prefix::{emit_line, pump_to_sink, source_prefix, LinePrefix};
+use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+
+/// Runs workflow shell commands through `/bin/sh`, each in its own process
+/// group registered with the shared [`ChildProcessGroups`].
+pub struct ShellCommandRunner {
+    process_groups: Arc<ChildProcessGroups>,
+    /// The `[service-name]` label stamped on every line this service's commands
+    /// emit (ADR — self-identifying console output). Built once by the wiring from
+    /// the service name and held here as plain data; the streaming drain prepends
+    /// it to each stdout/stderr line.
+    prefix: LinePrefix,
+    /// Where each prefixed output line goes (ADR-0027 log-capture seam). The default
+    /// [`StdioSink`](afkd_engine::log::StdioSink) writes to the real
+    /// `stdout`/`stderr` byte-for-byte (headless `afkd run`); the interactive
+    /// wiring installs a capturing sink so no line reaches the alternate-screen
+    /// terminal. Shared (`Arc`) across this service's concurrent stdout/stderr drains.
+    sink: Arc<dyn LogSink>,
+}
+
+impl ShellCommandRunner {
+    /// A command runner sharing `process_groups` with the rest of the system, whose
+    /// output is line-prefixed with `prefix` (the owning service's `[name]` label) and
+    /// written to the default [`StdioSink`](afkd_engine::log::StdioSink) — the
+    /// byte-for-byte console path. The interactive wiring swaps the destination via
+    /// [`with_sink`](ShellCommandRunner::with_sink).
+    pub fn new(process_groups: Arc<ChildProcessGroups>, prefix: LinePrefix) -> Self {
+        Self {
+            process_groups,
+            prefix,
+            sink: stdio_sink(),
+        }
+    }
+
+    /// Route this runner's prefixed output through `sink` instead of the default
+    /// console [`StdioSink`](afkd_engine::log::StdioSink) (ADR-0027): the
+    /// interactive front-end installs a capturing sink so a child's stdout/stderr is
+    /// retained for the log view and **never** corrupts the alternate screen.
+    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.sink = sink;
+        self
+    }
+
+    /// Set the runner's output sink in place (ADR-0027) — the `&mut self` form used by
+    /// [`ServiceRunner::with_sink`](crate::service::ServiceRunner::with_sink), which
+    /// holds the runner behind a field and so cannot consume + rebuild it.
+    pub fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
+        self.sink = sink;
+    }
+
+    /// Narrate one bounded, **tagged** line into this service's per-service log (the
+    /// service-log overhaul): `tag_label` rendered as the aligned tag (via
+    /// [`afkd_engine::narrate::tag`]) followed by `text`, framed with the **same**
+    /// `[name]` prefix and routed through the **same** `LogSink` the child's
+    /// stdout/stderr stream through, so the narration lands in the same scrollback
+    /// ring as the command's output. Emitted on `Stderr` — the convention shared with
+    /// the supervisor's fault path and `log_diagnostic` — so narration stays distinct
+    /// from the command's own stdout. Always-on (no flag): a step narrates exactly two
+    /// bounded lines (not per output line), so it cannot flood the ring the way chatty
+    /// child output could; and `write_line` is the same best-effort, drop-on-full seam
+    /// the child stream uses, so narration never back-pressures. The tag rendering
+    /// comes from the shared `engine::narrate` module so the `run_cmd` lines are
+    /// byte-identical in format to the interpreter's and the worktree adapter's.
+    fn narrate(&self, tag_label: &str, text: &str) {
+        let line = format!("{} {text}\n", afkd_engine::narrate::tag(tag_label));
+        emit_line(
+            self.sink.as_ref(),
+            self.prefix.as_bytes(),
+            LogStream::Stderr,
+            line.as_bytes(),
+        );
+    }
+}
+
+/// How a `run_cmd` ended, carried from the single exit site to the result
+/// narration: a coded exit (success or not) or termination by a real signal.
+enum Exit {
+    /// Process exited with this status code (`0` = clean; `127` = host failure).
+    Coded(i32),
+    /// Process was terminated by this signal number (no exit code).
+    Signalled(i32),
+}
+
+/// The source token a `run_cmd` line is tagged with: the command's first
+/// whitespace-delimited word (`"rm -rf … && mkdir …"` → `"rm"`). `split_whitespace`
+/// skips any leading whitespace, so a leading-space command never yields an empty
+/// token; a wholly blank command yields `""`. Pure and tested — the `run_cmd` half
+/// of the source-tag derivation.
+fn first_word(cmd: &str) -> &str {
+    cmd.split_whitespace().next().unwrap_or("")
+}
+
+impl CommandRunner for ShellCommandRunner {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandStatus {
+        // The interpreter passes the command line through unchanged; we run the
+        // line verbatim through a shell so command syntax (pipes, &&, globs)
+        // works as written. The chokepoint builds the `Command` from this spec
+        // (mechanism (b)) so a confinement launcher can prefix it without losing
+        // the working dir / extra env configured here. Stdout/stderr are piped and
+        // streamed line-by-line through `pump_prefixed`, stamping this service's
+        // `[name]` label on every line so concurrent services' output is
+        // attributable; stdin stays inherited, so the only change from the old
+        // inherited-stdio path is how output is presented.
+        // Inside a worktree body the run carries the copy's backing store
+        // (ADR-0015 §5/§6): grant its dirs read-write so a `run_cmd` git
+        // `add`/`commit` can reach the store, with the adapter's read-only
+        // carve-outs forced back to read-only. Outside a worktree body the store is
+        // empty and these add nothing.
+        let spec = SpawnSpec::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(&ctx.working_dir)
+            .granted_dirs(ctx.backing_store.read_write.clone())
+            .read_only_carveouts(ctx.backing_store.read_only.clone())
+            .envs(ctx.extra_env.clone())
+            .stdio(SpawnStdio::PipedStreaming);
+
+        // Narrate the step's `[ RUN ]` start once, before the spawn — so it lands even
+        // when the spawn itself fails. Routed through `narrate` into the same prefixed,
+        // per-service ring the child output streams into. Measure the span across the
+        // spawn with `Instant` (the adapter has no `Clock`), matching the interpreter's
+        // duration form via the shared `engine::narrate` helpers.
+        self.narrate("RUN", &format!("run_cmd: {cmd}"));
+        let started = std::time::Instant::now();
+
+        // Compute a single terminal status across every path (spawn failure, signal,
+        // coded exit) plus the `Exit` describing it for narration, then narrate the
+        // result once at the end so the completion line fires on success, non-zero,
+        // signalled, and host-failure alike. Carry the run's confinement stack to the
+        // chokepoint, where the adapter composes it and applies the launch plan before
+        // spawn (ADR-0011 §7).
+        let (status, exit) =
+            match self
+                .process_groups
+                .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
+            {
+                Ok((mut child, pgid)) => {
+                    // Drain stdout and stderr on their own threads — concurrently, the
+                    // worker's proven dual-pipe pattern: a child can emit more than a pipe
+                    // buffer holds, and one that blocks writing to an unread pipe would
+                    // never let the other reach EOF, wedging `wait` behind it. Each thread
+                    // streams its pipe through `pump_to_sink` (per-line, so output appears
+                    // incrementally) into the runner's `LogSink` (ADR-0027): the default
+                    // `StdioSink` writes each line to the real stdout/stderr with a single
+                    // `write_all` (byte-for-byte the old path); the interactive sink
+                    // captures it off the terminal instead.
+                    let stdout = child.stdout.take();
+                    let stderr = child.stderr.take();
+                    // Tag each streamed line with the command's first word as its source,
+                    // in the narration column (`[svc] [rm] …` / `[svc] [rm:err] …`), so a
+                    // child's output names which command produced it.
+                    let source = first_word(cmd);
+                    let out_prefix =
+                        source_prefix(self.prefix.as_bytes(), source, LogStream::Stdout);
+                    let err_prefix =
+                        source_prefix(self.prefix.as_bytes(), source, LogStream::Stderr);
+                    let out_sink = Arc::clone(&self.sink);
+                    let err_sink = Arc::clone(&self.sink);
+                    let out_drain = std::thread::spawn(move || {
+                        if let Some(out) = stdout {
+                            let _ = pump_to_sink(
+                                BufReader::new(out),
+                                &out_prefix,
+                                out_sink.as_ref(),
+                                LogStream::Stdout,
+                            );
+                        }
+                    });
+                    let err_drain = std::thread::spawn(move || {
+                        if let Some(err) = stderr {
+                            let _ = pump_to_sink(
+                                BufReader::new(err),
+                                &err_prefix,
+                                err_sink.as_ref(),
+                                LogStream::Stderr,
+                            );
+                        }
+                    });
+
+                    let status = child.wait();
+                    // Join the drains before deregistering so every prefixed line is flushed
+                    // before this run is considered done.
+                    let _ = out_drain.join();
+                    let _ = err_drain.join();
+                    self.process_groups.deregister(pgid);
+
+                    match status {
+                        // A signalled exit carries the **real** signal number from the
+                        // wait status (`ExitStatusExt::signal`), so the narration names
+                        // the actual signal rather than fabricating one.
+                        Ok(status) => match status.code() {
+                            Some(code) => (CommandStatus::code(code), Exit::Coded(code)),
+                            None => {
+                                use std::os::unix::process::ExitStatusExt;
+                                let sig = status.signal().unwrap_or(0);
+                                (CommandStatus::signalled(), Exit::Signalled(sig))
+                            }
+                        },
+                        // Waiting on the child failed: treat as a failed command rather than
+                        // success.
+                        // coverage: host-failure arm — the OS could not reap the child; not
+                        // forceable portably.
+                        Err(_) => (CommandStatus::code(127), Exit::Coded(127)),
+                    }
+                }
+                // The shell itself could not be launched: treat as a failed command
+                // (the conventional "command not found" code) rather than success.
+                // coverage: host-failure arm — the OS could not launch /bin/sh; not
+                // forceable portably (a missing *inner* command exits sh with 127 via
+                // the covered Some(127) arm above, a different path).
+                Err(_) => (CommandStatus::code(127), Exit::Coded(127)),
+            };
+
+        // Narrate the truthful result once, at the single exit site: a coded exit
+        // reads `[ OK  ]`/`[ ERR ]` (OK only for `0`) with `(exit N, <dur>)`; a
+        // signalled one reads `[ SIG ]` with `(killed by <signal>)` and no code.
+        let dur = started.elapsed();
+        match exit {
+            Exit::Coded(code) => {
+                let tag = if code == 0 { "OK" } else { "ERR" };
+                self.narrate(
+                    tag,
+                    &format!(
+                        "run_cmd: {cmd} (exit {code}, {})",
+                        afkd_engine::narrate::format_duration(dur)
+                    ),
+                );
+            }
+            Exit::Signalled(sig) => {
+                self.narrate(
+                    "SIG",
+                    &format!(
+                        "run_cmd: {cmd} (killed by {})",
+                        afkd_engine::narrate::signal_name(sig)
+                    ),
+                );
+            }
+        }
+        status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_engine::context::RunToken;
+    use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
+    use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use tempfile::TempDir;
+
+    fn ctx_in(dir: &TempDir) -> RunContext {
+        RunContext::new(
+            dir.path(),
+            dir.path().join("scratch"),
+            RunToken::new("run-c"),
+        )
+    }
+
+    #[test]
+    fn zero_exit_succeeds_nonzero_fails() {
+        let dir = TempDir::new().unwrap();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
+        assert!(runner.run("exit 0", &ctx_in(&dir)).succeeded());
+        assert!(!runner.run("exit 3", &ctx_in(&dir)).succeeded());
+    }
+
+    #[test]
+    fn runs_in_working_dir_with_extra_env() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("marker"), "x").unwrap();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
+
+        // Anchored to the working dir: the marker is found there.
+        assert!(runner.run("test -f marker", &ctx_in(&dir)).succeeded());
+
+        // Extra env reaches the child.
+        let mut ctx = ctx_in(&dir);
+        ctx.extra_env = BTreeMap::from([("AFK_TEST".to_string(), "yes".to_string())]);
+        assert!(runner.run(r#"test "$AFK_TEST" = yes"#, &ctx).succeeded());
+    }
+
+    /// A confiner recording the composed policy it saw **and** returning a
+    /// non-empty launch plan whose launcher script `touch`es a marker, then execs
+    /// the shell. It proves both that the `run_cmd` path carries `ctx.sandbox` to
+    /// the chokepoint (which composes it) and that the launcher was prepended.
+    struct MarkingRecorder {
+        seen: Arc<Mutex<Vec<ResolvedPolicy>>>,
+        launcher: std::path::PathBuf,
+    }
+    impl Confiner for MarkingRecorder {
+        fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(policy.clone());
+            Ok(LaunchPlan {
+                launcher: vec![self.launcher.to_string_lossy().into_owned()],
+                env: Vec::new(),
+            })
+        }
+    }
+
+    /// A single-element stack setting `network none` — composes to a real policy.
+    fn sandboxed_stack() -> SandboxStack {
+        SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "network".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("none".into())),
+                block: None,
+            },
+        ]))])
+    }
+
+    /// ADR-0015 §5/§6: a `run_cmd` inside a worktree body carries the copy's
+    /// backing store on its context; the command runner must fold it into the
+    /// spawn's structural dirs so the chokepoint grants the store read-write and the
+    /// carve-outs read-only. We record the composed `ResolvedPolicy.fs` and assert
+    /// `.git` is read-write while `.git/hooks` + `.git/config` are read-only.
+    /// A minimal capturing sink: every prefixed line lands in a shared `Vec` so a
+    /// test can assert the runner routed output through it instead of the console.
+    struct CapturingSink(Arc<Mutex<Vec<(LogStream, String)>>>);
+    impl LogSink for CapturingSink {
+        fn write_line(&self, stream: LogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((stream, String::from_utf8_lossy(line).into_owned()));
+        }
+    }
+
+    #[test]
+    fn with_sink_routes_prefixed_output_off_the_console() {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        assert!(runner.run("echo hello", &ctx_in(&dir)).succeeded());
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            lines
+                .iter()
+                .any(|(stream, l)| *stream == LogStream::Stdout && l.contains("hello")),
+            "the sink captured the prefixed stdout line: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn set_sink_swaps_the_destination_in_place() {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut runner =
+            ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
+        runner.set_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        // stderr is captured too (both drains share the one sink).
+        assert!(runner.run("echo oops 1>&2", &ctx_in(&dir)).succeeded());
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            lines
+                .iter()
+                .any(|(stream, l)| *stream == LogStream::Stderr && l.contains("oops")),
+            "the in-place sink captured the prefixed stderr line: {lines:?}",
+        );
+    }
+
+    /// Drive `cmd` through a fresh runner with `prefix`, returning every captured
+    /// `(stream, line)` so a narration test can assert over the per-service ring.
+    fn capture_run(prefix: LinePrefix, cmd: &str) -> Vec<(LogStream, String)> {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), prefix)
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        runner.run(cmd, &ctx_in(&dir));
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        lines.clone()
+    }
+
+    #[test]
+    fn narrates_the_tagged_start_line_with_the_verbatim_command() {
+        // A `[ RUN ]` start line carries `run_cmd:` and the verbatim command text.
+        let lines = capture_run(LinePrefix::plain("svc"), "true");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("[ RUN ]") && l.contains("run_cmd: true")),
+            "expected a tagged start narration line: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn narrates_the_ok_exit_line_on_a_clean_exit() {
+        // A clean exit narrates `[ OK  ]` with `(exit 0, <dur>)`.
+        let lines = capture_run(LinePrefix::plain("svc"), "true");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("[ OK  ]") && l.contains("(exit 0,")),
+            "expected an `[ OK  ] … (exit 0, …)` narration line: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn narrates_the_truthful_nonzero_exit() {
+        // A non-zero exit narrates `[ ERR ]` with its real code and never `exit 0`.
+        let lines = capture_run(LinePrefix::plain("svc"), "exit 3");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("[ ERR ]") && l.contains("(exit 3,")),
+            "expected an `[ ERR ] … (exit 3, …)` narration line: {lines:?}",
+        );
+        assert!(
+            !lines.iter().any(|(_, l)| l.contains("exit 0")),
+            "must not fabricate an `exit 0`: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn signalled_exit_names_the_real_signal_and_no_code() {
+        // A signal-terminated command narrates `[ SIG ]` with the REAL signal
+        // name (`SIGTERM`) and never fabricates an exit code.
+        let lines = capture_run(LinePrefix::plain("svc"), "kill -TERM $$");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("[ SIG ]") && l.contains("killed by SIGTERM")),
+            "expected a `[ SIG ] … (killed by SIGTERM)` narration line: {lines:?}",
+        );
+        assert!(
+            !lines.iter().any(|(_, l)| l.contains("exit ")),
+            "a signal must not be reported as an `exit` code: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn a_silent_command_still_narrates_exactly_two_lines() {
+        // With no child output, the ring holds exactly the start + result lines —
+        // bounding narration to two lines per command regardless of verbosity.
+        let lines = capture_run(LinePrefix::plain("svc"), "true");
+        assert_eq!(lines.len(), 2, "start + result only: {lines:?}");
+        assert!(lines[0].1.contains("[ RUN ] run_cmd: true"));
+        assert!(lines[1].1.contains("[ OK  ]") && lines[1].1.contains("(exit 0,"));
+    }
+
+    #[test]
+    fn first_word_of_a_compound_command() {
+        // The source token is the command's first whitespace-delimited word, after
+        // trimming; a blank command yields the empty token.
+        assert_eq!(first_word("rm -rf x && mkdir y"), "rm");
+        assert_eq!(first_word("  cargo   test "), "cargo");
+        assert_eq!(first_word("echo"), "echo");
+        assert_eq!(first_word("   "), "");
+        assert_eq!(first_word(""), "");
+    }
+
+    #[test]
+    fn child_output_carries_the_source_tag() {
+        // A child's own stdout line wears the `[svc] [<first-word>] ` source tag —
+        // naming which command produced it — in the narration column.
+        let lines = capture_run(LinePrefix::plain("svc"), "echo hello");
+        let child = lines
+            .iter()
+            .find(|(s, _)| *s == LogStream::Stdout)
+            .map(|(_, l)| l.clone())
+            .expect("a child stdout line");
+        assert_eq!(
+            child, "[svc] [echo] hello\n",
+            "child stdout carries the tag"
+        );
+    }
+
+    #[test]
+    fn stderr_child_line_carries_the_err_source_tag() {
+        // A child's stderr line wears the `:err`-suffixed source tag (the narration
+        // also rides stderr, so match the child line specifically).
+        let lines = capture_run(LinePrefix::plain("svc"), "echo oops 1>&2");
+        assert!(
+            lines
+                .iter()
+                .any(|(s, l)| *s == LogStream::Stderr && l == "[svc] [echo:err] oops\n"),
+            "child stderr carries the :err source tag: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn stdout_and_stderr_both_reach_the_ring_alongside_narration() {
+        // A single run streams a stdout line AND a stderr line into the ring,
+        // tagged with their respective streams, beside the narration.
+        let lines = capture_run(LinePrefix::plain("svc"), "echo out; echo err 1>&2");
+        assert!(
+            lines
+                .iter()
+                .any(|(s, l)| *s == LogStream::Stdout && l.contains("out")),
+            "expected the stdout line: {lines:?}",
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|(s, l)| *s == LogStream::Stderr && l.contains("err")),
+            "expected the stderr line: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn narration_carries_the_service_prefix() {
+        // The start line wears the same `[svc] ` prefix child output carries.
+        let lines = capture_run(LinePrefix::plain("svc"), "true");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.starts_with("[svc] ") && l.contains("run_cmd:")),
+            "the narration line begins with the service prefix: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn a_missing_inner_command_exits_the_shell_with_127() {
+        // The covered Some(127) arm: /bin/sh launches fine but the inner program is
+        // missing, so the shell exits 127 — distinct from the host-failure Err arms.
+        let dir = TempDir::new().unwrap();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
+        assert!(!runner
+            .run("this-command-does-not-exist-xyz", &ctx_in(&dir))
+            .succeeded());
+    }
+
+    #[test]
+    fn run_cmd_grants_the_backing_store_with_read_only_carveouts() {
+        use afkd_engine::worktree::BackingStore;
+        use std::path::PathBuf;
+
+        let dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        // A confiner that records the composed policy and returns identity (no real
+        // launcher needed — we only assert what `compose` produced).
+        struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
+        impl Confiner for Recorder {
+            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(policy.clone());
+                Ok(LaunchPlan::identity())
+            }
+        }
+        let process_groups =
+            ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
+        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
+
+        let mut ctx = ctx_in(&dir);
+        ctx.sandbox = sandboxed_stack();
+        ctx.backing_store = BackingStore::new(
+            vec![PathBuf::from("/repo/.git")],
+            vec![
+                PathBuf::from("/repo/.git/hooks"),
+                PathBuf::from("/repo/.git/config"),
+            ],
+        );
+        assert!(runner.run("true", &ctx).succeeded());
+
+        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(recorded.len(), 1);
+        let fs = &recorded[0].fs;
+        let mode = |path: &str| {
+            fs.iter()
+                .find(|(p, _)| p == &PathBuf::from(path))
+                .map(|(_, m)| *m)
+        };
+        assert_eq!(
+            mode("/repo/.git"),
+            Some(afkd_sandbox::FsMode::ReadWrite),
+            "backing store granted read-write: {fs:?}"
+        );
+        assert_eq!(
+            mode("/repo/.git/hooks"),
+            Some(afkd_sandbox::FsMode::ReadOnly),
+            "hooks carve-out forced read-only: {fs:?}"
+        );
+        assert_eq!(
+            mode("/repo/.git/config"),
+            Some(afkd_sandbox::FsMode::ReadOnly),
+            "config carve-out forced read-only: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn run_cmd_path_composes_and_applies_the_launcher_prefix() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let marker = dir.path().join("confined");
+        let launcher = dir.path().join("fake-confiner");
+        // fsync + drop the write handle before `chmod` to shrink the `ETXTBSY`
+        // window (see `subprocess::tests::write_launcher`): this test execs a
+        // freshly-written launcher *script*, and under heavy parallel test load a
+        // concurrent fork can momentarily hold a write fd to it, so the exec races.
+        let mut file = std::fs::File::create(&launcher).unwrap();
+        write!(
+            file,
+            "#!/bin/sh\ntouch '{}'\nexec \"$@\"\n",
+            marker.display()
+        )
+        .unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
+            seen: Arc::clone(&seen),
+            launcher,
+        }));
+        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
+
+        let mut ctx = ctx_in(&dir);
+        ctx.sandbox = sandboxed_stack();
+        // The runner swallows the spawn's `ETXTBSY` into a code-127 failure, so the
+        // race here surfaces as a non-success run with no marker. `exit 0` is
+        // otherwise deterministic, so retry briefly until it launches; each attempt
+        // re-runs the chokepoint, so `confine` records the composed policy once per
+        // attempt (the assertions below tolerate that).
+        let launched = (0..50).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            runner.run("exit 0", &ctx).succeeded()
+        });
+        assert!(launched, "run_cmd never launched (ETXTBSY race?)");
+
+        // The launcher prefix was applied to the shell spawn on the run_cmd path.
+        assert!(marker.exists(), "the launcher ran ahead of /bin/sh");
+        // ...and the port saw the composed policy (`network none`). A retry can
+        // consult the port more than once, but every attempt composes the SAME
+        // policy, so assert each recorded policy rather than fixing the count.
+        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(!recorded.is_empty(), "the port saw the composed policy");
+        assert!(
+            recorded
+                .iter()
+                .all(|p| p.network == afkd_sandbox::NetworkMode::None),
+            "every composed policy reaching the port is `network none`"
+        );
+    }
+}

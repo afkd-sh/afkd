@@ -1,0 +1,872 @@
+//! Semantic validation over the merged (unvalidated) configuration.
+//!
+//! Runs after include resolution ([`crate::resolve`]) has spliced every file's
+//! definitions into one [`RawConfig`]. It enforces the meaning-level rules the
+//! grammar deliberately does not — top-level name uniqueness, rejection of a
+//! repeated `worker`/`trigger` block, the "a service must have a trigger" rule,
+//! and rejection of unrecognized block properties — and lowers the result into a
+//! validated [`Config`]. It reports the **first** fault it meets.
+//!
+//! TODO(phase-2): referential validation belongs here too — rejecting
+//! `run_workflow`/`run_agent` references to undefined names and `break` outside
+//! a `times`. Deferred per ADR-0004's backlog; not implemented in this slice.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::error::ConfigError;
+use crate::model::{Config, EnvBinding, Sandbox, Service, Step, Workflow};
+use crate::raw::RawConfig;
+use crate::settings::SettingsValue;
+
+/// Validate the merged configuration and lower it into a [`Config`].
+///
+/// Faults are reported in a fixed precedence — name uniqueness, then duplicate
+/// `worker`/`trigger` blocks, then the service-trigger rule and sandbox-reference
+/// resolution, then unknown properties — so a single deterministic fault surfaces
+/// regardless of source order.
+pub(crate) fn validate(raw: RawConfig) -> Result<Config, ConfigError> {
+    check_unique_names(&raw)?;
+    reject_duplicate_blocks(&raw.duplicate_blocks)?;
+    let services = lower_services(raw.services)?;
+    reject_unknown_properties(&raw.unknown_props)?;
+    reject_break_escaping_parallel(&raw.workflows, &services)?;
+    // ADR-0015 §2: every `in_sandbox NAME` scoping step must name a defined
+    // top-level sandbox; and ADR-0015 §4: every `read_only`/`read_write` path in a
+    // sandbox policy must be absolute. Both are name/value-level checks over the
+    // lowered config — no policy key is otherwise interpreted (that is the
+    // `afkd-sandbox` algebra's job, ADR-0011 §6).
+    reject_unknown_in_sandbox_refs(&raw.workflows, &services, &raw.sandboxes)?;
+    reject_relative_sandbox_paths(&raw.sandboxes)?;
+    // ADR-0023: every `env`/`in_env` binding must use a well-formed variable name
+    // and no block may bind one name twice. Checked over the service `env` baselines
+    // and every reachable body (workflows + each service lifecycle list).
+    reject_bad_env_bindings(&raw.workflows, &services)?;
+    Ok(Config {
+        workflows: raw.workflows,
+        services,
+        agents: raw.agents,
+        sandboxes: raw.sandboxes,
+    })
+}
+
+/// Reject the first repeated single-instance block (a second `worker` in an
+/// agent or `trigger` in a service). The grammar reads past the duplicate and
+/// records it rather than silently overwriting the first, so the fault is a
+/// semantic one surfaced here.
+fn reject_duplicate_blocks(
+    duplicates: &[crate::grammar::DuplicateBlock],
+) -> Result<(), ConfigError> {
+    if let Some(dup) = duplicates.first() {
+        return Err(ConfigError::DuplicateBlock {
+            keyword: dup.keyword.to_string(),
+            owner: dup.owner.to_string(),
+            name: dup.name.clone(),
+            first_line: dup.first_line,
+            second_line: dup.second_line,
+        });
+    }
+    Ok(())
+}
+
+/// Reject the first unrecognized block property, naming the key, its block, and
+/// its line. Recorded by the grammar rather than rejected there: a typo'd key is
+/// a semantic fault, not a syntactic one.
+fn reject_unknown_properties(
+    unknown: &[crate::grammar::UnknownProperty],
+) -> Result<(), ConfigError> {
+    if let Some(prop) = unknown.first() {
+        return Err(ConfigError::UnknownProperty {
+            key: prop.key.clone(),
+            line: prop.line,
+            context: prop.context.to_string(),
+            suggestion: prop.suggestion.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject two top-level definitions that share a name, naming the line of the
+/// first definition and of the redefinition.
+///
+/// Names must be unique across all categories; definitions are checked in
+/// encounter order within each category (workflows, then services, then agents,
+/// then sandboxes) — the order the include walk spliced them in. A `sandbox`
+/// name shares this one flat namespace, exactly like every other definition kind
+/// (ADR-0008 §3).
+fn check_unique_names(raw: &RawConfig) -> Result<(), ConfigError> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let names = raw
+        .workflows
+        .iter()
+        .map(|w| (w.name.as_str(), w.line))
+        .chain(raw.services.iter().map(|s| (s.name.as_str(), s.line)))
+        .chain(raw.agents.iter().map(|a| (a.name.as_str(), a.line)))
+        .chain(raw.sandboxes.iter().map(|s| (s.name.as_str(), s.line)));
+    for (name, line) in names {
+        if let Some(&first) = seen.get(name) {
+            return Err(ConfigError::DuplicateDefinition {
+                name: name.to_string(),
+                first_line: first,
+                second_line: line,
+            });
+        }
+        seen.insert(name, line);
+    }
+    Ok(())
+}
+
+/// Lower each parsed service into a validated [`Service`], enforcing that every
+/// service declares a trigger. Confinement is no longer a service property
+/// (ADR-0015 §3): it is applied by `in_sandbox` scoping steps, whose name
+/// resolution is checked separately by [`reject_unknown_in_sandbox_refs`].
+fn lower_services(raw: Vec<crate::grammar::RawService>) -> Result<Vec<Service>, ConfigError> {
+    raw.into_iter()
+        .map(|svc| {
+            let Some(trigger) = svc.trigger else {
+                return Err(ConfigError::ServiceWithoutTrigger {
+                    name: svc.name,
+                    line: svc.line,
+                });
+            };
+            Ok(Service {
+                name: svc.name,
+                line: svc.line,
+                root: svc.root,
+                trigger,
+                env: svc.env,
+                init: svc.init,
+                on_trigger: svc.on_trigger,
+                cleanup: svc.cleanup,
+            })
+        })
+        .collect()
+}
+
+/// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined
+/// top-level [`Sandbox`] (ADR-0015 §2), across every workflow and service body.
+///
+/// A name-level reference fault — the same shape as other missing-reference
+/// faults: it carries the step's source line (the policy line is the sandbox
+/// def's, but `in_sandbox` carries no line of its own, so the sandbox def's line
+/// is irrelevant here; the fault line is `0` when the step body did not record
+/// one) and a "did you mean …?" hint over the defined sandbox names. No policy
+/// key is interpreted — only the name is checked.
+fn reject_unknown_in_sandbox_refs(
+    workflows: &[Workflow],
+    services: &[Service],
+    sandboxes: &[Sandbox],
+) -> Result<(), ConfigError> {
+    for wf in workflows {
+        walk_for_unknown_sandbox(&wf.steps, sandboxes)?;
+    }
+    for svc in services {
+        walk_for_unknown_sandbox(&svc.init, sandboxes)?;
+        walk_for_unknown_sandbox(&svc.on_trigger, sandboxes)?;
+        walk_for_unknown_sandbox(&svc.cleanup, sandboxes)?;
+    }
+    Ok(())
+}
+
+/// Walk `steps`, faulting on the first `in_sandbox NAME` that references an
+/// undefined sandbox. Recurses into every body-bearing step.
+fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+    for step in steps {
+        match step {
+            Step::InSandbox { name, body } => {
+                if !sandboxes.iter().any(|s| &s.name == name) {
+                    let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
+                    return Err(ConfigError::UnknownSandbox {
+                        suggestion: crate::suggest::nearest(name, &names),
+                        name: name.clone(),
+                        // `in_sandbox` carries no source line of its own (the
+                        // reference is a step, not a property); the diagnostic's
+                        // line is the policy def's, surfaced via the name match.
+                        line: sandboxes
+                            .iter()
+                            .find(|s| &s.name == name)
+                            .map(|s| s.line)
+                            .unwrap_or(0),
+                    });
+                }
+                walk_for_unknown_sandbox(body, sandboxes)?;
+            }
+            Step::Repeat { body, .. }
+            | Step::If { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InEnv { body, .. }
+            | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reject the first `read_only`/`read_write` path in any `sandbox` policy that is
+/// **relative** (ADR-0015 §4). The check is hermetic (ADR-0010): it inspects the
+/// opaque policy tree for the two path-valued keys and rejects a non-absolute
+/// path without canonicalizing — there is no anchor to resolve it against, and a
+/// security boundary must be unambiguous.
+///
+/// This reads only the two structural path keys; it does **not** interpret the
+/// policy's meaning (the `network` axis, the meet — that is the `afkd-sandbox`
+/// algebra's job, ADR-0011 §6). It is purely a *shape* rule over carried strings.
+///
+/// **Why config naming `read_only`/`read_write` here is sanctioned (ADR-0015 §4),
+/// not a leak of the "only `afkd-sandbox` interprets the sandbox axes" rule:**
+/// `afkd-config` sits *below* `afkd-sandbox` in the crate DAG (config is the
+/// vendor-free core; it physically cannot depend on `afkd-sandbox`), so these
+/// two key strings cannot be imported from there — and config already names them
+/// in its own sandbox-policy grammar. The check reads VALUE SHAPE (absolute vs
+/// relative), never policy MEANING (the meet/network semantics stay
+/// `afkd-sandbox`'s job); naming a grammar key it already owns to read the shape
+/// of that key's value is not interpreting the sandbox axes.
+fn reject_relative_sandbox_paths(sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+    for sb in sandboxes {
+        for key in ["read_only", "read_write"] {
+            for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
+                for path in entry_atoms(entry.value.as_ref()) {
+                    if !Path::new(path).is_absolute() {
+                        return Err(ConfigError::RelativeSandboxPath {
+                            sandbox: sb.name.clone(),
+                            key: key.to_string(),
+                            path: path.to_string(),
+                            line: sb.line,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The path atoms a `read_only`/`read_write` settings value carries: a scalar is
+/// one path, a list is several, a flag (no value) is none.
+fn entry_atoms(value: Option<&SettingsValue>) -> Vec<&str> {
+    match value {
+        Some(SettingsValue::Scalar(s)) => vec![s.as_str()],
+        Some(SettingsValue::List(items)) => items.iter().map(String::as_str).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Reject a `break` that would escape past an enclosing `in_parallel` boundary
+/// (ADR-0009 §5/§11), across every workflow and service body.
+///
+/// Crossing an `in_parallel` with `break` is incoherent — there is no loop for it
+/// to target — so it is a load-time fault, in the same diagnostics path as
+/// [`ConfigError::StrayComma`]. The walk is scoped to the **nearest enclosing
+/// loop**, not the whole parallel subtree (§11): a `times` *inside* the parallel
+/// is a legitimate enclosing loop, so a `break` within it is fine; only a `break`
+/// whose nearest enclosing loop lies outside the parallel (or that has none) is
+/// rejected.
+fn reject_break_escaping_parallel(
+    workflows: &[Workflow],
+    services: &[Service],
+) -> Result<(), ConfigError> {
+    for wf in workflows {
+        walk_for_escaping_break(&wf.steps, false)?;
+    }
+    for svc in services {
+        // All three lifecycle bodies reuse the Step grammar (ADR-0012 §2), so the
+        // break-in-parallel rule applies to each — `init`/`cleanup` can hold an
+        // `in_parallel` just as `on_trigger` can.
+        walk_for_escaping_break(&svc.init, false)?;
+        walk_for_escaping_break(&svc.on_trigger, false)?;
+        walk_for_escaping_break(&svc.cleanup, false)?;
+    }
+    Ok(())
+}
+
+/// Walk `steps`, faulting on the first `break` that escapes a parallel boundary.
+///
+/// `in_parallel_since_loop` is the §11 predicate: whether an `in_parallel`
+/// boundary has been crossed since the nearest enclosing `times` (or the top, if
+/// none). Descending into a `times` body resets it to `false` (a fresh loop
+/// in-scope for a `break`); descending into an `in_parallel` body sets it to
+/// `true`. `if`/`worktree` bodies carry the flag through unchanged — they alter
+/// neither the loop nor the parallel scope. A `break` faults iff the flag is set;
+/// a `break` outside any parallel is *not* this fault (the "break outside a
+/// times" rule is a separate, still-deferred check, per this module's TODO).
+fn walk_for_escaping_break(
+    steps: &[Step],
+    in_parallel_since_loop: bool,
+) -> Result<(), ConfigError> {
+    for step in steps {
+        match step {
+            Step::Break { line } if in_parallel_since_loop => {
+                return Err(ConfigError::BreakEscapesParallel { line: *line });
+            }
+            Step::Break { .. } => {}
+            // A `times` is a fresh enclosing loop: a `break` inside it targets
+            // *it*, so the parallel-crossing flag resets within its body.
+            Step::Repeat { body, .. } => walk_for_escaping_break(body, false)?,
+            // Entering a parallel body sets the flag for its descendants.
+            Step::InParallel { body } => walk_for_escaping_break(body, true)?,
+            // `if`/`in_worktree`/`in_sandbox`/`in_env` change neither scope: carry through.
+            Step::If { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InEnv { body, .. } => {
+                walk_for_escaping_break(body, in_parallel_since_loop)?;
+            }
+            // Leaf steps carry no body.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Reject the first malformed or duplicated `env`/`in_env` binding (ADR-0023),
+/// across every service `env` baseline and every reachable body.
+///
+/// A binding-level check — the same shape as the other walks: it validates each
+/// service's `env` block, then walks every workflow body and each service
+/// `init`/`on_trigger`/`cleanup` for `in_env` blocks. Only the name's *shape* and
+/// intra-block uniqueness are config facts checked here.
+fn reject_bad_env_bindings(
+    workflows: &[Workflow],
+    services: &[Service],
+) -> Result<(), ConfigError> {
+    for wf in workflows {
+        walk_for_env(&wf.steps)?;
+    }
+    for svc in services {
+        validate_env_block(&svc.env)?;
+        walk_for_env(&svc.init)?;
+        walk_for_env(&svc.on_trigger)?;
+        walk_for_env(&svc.cleanup)?;
+    }
+    Ok(())
+}
+
+/// Walk `steps`, validating every `in_env` binding block and recursing into every
+/// body-bearing step (mirroring [`walk_for_unknown_sandbox`]).
+fn walk_for_env(steps: &[Step]) -> Result<(), ConfigError> {
+    for step in steps {
+        match step {
+            Step::InEnv { bindings, body } => {
+                validate_env_block(bindings)?;
+                walk_for_env(body)?;
+            }
+            Step::Repeat { body, .. }
+            | Step::If { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InParallel { body } => walk_for_env(body)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validate one binding block: each name well-formed (`[A-Za-z_][A-Za-z0-9_]*`) and
+/// no name bound twice. An empty block is allowed (a no-op).
+fn validate_env_block(bindings: &[EnvBinding]) -> Result<(), ConfigError> {
+    let mut seen: Vec<&str> = Vec::new();
+    for b in bindings {
+        if !is_valid_env_name(&b.name) {
+            return Err(ConfigError::BadEnvName {
+                name: b.name.clone(),
+                line: b.line,
+            });
+        }
+        if seen.contains(&b.name.as_str()) {
+            return Err(ConfigError::DuplicateEnvKey {
+                name: b.name.clone(),
+                line: b.line,
+            });
+        }
+        seen.push(&b.name);
+    }
+    Ok(())
+}
+
+/// Whether `name` is a well-formed environment variable name: a leading letter or
+/// `_`, then letters, digits, or `_`. A C-locale `[A-Za-z_][A-Za-z0-9_]*` shape.
+fn is_valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    //! Validation tests: the semantic faults this pass produces over the merged
+    //! config — name uniqueness, repeated single-instance blocks, the
+    //! service-must-have-a-trigger rule, and rejection of unrecognized core-block
+    //! properties (with typo suggestions). Each drives the public load pipeline so
+    //! the recorded data the grammar hands over is exercised end to end.
+    //!
+    //! The CORE blocks (service, agent, run_agent step) have a fixed key set the
+    //! grammar records typos for. A `trigger`/`worker` *body*, by contrast, is
+    //! vendor-blind, so an unrecognized key there is not a fault here — it is
+    //! captured in settings and checked by the provider at wiring time (covered in
+    //! the provider crates).
+
+    use crate::*;
+
+    /// Load a single in-memory main file named `afkd.conf`.
+    fn load(src: &str) -> Result<Config, ConfigError> {
+        let loader = MemoryLoader::new().with("afkd.conf", src);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+    }
+
+    #[test]
+    fn unknown_key_at_the_agent_level_is_rejected() {
+        // The agent level is a fixed-key core block `{timeout, worker}`; a vendor key
+        // written here (it belongs inside the worker block) is an unknown property.
+        let err = load(r#"agent a { model opus }"#).unwrap_err();
+        match err {
+            ConfigError::UnknownProperty { key, context, .. } => {
+                assert_eq!(key, "model");
+                assert_eq!(context, "agent");
+            }
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_agent_key_near_a_core_key_earns_a_suggestion() {
+        // A near-miss of a core agent key earns a "did you mean …?" candidate.
+        let err = load(r#"agent a { timout 5m }"#).unwrap_err();
+        assert_eq!(err.suggestion(), Some("timeout"));
+    }
+
+    #[test]
+    fn duplicate_worker_block_in_one_agent_is_rejected() {
+        let err = load(
+            r#"
+            agent a {
+              worker test-worker { model opus }
+              worker test-worker { model sonnet }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateBlock {
+                keyword,
+                owner,
+                name,
+                ..
+            } => {
+                assert_eq!(keyword, "worker");
+                assert_eq!(owner, "agent");
+                assert_eq!(name, "a");
+            }
+            other => panic!("expected duplicate-block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_property_in_service_block_is_rejected() {
+        let err = load(r#"service s { trigger interval { } rooot "/x" }"#).unwrap_err();
+        match err {
+            ConfigError::UnknownProperty { key, context, .. } => {
+                assert_eq!(key, "rooot");
+                assert_eq!(context, "service");
+            }
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_property_suggestion_is_exposed_via_the_accessor() {
+        let err = load(r#"service s { trigger interval { } rooot "/x" }"#).unwrap_err();
+        // A near miss earns a specific candidate, carried as data on the error so the
+        // renderer can format the hint without knowing any key list.
+        assert_eq!(err.suggestion(), Some("root"));
+    }
+
+    #[test]
+    fn a_wild_unknown_property_gets_no_suggestion() {
+        let err = load(r#"service s { trigger interval { } zzzzzzzz "/x" }"#).unwrap_err();
+        match err {
+            ConfigError::UnknownProperty { suggestion, .. } => assert_eq!(suggestion, None),
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_key_in_run_agent_override_is_rejected() {
+        // An unrecognized key in a `run_agent` override block is recorded by the
+        // grammar and rejected here (ADR-0007 §4.1) — the same strictness as an
+        // unknown agent-body key, tagged with the override context.
+        let err = load(r#"workflow w { run_agent a { prmpt "hi" } }"#).unwrap_err();
+        match err {
+            ConfigError::UnknownProperty { key, context, .. } => {
+                assert_eq!(key, "prmpt");
+                assert_eq!(context, "run_agent override");
+            }
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_trigger_in_one_service_is_rejected() {
+        // The latent silent-overwrite bug, fixed: a second trigger is a hard error,
+        // detected the same way as a duplicate worker block.
+        let err = load(
+            r#"
+            service s {
+              trigger interval { every 1s }
+              trigger interval { every 2s }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateBlock {
+                keyword,
+                owner,
+                name,
+                ..
+            } => {
+                assert_eq!(keyword, "trigger");
+                assert_eq!(owner, "service");
+                assert_eq!(name, "s");
+            }
+            other => panic!("expected duplicate-block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn service_without_trigger_is_reported() {
+        let err = load(r#"service svc { root /tmp on_trigger { run_cmd "true" } }"#).unwrap_err();
+        match err {
+            ConfigError::ServiceWithoutTrigger { name, .. } => assert_eq!(name, "svc"),
+            other => panic!("expected service-without-trigger, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_top_level_name_is_a_hard_error() {
+        let err = load("workflow dup { }\nworkflow dup { }\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition {
+                name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(name, "dup");
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 2);
+            }
+            other => panic!("expected duplicate-definition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_name_across_categories_is_rejected() {
+        let err = load("workflow same { }\nagent same { }\n").unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateDefinition { .. }));
+    }
+
+    // --- in_sandbox name-checks + relative-path ban (ADR-0015 §2/§4) -----------
+
+    #[test]
+    fn unknown_in_sandbox_reference_is_rejected_with_a_hint() {
+        // An `in_sandbox NAME` step referencing an undefined sandbox is a load-time
+        // fault, with a "did you mean …?" candidate over the DEFINED sandbox names
+        // — the same shape as other missing-reference faults (ADR-0015 §2). The
+        // reference is name-level only; no policy key is interpreted.
+        let err = load(
+            r#"
+            sandbox repo-only { network none }
+            service s {
+              trigger interval { }
+              on_trigger { in_sandbox repo-onlyy { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        // The suggestion is carried as data and exposed via the public accessor
+        // (so the renderer formats a hint without knowing any key list).
+        assert_eq!(err.suggestion(), Some("repo-only"));
+        match err {
+            ConfigError::UnknownSandbox {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "repo-onlyy");
+                assert_eq!(suggestion.as_deref(), Some("repo-only"));
+            }
+            other => panic!("expected unknown-sandbox, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_valid_in_sandbox_reference_resolves() {
+        // An `in_sandbox` step naming a defined top-level sandbox loads cleanly
+        // (resolution is name-level — the policy stays opaque). Paths are absolute
+        // per the §4 ban.
+        let cfg = load(
+            r#"
+            sandbox repo-only { network none; read_write "/repo" }
+            service s {
+              trigger interval { }
+              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sandboxes.len(), 1);
+        match &cfg.services[0].on_trigger[0] {
+            Step::InSandbox { name, .. } => assert_eq!(name, "repo-only"),
+            other => panic!("expected in_sandbox, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_in_sandbox_reference_in_a_workflow_is_rejected() {
+        // The walk covers named workflows too, including nested bodies.
+        let err = load(
+            r#"
+            workflow w {
+              in_worktree origin/main {
+                in_sandbox missing { run_cmd "true" }
+              }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::UnknownSandbox { .. }));
+    }
+
+    #[test]
+    fn a_relative_read_write_path_is_rejected() {
+        // ADR-0015 §4: a relative `read_write` path in a sandbox policy is a
+        // load-time fault naming the sandbox, the key, and the offending path.
+        let err = load(
+            r#"
+            sandbox repo-only { network none; read_write "." }
+            workflow w { in_sandbox repo-only { run_cmd "true" } }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::RelativeSandboxPath {
+                sandbox, key, path, ..
+            } => {
+                assert_eq!(sandbox, "repo-only");
+                assert_eq!(key, "read_write");
+                assert_eq!(path, ".");
+            }
+            other => panic!("expected relative-sandbox-path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_relative_read_only_path_in_a_list_is_rejected() {
+        // The ban applies to every atom of a list-valued path key, not just scalars.
+        let err = load(
+            r#"
+            sandbox repo-only { read_only "/usr" "etc/ssl" }
+            workflow w { in_sandbox repo-only { run_cmd "true" } }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::RelativeSandboxPath { key, path, .. } => {
+                assert_eq!(key, "read_only");
+                assert_eq!(path, "etc/ssl");
+            }
+            other => panic!("expected relative-sandbox-path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn absolute_sandbox_paths_load_cleanly() {
+        // Absolute `read_only`/`read_write` paths pass the §4 ban.
+        let cfg = load(
+            r#"
+            sandbox repo-only { network none; read_write "/repo"; read_only "/usr" "/etc/ssl" }
+            workflow w { in_sandbox repo-only { run_cmd "true" } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sandboxes.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_sandbox_name_is_rejected() {
+        // A sandbox shares the one flat top-level namespace: a repeated name is a
+        // duplicate definition, exactly like any other kind (ADR-0008 §3).
+        let err = load("sandbox repo-only { }\nsandbox repo-only { }\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition { name, .. } => assert_eq!(name, "repo-only"),
+            other => panic!("expected duplicate-definition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sandbox_name_colliding_with_another_kind_is_rejected() {
+        // The namespace is cross-kind, so a sandbox sharing a workflow's name is a
+        // duplicate definition (matching the established cross-kind rule).
+        let err = load("workflow same { }\nsandbox same { }\n").unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateDefinition { .. }));
+    }
+
+    // --- break inside in_parallel (ADR-0009 §5/§11) ----------------------------
+
+    #[test]
+    fn break_directly_inside_in_parallel_is_a_load_time_error_with_its_line() {
+        // A `break` lexically inside an `in_parallel` body with no enclosing
+        // `times` *within* it would escape the parallel boundary — incoherent, so
+        // it is a load-time fault carrying the break's source line (§5).
+        let err = load("workflow w {\n  in_parallel {\n    break\n  }\n}\n").unwrap_err();
+        match err {
+            ConfigError::BreakEscapesParallel { line } => assert_eq!(line, 3),
+            other => panic!("expected break-escapes-parallel, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn break_inside_a_times_inside_in_parallel_is_accepted() {
+        // §11: a `times` *inside* the parallel is a legitimate enclosing loop, so
+        // a `break` within it targets that loop and is fine — the check scopes to
+        // the nearest enclosing loop, NOT the whole parallel subtree.
+        let cfg = load(
+            r#"
+            workflow w {
+              in_parallel {
+                times 3 {
+                  run_cmd "try"
+                  if run_cmd "test ok" { break }
+                }
+              }
+            }
+            "#,
+        )
+        .unwrap();
+        // It loaded: the nested `break` was accepted.
+        assert_eq!(cfg.workflows[0].steps.len(), 1);
+    }
+
+    #[test]
+    fn break_under_an_if_inside_in_parallel_still_escapes() {
+        // An `if`/`worktree` body does not introduce a loop, so a `break` nested
+        // under one but still inside the parallel (with no `times` between) is the
+        // same escaping fault — the predicate carries through non-loop bodies.
+        let err = load(
+            r#"
+            workflow w {
+              in_parallel {
+                if run_cmd "cond" { break }
+              }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::BreakEscapesParallel { .. }));
+    }
+
+    #[test]
+    fn break_outside_any_parallel_is_not_this_fault() {
+        // A bare `break` outside any parallel is NOT rejected here: the
+        // "break outside a times" rule is a separate, still-deferred check. This
+        // rule fires only for a break escaping a parallel boundary.
+        let cfg = load("workflow w {\n  break\n}\n").unwrap();
+        assert_eq!(cfg.workflows[0].steps.len(), 1);
+    }
+
+    // --- env / in_env binding validation (ADR-0023) ----------------------------
+
+    #[test]
+    fn bad_env_name_faults() {
+        // A malformed variable name (a leading digit) in a service `env` block is a
+        // load-time fault naming the offending key.
+        let err = load(
+            r#"
+            service s {
+              trigger interval { }
+              env { 1bad "x" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::BadEnvName { name, .. } => assert_eq!(name, "1bad"),
+            other => panic!("expected bad-env-name, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_env_key_in_block_faults() {
+        // Two literal bindings of the same name in one block collide.
+        let err = load(
+            r#"
+            service s {
+              trigger interval { }
+              env { FOO "a"  FOO "b" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateEnvKey { name, .. } => assert_eq!(name, "FOO"),
+            other => panic!("expected duplicate-env-key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_env_block_is_allowed() {
+        // An empty `env`/`in_env` block is a no-op, not a fault.
+        let cfg = load(
+            r#"
+            service s {
+              trigger interval { }
+              env { }
+              on_trigger { in_env { } { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.services[0].env.is_empty());
+    }
+
+    #[test]
+    fn nested_in_env_bindings_are_validated() {
+        // The walk reaches `in_env` bindings nested inside other wrappers (here a
+        // `times` in a workflow body): a duplicate there still faults.
+        let err = load(
+            r#"
+            workflow w {
+              times 2 {
+                in_env { BAR "a"  BAR "b" } { run_cmd "x" }
+              }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateEnvKey { name, .. } => assert_eq!(name, "BAR"),
+            other => panic!("expected duplicate-env-key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn break_escaping_parallel_in_a_service_body_is_rejected() {
+        // The walk covers service `on_trigger`, not just named workflows.
+        let err = load(
+            r#"
+            service s {
+              trigger interval { }
+              on_trigger {
+                in_parallel { break }
+              }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::BreakEscapesParallel { .. }));
+    }
+}

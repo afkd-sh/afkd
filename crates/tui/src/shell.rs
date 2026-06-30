@@ -1,0 +1,3012 @@
+//! The **only effectful module**: the `ratatui`/`crossterm` terminal shell
+//! (ADR-0024, ADR-0025).
+//!
+//! It owns raw-mode enter/leave (an RAII guard restoring the terminal on drop —
+//! including during a panic unwind), the redraw of the list view, and keypress
+//! reading translated to a [`Control`]. It holds **no** domain logic: the pure core
+//! (model, history, sparkline, layout) has zero TTY/`ratatui` deps and this module
+//! is the lone place they touch a terminal *and* the lone place `ratatui` appears.
+//! It never `unwrap`/`expect`s — every fallible call maps to an [`io::Result`], and
+//! the RAII guard always restores the terminal.
+//!
+//! `ratatui` re-exports the same `crossterm` 0.28 the workspace pins, so the backend
+//! and the raw-mode/key calls share one crate version (no clash).
+
+use std::ffi::OsStr;
+use std::io::{self, Stdout};
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::crossterm::{cursor, execute};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, Paragraph, Row as TableRow, Table, TableState,
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+
+use crate::help::help_lines;
+use crate::infoview::{info_view, InfoView};
+use crate::layout::{list_view, ListView, Row, COLUMN_HEADERS};
+use crate::logview::{log_view, LogView};
+use crate::model::{Badge, DashboardModel, RunState, UiIntent, RING_CAPACITY_FLOOR};
+use crate::sparkline::{SparkStyle, DEFAULT_SPARK_STYLE};
+
+/// A control the user asked of the shell, handed back to the app.
+///
+/// `Quit` is returned to the app (ADR-0024 §0.2). `Intent` carries a pure
+/// [`UiIntent`] (selection/filter) the caller applies to the model.
+/// `StartSelected`/`StopSelected` are the per-service control requests (`s`/`x`,
+/// ADR-0026): the shell emits them **neutrally** (it knows no engine control type);
+/// the app resolves the selected service name from the model and translates them to
+/// an engine `ServiceControl`. `Continue` covers a redraw tick with no actionable key
+/// (or a not-yet-wired key, e.g. the `l` log view of a later slice).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    /// The user asked to **gracefully** quit (`q` or Ctrl-C): the app raises the
+    /// **first** interrupt onto the existing shutdown machine and the model enters
+    /// quitting mode (ADR-0026). The dashboard keeps rendering the drain until the
+    /// supervisor finishes. A second `q`/`Ctrl-C` while quitting raises the
+    /// force-confirm modal (the app calls `request_force`), not the kill itself.
+    Quit,
+    /// The force-confirm modal's `y`: the user confirmed the forced kill. The app raises
+    /// the **second** interrupt onto the same shutdown machine → the `kill_all` path
+    /// (ADR-0026). Only reachable while the modal is up (which is only while quitting).
+    ForceConfirmed,
+    /// The force-confirm modal's `n`/`Esc`: the user declined the forced kill. The app
+    /// dismisses the modal back to plain draining (`cancel_force`); nothing is raised.
+    ForceCancelled,
+    /// `s`: start the **selected** service (the app resolves the name + sends the
+    /// engine `ServiceControl::Start`). Neutral — no engine type reaches the shell.
+    StartSelected,
+    /// `x`: stop the **selected** service (the app resolves the name + sends the
+    /// engine `ServiceControl::Stop`). Neutral — no engine type reaches the shell.
+    StopSelected,
+    /// `Ctrl-R`: reload the config (ADR-0028 cold reload). The app rebuilds against the
+    /// retained chokepoint, reconciles against the running set, and applies — neutral
+    /// here (no config/engine type reaches the shell).
+    Reload,
+    /// `r`: restart the **selected** service (ADR-0028). The app stop-and-restarts a
+    /// running service onto the current config, stop-and-drops an orphan, or starts a
+    /// stopped one — neutral here (the app resolves the selected name + state).
+    RestartSelected,
+    /// A pure selection/filter intent the caller applies to the model.
+    Intent(UiIntent),
+    /// No actionable control this tick.
+    Continue,
+}
+
+/// Best-effort restore of the terminal: show the cursor, leave the alternate screen,
+/// and disable raw mode — whatever state it is in. Idempotent (each call is a no-op if
+/// already restored) so the RAII [`TermGuard`] drop and the panic hook ([`PanicGuard`])
+/// can both run it without a double-restore hazard: leaving an already-left alternate
+/// screen and disabling already-disabled raw mode are harmless. Never panics (all
+/// errors are swallowed), so it is safe to call from a panic hook and from `Drop`.
+fn restore_terminal() {
+    let mut out = io::stdout();
+    let _ = execute!(out, cursor::Show, LeaveAlternateScreen);
+    let _ = disable_raw_mode();
+}
+
+/// An RAII guard that puts the terminal into raw mode + the alternate screen on
+/// creation and restores it on drop. Dropping during a panic unwind still runs, so
+/// the terminal is never left in raw mode.
+struct TermGuard;
+
+impl TermGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let mut out = io::stdout();
+        if let Err(e) = execute!(out, EnterAlternateScreen, cursor::Hide) {
+            // Roll back raw mode if entering the alternate screen failed, so we do
+            // not leave the terminal half-configured.
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        // Best-effort restore (never panic in drop), shared with the panic hook.
+        restore_terminal();
+    }
+}
+
+/// Whether the terminal-restoring panic hook should **stand down** for the current
+/// panic: true when the panicking thread is recovering its own panic — a trigger
+/// catching a unit panic to keep polling (ADR-0024) marks that window with an
+/// [`afkd_engine::recover::RecoveryScope`]. For those panics the session is still
+/// live, so the hook must not restore the terminal (it would drop out of the
+/// alternate screen and dump the message into the running dashboard). Only the
+/// hook calls this; factored out so the policy is unit-testable without a terminal.
+fn panic_hook_stands_down() -> bool {
+    afkd_engine::recover::recovering()
+}
+
+/// An RAII guard that installs a panic hook restoring the terminal **before** the
+/// previous hook prints, for the duration of the interactive session (slice 5).
+///
+/// Without this, a panic inside the `ratatui` draw loop prints its message onto the
+/// **alternate screen**, which [`TermGuard`]'s drop then wipes on the unwind — so the
+/// user is dropped back to a silently-restored prompt with no diagnostic. On
+/// [`install`](PanicGuard::install) it takes the previous hook and **moves it into** a
+/// new hook that runs [`restore_terminal`] (leave the alternate screen, disable raw
+/// mode, show the cursor) *first*, then calls the moved-in previous hook — so the panic
+/// message lands on the **restored** primary screen where it is visible. Composing with
+/// [`TermGuard`] is safe: [`restore_terminal`] is idempotent, so the hook running before
+/// `TermGuard`'s drop never double-restores.
+///
+/// The hook is **process-global** and fires for a panic on *any* thread, including the
+/// supervised service threads. A thread that recovers its own panic to keep running (the
+/// trello trigger catching a unit panic, ADR-0024) marks that window with a
+/// [`RecoveryScope`](afkd_engine::recover::RecoveryScope); the hook consults
+/// [`recovering`](afkd_engine::recover::recovering) and stands down for those panics, so a
+/// swallowed unit panic never tears the live session's screen down mid-poll.
+///
+/// On drop the terminal-restoring hook must not outlive the session. The previous hook
+/// was **moved into** the installed hook (not cloned — no `Arc`-rebox), so it cannot be
+/// handed back verbatim; instead drop reinstalls the **default** hook. That is correct
+/// for the one caller: an interactive session owns the process and ends it, so no later
+/// code observes the swapped-back hook. Drop only needs to ensure the
+/// terminal-restoring hook is gone.
+struct PanicGuard;
+
+impl PanicGuard {
+    /// Install the terminal-restoring panic hook, moving the previous hook into it so the
+    /// panic message still prints (on the restored screen) after the terminal is back.
+    fn install() -> Self {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Stand down for a panic the panicking thread is about to catch itself
+            // (a trigger swallowing a unit panic to keep polling, ADR-0024): the
+            // session is still live, so restoring the terminal here would drop us
+            // out of the alternate screen and dump the message into the running
+            // dashboard. The thread's `RecoveryScope` marks exactly that window.
+            if panic_hook_stands_down() {
+                return;
+            }
+            // Restore the terminal FIRST so the previous hook's message prints on the
+            // primary screen, not the about-to-be-wiped alternate screen.
+            restore_terminal();
+            previous(info);
+        }));
+        Self
+    }
+}
+
+impl Drop for PanicGuard {
+    fn drop(&mut self) {
+        // The previous hook was moved into the installed one, so it cannot be handed
+        // back verbatim. `take_hook` removes the terminal-restoring hook AND reinstalls
+        // the default hook as its documented side effect — exactly what we want, so a
+        // single call leaves the default hook in place. Correct for the one caller: an
+        // interactive session owns + ends the process, so nothing observes the
+        // swapped-back hook.
+        let _ = std::panic::take_hook();
+    }
+}
+
+/// The terminal shell: a `ratatui` redraw + a `crossterm` input surface over the
+/// pure list view.
+pub struct Shell {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+    /// Held only for its `Drop` (restores the terminal); the `ratatui` backend draws
+    /// to its own `Stdout` handle.
+    _guard: TermGuard,
+    /// Held only for its `Drop`: installed on enter so a panic in the draw loop
+    /// restores the terminal and prints visibly (slice 5); reinstalls the default hook
+    /// on drop. Fields drop in declaration order, so this drops **before** `_guard`;
+    /// the order is immaterial here because both restore idempotently (the panic hook
+    /// only swaps the hook table; `restore_terminal` is safe to run any number of times).
+    _panic_guard: PanicGuard,
+    style: SparkStyle,
+    /// Whether to emit ANSI color (the `NO_COLOR` convention, resolved once at
+    /// [`enter`](Shell::enter)). Color is strictly **additive** over the bold/dim
+    /// baseline — with `color == false` every render is byte-for-byte the no-color look.
+    color: bool,
+    /// The table's scroll/selection state. Synced each frame from the pure model's
+    /// selection (via the layout's `selected`) — the model is the source of truth;
+    /// this is ratatui's mirror so the `> ` cursor highlight and scrolling follow it.
+    table_state: TableState,
+    /// When the last activity sample was taken. The shell owns this clock; on each
+    /// [`draw`](Shell::draw) it gates [`DashboardModel::sample_activity`] to the
+    /// [`SAMPLE_CADENCE`] so every card's sparkline advances on one steady interval,
+    /// not per-fire. Initialised at [`enter`](Shell::enter). The model stays clock-free
+    /// (it receives `now` as data); the cadence decision lives here, in the lone
+    /// effectful module.
+    last_sample: Instant,
+}
+
+/// How often the shell samples activity onto every card's sparkline ring (point 4): a
+/// steady 1 s cadence. The window length now tracks the Activity column width (the ring is
+/// sized by [`ring_capacity_for`], floored at the [`RING_CAPACITY_FLOOR`] 256-sample
+/// minimum), shared across all services so a column of sparklines is a comparable time
+/// series — a wide terminal therefore holds more than the old ~4¼-minute window. Its
+/// magnitude (1000 ms) is the per-sample fully-busy ceiling the sparkline scales against
+/// (ADR-0036); the `cadence_matches_busy_ceiling` test pins the two together.
+const SAMPLE_CADENCE: Duration = Duration::from_secs(1);
+
+/// The selection cursor marker drawn left of the highlighted row. Deliberately the
+/// **ASCII** `>` (U+003E): it is unambiguously East-Asian-Width 1 and never renders
+/// wide / emoji-styled, and it can never be mistaken for the busy state glyph `►`
+/// (U+25BA). A fancier `❯` (U+276F) is EAW=Ambiguous and may render wide or collide
+/// visually with `►`, so the robust marker is ASCII even under the otherwise-Unicode
+/// visual language (an intentional, documented override, not a regression).
+const SELECTION_MARKER: &str = "> ";
+
+/// The fixed render width of the `Errors` column (still backed by the `fails`
+/// identifiers; only the visible header label moved, ADR-0030). It holds a single bare
+/// failure count, so it is sized to match the parallel `Runs` column ([`RUNS_COL_WIDTH`])
+/// — `fail ≤ fires`, so it can never be wider — and to fit the `"Errors"` header (6
+/// columns) exactly. A `Table` cell at `Constraint::Length` is **truncated without an
+/// ellipsis**, so the width must hold a realistic multi-digit count (≤ 999999); pinned as
+/// a const so [`fails_cell_fits_its_column`] guards it against drift. (The old `· err M`
+/// suffix that once forced this to 11 columns is gone under ADR-0030 §B — the swallowed
+/// diagnostics live in the info view now, not the list row.)
+const FAILS_COL_WIDTH: u16 = 6;
+
+/// The fixed render widths of the list's non-flex columns (ADR-0036), named so the
+/// `widths` array in [`render_list`] and the Activity flex arithmetic in
+/// [`activity_col_width`] share **one** source — the resolved Activity width can never
+/// drift from what the table actually lays out. The `Service` column is content-sized
+/// ([`service_col_width`]) and Activity is the lone flex sink ([`ACTIVITY_COL_MIN`]).
+const INDEX_COL_WIDTH: u16 = 3;
+/// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
+const STATE_COL_WIDTH: u16 = 11;
+/// The `Trigger` column width.
+const TRIGGER_COL_WIDTH: u16 = 16;
+/// The `Runs` column width (the bare fire total).
+const RUNS_COL_WIDTH: u16 = 6;
+/// The `Elapsed` column width (`"elapsed"` is 7 chars, fits).
+const ELAPSED_COL_WIDTH: u16 = 8;
+
+/// The flex floor for the `Activity` column (`Constraint::Min`): the single flex sink, so
+/// the leftover terminal width lands there. On a terminal wide enough for the budget it
+/// resolves to exactly [`activity_col_width`]; a narrower terminal squeezes it toward this
+/// floor (the documented tiny-width edge).
+const ACTIVITY_COL_MIN: u16 = 12;
+
+/// The cell spacing between adjacent table columns ([`render_list`]'s
+/// `Table::column_spacing`), shared with the [`activity_col_width`] arithmetic.
+const COLUMN_SPACING: u16 = 1;
+
+/// The list table's column count (the `COLUMN_HEADERS` count), for the inter-column
+/// spacing arithmetic (`COLUMN_COUNT - 1` gaps).
+const COLUMN_COUNT: u16 = COLUMN_HEADERS.len() as u16;
+
+/// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
+/// (the highlight symbol is always reserved — the list always carries a selection). The
+/// marker is ASCII, so its byte length equals its cell width.
+const SELECTION_MARKER_WIDTH: u16 = SELECTION_MARKER.len() as u16;
+
+/// The floor for the content-sized `Service` column ([`service_col_width`]). It must
+/// hold the `"Service"` header label (7 cells) plus one cell of breathing room: ratatui
+/// `Table` does **not** auto-fit headers, so a narrower column clips the header even with
+/// no rows. Kept `≥ 7` and `≤` the old `Min(12)` so the short-name case yields a column
+/// *no wider* than before (it shrinks to 8, returning cells to the flex sink).
+const SERVICE_COL_MIN: u16 = 8;
+
+/// The ceiling for the content-sized `Service` column. A sane cap so one pathological
+/// long name cannot itself reconstitute the old sprawl. Generous for realistic afkd
+/// service names; on a narrow terminal a name this long causes acceptable truncation of
+/// the flex column (the interpretation's accepted long-name-on-narrow edge case).
+const SERVICE_COL_MAX: u16 = 24;
+
+/// The modest padding added to the measured content width before clamping the `Service`
+/// column to [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`].
+const SERVICE_COL_PAD: u16 = 1;
+
+impl Shell {
+    /// Enter raw mode and the alternate screen, restoring on drop. Selects the
+    /// default ([`DEFAULT_SPARK_STYLE`]) high-resolution sparkline style (ADR-0036).
+    pub fn enter() -> io::Result<Self> {
+        // Install the panic hook before raw mode, so even a panic during `Terminal`
+        // construction below restores the terminal and prints visibly.
+        let panic_guard = PanicGuard::install();
+        let guard = TermGuard::enter()?;
+        let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        Ok(Self {
+            terminal,
+            _guard: guard,
+            _panic_guard: panic_guard,
+            style: DEFAULT_SPARK_STYLE,
+            color: color_enabled(),
+            table_state: TableState::default(),
+            last_sample: Instant::now(),
+        })
+    }
+
+    /// Redraw the current view for `model`, measuring uptime/elapsed against
+    /// `now`. In the **list** view the header and footer are pinned and the table
+    /// flexes (ADR-0025 flex+pin); in the **log** view (ADR-0027) the title and footer
+    /// are pinned and the log lines + scrollbar flex. `model` is `&mut` so the log
+    /// view can stamp its measured viewport height back onto the model — the pure
+    /// scroll math clamps against it (the same data hand-off `now` is).
+    pub fn draw(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        // Drive the steady-cadence activity sampling before either view branch, so the
+        // sparklines keep advancing even while the log view is open. The model gets
+        // `now` as data; the cadence gate (a pure decision) lives here in the shell.
+        if sample_due(now, self.last_sample, SAMPLE_CADENCE) {
+            model.sample_activity(now);
+            self.last_sample = now;
+        }
+        // Deepen every card's sparkline ring to the live Activity width (a high-water grow,
+        // ADR-0036). Symmetric with the sampling above: the shell owns the terminal and hands
+        // a plain capacity into the pure model. In `draw` (not `draw_list`) so a resize while
+        // the log/info view is open still deepens the rings — the history is there when the
+        // user returns to the list.
+        let term_w = self.terminal.size()?.width;
+        let service_w = service_col_width(model);
+        model.set_ring_capacity(ring_capacity_for(term_w, service_w));
+        if model.is_info_view() {
+            return self.draw_info(model, now);
+        }
+        if model.is_log_view() {
+            return self.draw_log(model, now);
+        }
+        self.draw_list(model, now)
+    }
+
+    /// Render the **list** view (the default, and the log/info fallback). Resolves the
+    /// table geometry shell-side and threads it into the pure layer as data (ADR-0036):
+    /// the content-sized `service_w` (from the model) and, from it and the terminal width,
+    /// the flexing `activity_w`. The sparkline is sized to `activity_w` and the `Service`
+    /// `Constraint` uses the same `service_w`, so the cell width the chart is rendered
+    /// against and the column the table lays out can never drift.
+    fn draw_list(&mut self, model: &DashboardModel, now: Instant) -> io::Result<()> {
+        let term_w = self.terminal.size()?.width;
+        let service_w = service_col_width(model);
+        let activity_w = activity_col_width(term_w, service_w);
+        // Geometry is resolved here; the layout still owns the vertical flex/pin.
+        let view = list_view(model, now, self.style, activity_w);
+        // The run state drives the header dot accent (color path only).
+        let run_state = model.run_state;
+        let color = self.color;
+        // Sync ratatui's TableState selection from the model's selection (the layout
+        // already clamped it to the visible set) — model stays the source of truth.
+        self.table_state.select(view.selected);
+        let table_state = &mut self.table_state;
+        let overlay: &DashboardModel = model;
+        self.terminal.draw(|frame| {
+            render_list(frame, &view, service_w, table_state, run_state, color);
+            render_overlays(frame, overlay, color);
+        })?;
+        Ok(())
+    }
+
+    /// Redraw the per-service log view (ADR-0027). Measures the body geometry from the
+    /// terminal size, stamps that viewport height onto the model (so scroll math
+    /// clamps right), then lays out and renders the neutral [`LogView`].
+    fn draw_log(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        // The content geometry: the pinned title and footer lines each eat a row; what is
+        // left is the log body. A scrollbar rides the last content column, so the line
+        // content width is one narrower. Both helpers saturate, so a tiny terminal floors
+        // to 0 rather than underflowing.
+        let size = self.terminal.size()?;
+        let body_h = log_body_height(size.height);
+        let content_w = log_content_width(size.width);
+        model.set_log_viewport(body_h);
+        // If the logged service vanished (cannot happen with a stable seed) fall back
+        // to the list rather than drawing nothing.
+        let Some(view) = log_view(model, now, body_h, content_w) else {
+            return self.draw_list(model, now);
+        };
+        let color = self.color;
+        let overlay: &DashboardModel = model;
+        self.terminal.draw(|frame| {
+            render_log(frame, &view, color);
+            render_overlays(frame, overlay, color);
+        })?;
+        Ok(())
+    }
+
+    /// Redraw the per-service info/detail view (ADR-0030). A static detail page — no
+    /// viewport stamping or scrollbar geometry, unlike [`draw_log`](Self::draw_log).
+    /// If the detailed service vanished (cannot happen with a stable seed) it falls back
+    /// to the list rather than drawing nothing, exactly as `draw_log` does.
+    fn draw_info(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        let Some(view) = info_view(model, now) else {
+            return self.draw_list(model, now);
+        };
+        let color = self.color;
+        let overlay: &DashboardModel = model;
+        self.terminal.draw(|frame| {
+            render_info(frame, &view, color);
+            render_overlays(frame, overlay, color);
+        })?;
+        Ok(())
+    }
+
+    /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
+    /// flags all come from the model (`is_confirming_force`/`is_help_open`/
+    /// `is_filter_typing`/`is_log_view`/`is_info_view`) — the single source of truth for
+    /// which surface owns the keys; the shell holds no parallel flag. The capturing
+    /// overlays (`is_confirm`, `is_help`) take precedence over the base views. `/` begins
+    /// filter typing; while typing, characters feed the filter and Enter confirms / Esc
+    /// cancels. With no key (or a not-yet-wired one) it returns [`Control::Continue`].
+    pub fn poll_control(
+        &mut self,
+        timeout: Duration,
+        is_confirm: bool,
+        is_help: bool,
+        is_typing: bool,
+        is_log: bool,
+        is_info: bool,
+    ) -> io::Result<Control> {
+        if !event::poll(timeout)? {
+            return Ok(Control::Continue);
+        }
+        match event::read()? {
+            Event::Key(key) => Ok(translate_key(
+                is_confirm, is_help, is_typing, is_log, is_info, key,
+            )),
+            // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
+            _ => Ok(Control::Continue),
+        }
+    }
+}
+
+/// Whether ANSI color is suppressed by the `NO_COLOR` convention (no-color.org): color
+/// is disabled iff the variable is **present and non-empty**; unset or empty leaves it
+/// on. **Pure** — it takes the value as data (so `enter` reads the env, this stays
+/// unit-testable without touching the process environment).
+fn no_color_disables(var: Option<&OsStr>) -> bool {
+    matches!(var, Some(v) if !v.is_empty())
+}
+
+/// Whether to emit color this session. `run -i` already owns an interactive
+/// alternate-screen terminal, so the only gate is [`no_color_disables`]; resolved once
+/// at [`Shell::enter`]. `var_os` keeps a non-UTF8 `NO_COLOR` counting as "present".
+fn color_enabled() -> bool {
+    !no_color_disables(std::env::var_os("NO_COLOR").as_deref())
+}
+
+/// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
+/// unconditionally (`crashed` bolds; `stopped`/`exiting` dim) so the no-color render
+/// still carries the signal. When `color`, the palette fg is layered on **additively**
+/// (the modifier stays): the live/transitional states (`starting`/`busy`/`stopping`)
+/// are bright white, `crashed` is red, `stopped`/`exiting` are dark-gray, and `idle`
+/// stays neutral. All `Color` decisions live here, never on the neutral `Row`.
+fn badge_style(badge: Badge, color: bool) -> Style {
+    let base = match badge {
+        // `crashed` is the alarm — bold so it reads even with color off.
+        Badge::Crashed => Style::default().add_modifier(Modifier::BOLD),
+        // A voluntarily `stopped` or `exiting` (draining at quit) service reads dimmed.
+        Badge::Stopped | Badge::Exiting => Style::default().add_modifier(Modifier::DIM),
+        _ => Style::default(),
+    };
+    if !color {
+        return base;
+    }
+    match badge {
+        // The active/transitional states pop in bright white against the dimmed table.
+        Badge::Starting | Badge::Busy | Badge::Stopping => base.fg(Color::White),
+        Badge::Crashed => base.fg(Color::Red),
+        Badge::Stopped | Badge::Exiting => base.fg(Color::DarkGray),
+        Badge::Idle => base,
+    }
+}
+
+/// The accent style for the header status dot, by run state (the palette's header
+/// element). Plain when `color` is off — the dot **glyph** alone carries the state, as
+/// today — so the no-color title is unchanged.
+fn header_accent_style(run_state: RunState, color: bool) -> Style {
+    if !color {
+        return Style::default();
+    }
+    let fg = match run_state {
+        RunState::Running => Color::Green,
+        RunState::Stopped => Color::DarkGray,
+        RunState::Quitting => Color::Yellow,
+    };
+    Style::default().fg(fg)
+}
+
+/// Segment the neutral footer string into styled spans (the footer color path).
+/// `layout::footer` emits the footer as one plain `String`, marking live keys with
+/// the `[…]` bracket convention; the shell keys off that convention here so no
+/// `ratatui` span leaks into `layout.rs` (ADR-0024 boundary). Baseline is DIM for the
+/// whole line — today's look. When `color`, each `[…]` live-key run is lifted OUT of
+/// DIM to full intensity so the actionable keys read clearly; prose stays dim. With
+/// color off, every span is DIM — the render is byte-compatible with the prior
+/// single-`Paragraph` footer.
+///
+/// Accent = un-dim only (no new hue): a live key is rendered at `Style::default()`,
+/// keeping the small palette coherent with the header dot (green) and busy badge
+/// (cyan) rather than introducing a competing footer color. An unclosed `[` with no
+/// `]` falls through as DIM prose (no panic, no `unwrap`), mirroring the defensive
+/// `split_once` used for the header dot.
+fn footer_spans(footer: &str, color: bool) -> Vec<Span<'static>> {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    if !color {
+        // Byte-for-byte today's whole-line `Paragraph(...).style(DIM)`.
+        return vec![Span::styled(footer.to_string(), dim)];
+    }
+    let live = Style::default();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut rest = footer;
+    while let Some(open) = rest.find('[') {
+        // Everything before the `[` is dim prose (possibly empty if `[` is first).
+        match rest[open..].find(']') {
+            Some(rel_close) => {
+                let close = open + rel_close;
+                if open > 0 {
+                    spans.push(Span::styled(rest[..open].to_string(), dim));
+                }
+                // The live key run, brackets included, lifted out of DIM.
+                spans.push(Span::styled(rest[open..=close].to_string(), live));
+                rest = &rest[close + 1..];
+            }
+            // A stray `[` with no closing `]`: the remainder is dim prose, no panic.
+            None => break,
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_string(), dim));
+    }
+    spans
+}
+
+/// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
+/// service table, and a pinned footer hint — no outer frame. The
+/// header and footer are pinned by `Constraint::Length(1)` chunks; the table fills the
+/// `Constraint::Min(0)` chunk, so with fewer services the area below the last row is
+/// simply left blank (no filler rows). With more services than fit, the table body
+/// scrolls within that chunk.
+fn render_list(
+    frame: &mut ratatui::Frame,
+    view: &ListView,
+    service_w: u16,
+    table_state: &mut TableState,
+    run_state: RunState,
+    color: bool,
+) {
+    // The global header line, pinned as the top row (no outer box). The leading status
+    // dot is split off its first space and tinted by run state (color path only); the rest
+    // renders plain. `split_once` falls back to the whole header if there is no space, so no
+    // `unwrap` is introduced — and with color off the dot span is plain, leaving the title
+    // byte-for-byte today's.
+    let title = match view.header.split_once(' ') {
+        Some((dot, rest)) => Line::from(vec![
+            Span::raw("afkd · "),
+            Span::styled(dot.to_string(), header_accent_style(run_state, color)),
+            Span::raw(format!(" {rest} ")),
+        ]),
+        None => Line::from(format!("afkd · {} ", view.header)),
+    };
+
+    // title(pinned) · table(flex) · footer(pinned)
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .split(frame.area());
+
+    frame.render_widget(Paragraph::new(title), chunks[0]);
+
+    // Column widths: every narrow cell is a fixed `Length` ([the named `*_COL_WIDTH`
+    // consts]), the Service column is sized to its content (`service_w`, passed in so it
+    // matches the value `activity_col_width` budgeted against), and the Activity column is
+    // the lone flex sink — leftover terminal width lands there, not in the name column.
+    // Order: # state service trigger runs fails activity elapsed.
+    let widths = [
+        Constraint::Length(INDEX_COL_WIDTH),   // #
+        Constraint::Length(STATE_COL_WIDTH),   // state (glyph + space + widest label)
+        Constraint::Length(service_w),         // service (sized to content)
+        Constraint::Length(TRIGGER_COL_WIDTH), // trigger
+        Constraint::Length(RUNS_COL_WIDTH),    // runs (bare total)
+        Constraint::Length(FAILS_COL_WIDTH),   // errors (the bare failure count)
+        Constraint::Min(ACTIVITY_COL_MIN),     // activity (the single flex sink)
+        Constraint::Length(ELAPSED_COL_WIDTH), // elapsed
+    ];
+
+    let header = TableRow::new(COLUMN_HEADERS.iter().map(|c| Cell::from(*c)))
+        .style(Style::default().add_modifier(Modifier::BOLD));
+
+    // Each row is dimmed unless it is the selected one, which bolds (and brightens under
+    // color) so the selection is unmistakable — the per-cell `badge_style` still patches
+    // the state cell's fg on top, so the badge accent survives a dimmed row.
+    let body: Vec<TableRow> = view
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| render_row(r, Some(i) == view.selected, color))
+        .collect();
+
+    // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
+    // mistaken for the busy state glyph `►`, so the selection and a service's state never
+    // read as the same role (see the const's doc for the ASCII-override rationale).
+    let table = Table::new(body, widths)
+        .header(header)
+        .column_spacing(COLUMN_SPACING)
+        .highlight_symbol(SELECTION_MARKER);
+
+    frame.render_stateful_widget(table, chunks[1], table_state);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
+        chunks[2],
+    );
+}
+
+/// Render the neutral [`LogView`] into the frame (ADR-0027): a pinned title line, the
+/// visible log lines on the left with a `░`/`█` scrollbar pinned to the right column, and
+/// a pinned footer of log-view keys — no outer frame. Mirrors [`render_list`]'s pinning
+/// discipline: the title and footer are `Constraint::Length(1)`; the body
+/// (`Constraint::Min(0)`) flexes between them.
+fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
+    // title(pinned) · body(flex) · footer(pinned)
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .split(frame.area());
+    frame.render_widget(
+        Paragraph::new(Line::from(format!("{} ", view.title))),
+        chunks[0],
+    );
+    let body = chunks[1];
+
+    // Split the body into the line content and a 1-col scrollbar gutter on the right.
+    let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(body);
+    let text_area = cols[0];
+    let bar_area = cols[1];
+
+    let lines: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+    frame.render_widget(Paragraph::new(lines), text_area);
+
+    // The scrollbar: `░` track, `█` thumb (ADR-0027), one glyph per body row.
+    if let Some(bar) = view.scrollbar {
+        let rows = bar_area.height as usize;
+        let bar_lines: Vec<Line> = (0..rows)
+            .map(|r| {
+                let glyph = if r >= bar.thumb_start && r < bar.thumb_start + bar.thumb_len {
+                    "█"
+                } else {
+                    "░"
+                };
+                Line::from(glyph)
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(bar_lines).style(Style::default().add_modifier(Modifier::DIM)),
+            bar_area,
+        );
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
+        chunks[2],
+    );
+}
+
+/// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the
+/// labelled detail rows as aligned `label  value` lines, and a pinned footer of info-view
+/// keys — no outer frame. Mirrors [`render_log`]'s pinning discipline (title and footer are
+/// `Constraint::Length(1)`; the body flexes via `Constraint::Min(0)`) but has no scrollbar
+/// gutter — the info view is a static detail page. The label column is padded to the widest
+/// label so the values align (pure formatting, owned by the shell).
+fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
+    // title(pinned) · body(flex) · footer(pinned)
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .split(frame.area());
+    frame.render_widget(
+        Paragraph::new(Line::from(format!("{} ", view.title))),
+        chunks[0],
+    );
+
+    // Pad every label to the widest so the values line up; the label run is dimmed and
+    // the value runs at full intensity (under color) for a quiet-label/clear-value read.
+    let label_w = view
+        .rows
+        .iter()
+        .map(|(l, _)| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let lines: Vec<Line> = view
+        .rows
+        .iter()
+        .map(|(label, value)| {
+            Line::from(vec![
+                Span::styled(format!("{label:<label_w$}   "), dim),
+                Span::raw(value.clone()),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), chunks[1]);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
+        chunks[2],
+    );
+}
+
+/// Draw the active **capturing overlay** on top of the base frame, if any (ADR-0026
+/// force-confirm, `?` help). Called **last** inside each of the three draw closures
+/// (list/log/info) — and both list-fallback frames — so the overlay layers over the base
+/// render in *every* mode (a second `terminal.draw` cannot layer over the first, and the
+/// help flag does not change `ViewMode`, so a single shared helper invoked from all three
+/// closures is what makes `?` work in the log/info views, not only the list).
+///
+/// The force-confirm modal outranks help (it can only be requested while quitting, where
+/// the base mode is always `List`, but the check is uniform). Each overlay is `Clear` +
+/// a bordered `Block` + a `Paragraph`, centered on the frame.
+fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool) {
+    if model.is_confirming_force() {
+        let count = model.in_flight_count();
+        let mut lines: Vec<Line> = vec![
+            Line::from(format!("force-kill {count} in-flight service(s)?")),
+            Line::from(""),
+        ];
+        if count == 0 {
+            lines.push(Line::from("  (nothing still in flight)"));
+        } else {
+            for name in model.in_flight_services() {
+                lines.push(Line::from(format!("  {name}")));
+            }
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from("y kill now    n/esc keep draining"));
+        render_popup(frame, "force quit", lines, color);
+    } else if model.is_help_open() {
+        let lines: Vec<Line> = help_lines(model.ui.view())
+            .into_iter()
+            .map(Line::from)
+            .collect();
+        render_popup(frame, "help", lines, color);
+    }
+}
+
+/// Draw a centered overlay popup: `Clear` the cells under it, then a bordered `Block`
+/// titled `title` wrapping `lines`. The box is sized to its content (clamped to the
+/// frame). The title bolds under color; the body inherits the default style so it reads
+/// clearly over the cleared region. Shared by the force-confirm modal and the `?` help
+/// overlay so both center and frame identically.
+fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
+    let content_w = lines
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .max(title.chars().count());
+    // +2 for the borders, +2 for one column of horizontal breathing room each side.
+    let width = (content_w as u16).saturating_add(4);
+    let height = (lines.len() as u16).saturating_add(2); // +2 for the borders
+    let area = centered_rect(width, height, frame.area());
+    let title_style = if color {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(format!(" {title} "), title_style));
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// Center a `width`×`height` rect within `area`, clamped to it (a popup never overflows
+/// the frame). Uses ratatui's [`Flex::Center`] on each axis.
+fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+    let [row] = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [cell] = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .areas(row);
+    cell
+}
+
+/// The row-level style by selection (point 1): a non-selected row is **dimmed**; the
+/// selected row is **bold**, and under color also white-fg for extra pop. Under
+/// `NO_COLOR` it degrades to bold-vs-dim — still obviously distinguishable (the gitui
+/// fallback). The per-cell `badge_style` cascades over this, so the state-cell accent
+/// survives a dimmed row. **Pure** — unit-tested without a terminal.
+fn row_style(selected: bool, color: bool) -> Style {
+    if selected {
+        let base = Style::default().add_modifier(Modifier::BOLD);
+        if color {
+            base.fg(Color::White)
+        } else {
+            base
+        }
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
+    }
+}
+
+/// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
+/// state tint layered on top, so a crashed/stopped service reads across the *entire* line,
+/// not just its `state` cell. Selection stays carried by the modifier (BOLD selected / DIM
+/// unselected) — independent of the fg — so a selected crashed row is BOLD+Red and an
+/// unselected one DIM+Red, still distinct by weight; an idle row is unchanged from today.
+///
+/// When `color`, the signal states layer their hue as the row **fg**, overriding the
+/// selection's White so the tint reads on every cell that sets no fg of its own (the
+/// per-cell `badge_style`/`fails_style`/`tag_style` still patch their own hue over it):
+///   - `crashed` → [`Color::Red`] (the alarm),
+///   - `stopped`/`exiting` → [`Color::DarkGray`] (drained/quiet),
+///   - `idle`/`starting`/`busy`/`stopping` → **no tint** (idle and the live/transitional
+///     states stay neutral — the table is not painted everywhere).
+///
+/// When `!color` it is exactly [`row_style`]: the whole-row hue is strictly additive, so
+/// the `NO_COLOR` render is byte-for-byte today's (the state signal still lives in the
+/// badge cell's bold/dim + glyph). **Pure** — unit-tested without a terminal.
+fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
+    let base = row_style(selected, color);
+    if !color {
+        return base;
+    }
+    match badge {
+        Badge::Crashed => base.fg(Color::Red),
+        Badge::Stopped | Badge::Exiting => base.fg(Color::DarkGray),
+        // idle and the live/transitional states stay neutral — don't paint everything.
+        Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping => base,
+    }
+}
+
+/// One neutral [`Row`] → a `ratatui` table row, styled by whether it is `selected`
+/// (point 1) and tinted by its service state. The line carries [`row_line_style`]: the
+/// selection emphasis plus a color-only whole-row state hue (crashed red, stopped/exiting
+/// dark-gray, idle/live neutral), so a signal state reads across the whole line. The
+/// per-cell styles still **cascade over** it — the badge is the single source for the
+/// `state` cell (its `badge_style` fg patches over the row tint), and `fails_style`/
+/// `tag_style` keep their own accents; every other cell inherits the row tint. Cells
+/// borrow their strings from `row` (no per-frame clones).
+fn render_row(row: &Row, selected: bool, color: bool) -> TableRow<'_> {
+    let state = Line::from(vec![
+        Span::raw(row.badge.glyph().to_string()),
+        Span::raw(" "),
+        Span::raw(row.badge.label()),
+    ]);
+    // The service cell carries the name plus a single trailing ADR-0028 reconcile sigil
+    // (`*` stale / `!` orphan) when set — bound directly to the name with no separating
+    // space, styled additively so with color off the literal glyph carries the meaning and
+    // the hue is purely redundant when on. Mutually exclusive (`else if`); coexists with
+    // any badge.
+    let mut service = vec![Span::raw(row.service.as_str())];
+    if row.stale {
+        service.push(Span::styled("*", tag_style(color, Color::Yellow)));
+    } else if row.orphan {
+        service.push(Span::styled("!", tag_style(color, Color::Magenta)));
+    }
+    TableRow::new(vec![
+        Cell::from(row.index.as_str()),
+        Cell::from(state).style(badge_style(row.badge, color)),
+        Cell::from(Line::from(service)),
+        Cell::from(row.trigger.as_str()),
+        Cell::from(row.runs.as_str()),
+        Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
+        Cell::from(row.activity.as_str()),
+        Cell::from(row.elapsed.as_str()),
+    ])
+    .style(row_line_style(row.badge, selected, color))
+}
+
+/// The content-derived fixed width for the `Service` column: the widest **visible**
+/// service *cell*, padded and clamped to [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`]. It is a
+/// function of the model's visible cards alone (never the terminal width), so the column
+/// cannot grow with the terminal — the flex slack lands in the Activity column instead.
+/// Computed shell-side from the model so it can be resolved **before** [`list_view`] (the
+/// Activity width [`activity_col_width`] depends on it), then passed to both that helper
+/// and [`render_list`], so the two surfaces can never drift. The measured cell is the full
+/// content [`render_row`] draws: the name **plus** the one-cell `*`/`!` reconcile sigil
+/// when stale or orphan, so the sigil is never clipped — but while quitting the sigil is
+/// suppressed (the drain frame, mirroring [`list_view`]), so the bare name is measured
+/// then. `chars().count()` (afkd service names are ASCII/BMP) matches this file's existing
+/// width convention. **Pure** — unit-tested without a terminal.
+fn service_col_width(model: &DashboardModel) -> u16 {
+    // While quitting, `list_view` suppresses the stale/orphan sigil, so the rendered cell
+    // is the bare name then — measure the same way the row will render.
+    let quitting = model.is_quitting();
+    let widest = model
+        .visible_cards()
+        .map(|card| {
+            let mut cells = card.name.chars().count();
+            // One trailing sigil (`*` or `!`, mutually exclusive) — a single cell.
+            if !quitting && (card.stale || card.orphan) {
+                cells += 1;
+            }
+            cells as u16
+        })
+        .max()
+        .unwrap_or(0);
+    (widest + SERVICE_COL_PAD).clamp(SERVICE_COL_MIN, SERVICE_COL_MAX)
+}
+
+/// The resolved render width of the flexing `Activity` column (ADR-0036): the terminal
+/// width minus everything [`render_list`] reserves around it — the selection marker
+/// ([`SELECTION_MARKER_WIDTH`], always reserved since the list always carries a selection),
+/// one [`COLUMN_SPACING`] cell between each of the [`COLUMN_COUNT`] columns, every
+/// fixed-width column, and the content-sized `service_w`. The table now lays out edge-to-edge
+/// (no outer frame), so the full `term_w` is budgeted. Because `Activity` is the **sole**
+/// `Constraint::Min` column and every other column is a fixed `Constraint::Length`, ratatui
+/// resolves it to exactly this remainder on any terminal wide enough for the budget (a
+/// narrower terminal squeezes columns toward [`ACTIVITY_COL_MIN`] — a documented, panic-free
+/// edge). Saturating throughout, so a tiny terminal yields `0` rather than underflowing.
+/// **Pure** — unit-tested (and calibrated against a real `TestBackend` render) without a
+/// terminal.
+fn activity_col_width(term_w: u16, service_w: u16) -> usize {
+    let fixed_cols = INDEX_COL_WIDTH
+        + STATE_COL_WIDTH
+        + TRIGGER_COL_WIDTH
+        + RUNS_COL_WIDTH
+        + FAILS_COL_WIDTH
+        + ELAPSED_COL_WIDTH;
+    let spacing = COLUMN_SPACING * (COLUMN_COUNT - 1);
+    let reserved = SELECTION_MARKER_WIDTH
+        .saturating_add(spacing)
+        .saturating_add(fixed_cols)
+        .saturating_add(service_w);
+    term_w.saturating_sub(reserved) as usize
+}
+
+/// The densest sparkline packing — the Braille style's **2 samples per cell** (the top of
+/// the degradation ladder, [`SparkStyle::Braille`](crate::sparkline::SparkStyle)). Sizing
+/// the ring against the max over the ladder makes it deep enough to fill the Activity column
+/// under **any** style, so the capacity need not be plumbed from the live `self.style`.
+const SAMPLES_PER_CELL_MAX: usize = 2;
+
+/// The sparkline-ring capacity that fills an Activity column `activity_col_width(term_w,
+/// service_w)` cells wide (ADR-0036): `cells × SAMPLES_PER_CELL_MAX`, floored at
+/// [`RING_CAPACITY_FLOOR`]. `2 × cells` is exactly the `width × samples_per_cell` a full
+/// Braille column consumes, so a full ring supplies real data across the whole column with no
+/// baseline-pad region left over; the floor preserves the minimum window on a narrow terminal.
+/// Reuses [`activity_col_width`]'s column arithmetic (no new geometry). **Pure** —
+/// unit-tested without a terminal.
+fn ring_capacity_for(term_w: u16, service_w: u16) -> usize {
+    let cells = activity_col_width(term_w, service_w);
+    cells
+        .saturating_mul(SAMPLES_PER_CELL_MAX)
+        .max(RING_CAPACITY_FLOOR)
+}
+
+/// The height of the log/info **body** between the pinned title and footer lines
+/// ([`render_log`]/[`render_info`]): the terminal height minus the title row (1) and the
+/// footer row (1) — no outer frame rows. Saturating, so a 0/1-cell terminal floors to 0
+/// rather than underflowing. **Pure** — unit-tested without a terminal.
+fn log_body_height(term_h: u16) -> usize {
+    (term_h as usize).saturating_sub(2) // title(1) + footer(1)
+}
+
+/// The width of a log line's **content** ([`render_log`]): the terminal width minus the
+/// one-column scrollbar gutter on the right — no outer frame columns. Saturating, so a
+/// 0-cell terminal floors to 0. **Pure** — unit-tested without a terminal.
+fn log_content_width(term_w: u16) -> usize {
+    (term_w as usize).saturating_sub(1) // scrollbar(1)
+}
+
+/// The style for a reconcile name sigil (`*` stale / `!` orphan, ADR-0028): DIM baseline
+/// (so the no-color render reads as a quiet annotation, not an alarm — the literal glyph
+/// carries the meaning), with the given hue layered additively only when `color`, where it
+/// is a redundant cue. **Pure** — unit-tested without a terminal.
+fn tag_style(color: bool, hue: Color) -> Style {
+    let base = Style::default().add_modifier(Modifier::DIM);
+    if color {
+        base.fg(hue)
+    } else {
+        base
+    }
+}
+
+/// The style for the `fails` cell. A clean service (`fail_count == 0`) stays **quiet**: a
+/// DIM baseline, no hue. A service with failures (`fail_count > 0`) reads as **broken**: a
+/// BOLD baseline, plus `Color::Red` layered additively **only when `color`**. Under
+/// `NO_COLOR` the hue is dropped, leaving the bold/dim baseline so the cell stays legible
+/// (exactly as `tag_style`/`badge_style` degrade). All `Color` decisions live here, never
+/// on the neutral `Row`. **Pure** — unit-tested without a terminal.
+fn fails_style(fail_count: u64, color: bool) -> Style {
+    if fail_count == 0 {
+        return Style::default().add_modifier(Modifier::DIM);
+    }
+    let base = Style::default().add_modifier(Modifier::BOLD);
+    if color {
+        base.fg(Color::Red)
+    } else {
+        base
+    }
+}
+
+/// Whether an activity sample is due: at least `cadence` has elapsed since `last`.
+/// Pulled out as a pure decision so the cadence gate in [`Shell::draw`] is unit-tested
+/// rather than buried in the effectful draw (the clock — `now` — is still supplied by
+/// the shell).
+fn sample_due(now: Instant, last: Instant, cadence: Duration) -> bool {
+    now.saturating_duration_since(last) >= cadence
+}
+
+/// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
+/// Precedence (highest first): the **confirm** modal, the **help** overlay, then the
+/// base views (**log**, **info**, filter **typing**, **list**). The two overlays are
+/// *capturing* — while one is up the whole key event routes through its translator,
+/// which binds only its own dismiss/confirm keys and returns [`Control::Continue`] for
+/// everything else. **Pure** (no terminal, no shell state), so it is unit-tested
+/// directly. The emitted [`UiIntent`]s are applied to the model by the caller.
+fn translate_key(
+    is_confirm: bool,
+    is_help: bool,
+    is_typing: bool,
+    is_log: bool,
+    is_info: bool,
+    key: KeyEvent,
+) -> Control {
+    if is_confirm {
+        // The force-confirm modal captures the surface: only y/n/Esc act (ADR-0026).
+        translate_confirm_key(key)
+    } else if is_help {
+        // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
+        translate_help_key(key)
+    } else if is_log {
+        // The log view owns the whole key surface while open (ADR-0027); filtering is
+        // a list-view concern, so `is_typing` cannot be set here.
+        translate_log_key(key)
+    } else if is_info {
+        // The info view likewise owns its key surface while open (ADR-0030); it is a
+        // list-only affordance, so `is_typing` cannot be set here either.
+        translate_info_key(key)
+    } else if is_typing {
+        translate_filter_key(key)
+    } else {
+        translate_list_key(key)
+    }
+}
+
+/// Force-confirm modal keys (ADR-0026): `y` confirms the forced kill, `n`/`Esc` cancel.
+/// **Every other key is inert** — a stray key must never force the kill, so the modal is
+/// a hard gate ("press q three times" cannot skip it). Capturing: nothing passes through.
+fn translate_confirm_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('y') => Control::ForceConfirmed,
+        KeyCode::Char('n') | KeyCode::Esc => Control::ForceCancelled,
+        _ => Control::Continue,
+    }
+}
+
+/// Help-overlay keys: `?` toggles it back off and `Esc` closes it; everything else is
+/// captured (returns [`Control::Continue`]) so a key meant to dismiss help never falls
+/// through to the base view. The toggles ride the [`UiIntent`] path so they reuse
+/// `apply_intent`'s plumbing.
+fn translate_help_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        KeyCode::Esc => Control::Intent(UiIntent::HelpClose),
+        _ => Control::Continue,
+    }
+}
+
+/// Info-view keys (ADR-0030): `i`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
+/// reload, `?` help. Everything else is inert — the info view is a static detail page
+/// with no scroll surface, so it binds nothing but the exit-toggle, quit, reload and
+/// help. Emits pure [`UiIntent`]s the caller applies to the model.
+fn translate_info_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-R reloads the config globally, live in every base view.
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
+        KeyCode::Char('q') => Control::Quit,
+        // Back to the list: both the toggle key and Esc.
+        KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
+        KeyCode::Esc => Control::Intent(UiIntent::InfoExit),
+        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        _ => Control::Continue,
+    }
+}
+
+/// Log-view keys (ADR-0027): `l`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
+/// reload, `k`/`↑` and `j`/`↓` scroll a line, `Ctrl-U`/`Ctrl-D` half-page,
+/// `PageUp`/`PageDown` page, `g`/`G` top/bottom, `f` toggle follow, `?` help. Everything
+/// else is inert. Note `i` is **not** bound here — it does not scroll (the old `i`-scroll
+/// was the headline bug). Emits pure [`UiIntent`]s the caller applies to the model — no
+/// scroll state lives in the shell.
+fn translate_log_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-U/Ctrl-D page half a viewport; checked before the bare-char arms below so
+        // their control-modified forms route to paging, not a bare `u`/`d`.
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::LogHalfPageUp)
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::LogHalfPageDown)
+        }
+        // Ctrl-R reloads the config globally, live in every base view.
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
+        KeyCode::Char('q') => Control::Quit,
+        // Back to the list: both the toggle key and Esc.
+        KeyCode::Char('l') => Control::Intent(UiIntent::LogToggle),
+        KeyCode::Esc => Control::Intent(UiIntent::LogExit),
+        // Scroll: k/up older, j/down newer (`i` deliberately does NOT scroll).
+        KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::LogScrollUp),
+        KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::LogScrollDown),
+        KeyCode::PageUp => Control::Intent(UiIntent::LogPageUp),
+        KeyCode::PageDown => Control::Intent(UiIntent::LogPageDown),
+        KeyCode::Char('g') => Control::Intent(UiIntent::LogTop),
+        KeyCode::Char('G') => Control::Intent(UiIntent::LogBottom),
+        KeyCode::Char('f') => Control::Intent(UiIntent::LogFollowToggle),
+        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        _ => Control::Continue,
+    }
+}
+
+/// List-mode keys (not typing): quit (`q`/Ctrl-C), start/stop the selected service
+/// (`s`/`x`, ADR-0026), restart the selected service (`r`) / reload the config
+/// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
+/// number-jump (`1`–`9`, 1-based over the visible set), `/` to begin filtering, Esc to
+/// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
+/// unconditionally here (the app gates/resolves them by the selected service's state);
+/// `l` opens the selected service's log view (ADR-0027) and `i` opens its info/detail
+/// view (ADR-0030).
+///
+/// Quit is now a single key (`q`/`Ctrl-C`): a second press while quitting raises the
+/// force-confirm modal (no `Q`). Reload is `Ctrl-R` (global, also live in the log/info
+/// tables); the bare `r` restarts the selected service — both list-mode only.
+fn translate_list_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-R reloads the config (ADR-0028); checked before the bare `r` restart arm.
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
+        // q = quit (first press → graceful drain; a second while quitting → confirm modal).
+        KeyCode::Char('q') => Control::Quit,
+        // s = start, x = stop the selected service (distinct keys, ADR-0026).
+        KeyCode::Char('s') => Control::StartSelected,
+        KeyCode::Char('x') => Control::StopSelected,
+        // r = restart the selected service (ADR-0028).
+        KeyCode::Char('r') => Control::RestartSelected,
+        // l = open the selected service's log view (ADR-0027).
+        KeyCode::Char('l') => Control::Intent(UiIntent::LogToggle),
+        // i = open the selected service's info/detail view (ADR-0030).
+        KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
+        KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
+        KeyCode::Down | KeyCode::Char('j') => Control::Intent(UiIntent::SelectDown),
+        // g/G jump to the first/last visible row.
+        KeyCode::Char('g') => Control::Intent(UiIntent::SelectFirst),
+        KeyCode::Char('G') => Control::Intent(UiIntent::SelectLast),
+        KeyCode::Char(c @ '1'..='9') => {
+            // The `'1'..='9'` guard makes `to_digit(10)` infallible.
+            #[allow(clippy::unwrap_used)]
+            let n = c.to_digit(10).unwrap() as usize;
+            Control::Intent(UiIntent::SelectIndex(n))
+        }
+        KeyCode::Char('/') => Control::Intent(UiIntent::FilterBegin),
+        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        // Esc with no typing in progress clears an Active filter (a no-op if Off).
+        KeyCode::Esc => Control::Intent(UiIntent::FilterClear),
+        _ => Control::Continue,
+    }
+}
+
+/// Filter-typing keys: Ctrl-C still quits (mirror list mode — it must not insert a
+/// `c`); a **control-modified char other than Ctrl-C is inert** (so `Ctrl-R` while
+/// typing does not insert a literal `r` — the interpretation's "Ctrl-R inert mid-typing"
+/// rule); printable characters build the filter, Backspace edits, Enter confirms (stay
+/// filtered, leave typing), Esc cancels (clear the filter, leave typing).
+fn translate_filter_key(key: KeyEvent) -> Control {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('c') if control => Control::Quit,
+        // Any other control combo (e.g. Ctrl-R) is inert while typing — never a literal
+        // char in the filter.
+        KeyCode::Char(_) if control => Control::Continue,
+        KeyCode::Esc => Control::Intent(UiIntent::FilterClear),
+        KeyCode::Enter => Control::Intent(UiIntent::FilterConfirm),
+        KeyCode::Backspace => Control::Intent(UiIntent::FilterPop),
+        KeyCode::Char(c) => Control::Intent(UiIntent::FilterPush(c)),
+        _ => Control::Continue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn code(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// Translate in list mode (the common case): no overlay, not typing, not in the
+    /// log/info view.
+    fn list(key: KeyEvent) -> Control {
+        translate_key(false, false, false, false, false, key)
+    }
+
+    /// Translate while the model reports it is mid-filter-typing.
+    fn typing(key: KeyEvent) -> Control {
+        translate_key(false, false, true, false, false, key)
+    }
+
+    /// Translate while the log view is open (ADR-0027).
+    fn logview(key: KeyEvent) -> Control {
+        translate_key(false, false, false, true, false, key)
+    }
+
+    /// Translate while the info view is open (ADR-0030).
+    fn infoview(key: KeyEvent) -> Control {
+        translate_key(false, false, false, false, true, key)
+    }
+
+    /// Translate while the force-confirm modal is up (ADR-0026): the capturing surface.
+    fn confirm(key: KeyEvent) -> Control {
+        translate_key(true, false, false, false, false, key)
+    }
+
+    /// Translate while the `?` help overlay is open: the capturing surface.
+    fn help(key: KeyEvent) -> Control {
+        translate_key(false, true, false, false, false, key)
+    }
+
+    #[test]
+    fn panic_hook_stands_down_only_inside_a_recovery_scope() {
+        // The trigger/TUI seam: the global terminal-restoring panic hook must NOT
+        // restore the terminal for a panic the panicking thread is about to catch
+        // itself (a trigger swallowing a unit panic to keep polling, ADR-0024) —
+        // otherwise a recovered unit panic drops the live session out of the
+        // alternate screen mid-poll. The hook gates on this predicate.
+        assert!(
+            !panic_hook_stands_down(),
+            "a normal panic still restores the terminal"
+        );
+        let scope = afkd_engine::recover::RecoveryScope::enter();
+        assert!(
+            panic_hook_stands_down(),
+            "inside a RecoveryScope the hook stands down (no teardown mid-session)"
+        );
+        drop(scope);
+        assert!(!panic_hook_stands_down());
+    }
+
+    #[test]
+    fn q_and_ctrl_c_quit() {
+        assert_eq!(list(key('q')), Control::Quit);
+        assert_eq!(list(ctrl('c')), Control::Quit);
+    }
+
+    #[test]
+    fn quit_is_a_single_key_and_shift_q_is_inert() {
+        // Quit is now one key (`q`/Ctrl-C); the old force-quit `Q` is gone — a second `q`
+        // while quitting raises the confirm modal (an app-side decision), not a distinct
+        // key. So bare `Q` is inert in every base view.
+        assert_eq!(list(key('q')), Control::Quit);
+        assert_eq!(list(ctrl('c')), Control::Quit);
+        assert_eq!(list(key('Q')), Control::Continue);
+        assert_eq!(logview(key('q')), Control::Quit);
+        assert_eq!(logview(key('Q')), Control::Continue);
+        assert_eq!(infoview(key('q')), Control::Quit);
+        assert_eq!(infoview(key('Q')), Control::Continue);
+    }
+
+    #[test]
+    fn a_printable_char_while_typing_is_filter_input_not_a_command() {
+        // While typing a filter, a printable char is filter input, never a command (the
+        // routing the filter table guarantees) — e.g. `q`/`?` push rather than quitting
+        // or opening help.
+        assert_eq!(typing(key('q')), Control::Intent(UiIntent::FilterPush('q')));
+        assert_eq!(typing(key('?')), Control::Intent(UiIntent::FilterPush('?')));
+    }
+
+    #[test]
+    fn ctrl_r_is_inert_while_typing() {
+        // The control-modified-char guard: Ctrl-R while typing must NOT insert a literal
+        // `r` into the filter (interpretation: Ctrl-R inert mid-typing). Ctrl-C still
+        // quits; a printable char still appends.
+        assert_eq!(typing(ctrl('r')), Control::Continue);
+        assert_eq!(typing(ctrl('c')), Control::Quit);
+        assert_eq!(typing(key('?')), Control::Intent(UiIntent::FilterPush('?')));
+    }
+
+    #[test]
+    fn removed_keys_are_inert() {
+        // The old `Q` (force-quit), `S` (stop), and bare `R` (reload) keys are gone — `x`
+        // stops and `Ctrl-R` reloads now. Their old carriers are inert in every view.
+        assert_eq!(list(key('Q')), Control::Continue);
+        assert_eq!(list(key('S')), Control::Continue);
+        assert_eq!(list(key('R')), Control::Continue);
+        assert_eq!(logview(key('Q')), Control::Continue);
+        assert_eq!(infoview(key('Q')), Control::Continue);
+    }
+
+    #[test]
+    fn confirm_modal_only_y_forces_n_esc_cancel_else_ignored() {
+        // The force-confirm modal is a hard gate (ADR-0026): `y` confirms, `n`/`Esc`
+        // cancel, and EVERY other key is inert — a stray key must never force the kill.
+        assert_eq!(confirm(key('y')), Control::ForceConfirmed);
+        assert_eq!(confirm(key('n')), Control::ForceCancelled);
+        assert_eq!(confirm(code(KeyCode::Esc)), Control::ForceCancelled);
+        // A stray key (even `q`/`Q`/Ctrl-C) does not force or cancel — it is captured.
+        assert_eq!(confirm(key('q')), Control::Continue);
+        assert_eq!(confirm(key('Q')), Control::Continue);
+        assert_eq!(confirm(ctrl('c')), Control::Continue);
+        assert_eq!(confirm(key('z')), Control::Continue);
+    }
+
+    #[test]
+    fn help_overlay_captures_keys() {
+        // The `?` help overlay captures its surface: `?` toggles it back off, `Esc`
+        // closes it, and everything else is inert (does not pass through to the base
+        // view) — so `q` while help is open does not quit.
+        assert_eq!(help(key('?')), Control::Intent(UiIntent::HelpToggle));
+        assert_eq!(
+            help(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::HelpClose)
+        );
+        assert_eq!(help(key('q')), Control::Continue);
+        assert_eq!(help(key('j')), Control::Continue);
+    }
+
+    #[test]
+    fn restore_terminal_is_safe_to_call_repeatedly() {
+        // The panic hook and the RAII guard both call `restore_terminal`; it must be
+        // idempotent (no panic, no double-restore hazard) even with no terminal entered.
+        // Calling it twice in a row stands in for the hook-then-Drop ordering.
+        restore_terminal();
+        restore_terminal();
+    }
+
+    #[test]
+    fn panic_guard_install_and_drop_are_balanced() {
+        // The PanicGuard's lifecycle must be balanced: `install` moves the previous hook
+        // into the terminal-restoring hook, and drop removes that hook (reinstalling the
+        // default via `take_hook`'s side effect) — so the restoring hook never outlives
+        // the session. We assert install→drop runs cleanly and leaves a callable hook in
+        // place (taking it back out does not panic), WITHOUT triggering a real panic —
+        // the global panic hook is process-wide, so firing a panic here would race the
+        // parallel test harness. The hook's *effect* (restoring the terminal) is covered
+        // by `restore_terminal_is_safe_to_call_repeatedly`; this covers the guard's
+        // install/drop bookkeeping.
+        let before = std::panic::take_hook();
+        std::panic::set_hook(before); // put it back; we only needed to prove one exists
+        {
+            let _guard = PanicGuard::install();
+            // The restoring hook is installed here; dropping `_guard` removes it and
+            // leaves the default hook in place.
+        }
+        // A hook is still installed and callable (taking it out and putting it back is a
+        // no-panic round-trip) — proof the guard left the slot in a valid state.
+        let restored = std::panic::take_hook();
+        std::panic::set_hook(restored);
+    }
+
+    #[test]
+    fn list_r_lower_is_restart_and_ctrl_r_is_reload() {
+        // `r` restarts the selected service (list-mode only); `Ctrl-R` is a global cold
+        // reload of the config (ADR-0028).
+        assert_eq!(list(key('r')), Control::RestartSelected);
+        assert_eq!(list(ctrl('r')), Control::Reload);
+    }
+
+    #[test]
+    fn ctrl_r_maps_to_reload() {
+        // `Ctrl-R` reloads the config from every base view (list/log/info) — a global key,
+        // not a per-service one.
+        assert_eq!(list(ctrl('r')), Control::Reload);
+        assert_eq!(logview(ctrl('r')), Control::Reload);
+        assert_eq!(infoview(ctrl('r')), Control::Reload);
+    }
+
+    #[test]
+    fn restart_is_inert_in_the_filter_and_log_tables() {
+        // `r` (restart) is list-mode only: while typing a filter it is literal input, and
+        // in the log view it is inert (the log key table owns the surface). `Ctrl-R` is
+        // inert mid-typing (the control-modified-char guard).
+        assert_eq!(typing(key('r')), Control::Intent(UiIntent::FilterPush('r')));
+        assert_eq!(typing(ctrl('r')), Control::Continue);
+        assert_eq!(logview(key('r')), Control::Continue);
+    }
+
+    #[test]
+    fn navigation_keys_map_to_selection_intents() {
+        assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
+        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
+        assert_eq!(
+            list(code(KeyCode::Down)),
+            Control::Intent(UiIntent::SelectDown)
+        );
+        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
+    }
+
+    #[test]
+    fn number_keys_map_to_one_based_jumps() {
+        assert_eq!(list(key('1')), Control::Intent(UiIntent::SelectIndex(1)));
+        assert_eq!(list(key('9')), Control::Intent(UiIntent::SelectIndex(9)));
+        // '0' is not a jump (1-based) — it falls through to Continue.
+        assert_eq!(list(key('0')), Control::Continue);
+    }
+
+    #[test]
+    fn slash_begins_filter_typing() {
+        assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
+    }
+
+    #[test]
+    fn esc_in_list_mode_clears_an_active_filter() {
+        // Not typing + Esc → FilterClear (clears an Active filter back to Off; a no-op
+        // when already Off).
+        assert_eq!(
+            list(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::FilterClear)
+        );
+    }
+
+    #[test]
+    fn filter_typing_chars_build_and_backspace_edits() {
+        assert_eq!(typing(key('d')), Control::Intent(UiIntent::FilterPush('d')));
+        assert_eq!(
+            typing(code(KeyCode::Backspace)),
+            Control::Intent(UiIntent::FilterPop)
+        );
+        // While typing, 'q' is a literal character, NOT a quit.
+        assert_eq!(typing(key('q')), Control::Intent(UiIntent::FilterPush('q')));
+    }
+
+    #[test]
+    fn ctrl_c_quits_even_while_typing_a_filter() {
+        // A Ctrl-C while typing must quit, not insert a 'c'.
+        assert_eq!(typing(ctrl('c')), Control::Quit);
+    }
+
+    #[test]
+    fn enter_confirms_the_filter() {
+        assert_eq!(
+            typing(code(KeyCode::Enter)),
+            Control::Intent(UiIntent::FilterConfirm)
+        );
+    }
+
+    #[test]
+    fn esc_clears_the_filter_while_typing() {
+        assert_eq!(
+            typing(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::FilterClear)
+        );
+    }
+
+    #[test]
+    fn stop_is_x_not_a_bare_destructive_key() {
+        // s = start, x = stop the selected service (ADR-0026). The shell emits them
+        // neutrally; the app gates by state and resolves the name. The old `S` stop is
+        // gone (and `x` is the deliberate stop key, not a destructive accident — quit
+        // still needs the modal gate).
+        assert_eq!(list(key('s')), Control::StartSelected);
+        assert_eq!(list(key('x')), Control::StopSelected);
+        assert_eq!(list(key('S')), Control::Continue);
+    }
+
+    #[test]
+    fn other_keys_continue() {
+        // An unbound key is inert (`x` is now Stop, so use `z`).
+        assert_eq!(list(key('z')), Control::Continue);
+        // A bare Ctrl-less 'c' is not quit (only Ctrl-C is).
+        assert_eq!(list(key('c')), Control::Continue);
+    }
+
+    #[test]
+    fn k_is_up_in_list_and_log() {
+        // `k`/`j` move up/down everywhere (AC 1/13): selection in the list, scroll in the
+        // log view.
+        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
+        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
+        assert_eq!(logview(key('k')), Control::Intent(UiIntent::LogScrollUp));
+        assert_eq!(logview(key('j')), Control::Intent(UiIntent::LogScrollDown));
+    }
+
+    #[test]
+    fn i_never_scrolls() {
+        // AC 2/13: `i` never scrolls the log — it is inert there (the headline bug fix);
+        // in the list it opens the info view.
+        assert_eq!(logview(key('i')), Control::Continue);
+        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
+    }
+
+    #[test]
+    fn g_and_shift_g_select_first_and_last() {
+        // AC 3: list `g`/`G` jump the selection to the first/last visible row.
+        assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
+        assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
+    }
+
+    #[test]
+    fn list_keys_map_to_the_new_control_table() {
+        // The full list-mode key table after the overhaul: movement, first/last, jumps,
+        // start/stop/restart, reload, log/info, find, help, quit.
+        assert_eq!(list(key('q')), Control::Quit);
+        assert_eq!(list(ctrl('c')), Control::Quit);
+        assert_eq!(list(key('s')), Control::StartSelected);
+        assert_eq!(list(key('x')), Control::StopSelected);
+        assert_eq!(list(key('r')), Control::RestartSelected);
+        assert_eq!(list(ctrl('r')), Control::Reload);
+        assert_eq!(list(key('l')), Control::Intent(UiIntent::LogToggle));
+        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
+        assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
+        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
+        assert_eq!(
+            list(code(KeyCode::Down)),
+            Control::Intent(UiIntent::SelectDown)
+        );
+        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
+        assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
+        assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
+        assert_eq!(list(key('1')), Control::Intent(UiIntent::SelectIndex(1)));
+        assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
+        assert_eq!(list(key('?')), Control::Intent(UiIntent::HelpToggle));
+        assert_eq!(
+            list(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::FilterClear)
+        );
+    }
+
+    #[test]
+    fn l_opens_the_log_view_from_the_list() {
+        // ADR-0027: `l` in the list view toggles into the selected service's log.
+        assert_eq!(list(key('l')), Control::Intent(UiIntent::LogToggle));
+    }
+
+    #[test]
+    fn log_view_keys_map_to_log_intents() {
+        // ADR-0027 log-view key table, after the overhaul: k/j (not i) scroll, Ctrl-U/D
+        // half-page, PgUp/PgDn page, g/G top/bottom, f follow, ? help — no `i`.
+        assert_eq!(logview(key('l')), Control::Intent(UiIntent::LogToggle));
+        assert_eq!(
+            logview(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::LogExit)
+        );
+        assert_eq!(logview(key('k')), Control::Intent(UiIntent::LogScrollUp));
+        assert_eq!(
+            logview(code(KeyCode::Up)),
+            Control::Intent(UiIntent::LogScrollUp)
+        );
+        assert_eq!(logview(key('j')), Control::Intent(UiIntent::LogScrollDown));
+        assert_eq!(
+            logview(code(KeyCode::Down)),
+            Control::Intent(UiIntent::LogScrollDown)
+        );
+        assert_eq!(logview(ctrl('u')), Control::Intent(UiIntent::LogHalfPageUp));
+        assert_eq!(
+            logview(ctrl('d')),
+            Control::Intent(UiIntent::LogHalfPageDown)
+        );
+        assert_eq!(
+            logview(code(KeyCode::PageUp)),
+            Control::Intent(UiIntent::LogPageUp)
+        );
+        assert_eq!(
+            logview(code(KeyCode::PageDown)),
+            Control::Intent(UiIntent::LogPageDown)
+        );
+        assert_eq!(logview(key('g')), Control::Intent(UiIntent::LogTop));
+        assert_eq!(logview(key('G')), Control::Intent(UiIntent::LogBottom));
+        assert_eq!(
+            logview(key('f')),
+            Control::Intent(UiIntent::LogFollowToggle)
+        );
+        assert_eq!(logview(key('?')), Control::Intent(UiIntent::HelpToggle));
+        assert_eq!(logview(key('q')), Control::Quit);
+        assert_eq!(logview(ctrl('c')), Control::Quit);
+        // `i` is inert in the log view now (it never scrolls — the headline bug fix).
+        assert_eq!(logview(key('i')), Control::Continue);
+        // Unrelated keys are inert in the log view (e.g. start/stop are list-only).
+        assert_eq!(logview(key('s')), Control::Continue);
+    }
+
+    #[test]
+    fn i_opens_the_info_view_from_the_list() {
+        // ADR-0030: `i` in the list view toggles into the selected service's info page.
+        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
+    }
+
+    #[test]
+    fn info_view_keys_map_to_info_intents() {
+        // ADR-0030 info-view key table: `i`/`Esc` exit, `q`/Ctrl-C quit, `Ctrl-R` reload,
+        // `?` help; the old `Q` is inert.
+        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoToggle));
+        assert_eq!(
+            infoview(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::InfoExit)
+        );
+        assert_eq!(infoview(key('q')), Control::Quit);
+        assert_eq!(infoview(ctrl('c')), Control::Quit);
+        assert_eq!(infoview(ctrl('r')), Control::Reload);
+        assert_eq!(infoview(key('?')), Control::Intent(UiIntent::HelpToggle));
+        assert_eq!(infoview(key('Q')), Control::Continue);
+        // The static detail page binds nothing else (log scroll keys are inert here).
+        assert_eq!(infoview(key('j')), Control::Continue);
+        assert_eq!(infoview(key('g')), Control::Continue);
+        assert_eq!(infoview(key('l')), Control::Continue);
+    }
+
+    #[test]
+    fn translate_key_routes_to_info_when_in_the_info_view() {
+        // With `is_info` set, `i`/`Esc` route through the info table (not the list table).
+        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoToggle));
+        assert_eq!(
+            infoview(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::InfoExit)
+        );
+    }
+
+    #[test]
+    fn badge_styling_keeps_the_modifier_baseline_with_color_off() {
+        // With color OFF the signal survives in the modifier: crashed bolds, stopped
+        // dims, idle plain.
+        assert!(badge_style(Badge::Crashed, false)
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert!(badge_style(Badge::Stopped, false)
+            .add_modifier
+            .contains(Modifier::DIM));
+        assert_eq!(badge_style(Badge::Idle, false), Style::default());
+        // No color is layered when off.
+        assert_eq!(badge_style(Badge::Busy, false).fg, None);
+        assert_eq!(badge_style(Badge::Crashed, false).fg, None);
+    }
+
+    #[test]
+    fn badge_styling_layers_color_additively_when_on() {
+        // With color ON the fg is added but the modifier baseline is RETAINED.
+        let crashed = badge_style(Badge::Crashed, true);
+        assert_eq!(crashed.fg, Some(Color::Red));
+        assert!(
+            crashed.add_modifier.contains(Modifier::BOLD),
+            "crashed keeps bold under color"
+        );
+        let stopped = badge_style(Badge::Stopped, true);
+        assert_eq!(stopped.fg, Some(Color::DarkGray));
+        assert!(
+            stopped.add_modifier.contains(Modifier::DIM),
+            "stopped keeps dim under color"
+        );
+        // The live/transitional states pop bright white; stopped/exiting dark-gray; idle
+        // stays neutral.
+        assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::White));
+        assert_eq!(badge_style(Badge::Busy, true).fg, Some(Color::White));
+        assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::White));
+        assert_eq!(badge_style(Badge::Exiting, true).fg, Some(Color::DarkGray));
+        assert_eq!(badge_style(Badge::Idle, true).fg, None);
+    }
+
+    #[test]
+    fn header_accent_is_plain_off_and_run_state_colored_on() {
+        assert_eq!(
+            header_accent_style(RunState::Running, false),
+            Style::default()
+        );
+        assert_eq!(
+            header_accent_style(RunState::Running, true).fg,
+            Some(Color::Green)
+        );
+        assert_eq!(
+            header_accent_style(RunState::Stopped, true).fg,
+            Some(Color::DarkGray)
+        );
+        assert_eq!(
+            header_accent_style(RunState::Quitting, true).fg,
+            Some(Color::Yellow)
+        );
+    }
+
+    /// The DIM modifier the footer baseline applies (and that live keys are lifted out
+    /// of under color).
+    fn is_dim(span: &Span) -> bool {
+        span.style.add_modifier.contains(Modifier::DIM)
+    }
+
+    #[test]
+    fn footer_spans_are_all_dim_with_color_off() {
+        // Color OFF: one span, DIM, text byte-identical to the input — exactly today's
+        // whole-line `Paragraph(...).style(DIM)`.
+        let footer = "▸ 1 deploy · Idle   [x] stop  [r] restart  [l] log  / find  q quit";
+        let spans = footer_spans(footer, false);
+        assert_eq!(spans.len(), 1);
+        assert!(is_dim(&spans[0]));
+        assert_eq!(spans[0].content, footer);
+    }
+
+    #[test]
+    fn footer_spans_lift_live_keys_out_of_dim_when_color_on() {
+        // Color ON: the `[s]` live run drops DIM; the surrounding prose stays dim.
+        // Concatenating the span texts reproduces the input exactly.
+        let footer = "[s] start  q quit";
+        let spans = footer_spans(footer, true);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, footer, "no characters dropped or reordered");
+        // The span carrying `[s]` is un-dimmed and sets no fg (no new hue).
+        let live = spans.iter().find(|s| s.content.contains("[s]")).unwrap();
+        assert!(!is_dim(live), "live key lifted out of DIM");
+        assert_eq!(live.style.fg, None, "live key adds no new colour");
+        // A non-bracketed prose run (here the trailing `start  q quit`) stays dim.
+        let prose = spans.iter().find(|s| s.content.contains("quit")).unwrap();
+        assert!(is_dim(prose), "non-bracketed prose stays dim");
+    }
+
+    #[test]
+    fn footer_spans_handles_an_unclosed_bracket() {
+        // A stray `[` with no `]`: the text survives intact as DIM prose, no panic.
+        let footer = "ok [oops no close";
+        let spans = footer_spans(footer, true);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, footer);
+        assert!(
+            spans.iter().all(|s| is_dim(s)),
+            "unclosed bracket stays dim prose"
+        );
+    }
+
+    #[test]
+    fn footer_spans_styles_every_live_run() {
+        // Two `[…]` runs (e.g. the contextual footer) are both lifted.
+        let footer = "[x] stop  [l] log  / find  q quit";
+        let spans = footer_spans(footer, true);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, footer);
+        let stop = spans.iter().find(|s| s.content.contains("[x]")).unwrap();
+        let log = spans.iter().find(|s| s.content.contains("[l]")).unwrap();
+        assert!(!is_dim(stop), "[x] lifted");
+        assert!(!is_dim(log), "[l] lifted");
+    }
+
+    #[test]
+    fn row_style_dims_unselected_and_bolds_selected() {
+        // Unselected → DIM (both color values); selected → BOLD, with a White fg only
+        // when color is on. Under NO_COLOR the selection is still bold-vs-dim.
+        for color in [false, true] {
+            let unsel = row_style(false, color);
+            assert!(
+                unsel.add_modifier.contains(Modifier::DIM),
+                "unselected dims"
+            );
+            assert!(!unsel.add_modifier.contains(Modifier::BOLD));
+            assert_eq!(unsel.fg, None, "unselected adds no fg");
+
+            let sel = row_style(true, color);
+            assert!(sel.add_modifier.contains(Modifier::BOLD), "selected bolds");
+            assert!(!sel.add_modifier.contains(Modifier::DIM));
+        }
+        // Color on → the selected row also brightens to White; color off → no fg.
+        assert_eq!(row_style(true, true).fg, Some(Color::White));
+        assert_eq!(row_style(true, false).fg, None);
+    }
+
+    #[test]
+    fn row_line_style_tints_signal_states_and_preserves_selection() {
+        // The whole-row tint composes over `row_style`: under color a signal state sets the
+        // row fg (crashed red, stopped/exiting dark-gray), while idle and the live/
+        // transitional states stay neutral — the "don't paint everything" assumption.
+        assert_eq!(
+            row_line_style(Badge::Crashed, false, true).fg,
+            Some(Color::Red)
+        );
+        assert_eq!(
+            row_line_style(Badge::Stopped, false, true).fg,
+            Some(Color::DarkGray)
+        );
+        assert_eq!(
+            row_line_style(Badge::Exiting, false, true).fg,
+            Some(Color::DarkGray)
+        );
+        for neutral in [Badge::Starting, Badge::Busy, Badge::Stopping] {
+            assert_eq!(
+                row_line_style(neutral, false, true).fg,
+                None,
+                "the live/transitional states carry no whole-row tint"
+            );
+        }
+
+        // Selection stays distinct under the tint: bold-vs-dim carries it, independent of
+        // the state fg. A selected crashed row is BOLD+Red; an unselected one DIM+Red.
+        let sel_crashed = row_line_style(Badge::Crashed, true, true);
+        assert!(sel_crashed.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(sel_crashed.fg, Some(Color::Red));
+        let unsel_crashed = row_line_style(Badge::Crashed, false, true);
+        assert!(unsel_crashed.add_modifier.contains(Modifier::DIM));
+        assert_eq!(unsel_crashed.fg, Some(Color::Red));
+
+        // An idle row is unchanged from today: selected keeps White, unselected adds no fg.
+        assert_eq!(
+            row_line_style(Badge::Idle, true, true).fg,
+            Some(Color::White)
+        );
+        assert_eq!(row_line_style(Badge::Idle, false, true).fg, None);
+
+        // NO_COLOR equivalence: for every badge and selection, the row line style is exactly
+        // `row_style` — the tint is color-only, so the no-color render is unchanged.
+        for badge in [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+            Badge::Exiting,
+        ] {
+            for selected in [false, true] {
+                assert_eq!(
+                    row_line_style(badge, selected, false),
+                    row_style(selected, false),
+                    "NO_COLOR carries no whole-row tint"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reconcile_tag_style_is_dim_baseline_with_optional_hue() {
+        // ADR-0028 stale/orphan tags: DIM baseline (no-color quiet annotation), hue
+        // layered only under color — the modifier is retained either way.
+        let off = tag_style(false, Color::Yellow);
+        assert!(off.add_modifier.contains(Modifier::DIM));
+        assert_eq!(off.fg, None, "no hue without color");
+        let on = tag_style(true, Color::Yellow);
+        assert!(
+            on.add_modifier.contains(Modifier::DIM),
+            "DIM retained under color"
+        );
+        assert_eq!(on.fg, Some(Color::Yellow));
+        assert_eq!(tag_style(true, Color::Magenta).fg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn fails_style_is_neutral_for_zero_and_red_for_failures() {
+        // Zero failures: a quiet DIM cell with no hue, in both modes.
+        for color in [false, true] {
+            let zero = fails_style(0, color);
+            assert!(
+                zero.add_modifier.contains(Modifier::DIM),
+                "a clean service stays dim"
+            );
+            assert_eq!(zero.fg, None, "no hue when there are no failures");
+        }
+        // Failures under color: red accent, bold baseline retained.
+        let on = fails_style(3, true);
+        assert_eq!(on.fg, Some(Color::Red));
+        assert!(
+            on.add_modifier.contains(Modifier::BOLD),
+            "a failing cell bolds under color"
+        );
+        // Failures under NO_COLOR: hue dropped, bold baseline kept so it stays legible.
+        let off = fails_style(3, false);
+        assert_eq!(off.fg, None, "no hue without color");
+        assert!(
+            off.add_modifier.contains(Modifier::BOLD),
+            "bold baseline retained under NO_COLOR"
+        );
+    }
+
+    #[test]
+    fn fails_cell_fits_its_column() {
+        use crate::event::ServiceEvent;
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+
+        // A fixed-`Length` `Table` cell is truncated without an ellipsis, so the layout's
+        // widest Fails cell — now the bare failure count — must fit FAILS_COL_WIDTH or the
+        // count is silently clipped on screen. Drive the model to a multi-digit fail count;
+        // a diagnostic also fires to prove it never re-introduces a suffix.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let t = m.started;
+        for _ in 0..99 {
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: "svc".into(),
+                },
+                t,
+            );
+            m.apply(
+                ServiceEvent::FireFailed {
+                    service: "svc".into(),
+                    reason: "boom".into(),
+                    elapsed: Duration::ZERO,
+                },
+                t,
+            );
+            m.apply(
+                ServiceEvent::Errored {
+                    service: "svc".into(),
+                    reason: "afkd: board unreachable".into(),
+                },
+                t,
+            );
+        }
+        let v = list_view(&m, t, DEFAULT_SPARK_STYLE, 16);
+        let fails = &v.rows[0].fails;
+        assert_eq!(fails, "99", "the bare failure count, no `· err` suffix");
+        assert!(
+            fails.chars().count() as u16 <= FAILS_COL_WIDTH,
+            "the Fails cell {fails:?} ({} cols) must fit FAILS_COL_WIDTH ({FAILS_COL_WIDTH}) \
+             or ratatui clips the count",
+            fails.chars().count(),
+        );
+        // The `Errors` header must itself fit the column, or the title clips instead.
+        assert!(
+            COLUMN_HEADERS[5].chars().count() as u16 <= FAILS_COL_WIDTH,
+            "the {:?} header must fit FAILS_COL_WIDTH ({FAILS_COL_WIDTH})",
+            COLUMN_HEADERS[5],
+        );
+    }
+
+    #[test]
+    fn selection_marker_is_ascii_width_one() {
+        // The marker glyph (without its trailing space) is a single ASCII byte and is
+        // NOT the busy state glyph `►` — the marker-side analogue of the glyph pin.
+        let glyph = SELECTION_MARKER.trim();
+        assert_eq!(glyph.len(), 1, "marker glyph is one byte");
+        assert!(glyph.is_ascii(), "marker glyph is ASCII");
+        assert_ne!(glyph, "►", "marker is distinct from the busy state glyph");
+    }
+
+    #[test]
+    fn sample_due_fires_only_after_the_cadence_elapses() {
+        let t0 = Instant::now();
+        let cadence = Duration::from_secs(1);
+        // Just short of the cadence → not due; at/after it → due.
+        assert!(!sample_due(t0 + Duration::from_millis(999), t0, cadence));
+        assert!(sample_due(t0 + Duration::from_millis(1000), t0, cadence));
+        assert!(sample_due(t0 + Duration::from_secs(5), t0, cadence));
+        // A `now` before `last` (clock jitter) is never due (saturating).
+        assert!(!sample_due(t0, t0 + Duration::from_secs(1), cadence));
+    }
+
+    #[test]
+    fn no_color_rule_follows_the_no_color_org_convention() {
+        // Unset or empty → color stays on; any non-empty value → color off. Tested as a
+        // pure mapping, without touching the process environment.
+        assert!(!no_color_disables(None), "unset → color on");
+        assert!(!no_color_disables(Some(OsStr::new(""))), "empty → color on");
+        assert!(
+            no_color_disables(Some(OsStr::new("1"))),
+            "non-empty → color off"
+        );
+        assert!(
+            no_color_disables(Some(OsStr::new("anything"))),
+            "non-empty → color off"
+        );
+    }
+
+    /// Seed a model from `(name, stale, orphan)` triples, for the width helper. The
+    /// reconcile flags are applied via the fold so the cards render exactly as a live one
+    /// would (the helper measures the same content [`render_row`] draws).
+    fn width_model(cards: &[(&str, bool, bool)]) -> DashboardModel {
+        use crate::event::ServiceEvent;
+        use crate::model::CardModel;
+        let seeded = cards
+            .iter()
+            .map(|(name, ..)| CardModel::seed(*name, "manual", false))
+            .collect();
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
+        for (name, stale, orphan) in cards {
+            if *stale {
+                m.apply(
+                    ServiceEvent::StaleChanged {
+                        service: (*name).into(),
+                        stale: true,
+                    },
+                    m.started,
+                );
+            }
+            if *orphan {
+                m.apply(
+                    ServiceEvent::Orphaned {
+                        service: (*name).into(),
+                    },
+                    m.started,
+                );
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn service_col_width_tracks_visible_content_within_bounds() {
+        // The Service column is a pure function of the VISIBLE cards: it tracks the widest
+        // rendered cell, padded, clamped to [SERVICE_COL_MIN, SERVICE_COL_MAX].
+
+        // No cards: the floor holds so the "Service" header never clips.
+        assert_eq!(service_col_width(&width_model(&[])), SERVICE_COL_MIN);
+
+        // All-short names → the floor (8), which is < the old Min(12): content sizing gives
+        // the previously-fitting narrow case *more* room, not less.
+        let short = width_model(&[("svc", false, false), ("db", false, false)]);
+        assert_eq!(service_col_width(&short), SERVICE_COL_MIN);
+        const _: () = assert!(
+            SERVICE_COL_MIN < 12,
+            "the floor is narrower than the old Min(12)"
+        );
+
+        // A medium name (12 chars) tracks the actual longest visible name: 12 + PAD.
+        let medium = width_model(&[("deploy_stage", false, false)]);
+        assert_eq!(service_col_width(&medium), 12 + SERVICE_COL_PAD);
+
+        // A pathological 40-char name clamps to the ceiling, defeating single-name sprawl.
+        let long_name = "x".repeat(40);
+        let long = width_model(&[(long_name.as_str(), false, false)]);
+        assert_eq!(service_col_width(&long), SERVICE_COL_MAX);
+    }
+
+    #[test]
+    fn service_col_width_includes_tags_then_drops_them_while_quitting() {
+        // The one-cell `*`/`!` sigil widens the measured cell by exactly one, so it is
+        // never clipped. But while quitting the sigil is suppressed (the drain frame), so
+        // the bare name is measured — exactly mirroring `list_view`'s suppression. A name
+        // above the floor (`deploy_stage`, 12) is used so both the sigil-bearing width and
+        // the quitting bare width clear SERVICE_COL_MIN and stay distinct: the test proves
+        // the sigil adds one cell *and* that quitting removes it.
+        let mut stale = width_model(&[("deploy_stage", true, false)]);
+        assert_eq!(service_col_width(&stale), 12 + 1 + SERVICE_COL_PAD);
+        let orphan = width_model(&[("deploy_stage", false, true)]);
+        assert_eq!(service_col_width(&orphan), 12 + 1 + SERVICE_COL_PAD);
+
+        // Quitting drops the sigil → just the bare name (12 + PAD), one cell narrower.
+        stale.begin_quitting();
+        assert_eq!(service_col_width(&stale), 12 + SERVICE_COL_PAD);
+    }
+
+    #[test]
+    fn activity_col_width_is_the_remainder() {
+        // Pure arithmetic: the Activity column is the terminal width minus the selection
+        // marker, the inter-column spacing, the fixed columns, and the content-sized Service
+        // column (no outer frame — the table is edge-to-edge). A wider terminal yields a
+        // wider Activity sink, and a tiny terminal saturates to 0 (no underflow).
+        let service_w = SERVICE_COL_MIN;
+        let fixed = INDEX_COL_WIDTH
+            + STATE_COL_WIDTH
+            + TRIGGER_COL_WIDTH
+            + RUNS_COL_WIDTH
+            + FAILS_COL_WIDTH
+            + ELAPSED_COL_WIDTH;
+        let reserved =
+            SELECTION_MARKER_WIDTH + COLUMN_SPACING * (COLUMN_COUNT - 1) + fixed + service_w;
+        assert_eq!(
+            activity_col_width(120, service_w),
+            (120 - reserved) as usize,
+            "Activity is exactly the remainder"
+        );
+        assert!(
+            activity_col_width(160, service_w) > activity_col_width(120, service_w),
+            "a wider terminal yields a wider Activity sink"
+        );
+        assert_eq!(
+            activity_col_width(10, service_w),
+            0,
+            "a tiny terminal saturates to 0"
+        );
+    }
+
+    #[test]
+    fn ring_capacity_for_floors_at_the_minimum() {
+        // A narrow terminal (zero Activity cells) keeps the floor window — never less.
+        let service_w = SERVICE_COL_MIN;
+        assert_eq!(activity_col_width(10, service_w), 0, "no Activity cells");
+        assert_eq!(ring_capacity_for(10, service_w), RING_CAPACITY_FLOOR);
+    }
+
+    #[test]
+    fn ring_capacity_for_fills_a_wide_column() {
+        // On a wide terminal the ring is deep enough that a full ring can supply the
+        // `width × samples_per_cell` a full Braille column consumes.
+        let service_w = SERVICE_COL_MIN;
+        let cells = activity_col_width(300, service_w);
+        assert!(cells > 0, "the wide terminal has Activity cells");
+        assert!(
+            ring_capacity_for(300, service_w) >= SAMPLES_PER_CELL_MAX * cells,
+            "a full ring fills the whole Braille column"
+        );
+    }
+
+    #[test]
+    fn ring_capacity_for_grows_with_width() {
+        // Past the floor, a wider terminal yields a ring no shallower than a narrower one
+        // (resize-wider deepens the window; it is monotonic non-decreasing in width).
+        let service_w = SERVICE_COL_MIN;
+        let mut last = ring_capacity_for(40, service_w);
+        for w in (60..=400).step_by(40) {
+            let cap = ring_capacity_for(w, service_w);
+            assert!(cap >= last, "capacity is non-decreasing in width at {w}");
+            last = cap;
+        }
+        // And a genuinely wide terminal clears the floor (the window really does deepen).
+        assert!(ring_capacity_for(400, service_w) > RING_CAPACITY_FLOOR);
+    }
+
+    #[test]
+    fn cadence_matches_busy_ceiling() {
+        // The drift guard (ADR-0036): `BUSY_CEILING_MS` (in the pure sparkline layer) and
+        // `SAMPLE_CADENCE` (here in the shell) must agree, so one per-sample interval of
+        // sustained busy work reads as fully busy. They live in different layers, so this
+        // pins them together.
+        assert_eq!(
+            SAMPLE_CADENCE.as_millis() as u32,
+            crate::sparkline::BUSY_CEILING_MS,
+        );
+    }
+
+    #[test]
+    fn activity_column_fills_available_width() {
+        use crate::event::ServiceEvent;
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        use std::time::Duration;
+
+        // Count the Braille (Activity) glyphs in the body row carrying `service`. Every
+        // emitted Braille cell — full or blank — is in U+2800..=U+28FF, so the count is the
+        // rendered Activity-cell width, which calibrates `activity_col_width` against
+        // ratatui's real flex resolution (the marker/spacing/border terms).
+        fn activity_cells(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> usize {
+            (0..h)
+                .find_map(|y| {
+                    let cells: Vec<&str> = (0..w)
+                        .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+                        .collect();
+                    if cells.concat().contains(service) {
+                        Some(
+                            cells
+                                .iter()
+                                .filter(|s| {
+                                    s.chars()
+                                        .next()
+                                        .is_some_and(|c| (0x2800..=0x28FF).contains(&(c as u32)))
+                                })
+                                .count(),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0)
+        }
+
+        // A busy card with a full sample ring (every sample at the busy ceiling → every
+        // Braille cell full), so the chart fills whatever width the column resolves to.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start,
+        );
+        for i in 1..=300 {
+            m.sample_activity(start + Duration::from_secs(i));
+        }
+        let now = start + Duration::from_secs(300);
+
+        let render_at = |w: u16| {
+            let service_w = service_col_width(&m);
+            let activity_w = activity_col_width(w, service_w);
+            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+            let mut state = TableState::default();
+            let mut terminal = Terminal::new(TestBackend::new(w, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_list(
+                        frame,
+                        &view,
+                        service_w,
+                        &mut state,
+                        RunState::Running,
+                        false,
+                    )
+                })
+                .unwrap();
+            terminal
+        };
+
+        // At two wide widths (both clearing the budget), the rendered Activity cell width
+        // equals `activity_col_width` exactly — the hand-computed remainder matches ratatui.
+        let service_w = service_col_width(&m);
+        for w in [100u16, 140] {
+            let terminal = render_at(w);
+            let expected = activity_col_width(w, service_w);
+            let got = activity_cells(terminal.backend().buffer(), w, 24, "svc");
+            assert_eq!(
+                got, expected,
+                "rendered Activity width matches the budget at {w}"
+            );
+        }
+
+        // A wider terminal yields a strictly wider Activity chart (the flex sink grows).
+        let narrow = activity_cells(render_at(100).backend().buffer(), 100, 24, "svc");
+        let wide = activity_cells(render_at(140).backend().buffer(), 140, 24, "svc");
+        assert!(
+            wide > narrow,
+            "wider terminal ⇒ wider Activity chart ({wide} > {narrow})"
+        );
+    }
+
+    /// The Braille (Activity-lane) glyphs in the body row carrying `service`, left → right.
+    /// Every Activity cell — full, baseline-pad, or blank — is in U+2800..=U+28FF, and no
+    /// other column emits Braille, so this isolates the lane.
+    fn activity_glyphs(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> Vec<char> {
+        (0..h)
+            .find_map(|y| {
+                let cells: Vec<&str> = (0..w)
+                    .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+                    .collect();
+                if cells.concat().contains(service) {
+                    Some(
+                        cells
+                            .iter()
+                            .filter_map(|s| s.chars().next())
+                            .filter(|c| (0x2800..=0x28FF).contains(&(*c as u32)))
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_wide_full_ring_leaves_no_baseline_pad_after_grow() {
+        use crate::event::ServiceEvent;
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        use std::time::Duration;
+
+        // A busy card whose ring is grown to a WIDE Activity column and then filled with
+        // ceiling samples. The renderer left-pads an alive SHORT lane, so the region the
+        // deepened ring must reach is the older-LEFT end: at the old 256 cap a WIDE column
+        // could be supplied with at most 128 real cells (right-aligned), leaving the left
+        // `cells - 128` as baseline pad. Only the deepened ring flips those left cells to real
+        // data — the assertion that discriminates the fix.
+        const WIDE: u16 = 300;
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            start,
+        );
+        let service_w = service_col_width(&m);
+        let cap = ring_capacity_for(WIDE, service_w);
+        m.set_ring_capacity(cap);
+        // Fill the deepened ring with ceiling (1000 ms/sample) busy magnitudes.
+        for i in 1..=cap {
+            m.sample_activity(start + Duration::from_secs(i as u64));
+        }
+        let now = start + Duration::from_secs(cap as u64);
+
+        let activity_w = activity_col_width(WIDE, service_w);
+        let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+        let mut state = TableState::default();
+        let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(
+                    frame,
+                    &view,
+                    service_w,
+                    &mut state,
+                    RunState::Running,
+                    false,
+                )
+            })
+            .unwrap();
+
+        let lane = activity_glyphs(terminal.backend().buffer(), WIDE, 24, "svc");
+        assert_eq!(lane.len(), activity_w, "the lane spans the whole column");
+        assert!(
+            !lane.contains(&'\u{28C0}'),
+            "no baseline-pad cells remain — real history reaches the whole column: {lane:?}"
+        );
+        assert_eq!(
+            lane.first(),
+            Some(&'\u{28FF}'),
+            "the older-LEFT cell now carries real busy data, not pad"
+        );
+    }
+
+    #[test]
+    fn grown_underfilled_alive_lane_is_continuous() {
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        use std::time::Duration;
+
+        // Immediately after a grow, with the ring still under-filled relative to the now-wider
+        // column, an alive IDLE lane renders a continuous baseline-padded full-width line: the
+        // existing left-pad fills the refill window — every cell is Braille, the
+        // leading cells are the baseline pad `U+28C0`, none blank, the baseline unbroken.
+        const WIDE: u16 = 300;
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let start = m.started;
+        // A handful of idle (0 ms) samples — far fewer than the deepened ring can hold.
+        for i in 1..=3 {
+            m.sample_activity(start + Duration::from_secs(i));
+        }
+        let service_w = service_col_width(&m);
+        m.set_ring_capacity(ring_capacity_for(WIDE, service_w));
+        let now = start + Duration::from_secs(3);
+
+        let activity_w = activity_col_width(WIDE, service_w);
+        let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+        let mut state = TableState::default();
+        let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(
+                    frame,
+                    &view,
+                    service_w,
+                    &mut state,
+                    RunState::Running,
+                    false,
+                )
+            })
+            .unwrap();
+
+        let lane = activity_glyphs(terminal.backend().buffer(), WIDE, 24, "svc");
+        assert_eq!(lane.len(), activity_w, "the lane fills the whole column");
+        assert!(
+            lane.iter().all(|&c| c == '\u{28C0}'),
+            "an under-filled alive idle lane is an unbroken baseline-pad line: {lane:?}"
+        );
+    }
+
+    #[test]
+    fn service_column_does_not_stretch_with_terminal_width() {
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+
+        // Read buffer row `y` (0..w) into a String; the header row is ASCII, so a char
+        // offset into it equals its terminal column.
+        fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
+            (0..w)
+                .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+                .collect()
+        }
+
+        // The x-column where a given header label begins (its column is its byte offset for
+        // ASCII), searching every row for the row that carries the column headers.
+        fn header_x(buf: &ratatui::buffer::Buffer, w: u16, h: u16, label: &str) -> Option<usize> {
+            (0..h)
+                .map(|y| row_text(buf, y, w))
+                .find(|line| line.contains("Service") && line.contains("Trigger"))
+                .and_then(|line| line.find(label))
+        }
+
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("svc", "manual", false),
+                CardModel::seed("db", "manual", false),
+            ],
+        );
+        let now = m.started;
+
+        let render_at = |w: u16| {
+            let service_w = service_col_width(&m);
+            let activity_w = activity_col_width(w, service_w);
+            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+            let mut state = TableState::default();
+            let mut terminal = Terminal::new(TestBackend::new(w, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_list(
+                        frame,
+                        &view,
+                        service_w,
+                        &mut state,
+                        RunState::Running,
+                        false,
+                    )
+                })
+                .unwrap();
+            terminal
+        };
+
+        // Invariance is asserted between two widths that both clear the table's ~84-cell
+        // minimum budget (every fixed column at natural width + the 12-cell Activity floor).
+        // The Trigger header sits at a terminal-width-independent offset once Service is a
+        // fixed Length, so an equal offset at 100 and 160 proves Service did NOT absorb the
+        // extra ~60 cells of slack — it went to the Activity flex sink instead. (At 80, below
+        // the budget, ratatui squeezes columns to fit; that case is checked separately for
+        // name/header presence, not offset, since the squeeze is width-dependent by nature.)
+        let wide_a = render_at(100);
+        let wide_b = render_at(160);
+        let xa = header_x(wide_a.backend().buffer(), 100, 24, "Trigger");
+        let xb = header_x(wide_b.backend().buffer(), 160, 24, "Trigger");
+        assert!(xa.is_some(), "Trigger header is present");
+        assert_eq!(
+            xa, xb,
+            "the Service column must not stretch with terminal width"
+        );
+
+        // At 80 cols (the classic narrow terminal) the short names and the Service header
+        // still render — criteria 2 and 4: names fit and the table stays readable, no worse
+        // than the baseline.
+        let narrow = render_at(80);
+        let buf = narrow.backend().buffer();
+        let whole: String = (0..24).map(|y| row_text(buf, y, 80)).collect();
+        assert!(
+            whole.contains("Service"),
+            "the Service header renders at 80 cols"
+        );
+        assert!(
+            whole.contains("svc"),
+            "the full service name renders at 80 cols"
+        );
+        assert!(
+            whole.contains("db"),
+            "the second service name renders at 80 cols"
+        );
+    }
+
+    #[test]
+    fn whole_row_is_tinted_by_state_not_just_the_state_cell() {
+        use crate::event::ServiceEvent;
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+
+        // Locate the cell where `service`'s name begins (a NON-state cell — the `state`
+        // badge column sits to its left), so reading its fg proves the row tint reaches
+        // cells beyond `state`. The name is ASCII, so its byte offset equals its column.
+        fn name_cell(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> (u16, u16) {
+            (0..h)
+                .find_map(|y| {
+                    let line: String = (0..w)
+                        .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+                        .collect();
+                    line.find(service).map(|x| (x as u16, y))
+                })
+                .expect("the service name renders somewhere in the table")
+        }
+
+        // Two services: `crashy` (seeded first → the selected row 0) driven to `crashed`,
+        // and `calm` left idle. Distinct names so neither collides with the `crashed` label.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("crashy", "manual", false),
+                CardModel::seed("calm", "manual", false),
+            ],
+        );
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "crashy".into(),
+                reason: "init failed: boom".into(),
+            },
+            m.started,
+        );
+        let now = m.started;
+
+        let render_at = |color: bool| {
+            let service_w = service_col_width(&m);
+            let activity_w = activity_col_width(100, service_w);
+            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+            let mut state = TableState::default();
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_list(
+                        frame,
+                        &view,
+                        service_w,
+                        &mut state,
+                        RunState::Running,
+                        color,
+                    )
+                })
+                .unwrap();
+            terminal
+        };
+
+        // Under color: the crashed row's NON-state name cell is red — the tint reaches the
+        // whole line, not just the `state` cell — while the idle row stays neutral (the
+        // table is not painted everywhere).
+        let colored = render_at(true);
+        let buf = colored.backend().buffer();
+        let (cx, cy) = name_cell(buf, 100, 24, "crashy");
+        assert_eq!(
+            buf.cell((cx, cy)).unwrap().fg,
+            Color::Red,
+            "the crashed row's name cell carries the state tint"
+        );
+        let (kx, ky) = name_cell(buf, 100, 24, "calm");
+        assert_eq!(
+            buf.cell((kx, ky)).unwrap().fg,
+            Color::Reset,
+            "the idle row's name cell stays neutral"
+        );
+
+        // Under NO_COLOR: the crashed row's name cell carries no row hue (the tint is a
+        // color-only feature; the state signal stays in the badge cell's bold/dim + glyph).
+        let plain = render_at(false);
+        let buf = plain.backend().buffer();
+        let (cx, cy) = name_cell(buf, 100, 24, "crashy");
+        assert_eq!(
+            buf.cell((cx, cy)).unwrap().fg,
+            Color::Reset,
+            "NO_COLOR carries no whole-row tint"
+        );
+    }
+
+    // ---- the outer frame is gone (no `Borders::ALL` around the whole UI) -----
+
+    /// The box-drawing glyphs an outer `Borders::ALL` frame would draw.
+    fn is_box_glyph(s: &str) -> bool {
+        matches!(s, "┌" | "┐" | "└" | "┘" | "─" | "│")
+    }
+
+    /// The symbol at `(x, y)` in a render buffer (empty string off the grid).
+    fn glyph(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> String {
+        buf.cell((x, y))
+            .map(|c| c.symbol().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Whether any cell on the four terminal edges (row 0, last row, col 0, last col)
+    /// holds a box-drawing glyph — i.e. an outer frame survives.
+    fn edges_have_box_glyph(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> bool {
+        (0..w).any(|x| is_box_glyph(&glyph(buf, x, 0)) || is_box_glyph(&glyph(buf, x, h - 1)))
+            || (0..h)
+                .any(|y| is_box_glyph(&glyph(buf, 0, y)) || is_box_glyph(&glyph(buf, w - 1, y)))
+    }
+
+    /// A one-service list model for the render tests (selection on row 0).
+    fn one_service_model() -> crate::model::DashboardModel {
+        use crate::model::{CardModel, DashboardModel};
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        )
+    }
+
+    /// Render the list view of `m` to a `TestBackend` of `w`×`h`.
+    fn render_list_buf(
+        m: &crate::model::DashboardModel,
+        w: u16,
+        h: u16,
+        color: bool,
+    ) -> Terminal<ratatui::backend::TestBackend> {
+        use crate::layout::list_view;
+        use ratatui::backend::TestBackend;
+        let now = m.started;
+        let service_w = service_col_width(m);
+        let view = list_view(
+            m,
+            now,
+            DEFAULT_SPARK_STYLE,
+            activity_col_width(w, service_w),
+        );
+        let mut state = TableState::default();
+        // Mirror the model's selection into ratatui's state, as `draw_list` does, so the
+        // `> ` selection marker renders (it rides the reserved column-0 gutter).
+        state.select(view.selected);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(
+                    frame,
+                    &view,
+                    service_w,
+                    &mut state,
+                    RunState::Running,
+                    color,
+                )
+            })
+            .unwrap();
+        terminal
+    }
+
+    /// A sample [`LogView`] with `body` lines and no scrollbar, for the render tests.
+    fn sample_log_view() -> LogView {
+        LogView {
+            title: "afkd › svc · idle · — · 1–2/2".to_string(),
+            lines: vec!["alpha".to_string(), "beta".to_string()],
+            scrollbar: None,
+            footer: "[l]/[esc] back   q quit".to_string(),
+        }
+    }
+
+    /// A sample [`InfoView`] for the render tests.
+    fn sample_info_view() -> InfoView {
+        InfoView {
+            title: "afkd › svc · idle".to_string(),
+            rows: vec![
+                ("state".to_string(), "idle".to_string()),
+                ("runs".to_string(), "3".to_string()),
+            ],
+            footer: "[i]/[esc] back   q quit".to_string(),
+        }
+    }
+
+    #[test]
+    fn base_screens_draw_no_outer_frame() {
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+
+        // List.
+        let list = render_list_buf(&one_service_model(), w, h, false);
+        assert!(
+            !edges_have_box_glyph(list.backend().buffer(), w, h),
+            "the list view draws no outer frame"
+        );
+
+        // Log.
+        let view = sample_log_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &view, false))
+            .unwrap();
+        assert!(
+            !edges_have_box_glyph(terminal.backend().buffer(), w, h),
+            "the log view draws no outer frame"
+        );
+
+        // Info.
+        let view = sample_info_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        assert!(
+            !edges_have_box_glyph(terminal.backend().buffer(), w, h),
+            "the info view draws no outer frame"
+        );
+    }
+
+    #[test]
+    fn render_row_emits_name_sigils_not_word_tags() {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let (w, h) = (100u16, 24u16);
+
+        // The table-body rows as one string, for substring scans. The footer (last row) is
+        // excluded: a selected stale/orphan service spells the word out *there* by design
+        // (`svc (stale)`), so the no-word assertion is about the row cells, not the footer.
+        let body_text = |t: &Terminal<ratatui::backend::TestBackend>| -> String {
+            let buf = t.backend().buffer();
+            (0..h - 1)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| glyph(buf, x, y))
+                .collect()
+        };
+
+        // A stale service renders `svc*` (the sigil bound to the name), never the word.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: true,
+            },
+            m.started,
+        );
+        let stale = body_text(&render_list_buf(&m, w, h, false));
+        assert!(stale.contains("svc*"), "stale row shows `svc*`: {stale:?}");
+        assert!(
+            !stale.contains("stale"),
+            "no spelled-out word tag in the row: {stale:?}"
+        );
+
+        // An orphan service renders `svc!`, never the word.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        let orphan = body_text(&render_list_buf(&m, w, h, false));
+        assert!(
+            orphan.contains("svc!"),
+            "orphan row shows `svc!`: {orphan:?}"
+        );
+        assert!(
+            !orphan.contains("orphan"),
+            "no spelled-out word tag in the row: {orphan:?}"
+        );
+    }
+
+    #[test]
+    fn content_fills_the_reclaimed_edges() {
+        let (w, h) = (100u16, 24u16);
+        let terminal = render_list_buf(&one_service_model(), w, h, false);
+        let buf = terminal.backend().buffer();
+
+        // The title begins at row 0, column 0 — no top/left inset where the frame was.
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        assert!(
+            row0.starts_with("afkd ·"),
+            "the header pins to row 0 at col 0: {row0:?}"
+        );
+
+        // The footer sits on the last row, also flush to column 0 (its `▸` selected-row
+        // prefix), and carries the real footer text.
+        let last: String = (0..w).map(|x| glyph(buf, x, h - 1)).collect();
+        assert_eq!(
+            glyph(buf, 0, h - 1),
+            "▸",
+            "the footer pins to the last row at col 0"
+        );
+        assert!(
+            last.contains("reload"),
+            "the footer is on the last row: {last:?}"
+        );
+
+        // The table reaches column 0: the selection marker `>` for the selected row lands
+        // in the first column — no one-cell frame inset on the left.
+        assert!(
+            (0..h).any(|y| glyph(buf, 0, y) == ">"),
+            "the selection marker reaches column 0"
+        );
+    }
+
+    #[test]
+    fn titles_survive_without_the_box() {
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+
+        fn whole(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> String {
+            let mut s = String::new();
+            for y in 0..h {
+                for x in 0..w {
+                    s.push_str(&glyph(buf, x, y));
+                }
+            }
+            s
+        }
+
+        // The list header text survives the box removal.
+        let list = render_list_buf(&one_service_model(), w, h, false);
+        assert!(
+            whole(list.backend().buffer(), w, h).contains("afkd ·"),
+            "the list header survives without the box"
+        );
+
+        // The log and info title bars survive too.
+        let log = sample_log_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &log, false))
+            .unwrap();
+        assert!(
+            whole(terminal.backend().buffer(), w, h).contains(&log.title),
+            "the log title survives without the box"
+        );
+
+        let info = sample_info_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &info, false))
+            .unwrap();
+        assert!(
+            whole(terminal.backend().buffer(), w, h).contains(&info.title),
+            "the info title survives without the box"
+        );
+
+        // The run-state status dot keeps its accent: under color, the dot cell (just after
+        // the `afkd · ` prefix, 7 cells wide) is green for `RunState::Running` — the accent
+        // moved down into the pinned title line with the dot.
+        let list = render_list_buf(&one_service_model(), w, h, true);
+        assert_eq!(
+            list.backend().buffer().cell((7, 0)).unwrap().fg,
+            Color::Green,
+            "the running status dot keeps its accent in the pinned title"
+        );
+    }
+
+    #[test]
+    fn log_body_height_and_content_width_account_for_title_and_footer() {
+        // The body is the terminal height minus the pinned title (1) and footer (1); the
+        // log content width is the terminal width minus the one-column scrollbar gutter.
+        assert_eq!(log_body_height(24), 22);
+        assert_eq!(log_content_width(100), 99);
+        // A 0/1-cell terminal floors to 0 rather than underflowing.
+        assert_eq!(log_body_height(1), 0);
+        assert_eq!(log_body_height(0), 0);
+        assert_eq!(log_content_width(0), 0);
+    }
+
+    #[test]
+    fn log_scrollbar_uses_the_full_height_viewport() {
+        use crate::logview::Scrollbar;
+        use ratatui::backend::TestBackend;
+
+        let (w, h) = (40u16, 12u16);
+        let body_h = log_body_height(h); // term_h - 2 = 10, one row taller than with a frame.
+        let view = LogView {
+            title: "afkd › svc · idle · — · 1–10/40".to_string(),
+            lines: (0..body_h).map(|i| format!("line {i}")).collect(),
+            scrollbar: Some(Scrollbar {
+                track_len: body_h,
+                thumb_start: 3,
+                thumb_len: 4,
+            }),
+            footer: "[l]/[esc] back   q quit".to_string(),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+
+        // The scrollbar rides the rightmost column over the body rows `[1, 1 + body_h)`
+        // (row 0 is the pinned title): exactly `term_h - 2` glyphs tall, with the thumb at
+        // the viewport-computed range — no off-by-one now the border row is reclaimed.
+        let bar: Vec<String> = (1..1 + body_h as u16)
+            .map(|y| glyph(buf, w - 1, y))
+            .collect();
+        assert_eq!(
+            bar.len(),
+            body_h,
+            "the scrollbar spans the full body height"
+        );
+        for (r, g) in bar.iter().enumerate() {
+            let in_thumb = (3..3 + 4).contains(&r);
+            assert_eq!(g, if in_thumb { "█" } else { "░" }, "scrollbar row {r}");
+        }
+    }
+
+    #[test]
+    fn control_chars_never_reach_the_rendered_log_buffer() {
+        // Push control-char input through the real capture boundary
+        // (`StampingSink` → `ChannelLogSink`), drain it into the model's log, open the
+        // view, and render it — then assert every cell glyph in the buffer is printable.
+        // No `\x1b`, `\r`, or `\t` survives to the cell model, so `ratatui`'s buffer can
+        // never desync from the terminal. *Red at HEAD* (raw `\r`/ESC reach the buffer).
+        use crate::logsink::ChannelLogSink;
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::log::{LogSink, LogStream, StampingSink};
+        use afkd_engine::logclock::{LogClock, StampTime};
+        use ratatui::backend::TestBackend;
+        use std::sync::{mpsc, Arc};
+
+        struct FixedClock;
+        impl LogClock for FixedClock {
+            fn now_local(&self) -> StampTime {
+                StampTime {
+                    year: 2026,
+                    month: 6,
+                    day: 30,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                }
+            }
+        }
+
+        // Stream control-char-laden lines through the production sink stack.
+        let (tx, rx) = mpsc::sync_channel(64);
+        let stamping = StampingSink::new(
+            Arc::new(FixedClock),
+            Arc::new(ChannelLogSink::new("svc", tx)),
+        );
+        stamping.write_line(LogStream::Stdout, b"foo\rbar\n");
+        stamping.write_line(LogStream::Stdout, b"\x1b[31mred\x1b[0m\n");
+        stamping.write_line(LogStream::Stdout, b"a\tb\n");
+
+        // Fold the drained lines into the model's log, then open and render the view.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        for line in rx.try_iter() {
+            m.apply_log(line);
+        }
+        let (w, h) = (40u16, 12u16);
+        m.set_log_viewport(log_body_height(h));
+        m.apply_intent(UiIntent::LogToggle);
+        let view =
+            log_view(&m, m.started, log_body_height(h), log_content_width(w)).expect("log view");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+
+        for y in 0..h {
+            for x in 0..w {
+                let g = glyph(buf, x, y);
+                assert!(
+                    !g.contains('\x1b') && !g.contains('\r') && !g.contains('\t'),
+                    "cell ({x},{y}) holds a control char: {g:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlays_still_center_over_the_unframed_base() {
+        use crate::layout::list_view;
+        use crate::model::CardModel;
+        use ratatui::backend::TestBackend;
+
+        let (w, h) = (100u16, 24u16);
+        let mut m = crate::model::DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(m.is_help_open(), "the help overlay is open");
+
+        let now = m.started;
+        let service_w = service_col_width(&m);
+        let view = list_view(
+            &m,
+            now,
+            DEFAULT_SPARK_STYLE,
+            activity_col_width(w, service_w),
+        );
+        let mut state = TableState::default();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(
+                    frame,
+                    &view,
+                    service_w,
+                    &mut state,
+                    RunState::Running,
+                    false,
+                );
+                render_overlays(frame, &m, false);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+
+        // (a) The modal keeps its own border: box-drawing glyphs appear in the interior.
+        assert!(
+            (1..h - 1).any(|y| (1..w - 1).any(|x| is_box_glyph(&glyph(buf, x, y)))),
+            "the centered help popup keeps its border"
+        );
+        // (b) The outer terminal edges stay frame-free even under the overlay.
+        assert!(
+            !edges_have_box_glyph(buf, w, h),
+            "no outer frame survives, overlay or not"
+        );
+    }
+}

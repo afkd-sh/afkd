@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+# Run the afkd binary, forwarding all args/flags.
+exec cargo run --bin afkd -- "$@"

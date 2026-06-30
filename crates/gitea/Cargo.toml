@@ -1,0 +1,17 @@
+[package]
+name = "afkd-gitea"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd Gitea issue+PR-review trigger provider: the engine::Triggers that claim issues and iterate the bot's own PRs over the Gitea REST API, with a mockable client seam keeping their claim/eligibility/watermark/lifecycle logic offline-testable. The only Gitea vendor."
+
+[dependencies]
+afkd-config.workspace = true
+afkd-engine.workspace = true
+thiserror.workspace = true
+serde_json = "1"
+ureq = "2"
+
+[dev-dependencies]
+tempfile = "3"

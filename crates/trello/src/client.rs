@@ -1,0 +1,963 @@
+//! The real [`BoardClient`]: the Trello REST mapping behind the card-board seam.
+//!
+//! All Trello-specific knowledge lives here — endpoint shapes, the `key`+`token`
+//! query-parameter auth, and how a comment's post time is recovered from its id.
+//! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async),
+//! and the response *parsing* is split into pure functions ([`parse_lists`] and
+//! friends) that are unit-tested with no network. The HTTP layer itself is not
+//! network-tested in CI — a read-only live check is run by hand.
+//!
+//! Errors are typed [`BoardError`]s tagged with the stage they struck; an HTTP
+//! failure never panics.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use crate::board::{BoardClient, BoardError, Card, Comment};
+use crate::settings::ListPosition;
+
+/// The Trello REST base (`https://api.trello.com/1`).
+pub const TRELLO_BASE: &str = "https://api.trello.com/1";
+
+/// How long a board call waits to establish a connection before giving up. A
+/// wedged socket must not park a unit thread forever (it would never reach the
+/// in-flight slot release), so even the "healthy" budget is finite.
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a board call waits for the response (read/write) before giving up.
+/// A real selfdev unit's wind-down board calls are tiny, so 30s is generous for
+/// a healthy Trello yet finite: a stalled response degrades to a
+/// [`BoardError::Transport`] the trigger already releases the slot past.
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A [`BoardClient`] backed by the public Trello REST API.
+pub struct TrelloClient {
+    base: String,
+    key: String,
+    token: String,
+    /// A timeout-configured agent: every call rides finite connect/read/write
+    /// budgets so a wedged board request becomes an error rather than an
+    /// unbounded hang.
+    agent: ureq::Agent,
+}
+
+impl TrelloClient {
+    /// A client authenticating with `key` + `token` against the public API.
+    pub fn new(key: impl Into<String>, token: impl Into<String>) -> Self {
+        Self::with_base(TRELLO_BASE, key, token)
+    }
+
+    /// A client pointed at `base` instead of the public API (for a stub server
+    /// in a live check; CI never exercises this path). Uses the default
+    /// connect/read timeouts.
+    pub fn with_base(
+        base: impl Into<String>,
+        key: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Self {
+        Self::with_base_timeouts(
+            base,
+            key,
+            token,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
+    }
+
+    /// As [`with_base`](Self::with_base) but with explicit connect/read timeouts.
+    /// The `read` budget bounds the write side too (see [`timeout_write`] below).
+    /// Tests drive a short read timeout to prove a wedged request becomes an error
+    /// quickly; production paths take the defaults.
+    ///
+    /// [`timeout_write`]: ureq::AgentBuilder::timeout_write
+    pub fn with_base_timeouts(
+        base: impl Into<String>,
+        key: impl Into<String>,
+        token: impl Into<String>,
+        connect: Duration,
+        read: Duration,
+    ) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(connect)
+            .timeout_read(read)
+            .timeout_write(read)
+            .build();
+        Self {
+            base: base.into(),
+            key: key.into(),
+            token: token.into(),
+            agent,
+        }
+    }
+
+    /// GET `path` (relative to the base) with auth, returning the body text.
+    fn get(&self, stage: &'static str, path: &str) -> Result<String, BoardError> {
+        let req = self
+            .agent
+            .get(&format!("{}{path}", self.base))
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call())
+    }
+}
+
+/// Execute a built request, mapping ureq's outcome onto a [`BoardError`] and
+/// reading the body text. Kept generic over the verb's response so each method
+/// reads as one line.
+fn body(
+    stage: &'static str,
+    result: Result<ureq::Response, ureq::Error>,
+) -> Result<String, BoardError> {
+    match result {
+        Ok(resp) => resp.into_string().map_err(|e| BoardError::Decode {
+            stage,
+            reason: e.to_string(),
+        }),
+        Err(ureq::Error::Status(status, _)) => Err(BoardError::Status { stage, status }),
+        Err(ureq::Error::Transport(t)) => Err(BoardError::Transport {
+            stage,
+            reason: transport_reason(&t),
+        }),
+    }
+}
+
+/// A transport failure's reason, built **without** the request URL.
+///
+/// `ureq::Transport`'s own `Display` appends the failed request's URL — and our
+/// auth rides as `?key=…&token=…` query parameters — so `t.to_string()` would
+/// fold the live Trello key and token into [`BoardError::Transport`], which the
+/// trigger prints to stderr via `log_board`. We instead build the reason from the
+/// error's structured `kind`/`message`, which carry the diagnostic ("Connection
+/// Failed: Connect error") but never the URL, so no secret reaches a log line.
+fn transport_reason(t: &ureq::Transport) -> String {
+    match t.message() {
+        Some(message) => format!("{}: {message}", t.kind()),
+        None => t.kind().to_string(),
+    }
+}
+
+/// Trello's `pos` query value for a [`ListPosition`].
+fn pos_value(position: ListPosition) -> &'static str {
+    match position {
+        ListPosition::Top => "top",
+        ListPosition::Bottom => "bottom",
+    }
+}
+
+impl BoardClient for TrelloClient {
+    fn resolve_list(&self, board_id: &str, name: &str) -> Result<String, BoardError> {
+        let stage = "resolve list";
+        let body = self.get(stage, &format!("/boards/{board_id}/lists"))?;
+        parse_lists(stage, &body)?
+            .into_iter()
+            .find(|(_, n)| n == name)
+            .map(|(id, _)| id)
+            .ok_or_else(|| BoardError::ListNotFound {
+                stage,
+                name: name.to_string(),
+            })
+    }
+
+    fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError> {
+        let stage = "list cards";
+        let body = self.get(stage, &format!("/lists/{list_id}/cards"))?;
+        parse_cards(stage, &body)
+    }
+
+    fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
+        let stage = "read comments";
+        // `actions?filter=commentCard` returns the card's comment actions.
+        let req = self
+            .agent
+            .get(&format!("{}/cards/{card_id}/actions", self.base))
+            .query("filter", "commentCard")
+            .query("key", &self.key)
+            .query("token", &self.token);
+        let body = body(stage, req.call())?;
+        parse_comments(stage, &body)
+    }
+
+    fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
+        let stage = "post comment";
+        let req = self
+            .agent
+            .post(&format!("{}/cards/{card_id}/actions/comments", self.base))
+            .query("text", text)
+            .query("key", &self.key)
+            .query("token", &self.token);
+        let body = body(stage, req.call())?;
+        parse_posted(stage, &body)
+    }
+
+    fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
+        let stage = "delete comment";
+        let req = self
+            .agent
+            .delete(&format!(
+                "{}/cards/{card_id}/actions/{comment_id}/comments",
+                self.base
+            ))
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+
+    fn move_card(
+        &self,
+        card_id: &str,
+        list_id: &str,
+        position: ListPosition,
+    ) -> Result<(), BoardError> {
+        let stage = "move card";
+        let req = self
+            .agent
+            .put(&format!("{}/cards/{card_id}", self.base))
+            .query("idList", list_id)
+            .query("pos", pos_value(position))
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+
+    fn archive_card(&self, card_id: &str) -> Result<(), BoardError> {
+        let stage = "archive card";
+        let req = self
+            .agent
+            .put(&format!("{}/cards/{card_id}", self.base))
+            .query("closed", "true")
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+
+    fn complete_card(&self, card_id: &str) -> Result<(), BoardError> {
+        let stage = "complete card";
+        // Trello's "done state" for a card is `dueComplete`; the exact mapping
+        // is an open question.
+        let req = self
+            .agent
+            .put(&format!("{}/cards/{card_id}", self.base))
+            .query("dueComplete", "true")
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+}
+
+/// Recover a Trello action/comment's post time from its id.
+///
+/// A Trello id is a 24-hex-character MongoDB ObjectId whose leading 8 hex digits
+/// are the Unix-seconds creation time. This lets the claim lock reason about
+/// post times without parsing ISO-8601 dates. Returns `None` for a malformed id.
+pub fn object_id_timestamp(id: &str) -> Option<SystemTime> {
+    if id.len() < 8 {
+        return None;
+    }
+    let secs = u64::from_str_radix(&id[..8], 16).ok()?;
+    Some(UNIX_EPOCH + Duration::from_secs(secs))
+}
+
+/// Parse a board's `lists` array into `(id, name)` pairs.
+pub fn parse_lists(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of lists"))?;
+    Ok(array
+        .iter()
+        .filter_map(|l| {
+            let id = l.get("id")?.as_str()?.to_string();
+            let name = l.get("name")?.as_str()?.to_string();
+            Some((id, name))
+        })
+        .collect())
+}
+
+/// Parse a list's `cards` array into [`Card`]s (`name` → title, `desc` → body).
+pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of cards"))?;
+    Ok(array
+        .iter()
+        .filter_map(|c| {
+            Some(Card {
+                id: c.get("id")?.as_str()?.to_string(),
+                title: c.get("name")?.as_str().unwrap_or("").to_string(),
+                description: c
+                    .get("desc")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            })
+        })
+        .collect())
+}
+
+/// Parse a card's comment-action array into [`Comment`]s.
+pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<Comment>, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of actions"))?;
+    Ok(array.iter().filter_map(action_to_comment).collect())
+}
+
+/// Parse the single comment-action returned by posting a comment.
+pub fn parse_posted(stage: &'static str, body: &str) -> Result<Comment, BoardError> {
+    let value = decode(stage, body)?;
+    action_to_comment(&value).ok_or_else(|| decode_err(stage, "posted comment missing id/text"))
+}
+
+/// One comment action object → a [`Comment`] (skipped if it lacks an id/text).
+fn action_to_comment(action: &Value) -> Option<Comment> {
+    let id = action.get("id")?.as_str()?.to_string();
+    let text = action.get("data")?.get("text")?.as_str()?.to_string();
+    let author = action
+        .get("idMemberCreator")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let posted_at = object_id_timestamp(&id).unwrap_or(UNIX_EPOCH);
+    Some(Comment {
+        id,
+        text,
+        author,
+        posted_at,
+    })
+}
+
+fn decode(stage: &'static str, body: &str) -> Result<Value, BoardError> {
+    serde_json::from_str(body).map_err(|e| decode_err(stage, &e.to_string()))
+}
+
+fn decode_err(stage: &'static str, reason: &str) -> BoardError {
+    BoardError::Decode {
+        stage,
+        reason: reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+
+    /// What the stub server saw on the wire for one request: the start line split
+    /// into method + target (path?query), the headers as raw lines, and the body.
+    struct Captured {
+        method: String,
+        target: String,
+        headers: Vec<String>,
+        body: String,
+    }
+
+    impl Captured {
+        /// The request target's path (everything before `?`).
+        fn path(&self) -> &str {
+            self.target.split('?').next().unwrap_or("")
+        }
+
+        /// The decoded `key=value` query pairs of the request target.
+        fn query(&self) -> Vec<(String, String)> {
+            let q = match self.target.split_once('?') {
+                Some((_, q)) => q,
+                None => return Vec::new(),
+            };
+            q.split('&')
+                .filter(|s| !s.is_empty())
+                .map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    (url_decode(k), url_decode(v))
+                })
+                .collect()
+        }
+
+        /// Whether the query carries `key=value`.
+        fn has_query(&self, key: &str, value: &str) -> bool {
+            self.query().iter().any(|(k, v)| k == key && v == value)
+        }
+
+        /// The value of header `name` (case-insensitive), if present.
+        fn header(&self, name: &str) -> Option<String> {
+            let want = format!("{}:", name.to_ascii_lowercase());
+            self.headers.iter().find_map(|h| {
+                let lower = h.to_ascii_lowercase();
+                lower.strip_prefix(&want).map(|v| v.trim().to_string())
+            })
+        }
+    }
+
+    /// Minimal percent-decoding (enough for the query values these tests assert),
+    /// including `+` → space, so request assertions read the real sent values.
+    fn url_decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'%' if i + 2 < bytes.len() => {
+                    let hi = (bytes[i + 1] as char).to_digit(16);
+                    let lo = (bytes[i + 2] as char).to_digit(16);
+                    if let (Some(hi), Some(lo)) = (hi, lo) {
+                        out.push((hi * 16 + lo) as u8);
+                        i += 3;
+                        continue;
+                    }
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// A one-shot HTTP/1.1 stub: accepts a single connection, reads exactly one
+    /// request (start line + headers + any `Content-Length` body), hands the
+    /// captured request back over a channel, and writes the canned `response`.
+    ///
+    /// This drives the real [`TrelloClient`] HTTP code (built on `ureq`) against a
+    /// local socket via [`TrelloClient::with_base`] — the same base-URL seam the
+    /// `base_url` setting uses — so the GET/POST/PUT/DELETE request construction
+    /// and the response/error mapping are exercised with no real network.
+    struct Stub {
+        base: String,
+        handle: Option<JoinHandle<()>>,
+        rx: mpsc::Receiver<Captured>,
+    }
+
+    impl Stub {
+        /// Bind a loopback port and serve `response` (a full raw HTTP/1.1 reply)
+        /// to the first connection.
+        fn serve(response: impl Into<String>) -> Self {
+            let response = response.into();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let port = listener.local_addr().unwrap().port();
+            let (tx, rx) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+
+                let mut start = String::new();
+                reader.read_line(&mut start).expect("read start line");
+                let mut parts = start.trim_end().split(' ');
+                let method = parts.next().unwrap_or("").to_string();
+                let target = parts.next().unwrap_or("").to_string();
+
+                let mut headers = Vec::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("read header");
+                    let trimmed = line.trim_end().to_string();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = rest.trim().parse().unwrap_or(0);
+                    }
+                    headers.push(trimmed);
+                }
+
+                let mut body = vec![0u8; content_length];
+                if content_length > 0 {
+                    reader.read_exact(&mut body).expect("read body");
+                }
+
+                stream.write_all(response.as_bytes()).expect("write reply");
+                stream.flush().ok();
+
+                let captured = Captured {
+                    method,
+                    target,
+                    headers,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                };
+                tx.send(captured).ok();
+            });
+            Self {
+                base: format!("http://127.0.0.1:{port}"),
+                handle: Some(handle),
+                rx,
+            }
+        }
+
+        /// A client pointed at this stub, authenticating with the given creds.
+        fn client(&self, key: &str, token: &str) -> TrelloClient {
+            TrelloClient::with_base(&self.base, key, token)
+        }
+
+        /// Block until the stub has captured its request, then return it.
+        fn captured(self) -> Captured {
+            let captured = self.rx.recv().expect("stub captured a request");
+            if let Some(h) = self.handle {
+                let _ = h.join();
+            }
+            captured
+        }
+    }
+
+    const OK_EMPTY_ARRAY: &str =
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n[]";
+
+    fn ok_json(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    #[test]
+    fn resolve_list_gets_board_lists_with_auth_and_finds_the_named_list() {
+        let body = r#"[{"id":"l1","name":"Up for Grabs"},{"id":"l2","name":"Doing"}]"#;
+        let resp = ok_json(body);
+        let stub = Stub::serve(resp);
+        let client = stub.client("KEY", "TOK");
+
+        let id = client.resolve_list("BID", "Doing").unwrap();
+        assert_eq!(id, "l2");
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/boards/BID/lists");
+        assert!(req.has_query("key", "KEY"), "key query: {:?}", req.query());
+        assert!(
+            req.has_query("token", "TOK"),
+            "token query: {:?}",
+            req.query()
+        );
+        // ureq addresses the stub by its loopback authority, and a GET carries no
+        // request body.
+        let host = req.header("host").expect("Host header");
+        assert!(host.starts_with("127.0.0.1"), "Host: {host}");
+        assert!(req.body.is_empty(), "GET body: {:?}", req.body);
+    }
+
+    #[test]
+    fn resolve_list_missing_name_is_list_not_found() {
+        let stub = Stub::serve(OK_EMPTY_ARRAY);
+        let client = stub.client("k", "t");
+        let err = client.resolve_list("BID", "Nope").unwrap_err();
+        assert!(matches!(err, BoardError::ListNotFound { name, .. } if name == "Nope"));
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn list_cards_parses_the_response_into_cards() {
+        let body = r#"[{"id":"c1","name":"Fix","desc":"do it"}]"#;
+        let resp = ok_json(body);
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+
+        let cards = client.list_cards("L9").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Fix");
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/lists/L9/cards");
+    }
+
+    #[test]
+    fn card_comments_sends_commentcard_filter_and_parses_actions() {
+        let body = r#"[{"id":"5f0000000000000000000001","idMemberCreator":"m1",
+                        "data":{"text":"hi"}}]"#;
+        let resp = ok_json(body);
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+
+        let comments = client.card_comments("CARD").unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].text, "hi");
+        assert_eq!(comments[0].author, "m1");
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/cards/CARD/actions");
+        assert!(req.has_query("filter", "commentCard"));
+        assert!(req.has_query("key", "k"));
+        assert!(req.has_query("token", "t"));
+    }
+
+    #[test]
+    fn post_comment_posts_text_and_returns_the_created_comment() {
+        let body = r#"{"id":"5f0000000000000000000009","data":{"text":"claim"}}"#;
+        let resp = ok_json(body);
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+
+        let posted = client.post_comment("CARD", "claim me").unwrap();
+        assert_eq!(posted.id, "5f0000000000000000000009");
+        assert_eq!(posted.text, "claim");
+
+        let req = stub.captured();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path(), "/cards/CARD/actions/comments");
+        assert!(
+            req.has_query("text", "claim me"),
+            "query: {:?}",
+            req.query()
+        );
+        assert!(req.has_query("key", "k"));
+        assert!(req.has_query("token", "t"));
+        // The comment text rides the query string, not a request body.
+        assert!(req.body.is_empty(), "POST body: {:?}", req.body);
+    }
+
+    #[test]
+    fn delete_comment_issues_a_delete_to_the_comment_path() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("k", "t");
+        client.delete_comment("CARD", "CMT").unwrap();
+
+        let req = stub.captured();
+        assert_eq!(req.method, "DELETE");
+        assert_eq!(req.path(), "/cards/CARD/actions/CMT/comments");
+        assert!(req.has_query("key", "k"));
+        assert!(req.has_query("token", "t"));
+    }
+
+    #[test]
+    fn move_card_puts_idlist_and_pos() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("k", "t");
+        client
+            .move_card("CARD", "DEST", ListPosition::Bottom)
+            .unwrap();
+
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(req.path(), "/cards/CARD");
+        assert!(req.has_query("idList", "DEST"));
+        assert!(req.has_query("pos", "bottom"));
+    }
+
+    #[test]
+    fn archive_card_puts_closed_true() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("k", "t");
+        client.archive_card("CARD").unwrap();
+
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(req.path(), "/cards/CARD");
+        assert!(req.has_query("closed", "true"));
+    }
+
+    #[test]
+    fn complete_card_puts_duecomplete_true() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("k", "t");
+        client.complete_card("CARD").unwrap();
+
+        let req = stub.captured();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(req.path(), "/cards/CARD");
+        assert!(req.has_query("dueComplete", "true"));
+    }
+
+    #[test]
+    fn non_success_status_maps_to_status_error_tagged_with_stage() {
+        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+        let err = client.list_cards("L").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Status {
+                    stage: "list cards",
+                    status: 404
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn server_error_status_maps_to_status_error() {
+        let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+        let err = client.resolve_list("B", "X").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Status {
+                    stage: "resolve list",
+                    status: 503
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn malformed_json_body_maps_to_decode_error_tagged_with_stage() {
+        let resp = ok_json("this is not json");
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+        let err = client.list_cards("L").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Decode {
+                    stage: "list cards",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn transport_failure_to_a_dead_port_maps_to_transport_error() {
+        // Bind then drop a listener so the port is (almost certainly) free, and
+        // point the client at it: connecting fails, exercising the Transport arm.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let client = TrelloClient::with_base(format!("http://127.0.0.1:{port}"), "k", "t");
+        let err = client.list_cards("L").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Transport {
+                    stage: "list cards",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn post_comment_percent_encodes_special_characters_in_the_text_query() {
+        // A comment with characters that must be escaped in a query (`&`, space,
+        // `=`) round-trips: the client percent-encodes them onto the wire and our
+        // capture decodes them back, exercising the percent-decode path.
+        let body = r#"{"id":"5f0000000000000000000009","data":{"text":"x"}}"#;
+        let resp = ok_json(body);
+        let stub = Stub::serve(resp);
+        let client = stub.client("k", "t");
+        let text = "claim a&b = c";
+        client.post_comment("CARD", text).unwrap();
+
+        let req = stub.captured();
+        // The raw target carries percent escapes, never the literal special chars.
+        assert!(
+            req.target.contains('%'),
+            "expected percent-encoding in {}",
+            req.target
+        );
+        assert!(
+            req.has_query("text", text),
+            "decoded query: {:?}",
+            req.query()
+        );
+    }
+
+    #[test]
+    fn transport_error_reason_never_carries_the_auth_query() {
+        // A transport failure must not fold the request URL — which carries the
+        // live `?key=…&token=…` auth — into the error the trigger logs to stderr.
+        // Point the client (with a recognizable token) at a dead port and assert
+        // the secret appears nowhere in the resulting BoardError, Display included.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let token = "SUPERSECRET-TOKEN-9f3a";
+        let key = "SUPERSECRET-KEY-1b2c";
+        let client = TrelloClient::with_base(format!("http://127.0.0.1:{port}"), key, token);
+        let err = client.list_cards("L").unwrap_err();
+
+        let BoardError::Transport { reason, .. } = &err else {
+            panic!("expected a transport error, got {err:?}");
+        };
+        assert!(
+            !reason.contains(token) && !reason.contains(key),
+            "auth leaked into transport reason: {reason}"
+        );
+        // The user-facing Display (what `log_board` prints) must also stay clean.
+        let shown = err.to_string();
+        assert!(
+            !shown.contains(token) && !shown.contains(key),
+            "auth leaked into the logged error: {shown}"
+        );
+    }
+
+    /// Bind a loopback port and accept one connection, draining the request but
+    /// never writing a reply and holding the socket open — so a client with a
+    /// finite read timeout must surface a transport error rather than block
+    /// forever. The serving thread is detached (it self-expires); the test never
+    /// joins it, so it returns as soon as the client's read budget elapses.
+    fn silent_base() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                // Read the request so ureq finishes sending, then sit on the open
+                // socket without ever replying. The hold is far longer than the
+                // test's assertion margin so the client's *read timeout* is always
+                // what ends the call — a slow run fails as "too slow", never by
+                // racing this detached thread's socket drop.
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                std::thread::sleep(Duration::from_secs(10));
+                drop(stream);
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn a_wedged_request_times_out_as_a_transport_error_within_the_read_budget() {
+        // AC#3 regression guard: a board call to a server that accepts but never
+        // responds must not park the thread forever. With a short read timeout it
+        // degrades to a `BoardError::Transport` (which the trigger's wind-down
+        // already releases the slot past), and does so well inside the budget.
+        let client = TrelloClient::with_base_timeouts(
+            silent_base(),
+            "k",
+            "t",
+            Duration::from_secs(1),
+            Duration::from_millis(200),
+        );
+        let start = std::time::Instant::now();
+        let err = client.card_comments("CARD").unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "should time out near the 200ms read budget, took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                BoardError::Transport {
+                    stage: "read comments",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn url_decode_handles_percent_plus_and_passthrough() {
+        assert_eq!(url_decode("a%20b"), "a b");
+        assert_eq!(url_decode("a+b"), "a b");
+        assert_eq!(url_decode("plain"), "plain");
+        // A stray, un-decodable `%` is passed through verbatim.
+        assert_eq!(url_decode("100%done"), "100%done");
+    }
+
+    #[test]
+    fn captured_query_is_empty_when_the_target_has_no_question_mark() {
+        let cap = Captured {
+            method: "GET".into(),
+            target: "/no/query".into(),
+            headers: Vec::new(),
+            body: String::new(),
+        };
+        assert!(cap.query().is_empty());
+        assert_eq!(cap.path(), "/no/query");
+    }
+
+    #[test]
+    fn new_defaults_to_the_public_trello_base() {
+        let client = TrelloClient::new("k", "t");
+        assert_eq!(client.base, TRELLO_BASE);
+    }
+
+    #[test]
+    fn object_id_timestamp_reads_leading_hex_seconds() {
+        // 0x5f000000 = 1593820160; the remaining 16 hex chars are ignored.
+        let t = object_id_timestamp("5f0000000000000000000000").unwrap();
+        assert_eq!(
+            t.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(0x5f00_0000)
+        );
+        assert!(object_id_timestamp("short").is_none());
+        assert!(object_id_timestamp("zzzzzzzz0000000000000000").is_none());
+    }
+
+    #[test]
+    fn parse_lists_finds_id_and_name_pairs() {
+        let body = r#"[{"id":"l1","name":"Up for Grabs"},{"id":"l2","name":"In Progress"}]"#;
+        let lists = parse_lists("resolve list", body).unwrap();
+        assert_eq!(
+            lists,
+            vec![
+                ("l1".to_string(), "Up for Grabs".to_string()),
+                ("l2".to_string(), "In Progress".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_cards_maps_name_to_title_and_desc_to_description() {
+        let body = r#"[{"id":"c1","name":"Fix bug","desc":"steps here"},
+                       {"id":"c2","name":"No desc"}]"#;
+        let cards = parse_cards("list cards", body).unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].title, "Fix bug");
+        assert_eq!(cards[0].description, "steps here");
+        assert_eq!(cards[1].description, "");
+    }
+
+    #[test]
+    fn parse_comments_pulls_text_author_and_time_from_action() {
+        let body = r#"[{"id":"5f0000000000000000000001","idMemberCreator":"m1",
+                        "data":{"text":"hello"}}]"#;
+        let comments = parse_comments("read comments", body).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].text, "hello");
+        assert_eq!(comments[0].author, "m1");
+        assert_eq!(
+            comments[0].posted_at.duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(0x5f00_0000)
+        );
+    }
+
+    #[test]
+    fn parse_posted_reads_the_single_returned_action() {
+        let body = r#"{"id":"5f0000000000000000000009","data":{"text":"claim"}}"#;
+        let posted = parse_posted("post comment", body).unwrap();
+        assert_eq!(posted.id, "5f0000000000000000000009");
+        assert_eq!(posted.text, "claim");
+    }
+
+    #[test]
+    fn decode_failures_are_tagged_with_their_stage() {
+        let err = parse_lists("resolve list", "not json").unwrap_err();
+        assert_eq!(err.stage(), "resolve list");
+        let err = parse_cards("list cards", r#"{"not":"an array"}"#).unwrap_err();
+        assert!(matches!(err, BoardError::Decode { .. }));
+    }
+
+    #[test]
+    fn pos_value_maps_top_and_bottom() {
+        assert_eq!(pos_value(ListPosition::Top), "top");
+        assert_eq!(pos_value(ListPosition::Bottom), "bottom");
+    }
+}

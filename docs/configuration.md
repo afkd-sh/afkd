@@ -1,0 +1,516 @@
+# Configuration / DSL reference
+
+afkd is configured by one small declarative config file. By default that file
+is `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`), but any
+path can be passed positionally to the bare invocation, `validate`, or `doctor`.
+
+This page is the reference for the config vocabulary. It is **vendor-blind by
+construction**: the config layer names no model, tool, or backend and reads no
+secret. The body of a `trigger`, `worker`, or `sandbox` block is a generic
+settings tree that the matching provider validates and interprets later.
+
+> **Verify before you depend on it.** `afkd validate <conf>` loads and
+> constructs the config offline; `afkd doctor <conf>` adds a host-readiness
+> probe. Use them to catch typos — unknown keys are rejected with a
+> "did you mean …?" hint, not silently ignored.
+
+---
+
+## Top-level shape
+
+A config file is a flat list of definitions plus an `include` directive:
+
+| Definition          | Purpose                                                        |
+|---------------------|---------------------------------------------------------------|
+| `service NAME { … }`| a long-running supervised unit: a root, a trigger, lifecycle  |
+| `agent NAME { … }`  | a named, pre-tuned worker that workflows invoke by name       |
+| `workflow NAME { … }`| a reusable, named sequence of steps                          |
+| `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
+| `include "file"`    | pull in another config file (path relative to the includer)   |
+
+---
+
+## Service block
+
+A service is the unit of supervision. Recognized keys (any other is rejected):
+
+| Key            | Value                          | Notes                                          |
+|----------------|--------------------------------|------------------------------------------------|
+| `root`         | `"<dir>"`                      | working directory; defaults to `.`             |
+| `trigger`      | `<kind> { … }`                 | exactly one; a second is a duplicate fault     |
+| `init`         | `{ <steps> }`                  | runs once at service start                     |
+| `on_trigger`   | `{ <steps> }`                  | runs on every trigger fire                     |
+| `cleanup`      | `{ <steps> }`                  | runs once at service stop                      |
+| `env`          | `{ <bindings> }`               | service-level environment baseline             |
+
+The lifecycle trio `init` / `on_trigger` / `cleanup` each holds a step block (see
+[Workflow steps](#workflow-steps)). All are optional.
+
+```conf
+service rebuild_docs {
+  root "/path/to/repo"
+
+  trigger watch {
+    paths  "docs" "README.md"
+    glob   "**/*.md"
+  }
+
+  init       { run_cmd "echo 'doc watcher up'" }
+  on_trigger { run_cmd "make docs" }
+  cleanup    { run_cmd "echo 'doc watcher down'" }
+}
+```
+
+> **Removed keys.** A `steps` block (now `on_trigger`) and a per-service
+> `sandbox` property no longer exist — both fault as unknown service keys.
+> Confinement is applied only by wrapping a region in the `in_sandbox` step.
+
+---
+
+## Triggers
+
+There are seven trigger kinds. `interval`, `daily`, `hourly`, and `watch` are
+**core** triggers; `trello`, `gitea`, and `gitea_pr_review` are **provider**
+triggers. Exactly one trigger per service.
+
+The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
+block's body on as a generic settings tree. The wiring layer (the provider
+registry) is what maps a kind to a provider, so the **supported** set is exactly
+the registered kinds listed here — naming an unregistered kind is a config error
+(answered with a "did you mean …?" hint).
+
+### `interval`
+
+Fires when a fixed duration elapses.
+
+| Key     | Value         | Notes                          |
+|---------|---------------|--------------------------------|
+| `every` | `<duration>`  | e.g. `every 1h`; absent ⇒ `1s` |
+
+**Cadence.** `every` is the **gap between** runs, not a firing rate: the next
+wait only begins after a run finishes, so runs are strictly serialized and never
+overlap. The **first fire is after one full period**, not at startup — firing
+immediately at startup is `init`'s job.
+
+```conf
+trigger interval { every 1h }
+```
+
+### `daily`
+
+Fires at wall-clock times, on chosen weekdays.
+
+| Key        | Value                          | Notes                                       |
+|------------|--------------------------------|---------------------------------------------|
+| `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
+| `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
+| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+
+**Cadence.** Wall-clock scheduled and **edge-triggered with no catch-up**: a
+target the host slept across is skipped, not replayed. Each target fires once on
+its first real occurrence (so an instant skipped or duplicated by a DST shift
+fires once), and runs are serialized.
+
+```conf
+trigger daily {
+  at       "09:00"
+  days     mon tue wed thu fri
+  timezone "Europe/Amsterdam"
+}
+```
+
+### `hourly`
+
+Fires at a minute-past-the-hour, optionally within a window, on chosen weekdays.
+
+| Key        | Value                          | Notes                                       |
+|------------|--------------------------------|---------------------------------------------|
+| `at`       | `":MM"` (one or more)          | required; minute(s) past the hour           |
+| `between`  | `"HH:MM" "HH:MM"`              | optional active window, half-open `[start, end)`; absent ⇒ all day |
+| `days`     | `mon tue wed thu fri sat sun`  | absent ⇒ every day                          |
+| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+
+**Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
+catch-up**, fires once on each target's first real occurrence, runs serialized.
+
+```conf
+trigger hourly {
+  at      ":15"
+  between "09:00" "17:00"
+  days    mon tue wed thu fri
+}
+```
+
+### `watch`
+
+Fires when files change under one or more paths. Depth is the glob's job
+(`*.md` is top-level, `**/*.md` is any depth) — there is **no** `recursive` key.
+
+| Key        | Value                          | Notes                                              |
+|------------|--------------------------------|----------------------------------------------------|
+| `paths`    | one or more `"<path>"`         | required, non-empty; relative to the service root  |
+| `events`   | `create modify delete`         | absent ⇒ every kind                                |
+| `glob`     | one or more `"<glob>"`         | admitting path globs; absent ⇒ everything, any depth |
+| `ignore`   | one or more `"<glob>"`         | exclude even an admitted event                     |
+| `debounce` | `<duration>`                   | collapse a burst into one fire; default `500ms`    |
+
+**Cadence.** Fires on a filesystem change under `paths`, filtered by
+`events`/`glob` and excluded by `ignore`; a burst of changes is **collapsed into
+a single fire once the tree has been quiet for `debounce`** (default `500ms`).
+
+```conf
+trigger watch {
+  paths    "docs" "README.md"
+  events   create modify
+  glob     "**/*.md"
+  ignore   "**/node_modules/**" "*.tmp"
+  debounce 500ms
+}
+```
+
+### `trello`
+
+Fires when a card lands in a watched list, and moves cards across the board as
+work starts, finishes, or fails. This is a provider trigger; its secrets stay in
+the provider layer.
+
+| Key             | Value                | Notes                                  |
+|-----------------|----------------------|----------------------------------------|
+| `board`         | `"<url>"`            | board address                          |
+| `api_key`       | `"<key>"`            | Trello API key                         |
+| `token`         | `"<token>"`          | Trello token                           |
+| `pick_from`     | `"<list>"`           | list new cards are drawn from          |
+| `max_in_flight` | `<n>`                | default `1`                            |
+| `max_attempts`  | `<n>`                | retries per card; default `1`          |
+| `poll_interval` | `<duration>`         | default `10s`                          |
+| `on_start`      | `{ <actions> }`      | card-lifecycle actions when work starts |
+| `on_finish`     | `{ <actions> }`      | card-lifecycle actions when work finishes |
+| `on_fail`       | `{ <actions> }`      | card-lifecycle actions when work fails |
+
+The actions inside an `on_start` / `on_finish` / `on_fail` block are:
+
+| Action                              | Effect                                  |
+|-------------------------------------|-----------------------------------------|
+| `move_to "<list>" { at top \| bottom }` | move the card to a list, at top/bottom |
+| `mark_complete`                     | mark the card complete                  |
+| `archive`                           | archive the card                        |
+
+**Cadence.** **Polls** the board every `poll_interval` and fires for cards in
+`pick_from`; `max_in_flight` bounds how many cards are worked at once and
+`max_attempts` bounds the retries per card. The lifecycle blocks move, complete,
+or archive the card as work starts, finishes, or fails.
+
+```conf
+trigger trello {
+  board     "https://trello.com/b/REPLACE_ME/board"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
+
+  on_start  { move_to "In Progress" { at top } }
+  on_finish { move_to "Review"      { at top } }
+  on_fail   { move_to "Backlog"     { at bottom } }
+}
+```
+
+### `gitea` (issues)
+
+Fires for open issues on a Gitea repository — or every repository of an org —
+and reflects progress back through the issue's assignee, labels, and state. A
+provider trigger; its token stays in the provider layer.
+
+| Key             | Value             | Notes                                              |
+|-----------------|-------------------|----------------------------------------------------|
+| `base_url`      | `"<url>"`         | the Gitea instance base URL                        |
+| `repo`          | `"owner/name"`    | a single repository; **exactly one** of `repo`/`org` |
+| `org`           | `"<org>"`         | every repository of an org; **exactly one** of `repo`/`org` |
+| `token`         | `"<token>"`       | personal access token                              |
+| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
+| `max_in_flight` | `<n>`             | default `1`                                         |
+| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
+| `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`)         |
+| `on_start`      | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_finish`     | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
+| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
+
+**Exactly one** of `repo` (a single `owner/name`) or `org` (every repo of an org)
+is required — naming neither or both is rejected. `author_me` is **not** a key
+here; it belongs to `gitea_pr_review`. The lifecycle actions only manage the
+issue's *claim* — its assignee, labels, and state. Opening the PR and posting the
+reply comment are the **agent's** job, done through the bundled `gitea/pr` and
+`gitea/commenting` skills (see [Skills](#skills)), not through lifecycle verbs.
+
+The actions inside an `on_start` / `on_finish` / `on_fail` block are a different
+vocabulary from trello's — they act through Gitea's native primitives:
+
+| Action                  | Effect                                  |
+|-------------------------|-----------------------------------------|
+| `assign_me`             | assign the issue/PR to the bot          |
+| `unassign`              | clear assignees (release for a human)   |
+| `label_add "<name>"`    | add a named label                       |
+| `label_remove "<name>"` | remove a named label                    |
+| `close`                 | close the issue                         |
+
+**Cadence.** Polls the forge every `poll_interval` for open issues — optionally
+narrowed to those carrying `source_label` — across a single `repo` or every repo
+of an `org`; `max_in_flight` bounds concurrency and `max_attempts` bounds the
+per-issue retries. The `on_*` actions are applied to the issue as work begins,
+finishes, or fails.
+
+```conf
+trigger gitea {
+  base_url "https://gitea.example.com"
+  repo     "acme/widgets"
+  token    "REPLACE_ME"
+
+  on_start  { assign_me; label_add "afkd/working" }
+  on_finish { label_remove "afkd/working"; close }
+  on_fail   { label_remove "afkd/working"; unassign }
+}
+```
+
+### `gitea_pr_review` (pull-request review)
+
+Fires on open pull requests — optionally only the bot's own — and re-fires when a
+human leaves feedback newer than the bot's last word, for an automated
+review loop.
+
+It takes the **same shared keys, lifecycle blocks, and `repo`/`org` "exactly one"
+rule and defaults** (`max_in_flight` `1`, `max_attempts` `1`, `poll_interval`
+`30s`) as [`gitea`](#gitea-issues) above. The one difference is the key it adds
+in place of `source_label`:
+
+| Key         | Value    | Notes                                                       |
+|-------------|----------|-------------------------------------------------------------|
+| `author_me` | (flag)   | restrict to the bot's own PRs; `source_label` is **not** a key here |
+
+**Cadence.** Polls the forge every `poll_interval` for open PRs, optionally
+narrowed to the bot's own via `author_me`, across a single `repo` or every repo
+of an `org`. Concurrency, retries, and the `on_*` lifecycle actions behave as for
+`gitea`.
+
+```conf
+trigger gitea_pr_review {
+  base_url  "https://gitea.example.com"
+  repo      "acme/widgets"
+  token     "REPLACE_ME"
+  author_me
+
+  on_finish { unassign }
+}
+```
+
+---
+
+## Workflow steps
+
+The body of a `workflow`, or of an `init` / `on_trigger` / `cleanup` block, is a
+sequence of steps. The complete set of step keywords:
+
+| Step                          | Does                                                       |
+|-------------------------------|------------------------------------------------------------|
+| `run_agent NAME { … }`        | invoke a named agent; optional call-site override block    |
+| `run_workflow NAME`           | call another workflow                                      |
+| `run_cmd "<cmd>"`             | run a shell command                                        |
+| `if run_cmd "<cmd>" { … }`     | run the body if the command succeeds                       |
+| `times <n> { … }`             | repeat the body `n` times                                  |
+| `break`                       | break the enclosing `times`                                |
+| `sleep <duration>`            | wait                                                       |
+| `file_exists <path>`          | predicate: succeeds if the path exists                     |
+| `delete_file <path>`          | delete a file; faults if absent unless `{ force true }`    |
+| `delete_dir <path>`           | remove a dir (`rmdir`); `{ recurse true }` / `{ force true }` |
+| `create_dir <path>`           | create a dir (`mkdir`); `{ create_parents true }` for `mkdir -p` |
+| `in_worktree <rev> { … }`     | run the body in a throwaway git worktree cut from `<rev>`  |
+| `in_sandbox NAME { … }`       | confine the body under a named sandbox (Linux/bwrap)       |
+| `in_parallel { … }`           | run each direct child as a concurrent branch (fail-fast join) |
+| `in_env { <bindings> } { … }` | scope environment bindings around a body                   |
+
+Notes:
+
+- `in_sandbox NAME` is a **reference** to a top-level `sandbox` block — an inline
+  policy block here is rejected.
+- `in_worktree` takes a revision directly: `in_worktree origin/main { … }`. There
+  is no `from` keyword and no bare `worktree` step.
+
+```conf
+on_trigger {
+  in_worktree origin/main {
+    times 3 {
+      run_agent fixer { prompt """Make `cargo test` pass.""" }
+      if run_cmd "cargo test" { break }
+    }
+  }
+}
+```
+
+---
+
+## Agents and workers
+
+An `agent` is a named, pre-tuned worker. Recognized keys:
+
+| Key       | Value             | Notes                                     |
+|-----------|-------------------|-------------------------------------------|
+| `timeout` | `<duration>`      | per-run deadline; defaults to `1h`        |
+| `worker`  | `[<kind>] { … }`  | the worker; kind word optional            |
+
+```conf
+agent reviewer {
+  timeout 15m
+  worker claude { model opus; effort high }
+}
+```
+
+### `worker claude { … }`
+
+`claude` is the worker provider. Recognized keys:
+
+| Key                | Value                                                                 |
+|--------------------|----------------------------------------------------------------------|
+| `model`            | free scalar (no enum), e.g. `opus`, `sonnet`                          |
+| `effort`           | one of `low`, `medium`, `high`, `xhigh`, `max`                       |
+| `permission_mode`  | one of `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan` |
+| `tools`            | the tool universe the agent loads (`--tools`)                        |
+| `allowed_tools`    | permission rules that enable a tool (`--allowed-tools`)              |
+| `disallowed_tools` | permission rules that block a tool (`--disallowed-tools`)            |
+| `skills`           | space-separated reusable capabilities, e.g. `code/review git/commit` |
+
+`tools` / `allowed_tools` / `disallowed_tools` carry Claude permission rules such
+as `"Bash(git *)"`. afkd forwards them verbatim and never parses the rule
+grammar — they **scope** what a tool may do, but they are **not** the security
+boundary. OS confinement (`in_sandbox`) is the security boundary; keep the two
+distinct.
+
+```conf
+agent critic {
+  worker claude {
+    model            opus
+    effort           high
+    disallowed_tools Edit "Bash(git commit *)" "Bash(git push *)"
+  }
+}
+```
+
+### `run_agent` call-site overrides
+
+A `run_agent NAME { … }` block may override the agent for that call. Recognized
+override keys:
+
+| Key           | Effect                                                  |
+|---------------|---------------------------------------------------------|
+| `prompt`      | the call-site prompt (inline string)                    |
+| `prompt_file` | the call-site prompt, read from a file                  |
+| `timeout`     | replace the agent's deadline for this call              |
+| `worker { … }`| a **kindless** prop bag of worker-setting overrides     |
+
+Worker settings deep-merge; `skills` and `timeout` replace. The worker **kind**
+cannot be changed at a call site — naming a kind word here is a hard error.
+
+```conf
+run_agent reviewer {
+  prompt  """Summarize what changed since the last run."""
+  timeout 30m
+  worker  { effort max }
+}
+```
+
+---
+
+## Sandboxes
+
+A `sandbox` names an OS confinement policy. It is referenced by the `in_sandbox`
+step. On Linux the backend is Bubblewrap (`bwrap`). Recognized keys:
+
+| Key          | Value                                  | Notes                                  |
+|--------------|----------------------------------------|----------------------------------------|
+| `network`    | one of `none`, `loopback`, `host`      | secure default is `none` when unset    |
+| `read_only`  | one or more absolute paths             | bound read-only                        |
+| `read_write` | one or more absolute paths             | bound read-write                       |
+
+Paths must be **absolute** — relative paths are rejected. Policies compose by a
+**meet** algebra: nesting or attaching more only ever tightens the ceiling, never
+loosens it.
+
+```conf
+sandbox repo_only {
+  network    none
+  read_write "/path/to/repo"
+  read_only  "/usr" "/etc/ssl"
+}
+
+service fix_flaky {
+  root "/path/to/repo"
+  trigger interval { every 2h }
+  on_trigger {
+    in_sandbox repo_only {
+      run_agent fixer { prompt """Fix the failing test.""" }
+    }
+  }
+}
+```
+
+---
+
+## Environment
+
+Environment bindings appear in a service-level `env { … }` block (the baseline)
+and in the `in_env { <bindings> } { <body> }` step (scoped to a region). One
+binding shape:
+
+| Shape              | Meaning                                                          |
+|--------------------|------------------------------------------------------------------|
+| `KEY "value"`      | a literal value                                                  |
+
+```conf
+service deploy {
+  root "/path/to/repo"
+  env {
+    DEPLOY_ENV "staging"
+  }
+
+  trigger interval { every 30m }
+  on_trigger {
+    in_env { DEPLOY_ENV "production" } {
+      run_cmd "./deploy.sh"
+    }
+  }
+}
+```
+
+---
+
+## Skills
+
+A `skills` list inside a `worker` block names reusable agent capabilities,
+space-separated (e.g. `code/review git/commit`). They are resolved and linked at
+runtime.
+
+```conf
+agent helper {
+  worker claude { model sonnet; skills code/review git/commit }
+}
+```
+
+**Provider write-back skills.** Two bundled skills let an agent push results back
+to Gitea: **`gitea/pr`** opens a pull request for the branch the run just
+committed (linking `Closes #N` back to the originating issue), and
+**`gitea/commenting`** lists and posts comments on the active issue or PR. List
+them in a worker's `skills` so an agent driven by a `gitea` trigger can complete
+the loop:
+
+```conf
+worker claude { model sonnet; skills gitea/pr gitea/commenting }
+```
+
+See [`examples/gallery/11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf)
+for the full issue → PR workflow.
+
+---
+
+## See also
+
+- [`examples/afkd.conf`](../examples/afkd.conf) — a full multi-service config.
+- [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
+- [`examples/gallery/`](../examples/gallery/) — eleven focused, single-feature configs.
+- [Architecture Decision Records](adr/README.md) — the design rationale behind
+  each construct.

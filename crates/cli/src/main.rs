@@ -1,0 +1,168 @@
+//! The `afkd` binary: a thin shell over `afkd-app`.
+//!
+//! It parses arguments first (ADR-0003/0029), dispatches to a mode, and renders
+//! any escaping error. Running is the default action: a bare `afkd` (and the
+//! hidden `run` alias), plus the `validate` and `doctor` modes, load configuration
+//! (ADR-0010/0014); the version and help paths resolve entirely from the parsed
+//! arguments and the compile-time version string, and never touch the filesystem.
+
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod args;
+mod render;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use afkd_app::{default_config_path, plan_run, Outcome, RunPlan};
+use anyhow::Result;
+
+use crate::args::Route;
+
+/// Resolve the config path a command operates on: an explicit positional `[PATH]`
+/// (ADR-0018) wins unchanged; otherwise the `$HOME`-derived default
+/// `~/.afkd/afkd.conf` (ADR-0020 §2). All `$HOME`/`.afkd` knowledge lives in
+/// `afkd-app::default_config_path`; the CLI only chooses override-or-default and
+/// propagates the structured "HOME unset" `ConfigError` through `main`'s banner
+/// (exit 1). The `?` keeps that the *only* place the default can fail.
+fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
+    match path {
+        Some(explicit) => Ok(PathBuf::from(explicit)),
+        None => Ok(default_config_path()?),
+    }
+}
+
+/// The compile-time version string (e.g. `0.1.0`).
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn main() -> ExitCode {
+    let outcome = match run() {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            render::error(&err);
+            Outcome::Failure
+        }
+    };
+    ExitCode::from(outcome.exit_code())
+}
+
+/// Parse arguments and dispatch. Returns the exit intent; any error escaping
+/// here is rendered by `main` (structured `ConfigError` or generic path).
+fn run() -> Result<Outcome> {
+    match args::parse()? {
+        Route::Help => {
+            render::help(VERSION);
+            Ok(Outcome::Success)
+        }
+        Route::Version => {
+            println!("{VERSION}");
+            Ok(Outcome::Success)
+        }
+        Route::Unrecognized(words) => {
+            render::refusal(&words);
+            Ok(Outcome::Usage)
+        }
+        Route::Run {
+            path,
+            interactive,
+            deprecated_alias,
+        } => {
+            // ADR-0029: the bare invocation and the hidden `run` alias share this
+            // arm; the alias prints one stderr deprecation line and is otherwise
+            // byte-for-byte identical (stdout + exit code).
+            if deprecated_alias {
+                render::run_alias_deprecation();
+            }
+            run_mode(path, interactive)
+        }
+        Route::Validate(path) => validate_mode(path),
+        Route::Doctor(path) => doctor_mode(path),
+    }
+}
+
+/// The offline validation mode (ADR-0010): load + construct the config through
+/// both layers, discard the built runtime, and confirm. Like `run` (and unlike
+/// help/version), it loads config, so a config fault here is the *expected*
+/// output via the structured `ConfigError` path, rendered by `main` → exit 1; a
+/// clean config prints one confirmation line and exits 0. The supervisor is never
+/// started, so this returns immediately (no polling/working mode).
+fn validate_mode(path: Option<String>) -> Result<Outcome> {
+    // `validate PATH` validates the named file; omitted ⇒ the same default
+    // `~/.afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
+    // lives wholly in `afkd-app`; the CLI only routes and renders (no
+    // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
+    // `.afkd` knowledge here).
+    let path = resolve_config_path(path)?;
+    afkd_app::validate(&path)?;
+    render::valid(&path.display().to_string());
+    Ok(Outcome::Success)
+}
+
+/// The host-readiness mode (ADR-0014): `validate` plus a readiness pass. It drives
+/// the SAME load + construct front-half as `validate` (an invalid config
+/// short-circuits to the structured `ConfigError` path, rendered by `main` → exit
+/// 1), then asks whether this host can run the config and gates the exit code on
+/// the verdict (ADR-0014 §6/§8): a ready host exits 0; a host with ≥1 failed or
+/// indeterminate probe exits 3.
+///
+/// Routing and rendering only — all readiness orchestration (gathering the
+/// constructs' declarations and driving the system-side probes) lives in
+/// `afkd-app`; the CLI carries no probe logic, no vendor name, and no keyword
+/// list (ADR-0014 §7). The supervisor is never started, so this returns promptly.
+fn doctor_mode(path: Option<String>) -> Result<Outcome> {
+    let path = resolve_config_path(path)?;
+    let report = afkd_app::doctor(&path)?;
+    // One renderer for both verdicts (ADR-0014 §12): it derives the ready/not-ready
+    // prose and per-row markers from the findings. The CLI still owns the exit-code
+    // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
+    render::report(&path.display().to_string(), &report);
+    if report.is_ready() {
+        Ok(Outcome::Success)
+    } else {
+        // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
+        Ok(Outcome::NotReady)
+    }
+}
+
+/// The working mode: the only path that loads and validates configuration.
+///
+/// `run PATH` runs the named file; omitted ⇒ the same `~/.afkd/afkd.conf`
+/// (ADR-0020 §2) that `validate`/`doctor` default to (ADR-0018). The path only
+/// changes *which* file is loaded; everything downstream — planning and
+/// supervising — is unchanged.
+fn run_mode(path: Option<String>, interactive: bool) -> Result<Outcome> {
+    // ADR-0020 §3: seed `~/.afkd/` (config template + bundled skills) BEFORE
+    // resolving/loading — `run` only (validate/doctor are read-only diagnostics and
+    // do NOT bootstrap). It runs unconditionally, even when an explicit `[PATH]` is
+    // given: the bootstrap fills the home regardless of which file `run` then loads.
+    // A bootstrap I/O failure or unset `$HOME` is a structured `BootstrapError`
+    // rendered by `main` through the config banner (exit 1); the CLI keeps zero
+    // `$HOME`/asset knowledge (ADR-0020 §7).
+    afkd_app::bootstrap_home()?;
+    let path = resolve_config_path(path)?;
+    // A missing/unreadable main config surfaces as a structured `ConfigError`
+    // (ADR-0002/0003), rendered by `main`.
+    let config = afkd_app::load(&path)?;
+    match plan_run(&config) {
+        RunPlan::NoService => {
+            render::no_service();
+            Ok(Outcome::Failure)
+        }
+        RunPlan::Describe(services) => {
+            // The interactive dashboard (ADR-0024) attaches the TUI instead of the
+            // `[name]`-prefixed log stream; the headless path is byte-for-byte
+            // unchanged when `interactive` is false (the systemd/cron story intact).
+            if interactive {
+                return Ok(afkd_app::run_interactive(config, &path)?);
+            }
+            render::service_plan(&services);
+            // Hand off to the supervisor: this validates each agent/trigger
+            // through its provider (a bad vendor setting surfaces as a
+            // structured `ConfigError`, rendered by `main`), then blocks until
+            // shutdown (first interrupt drains gracefully -> Success; a second
+            // forces -> the Interrupted outcome the binary maps to exit 130).
+            Ok(afkd_app::run(config)?)
+        }
+    }
+}

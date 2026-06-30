@@ -1,0 +1,415 @@
+//! The run context threaded through a workflow, plus path resolution.
+//!
+//! These are pure value transforms with no seam dependency: this is a leaf
+//! module the seam traits sit above (ADR-0005 decision 8). Prompt *reading*
+//! (which needs the [`crate::filesystem::FileSystem`] seam) lives with the
+//! interpreter, not here, so this module never depends upward on the seams.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
+use crate::report::ReportHandle;
+use crate::sandbox::{SandboxPolicy, SandboxStack};
+use crate::sync::StopToken;
+use crate::worktree::BackingStore;
+
+/// A unique token naming one run (used for the per-run worktree branch and for
+/// per-run identity in logs).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunToken(String);
+
+impl RunToken {
+    /// Build a token from `value`.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The token as a string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RunToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The small context every step threads through: where the steps run, the
+/// per-run scratch directory, the run's token, and environment values added to
+/// any child the step spawns.
+///
+/// `Debug` is hand-written (not derived) because the `log` sink is an
+/// `Arc<dyn LogSink>` — the trait carries only `Send + Sync`, so it is not `Debug`
+/// (the same reason [`ReportHandle`] hand-writes its `Debug`).
+#[derive(Clone)]
+pub struct RunContext {
+    /// The directory steps run in (switched to the copy inside a worktree body).
+    pub working_dir: PathBuf,
+    /// The per-run scratch directory (outside any worktree copy).
+    pub scratch_dir: PathBuf,
+    /// The token uniquely naming this run.
+    pub run_token: RunToken,
+    /// Environment values merged on top of a child's environment (added values
+    /// win on a name clash).
+    pub extra_env: BTreeMap<String, String>,
+    /// The confinement **stack** applied to spawns this run makes (ADR-0011 §7):
+    /// the containment chain of attachments. Carried as **structural context**
+    /// beside `working_dir`, exactly as the worker path carries it on its task —
+    /// so the `run_cmd` shell spawn reaches the same chokepoint. Opaque here; an
+    /// **empty** stack means unsandboxed (the deliberate default, ADR-0011 §2).
+    pub sandbox: SandboxStack,
+    /// The **backing store** reachable to spawns inside the current worktree body
+    /// (ADR-0015 §5/§6): the store directories a confined spawn must reach to
+    /// persist its work, granted read-write alongside `working_dir`, with the
+    /// adapter's read-only carve-outs. Empty outside a worktree body (and on the
+    /// base context); `in_worktree` stamps the copy's store here for the body's
+    /// extent, exactly as it switches `working_dir`. Carried as **structural
+    /// context** and **blindly** — the engine names no VCS path; the worktree
+    /// adapter decided the contents (ADR-0015 §5).
+    pub backing_store: BackingStore,
+    /// The run's cooperative [`StopToken`] — per-run state, beside `run_token`
+    /// (ADR-0009 §8). The supervisor mints one stop per service loop and the
+    /// trigger stamps it onto the per-run context here, so a step can both
+    /// **observe** stop (cooperative cancellation, e.g. a future interruptible
+    /// `sleep`, ADR-0009 §7) and **signal** a scoped child stop (sibling
+    /// cancellation under a future `in_parallel`, ADR-0009 §4).
+    ///
+    /// This is **prerequisite plumbing** (ADR-0009 Slice A): it is reachable but
+    /// no current step reads it, so behavior is unchanged. A context built
+    /// without one (`new`) carries a fresh, un-flipped token — never `None`, so a
+    /// step never has to handle an absent stop.
+    pub stop: StopToken,
+    /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
+    /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the
+    /// supervisor's [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps
+    /// the real, service-bound handle onto the per-fire/per-body context, and the
+    /// interpreter reads it to emit per-step breadcrumbs. With the no-op default no
+    /// event is observed, so behavior is unchanged.
+    pub report: ReportHandle,
+    /// The run's log sink (ADR-0027), beside `report` as another leaf seam carried in
+    /// the context. Defaults to the console [`stdio_sink`](crate::log::stdio_sink) (so a
+    /// context built without one prints diagnostics to stderr byte-for-byte, exactly as
+    /// the old `eprintln!` did). The wiring stamps the per-service capturing sink here
+    /// in interactive mode, so a per-fire diagnostic — e.g. the skill-prepare
+    /// `link`/`flatten-collision` warnings — routes into the service's scrollback
+    /// instead of corrupting the alternate screen. Reads only on those diagnostic
+    /// paths; every other step is unaffected.
+    pub log: Arc<dyn LogSink>,
+    /// Where a `run_agent` fire's child stdout/stderr is captured plus the rendered
+    /// `[name]` prefix to stamp on each line (ADR-0027). Distinct from `log` (which
+    /// carries per-step **diagnostics**): this is the **bulk child-output** capture a
+    /// worker streams its pipes through, so an agent's output lands in the service's
+    /// scrollback aligned with the `run_cmd` path. Defaults to `None` (headless: the
+    /// worker drains its pipes as before, no streaming); the per-service runner stamps
+    /// the capturing payload here in interactive mode, and the interpreter copies it
+    /// onto the `WorkerTask`. Read only on the `run_agent` path; every other step is
+    /// unaffected.
+    pub captured_output: Option<CapturedOutput>,
+    /// The run's per-service **narration** channel (the service-log overhaul): the
+    /// `{sink, prefix}` pair the interpreter frames its tagged `[ RUN ]`/`[ OK  ]`/…
+    /// start/result lines through ([`CapturedOutput::emit`]). Distinct from
+    /// `captured_output` only in role — both are the same per-service stamped sink —
+    /// but carried in **both** modes (headless and interactive), so narration reaches
+    /// the console under `afkd run` and the scrollback under the TUI alike. Defaults
+    /// to `None` (a context without a narration channel simply emits nothing), so the
+    /// existing unit tests are unaffected; the per-service runner stamps it from the
+    /// same sink it hands the command runner. Read only on the narration paths.
+    pub narration: Option<CapturedOutput>,
+}
+
+impl std::fmt::Debug for RunContext {
+    /// Print every field plus a placeholder for the `log` sink (an
+    /// `Arc<dyn LogSink>`, which is not `Debug`) — the hand impl that field forces.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunContext")
+            .field("working_dir", &self.working_dir)
+            .field("scratch_dir", &self.scratch_dir)
+            .field("run_token", &self.run_token)
+            .field("extra_env", &self.extra_env)
+            .field("sandbox", &self.sandbox)
+            .field("backing_store", &self.backing_store)
+            .field("stop", &self.stop)
+            .field("report", &self.report)
+            .field("log", &"<log-sink>")
+            .field("captured_output", &"<captured-output>")
+            .field("narration", &"<narration>")
+            .finish()
+    }
+}
+
+impl RunContext {
+    /// Build a context with no extra environment.
+    pub fn new(
+        working_dir: impl Into<PathBuf>,
+        scratch_dir: impl Into<PathBuf>,
+        run_token: RunToken,
+    ) -> Self {
+        Self {
+            working_dir: working_dir.into(),
+            scratch_dir: scratch_dir.into(),
+            run_token,
+            extra_env: BTreeMap::new(),
+            sandbox: SandboxStack::default(),
+            backing_store: BackingStore::default(),
+            stop: StopToken::new(),
+            report: ReportHandle::noop(),
+            log: stdio_sink(),
+            captured_output: None,
+            narration: None,
+        }
+    }
+
+    /// A copy of this context carrying `log` as the run's log sink (ADR-0027). The
+    /// wiring stamps the per-service capturing sink here so a per-fire diagnostic (e.g.
+    /// the skill-prepare warnings) routes into the service's scrollback in interactive
+    /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so
+    /// headless output is byte-for-byte unchanged.
+    pub fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
+        self.log = log;
+        self
+    }
+
+    /// A copy of this context carrying `narration` as the run's per-service narration
+    /// channel (the service-log overhaul). The per-service runner stamps the same
+    /// stamped sink it hands the command runner here — in **both** modes — so the
+    /// interpreter's tagged start/result lines land in the same ring as the command
+    /// runner's. Left `None` unless stamped, so a context built without one emits no
+    /// narration.
+    pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
+        self.narration = narration;
+        self
+    }
+
+    /// Emit one best-effort diagnostic `msg` on stderr through the run's
+    /// [`log`](Self::log) sink (ADR-0027), appending the trailing newline an
+    /// `eprintln!` would. Under the default console sink this is byte-for-byte the old
+    /// `eprintln!`; under an interactive capturing sink it lands in the service's
+    /// scrollback rather than corrupting the alternate screen. Never blocks, never
+    /// panics, never faults the fire.
+    pub fn log_diagnostic(&self, msg: &str) {
+        self.log
+            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
+    }
+
+    /// A copy of this context carrying `report` as the run's observer handle
+    /// (ADR-0024). The supervisor's reporting decorator stamps the service-bound
+    /// handle here onto the per-fire/per-body context so the interpreter can emit
+    /// per-step breadcrumbs. Left a no-op unless stamped, exactly as `with_stop`
+    /// leaves the stop a fresh token.
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
+    }
+
+    /// A copy of this context carrying `stop` as the run's cooperative stop
+    /// token (ADR-0009 §8). The trigger calls this to stamp the per-service-loop
+    /// stop the supervisor minted onto the base context before firing a run, so
+    /// steps reach the same token a graceful shutdown flips. Left as a fresh
+    /// un-flipped token unless stamped.
+    pub fn with_stop(mut self, stop: StopToken) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    /// A copy of this context carrying `sandbox` as its confinement stack
+    /// (ADR-0011 §7). Left empty (unsandboxed) unless the wiring assembled one.
+    pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
+        self.sandbox = sandbox;
+        self
+    }
+
+    /// A copy of this context with `policy` pushed onto the confinement stack as
+    /// the new **innermost** attachment (ADR-0015 §2). This realizes the lexical
+    /// nesting → meet composition: an `in_sandbox NAME { … }` scope pushes its
+    /// resolved policy for the body's dynamic extent, so the effective policy at a
+    /// spawn inside the body is the meet of every enclosing scope (ADR-0011 §2).
+    /// The push is **key-blind** — it only moves an opaque attachment onto the
+    /// stack; the meet over the stack is the `afkd-sandbox` algebra's job.
+    pub fn with_pushed_sandbox(&self, policy: SandboxPolicy) -> Self {
+        let mut sandbox = self.sandbox.clone();
+        sandbox.0.push(policy);
+        Self {
+            sandbox,
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this context with the working directory switched to `dir`
+    /// (used when a worktree body runs inside an isolated copy; the scratch
+    /// directory deliberately still points outside it).
+    pub fn with_working_dir(&self, dir: impl Into<PathBuf>) -> Self {
+        Self {
+            working_dir: dir.into(),
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this context carrying `backing_store` as the store reachable to
+    /// spawns in the current worktree body (ADR-0015 §5/§6). `in_worktree` stamps
+    /// the copy's store here (beside switching the working dir) so every spawn the
+    /// body makes — `run_cmd` and `run_agent` alike — grants the store read-write
+    /// with the adapter's read-only carve-outs. Empty (no extra store) unless
+    /// stamped; carried blindly, like `working_dir`.
+    pub fn with_backing_store(&self, backing_store: BackingStore) -> Self {
+        Self {
+            backing_store,
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this context with `additions` merged on top of `extra_env`, the
+    /// **additions winning** a name clash (ADR-0023). Immutable — the parent context
+    /// is untouched, so leaving an `in_env` body restores the prior environment
+    /// simply by dropping the child context (pop-by-shadowing, like
+    /// [`Self::with_pushed_sandbox`]).
+    pub fn with_env(&self, additions: &BTreeMap<String, String>) -> Self {
+        let mut extra_env = self.extra_env.clone();
+        for (name, value) in additions {
+            extra_env.insert(name.clone(), value.clone());
+        }
+        Self {
+            extra_env,
+            ..self.clone()
+        }
+    }
+
+    /// Resolve a path reference: a path is taken **literally** — kept as-is if
+    /// absolute, otherwise anchored to the working directory. There is no token
+    /// rewriting; `.afkd` (afkd's own runtime dir name) is a plain literal
+    /// like any other path component, never substituted for the scratch dir.
+    pub fn resolve_path(&self, raw: &str) -> PathBuf {
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            path
+        } else {
+            self.working_dir.join(path)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn ctx() -> RunContext {
+        RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+    }
+
+    #[test]
+    fn resolve_path_anchors_relative_to_working_dir() {
+        let c = ctx();
+        assert_eq!(c.resolve_path("plan.md"), Path::new("/work/plan.md"));
+    }
+
+    #[test]
+    fn resolve_path_anchors_dot_afkd_literally_not_to_scratch() {
+        // `.afkd` is afkd's runtime dir name, not a scratch shorthand: a
+        // relative `.afkd/...` path anchors to the working dir verbatim — it is
+        // NOT rewritten to the scratch directory.
+        let c = ctx();
+        assert_eq!(
+            c.resolve_path(".afkd/note.txt"),
+            Path::new("/work/.afkd/note.txt")
+        );
+    }
+
+    #[test]
+    fn resolve_path_leaves_literal_home_afkd_substring_untouched() {
+        // A user-written absolute path mentioning `.afkd` stays exactly as
+        // written (no scratch substitution anywhere in the string).
+        let c = ctx();
+        assert_eq!(
+            c.resolve_path("/home/u/.afkd/afkd.conf"),
+            Path::new("/home/u/.afkd/afkd.conf")
+        );
+    }
+
+    #[test]
+    fn new_context_carries_a_fresh_unflipped_stop() {
+        // The default stop is reachable and not flipped: a step can observe it
+        // without ever having to handle an absent token.
+        assert!(!ctx().stop.is_stopped());
+    }
+
+    #[test]
+    fn with_stop_shares_the_runs_token() {
+        // Stamping the run's stop makes the context observe a later flip: this is
+        // exactly how a trigger routes the supervisor's stop into the run.
+        let stop = StopToken::new();
+        let c = ctx().with_stop(stop.clone());
+        assert!(!c.stop.is_stopped());
+        stop.stop();
+        assert!(c.stop.is_stopped(), "the context sees the run's stop flip");
+    }
+
+    #[test]
+    fn new_context_carries_a_noop_report() {
+        // The default report handle is reachable and inert: a step always has a
+        // handle to call and a `{:?}` of the context still formats (the hand Debug
+        // impl on ReportHandle keeps the RunContext derive compiling).
+        let c = ctx();
+        c.report.fire_started(); // a no-op: does not panic, records nothing
+        let shown = format!("{c:?}");
+        assert!(shown.contains("report"));
+    }
+
+    #[test]
+    fn with_report_survives_the_other_builders() {
+        // A stamped report handle propagates through the `..self.clone()` builders
+        // (with_stop / with_pushed_sandbox) for free: the field is carried forward
+        // exactly as `working_dir`/`sandbox` are.
+        use crate::report::{ReportHandle, Reporter};
+        use std::sync::{Arc, Mutex};
+        struct Rec(Mutex<Vec<String>>);
+        impl Reporter for Rec {
+            fn service_armed(&self, _: &str) {}
+            fn service_paused(&self, _: &str, _: bool) {}
+            fn fire_started(&self, s: &str) {
+                self.0.lock().unwrap().push(s.to_string());
+            }
+            fn step_entered(&self, _: &str, _: &str) {}
+            fn fire_ok(&self, _: &str, _: std::time::Duration) {}
+            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
+            fn service_error(&self, _: &str, _: &str) {}
+            fn service_crashed(&self, _: &str, _: &str) {}
+        }
+        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        let c = ctx()
+            .with_report(ReportHandle::new(rec.clone(), "svc"))
+            .with_stop(StopToken::new())
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+        c.report.fire_started();
+        assert_eq!(*rec.0.lock().unwrap(), vec!["svc".to_string()]);
+    }
+
+    #[test]
+    fn resolve_path_keeps_absolute() {
+        let c = ctx();
+        assert_eq!(c.resolve_path("/etc/hosts"), Path::new("/etc/hosts"));
+    }
+
+    #[test]
+    fn with_env_merges_additions_over_extra_env_child_wins() {
+        // `with_env` clones, merges additions on top (additions win a clash), and
+        // leaves the parent untouched (ADR-0023).
+        let mut base = ctx();
+        base.extra_env.insert("KEEP".into(), "base".into());
+        base.extra_env.insert("SHADOW".into(), "base".into());
+        let mut additions = BTreeMap::new();
+        additions.insert("SHADOW".into(), "child".into());
+        additions.insert("NEW".into(), "added".into());
+        let child = base.with_env(&additions);
+        // Child sees the base var, the added var, and the addition winning the clash.
+        assert_eq!(child.extra_env.get("KEEP").unwrap(), "base");
+        assert_eq!(child.extra_env.get("NEW").unwrap(), "added");
+        assert_eq!(child.extra_env.get("SHADOW").unwrap(), "child");
+        // The parent is untouched — pop-by-shadowing restores it when the child drops.
+        assert_eq!(base.extra_env.get("SHADOW").unwrap(), "base");
+        assert!(!base.extra_env.contains_key("NEW"));
+    }
+}

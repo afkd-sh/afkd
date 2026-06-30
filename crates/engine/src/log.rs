@@ -1,0 +1,472 @@
+//! The log-capture seam: a [`LogSink`] that generalises *where* a service's
+//! prefixed output lines go (ADR-0027).
+//!
+//! Today a child's stdout/stderr (and the supervisor's `init`/`cleanup`-fault
+//! diagnostics) stream straight to the real `stdout`/`stderr`. That is exactly
+//! wrong for the interactive TUI, which runs inside `ratatui`'s alternate screen:
+//! a single stray write corrupts the frame. This seam abstracts the destination so
+//! the **headless** path keeps writing to the console **byte-for-byte** (the default
+//! [`StdioSink`]), while the **interactive** path routes every line into a capture
+//! channel (the tui crate's `ChannelLogSink`) and **never** touches the terminal.
+//!
+//! ## DAG note — why this lives in `engine`, not `system`
+//!
+//! ADR-0027 nominates the `system` crate (beside `pump_prefixed`). But the
+//! supervisor's `init`/`cleanup`-fault diagnostics (`supervisor.rs`) also bypass
+//! capture and **must** route through the sink in interactive mode — and the
+//! supervisor lives in this OS-free `engine` crate, which cannot depend on `system`
+//! (the arrow points `engine ◀ system`). Defining the trait here is therefore the
+//! cleaner one-way DAG: **both** `system`'s `pump_prefixed` and this crate's
+//! supervisor use it, and the front-end (`tui`/`app`) implements it — exactly the
+//! ownership shape of the [`Reporter`](crate::report::Reporter) seam (trait in the
+//! backend leaf, impl in the frontend). The seam itself is OS-free and vendor-blind:
+//! it names no TTY and no `std::process`; the default [`StdioSink`] is the only place
+//! the real console handles appear, and it is a `system`-free leaf so the engine
+//! stays pure.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use crate::logclock::LogClock;
+
+/// Which standard stream a captured line belongs to. The default [`StdioSink`]
+/// maps these to the real `stdout`/`stderr`; a capturing sink may tag the line or
+/// ignore the distinction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogStream {
+    /// The child's standard output.
+    Stdout,
+    /// The child's standard error (also the supervisor's fault diagnostics).
+    Stderr,
+}
+
+/// The destination of a service's prefixed output lines (ADR-0027).
+///
+/// Each call receives one **fully-prefixed** line — the `[service-name]` label has
+/// already been stamped (by [`crate::report`] callers or by `system`'s
+/// `pump_prefixed`) — as raw bytes (so non-UTF-8 child output passes through
+/// losslessly), tagged with the [`LogStream`] it came from. Implementations **must
+/// not block or panic**: the engine calls this on a service's hot path (every output
+/// line) and never inspects a result, so a full/closed capture channel drops the line
+/// rather than stalling the fire.
+///
+/// `Send + Sync` so one shared sink (`Arc`) fans out across every service thread, the
+/// same as the [`Reporter`](crate::report::Reporter) seam.
+pub trait LogSink: Send + Sync {
+    /// Emit one prefixed line `line` (raw bytes, including its trailing newline if the
+    /// source had one) on `stream`. Best-effort: never block, never panic.
+    fn write_line(&self, stream: LogStream, line: &[u8]);
+}
+
+/// The default sink: write each prefixed line to the real `stdout`/`stderr`,
+/// **byte-for-byte** as before this seam existed (ADR-0027).
+///
+/// This is the headless `afkd run` path: it locks the matching console handle and
+/// writes the line with a single `write_all`, so a line stays atomic against other
+/// threads sharing the handle — exactly the contract `pump_prefixed` had when it
+/// wrote to a `stdout().lock()` directly. The default path is a pure rename of the
+/// destination type, not a behaviour change.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StdioSink;
+
+impl LogSink for StdioSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // One `write_all` per line under the locked handle: line-atomic against
+        // concurrent services, exactly as the pre-seam direct-to-stdout path. A
+        // write error is ignored — a broken console is not the run's concern, and
+        // the seam must never fault a fire.
+        match stream {
+            LogStream::Stdout => {
+                let stdout = std::io::stdout();
+                let _ = stdout.lock().write_all(line);
+            }
+            LogStream::Stderr => {
+                let stderr = std::io::stderr();
+                let _ = stderr.lock().write_all(line);
+            }
+        }
+    }
+}
+
+/// The default shared sink: an `Arc<StdioSink>` as an `Arc<dyn LogSink>`, so the
+/// headless construction paths and the [`Supervisor`](crate::supervisor::Supervisor)
+/// default both reach the same byte-for-byte console behaviour without naming the
+/// concrete type.
+pub fn stdio_sink() -> Arc<dyn LogSink> {
+    Arc::new(StdioSink)
+}
+
+/// The boundary decorator that stamps every line with a `yymmdd hh:mm:ss.sss`
+/// timestamp (the card's log-timestamp feature).
+///
+/// It wraps an inner [`LogSink`] plus a [`LogClock`] and is the **single shared
+/// site** both surfaces pass through: the wiring wraps the one sink it mints per
+/// service *before* the `Arc` fans out to every consumer (command runner, worker
+/// capture, trigger diagnostics, supervisor fault path, skill-prepare diagnostics),
+/// so every `write_line` — on the headless [`StdioSink`] and the interactive
+/// `ChannelLogSink` alike — is stamped exactly once, with no per-surface render
+/// path and no change to the emit sites.
+///
+/// The stamp is read **per physical line, at emit**: a `write_line` decomposes its
+/// bytes on every interior `\n` and, for each physical line, reads the clock once,
+/// renders the fixed 19-byte stamp, prepends it at the head of that line's bytes, and
+/// calls the inner sink once. So the clock read, the inner call, and the line-buffer
+/// allocation are each **per physical line** (a single-line write does exactly one of
+/// each, byte-identical to the pre-split path). The `[u8; 19]` stamp is allocation-free;
+/// each physical line costs one additional line-buffer allocation, of the same order as
+/// the line assembly already does (on the `[name]`-prefixed paths `assemble` allocates
+/// one `Vec`, this then allocates one more). Two small allocations per physical line stay
+/// well within the cheap bar. Best-effort is preserved: the clock read is infallible and
+/// the inner sink keeps its drop-on-full / never-block behaviour.
+pub struct StampingSink {
+    clock: Arc<dyn LogClock>,
+    inner: Arc<dyn LogSink>,
+}
+
+impl StampingSink {
+    /// Wrap `inner` so each emitted line is prefixed with the civil-time stamp read
+    /// from `clock`.
+    pub fn new(clock: Arc<dyn LogClock>, inner: Arc<dyn LogSink>) -> Self {
+        Self { clock, inner }
+    }
+
+    /// Prepending at the head keys the stamp to the line *start*, not its newline.
+    fn stamp_one(&self, stream: LogStream, chunk: &[u8]) {
+        let stamp = self.clock.now_local().format();
+        let mut out = Vec::with_capacity(stamp.len() + 1 + chunk.len());
+        out.extend_from_slice(&stamp);
+        out.push(b' ');
+        out.extend_from_slice(chunk);
+        self.inner.write_line(stream, &out);
+    }
+}
+
+impl LogSink for StampingSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // The universal capture-boundary guarantee: decompose `line` on every
+        // interior `\n` and stamp **each physical line** separately, so the ring (and
+        // the headless console) can never receive an embedded newline — whatever the
+        // caller handed us. `split_inclusive` preserves each line's own terminator, so
+        // a single-line write is byte-identical to the pre-split path and a final
+        // partial line (no trailing `\n`) is still stamped, with no synthesized
+        // newline.
+        if line.is_empty() {
+            // `split_inclusive` yields nothing for an empty slice; preserve the prior
+            // behaviour (one stamped empty line) so the change is a pure superset.
+            self.stamp_one(stream, b"");
+            return;
+        }
+        for chunk in line.split_inclusive(|&b| b == b'\n') {
+            self.stamp_one(stream, chunk);
+        }
+    }
+}
+
+/// Where a fire's captured child output goes plus the rendered service prefix to
+/// stamp on each line (ADR-0027). Carried **per-fire** to a worker so its
+/// stdout/stderr lines land in the service's scrollback, byte-aligned with the
+/// `run_cmd` path: the worker streams each child line through `sink` after framing it
+/// with `prefix` (the very bytes the `run_cmd` path uses), so the two share one ring.
+///
+/// It is exactly the per-service `{sink, prefix}` pair, so it also serves as the
+/// per-service **narration** carrier: the interpreter (via `RunContext::narration`)
+/// and the worktree adapter frame their tagged `[ RUN ]`/`[ OK  ]`/… lines through
+/// [`CapturedOutput::emit`] onto this same sink, so a service's narration shares the
+/// one ring with its child output. The name reads child-output-centric for
+/// historical reasons; it is reused rather than introducing a parallel `{sink,
+/// prefix}` type, to avoid churn across worker/service/app.
+///
+/// `Some` only in the interactive front-end for the child-output role (the wiring
+/// mints the capturing sink); `None` headless, where the worker behaves exactly as
+/// before this seam — it never touches a sink and the console stays byte-for-byte
+/// unchanged. The narration role carries it in **both** modes (the per-service
+/// stamped sink reaches the console headless), so narration appears on both surfaces.
+#[derive(Clone)]
+pub struct CapturedOutput {
+    /// The destination for the fire's captured stdout/stderr lines (the same `Arc` the
+    /// `run_cmd` path writes to, so all of a service's output shares one ring).
+    pub sink: Arc<dyn LogSink>,
+    /// The rendered `[name]` prefix bytes stamped ahead of each captured line, so a
+    /// worker's lines align with the `run_cmd` lines in the shared per-service ring.
+    pub prefix: Arc<[u8]>,
+}
+
+impl CapturedOutput {
+    /// Frame `text` with the service `prefix` and emit it on `stream` through `sink` —
+    /// the **one** framing site the engine uses for tagged narration, byte-identical to
+    /// `system`'s `prefix::assemble` (`prefix ++ text`). `text` is decomposed on every
+    /// interior `\n` and emitted as **one line per physical line**, each wearing the full
+    /// `[name]` prefix; a single-line `text` is one line. A trailing newline is appended
+    /// when the final physical line lacks one, so a narration line and a child line are
+    /// indistinguishable in how they wear the `[name]` prefix. Best-effort, like every
+    /// other sink write — it never blocks or panics.
+    pub fn emit(&self, stream: LogStream, text: &str) {
+        // Decompose `text` on interior `\n` and frame **each physical line** with the
+        // service `prefix` (mirroring the child drain), so a multi-line narration line
+        // does not leave bare, prefix-less interior lines after the capture-boundary
+        // split — every physical line wears the full `[name]` prefix. A single-line
+        // `text` yields one chunk, byte-identical to the pre-split framing.
+        // `split_inclusive` yields nothing for an empty `text`; preserve the prior
+        // behaviour (one terminated, prefix-only line) so the change is a pure superset.
+        if text.is_empty() {
+            self.frame_one(stream, "", true);
+            return;
+        }
+        let mut chunks = text.split_inclusive('\n').peekable();
+        while let Some(chunk) = chunks.next() {
+            // Supply the trailing newline only on the final chunk when it lacks one,
+            // exactly as the pre-split single-line path did.
+            self.frame_one(stream, chunk, chunks.peek().is_none());
+        }
+    }
+
+    /// Frame one physical `chunk` as `prefix ++ chunk` and emit it on `stream`,
+    /// appending a trailing `\n` when this is the `last` chunk and it lacks one — so a
+    /// narration line is always terminated, indistinguishable from a child line.
+    fn frame_one(&self, stream: LogStream, chunk: &str, last: bool) {
+        let mut line = Vec::with_capacity(self.prefix.len() + chunk.len() + 1);
+        line.extend_from_slice(&self.prefix);
+        line.extend_from_slice(chunk.as_bytes());
+        if last && !chunk.ends_with('\n') {
+            line.push(b'\n');
+        }
+        self.sink.write_line(stream, &line);
+    }
+}
+
+impl std::fmt::Debug for CapturedOutput {
+    /// A placeholder for the `sink` (an `Arc<dyn LogSink>`, which is not `Debug`),
+    /// the same hand-impl `RunContext` uses — it lets `WorkerTask` keep its derived
+    /// `Debug`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<captured-output>")
+    }
+}
+
+impl PartialEq for CapturedOutput {
+    /// Compare by sink **identity** (`Arc::ptr_eq`) plus prefix bytes. This exists
+    /// **only** to keep the `WorkerTask` derive and the test double compilable — no
+    /// production path equates two tasks by `log_capture`, so the ptr-eq is a
+    /// structural compile-time convenience, not a value compare.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.sink, &other.sink) && self.prefix == other.prefix
+    }
+}
+
+impl Eq for CapturedOutput {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logclock::StampTime;
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::Mutex;
+
+    /// A capturing sink recording every `(stream, line)` it sees — the test double
+    /// that stands in for the tui crate's `ChannelLogSink`.
+    struct Recorder(Mutex<Vec<(LogStream, Vec<u8>)>>);
+
+    impl LogSink for Recorder {
+        fn write_line(&self, stream: LogStream, line: &[u8]) {
+            self.0.lock().unwrap().push((stream, line.to_vec()));
+        }
+    }
+
+    impl Recorder {
+        /// Snapshot the recorded `(stream, line)` pairs for assertion.
+        fn lines(&self) -> Vec<(LogStream, Vec<u8>)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// A fake [`LogClock`] returning a fixed instant, so the stamp is deterministic.
+    struct FixedClock(StampTime);
+
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    /// A fake clock that advances its millisecond on each read — proves the stamp is
+    /// read per `write_line`, not once at construction.
+    struct TickingClock {
+        base: StampTime,
+        millis: AtomicU16,
+    }
+
+    impl LogClock for TickingClock {
+        fn now_local(&self) -> StampTime {
+            StampTime {
+                millis: self.millis.fetch_add(1, Ordering::Relaxed),
+                ..self.base
+            }
+        }
+    }
+
+    fn fixed() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }
+    }
+
+    #[test]
+    fn a_capturing_sink_sees_each_line_tagged_with_its_stream() {
+        let rec = Recorder(Mutex::new(Vec::new()));
+        rec.write_line(LogStream::Stdout, b"[svc] hello\n");
+        rec.write_line(LogStream::Stderr, b"[svc] oops\n");
+        let seen = rec.0.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], (LogStream::Stdout, b"[svc] hello\n".to_vec()));
+        assert_eq!(seen[1], (LogStream::Stderr, b"[svc] oops\n".to_vec()));
+    }
+
+    #[test]
+    fn the_default_shared_sink_is_a_stdio_sink() {
+        // `stdio_sink` yields a usable sink; writing an empty line is a harmless
+        // no-op write (we cannot assert console bytes here, but it must not panic).
+        let sink = stdio_sink();
+        sink.write_line(LogStream::Stdout, b"");
+    }
+
+    /// The stamp lands ahead of the `[name]` prefix, separated by one space.
+    #[test]
+    fn stamps_a_prefixed_line_at_the_head() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"[svc] hi\n");
+        assert_eq!(rec.lines()[0].1, b"260626 17:42:09.123 [svc] hi\n".to_vec());
+    }
+
+    /// A bare diagnostic line (no `[name]`) is stamped just the same.
+    #[test]
+    fn stamps_a_bare_diagnostic_line() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stderr, b"watch: cannot arm\n");
+        assert_eq!(
+            rec.lines()[0].1,
+            b"260626 17:42:09.123 watch: cannot arm\n".to_vec()
+        );
+    }
+
+    /// A final line without a trailing newline is still stamped.
+    #[test]
+    fn stamps_a_line_without_a_trailing_newline() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"[svc] no newline");
+        assert_eq!(
+            rec.lines()[0].1,
+            b"260626 17:42:09.123 [svc] no newline".to_vec()
+        );
+    }
+
+    /// The stamp is read once per `write_line`, so two lines carry the two
+    /// successive clock readings (not one construction-time value).
+    #[test]
+    fn stamp_is_read_per_line_at_emit() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let clock = TickingClock {
+            base: fixed(),
+            millis: AtomicU16::new(1),
+        };
+        let stamping = StampingSink::new(Arc::new(clock), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"a\n");
+        stamping.write_line(LogStream::Stdout, b"b\n");
+        let lines = rec.lines();
+        assert_eq!(lines[0].1, b"260626 17:42:09.001 a\n".to_vec());
+        assert_eq!(lines[1].1, b"260626 17:42:09.002 b\n".to_vec());
+    }
+
+    /// `CapturedOutput::emit` frames `prefix ++ text` and supplies the trailing
+    /// newline when absent — the narration carrier role, byte-identical to a child
+    /// line's framing.
+    #[test]
+    fn captured_output_emit_frames_and_terminates_the_line() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let capture = CapturedOutput {
+            sink: Arc::clone(&rec) as _,
+            prefix: Arc::from(&b"[svc] "[..]),
+        };
+        capture.emit(LogStream::Stderr, "[ RUN ] run_cmd: true");
+        // A text that already ends in a newline is not double-terminated.
+        capture.emit(LogStream::Stderr, "[ OK  ] sleep 1s (0ms)\n");
+        let lines = rec.lines();
+        assert_eq!(lines[0].1, b"[svc] [ RUN ] run_cmd: true\n".to_vec());
+        assert_eq!(lines[1].1, b"[svc] [ OK  ] sleep 1s (0ms)\n".to_vec());
+    }
+
+    /// A `write_line` carrying interior newlines is decomposed into one
+    /// stamped physical line per `\n` — no ring entry ever holds an embedded newline.
+    /// Fails against HEAD-before-the-fix (one merged line with an interior `\n`).
+    #[test]
+    fn stamps_each_physical_line_of_a_multiline_write() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"[svc] a\nb\n");
+        let lines = rec.lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].1, b"260626 17:42:09.123 [svc] a\n".to_vec());
+        assert_eq!(lines[1].1, b"260626 17:42:09.123 b\n".to_vec());
+        // Belt-and-braces: no recorded line carries an embedded newline.
+        assert!(lines
+            .iter()
+            .all(|(_, l)| l.iter().filter(|&&b| b == b'\n').count() <= 1));
+    }
+
+    /// The multi-line split preserves a final partial line (no trailing `\n`): the
+    /// interior line is terminated, the last is stamped without a synthesized newline.
+    #[test]
+    fn stamps_each_physical_line_with_a_final_partial_line() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"[svc] a\nb");
+        let lines = rec.lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].1, b"260626 17:42:09.123 [svc] a\n".to_vec());
+        assert_eq!(lines[1].1, b"260626 17:42:09.123 b".to_vec());
+    }
+
+    /// A multi-line narration body (the `tool result:` / `167-` symptom shape) is
+    /// framed with the `[service]` prefix on **every** physical line — no bare interior
+    /// line, last line terminated. Fails against HEAD-before-the-fix (one merged line).
+    #[test]
+    fn captured_output_emit_frames_every_physical_line_of_a_multiline_body() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let capture = CapturedOutput {
+            sink: Arc::clone(&rec) as _,
+            prefix: Arc::from(&b"[svc] "[..]),
+        };
+        capture.emit(LogStream::Stderr, "tool result: 167-a\n168-b\n169-c");
+        let lines = rec.lines();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].1, b"[svc] tool result: 167-a\n".to_vec());
+        assert_eq!(lines[1].1, b"[svc] 168-b\n".to_vec());
+        assert_eq!(lines[2].1, b"[svc] 169-c\n".to_vec());
+    }
+
+    /// Open question 2: the stream does not affect the stamp — both get it.
+    #[test]
+    fn both_streams_are_stamped_identically() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        stamping.write_line(LogStream::Stdout, b"x\n");
+        stamping.write_line(LogStream::Stderr, b"x\n");
+        let lines = rec.lines();
+        assert_eq!(
+            lines[0],
+            (LogStream::Stdout, b"260626 17:42:09.123 x\n".to_vec())
+        );
+        assert_eq!(
+            lines[1],
+            (LogStream::Stderr, b"260626 17:42:09.123 x\n".to_vec())
+        );
+    }
+}

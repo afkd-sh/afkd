@@ -1,0 +1,471 @@
+//! Validate a [`Trigger`]'s generic settings into a typed [`BoardConfig`], and
+//! the provider-internal lifecycle types (ADR-0006 §3/§4).
+//!
+//! Pure: no I/O, no network. The trigger factory calls [`board_config`] once at
+//! construction, so a bad board setting becomes a configuration error (with a
+//! source line) before any poll. [`LifecycleAction`], [`ListPosition`], and
+//! board-id derivation live here — they are Trello/task-tracker vocabulary the
+//! core no longer owns (superseding ADR-0004 §4).
+//!
+//! [`Trigger`]: afkd_config::Trigger
+
+use std::time::Duration;
+
+use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+
+/// Where a moved card lands in its destination list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListPosition {
+    /// Land at the top of the list (the default).
+    #[default]
+    Top,
+    /// Land at the bottom of the list.
+    Bottom,
+}
+
+/// A lifecycle action performed on a task's card at a moment in its life.
+///
+/// The settings parser flattens an `on_*` block into a flat, ordered list of
+/// these leaf actions, so (unlike the old core type) there is no nesting variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleAction {
+    /// Mark the card complete.
+    MarkComplete,
+    /// Archive the card.
+    Archive,
+    /// Move the card into a named list, landing at a [`ListPosition`].
+    MoveTo {
+        /// Destination list name.
+        list: String,
+        /// Where in the list the card lands.
+        position: ListPosition,
+    },
+}
+
+/// A validated Trello trigger configuration, parsed from the generic settings
+/// tree the grammar built for the `trigger trello { … }` block.
+///
+/// `Debug` is **hand-written** (not derived) so the credential fields never reach
+/// a log/diagnostic: a derived `Debug` would render `api_key`/`token` verbatim,
+/// and this struct is exactly the kind of thing that ends up in a `{:?}` someday.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct BoardConfig {
+    /// The board's web address.
+    pub board_address: String,
+    /// Board identity derived from the address (segment after the board marker).
+    pub board_id: String,
+    /// API key used to reach the board (empty when not given).
+    pub api_key: String,
+    /// Token used to reach the board (empty when not given).
+    pub token: String,
+    /// Named list new tasks are drawn from (empty when not given).
+    pub pick_from: String,
+    /// How many tasks are worked at once; defaults to one.
+    pub max_in_flight: u32,
+    /// How many attempts are made per task; defaults to one.
+    pub max_attempts: u32,
+    /// How often the board is polled; defaults to ten seconds.
+    pub poll_interval: Duration,
+    /// Actions performed (in order) when work on a card begins.
+    pub on_start: Vec<LifecycleAction>,
+    /// Actions performed when a card's work finishes successfully.
+    pub on_finish: Vec<LifecycleAction>,
+    /// Actions performed when a card's work fails.
+    pub on_fail: Vec<LifecycleAction>,
+}
+
+/// Redact the credential fields so a `{:?}` of a [`BoardConfig`] can never spill
+/// `api_key`/`token` into a log line; presence is shown as `<set>`/`<unset>` so
+/// the config stays debuggable without exposing the secret.
+impl std::fmt::Debug for BoardConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "<unset>" } else { "<set>" };
+        f.debug_struct("BoardConfig")
+            .field("board_address", &self.board_address)
+            .field("board_id", &self.board_id)
+            .field("api_key", &redact(&self.api_key))
+            .field("token", &redact(&self.token))
+            .field("pick_from", &self.pick_from)
+            .field("max_in_flight", &self.max_in_flight)
+            .field("max_attempts", &self.max_attempts)
+            .field("poll_interval", &self.poll_interval)
+            .field("on_start", &self.on_start)
+            .field("on_finish", &self.on_finish)
+            .field("on_fail", &self.on_fail)
+            .finish()
+    }
+}
+
+/// The settings keys a `trello` trigger recognizes; any other is rejected with a
+/// "did you mean …?" hint (the ADR-0004 §3 strictness, relocated here).
+const ALLOWED_KEYS: &[&str] = &[
+    "board",
+    "api_key",
+    "token",
+    "pick_from",
+    "max_in_flight",
+    "max_attempts",
+    "poll_interval",
+    "on_start",
+    "on_finish",
+    "on_fail",
+];
+
+/// The lifecycle actions a `on_*` block recognizes.
+const LIFECYCLE_KEYS: &[&str] = &["mark_complete", "archive", "move_to"];
+
+/// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
+pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsError> {
+    settings.reject_unknown(ALLOWED_KEYS)?;
+    let board_address = settings.opt_scalar("board").unwrap_or_default().to_string();
+    let board_id = derive_board_id(&board_address);
+    Ok(BoardConfig {
+        board_address,
+        board_id,
+        api_key: settings
+            .opt_scalar("api_key")
+            .unwrap_or_default()
+            .to_string(),
+        token: settings.opt_scalar("token").unwrap_or_default().to_string(),
+        pick_from: settings
+            .opt_scalar("pick_from")
+            .unwrap_or_default()
+            .to_string(),
+        max_in_flight: opt_u32(settings, "max_in_flight", 1)?,
+        max_attempts: opt_u32(settings, "max_attempts", 1)?,
+        poll_interval: opt_duration(settings, "poll_interval", Duration::from_secs(10))?,
+        on_start: parse_actions(settings.block("on_start"))?,
+        on_finish: parse_actions(settings.block("on_finish"))?,
+        on_fail: parse_actions(settings.block("on_fail"))?,
+    })
+}
+
+/// Derive a board identity from a board address: the segment following the `/b/`
+/// marker, falling back to the raw address.
+///
+/// URL structure is knowledge about what a board address *means*, so it lives in
+/// the Trello provider (superseding ADR-0004 §4, which kept it in the core).
+pub fn derive_board_id(address: &str) -> String {
+    if let Some(rest) = address.split("/b/").nth(1) {
+        let seg = rest.split('/').next().unwrap_or("");
+        if !seg.is_empty() {
+            return seg.to_string();
+        }
+    }
+    address.to_string()
+}
+
+/// Read an optional `u32` setting, defaulting when absent and erroring when
+/// present but not a non-negative integer.
+fn opt_u32(settings: &SettingsTree, key: &str, default: u32) -> Result<u32, SettingsError> {
+    if has(settings, key) {
+        settings.u32(key)
+    } else {
+        Ok(default)
+    }
+}
+
+/// Read an optional duration setting, defaulting when absent and erroring when
+/// present but unparseable.
+fn opt_duration(
+    settings: &SettingsTree,
+    key: &str,
+    default: Duration,
+) -> Result<Duration, SettingsError> {
+    if has(settings, key) {
+        settings.duration(key)
+    } else {
+        Ok(default)
+    }
+}
+
+/// Whether `settings` carries an entry for `key`.
+fn has(settings: &SettingsTree, key: &str) -> bool {
+    settings.entries().iter().any(|e| e.key == key)
+}
+
+/// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.
+///
+/// Each entry is a lifecycle action: a bare `mark_complete`/`archive` flag, or a
+/// `move_to` whose own scalar value names the destination list and whose nested
+/// block (if any) gives the position (ADR-0007 §2.3 — value and block are read as
+/// separate parts, no `to` fold). An absent block is an empty list.
+fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, SettingsError> {
+    let Some(tree) = block else {
+        return Ok(Vec::new());
+    };
+    tree.reject_unknown(LIFECYCLE_KEYS)?;
+    let mut actions = Vec::with_capacity(tree.entries().len());
+    for entry in tree.entries() {
+        let action = match entry.key.as_str() {
+            "mark_complete" => LifecycleAction::MarkComplete,
+            "archive" => LifecycleAction::Archive,
+            "move_to" => parse_move_to(entry)?,
+            other => {
+                // reject_unknown already guards this, so it is unreachable in
+                // practice; fault defensively rather than silently dropping it.
+                return Err(SettingsError {
+                    key: other.to_string(),
+                    line: entry.line,
+                    problem: format!("unknown lifecycle action `{other}`"),
+                });
+            }
+        };
+        actions.push(action);
+    }
+    Ok(actions)
+}
+
+/// Parse a `move_to` entry into a [`LifecycleAction::MoveTo`].
+///
+/// Under ADR-0007 §2.3 the entry's own scalar value names the destination list and
+/// its nested block (if any) carries the position: `move_to "Done"` (value only)
+/// and `move_to "Done" { at bottom }` (value beside a block) are both accepted —
+/// no `to` key is folded into the block. The position defaults to the top of the
+/// list; a missing destination is a fault.
+fn parse_move_to(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    let list = match &entry.value {
+        Some(SettingsValue::Scalar(list)) => list.clone(),
+        _ => {
+            return Err(SettingsError {
+                key: "move_to".to_string(),
+                line: entry.line,
+                problem: "`move_to` expects a destination list".to_string(),
+            });
+        }
+    };
+    let position = match entry.block.as_ref().and_then(|b| b.opt_scalar("at")) {
+        Some("bottom") => ListPosition::Bottom,
+        _ => ListPosition::Top,
+    };
+    Ok(LifecycleAction::MoveTo { list, position })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::SettingsValue;
+
+    fn scalar(key: &str, value: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
+
+    fn block(key: &str, entries: Vec<SettingsEntry>) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: Some(SettingsTree::from_entries(entries)),
+        }
+    }
+
+    fn flag(key: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: None,
+        }
+    }
+
+    /// A `move_to` entry: its scalar value names the destination list, and an
+    /// optional `at` position lives in a nested block beside it (ADR-0007 §2.3 —
+    /// no `to` fold).
+    fn move_to(list: &str, at: Option<&str>) -> SettingsEntry {
+        let block = at.map(|at| {
+            SettingsTree::from_entries(vec![SettingsEntry {
+                key: "at".into(),
+                line: 4,
+                value: Some(SettingsValue::Scalar(at.into())),
+                block: None,
+            }])
+        });
+        SettingsEntry {
+            key: "move_to".into(),
+            line: 4,
+            value: Some(SettingsValue::Scalar(list.into())),
+            block,
+        }
+    }
+
+    #[test]
+    fn derive_board_id_takes_the_segment_after_b() {
+        assert_eq!(derive_board_id("https://trello.com/b/ABC/name"), "ABC");
+        assert_eq!(derive_board_id("no-marker"), "no-marker");
+    }
+
+    #[test]
+    fn derive_board_id_falls_back_to_raw_on_empty_segment_after_b() {
+        // `/b/` immediately followed by `/` leaves an empty segment; rather than
+        // yield "", the whole address is kept as the identity.
+        assert_eq!(
+            derive_board_id("https://trello.com/b//name"),
+            "https://trello.com/b//name"
+        );
+    }
+
+    #[test]
+    fn move_to_without_a_destination_list_faults() {
+        // A `move_to` whose value is not a scalar (here: no value at all) has no
+        // destination, which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_finish",
+            vec![SettingsEntry {
+                key: "move_to".into(),
+                line: 7,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "move_to");
+        assert_eq!(err.line, 7);
+        assert!(err.problem.contains("destination list"), "{}", err.problem);
+    }
+
+    #[test]
+    fn defaults_apply_when_settings_absent() {
+        let cfg = board_config(&SettingsTree::default()).expect("valid");
+        assert_eq!(cfg.max_in_flight, 1);
+        assert_eq!(cfg.max_attempts, 1);
+        assert_eq!(cfg.poll_interval, Duration::from_secs(10));
+        assert!(cfg.on_start.is_empty());
+    }
+
+    #[test]
+    fn reads_scalars_and_derives_board_id() {
+        let cfg = board_config(&SettingsTree::from_entries(vec![
+            scalar("board", "https://trello.com/b/BID/x"),
+            scalar("api_key", "k"),
+            scalar("token", "t"),
+            scalar("pick_from", "Up for Grabs"),
+            scalar("max_in_flight", "2"),
+            scalar("poll_interval", "30s"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.board_id, "BID");
+        assert_eq!(cfg.api_key, "k");
+        assert_eq!(cfg.pick_from, "Up for Grabs");
+        assert_eq!(cfg.max_in_flight, 2);
+        assert_eq!(cfg.poll_interval, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn parses_lifecycle_block_in_order() {
+        let cfg = board_config(&SettingsTree::from_entries(vec![block(
+            "on_finish",
+            vec![flag("mark_complete"), move_to("Done", Some("top"))],
+        )]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_finish,
+            vec![
+                LifecycleAction::MarkComplete,
+                LifecycleAction::MoveTo {
+                    list: "Done".into(),
+                    position: ListPosition::Top,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn move_to_at_bottom_is_honored() {
+        let cfg = board_config(&SettingsTree::from_entries(vec![block(
+            "on_start",
+            vec![move_to("In Progress", Some("bottom"))],
+        )]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_start,
+            vec![LifecycleAction::MoveTo {
+                list: "In Progress".into(),
+                position: ListPosition::Bottom,
+            }]
+        );
+    }
+
+    #[test]
+    fn positionless_move_to_scalar_defaults_to_top() {
+        // The generic grammar yields a bare scalar for `move_to "Done"` (no
+        // position block); the provider reads it as a move to the top of the list.
+        let cfg = board_config(&SettingsTree::from_entries(vec![block(
+            "on_finish",
+            vec![SettingsEntry {
+                key: "move_to".into(),
+                line: 4,
+                value: Some(SettingsValue::Scalar("Done".into())),
+                block: None,
+            }],
+        )]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_finish,
+            vec![LifecycleAction::MoveTo {
+                list: "Done".into(),
+                position: ListPosition::Top,
+            }]
+        );
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_a_hint() {
+        let err =
+            board_config(&SettingsTree::from_entries(vec![scalar("borad", "x")])).unwrap_err();
+        assert_eq!(err.key, "borad");
+        assert!(
+            err.problem.contains("did you mean `board`"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn unknown_lifecycle_action_is_rejected() {
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_start",
+            vec![flag("teleport")],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "teleport");
+    }
+
+    #[test]
+    fn debug_redacts_api_key_and_token() {
+        // The credential fields must never render verbatim in `{:?}` — they are
+        // shown only as presence so a debug-print can't spill them into a log.
+        let cfg = board_config(&SettingsTree::from_entries(vec![
+            scalar("board", "https://trello.com/b/BID/x"),
+            scalar("api_key", "SECRET-KEY-abc123"),
+            scalar("token", "SECRET-TOKEN-def456"),
+        ]))
+        .expect("valid");
+        let shown = format!("{cfg:?}");
+        assert!(
+            !shown.contains("SECRET-KEY-abc123") && !shown.contains("SECRET-TOKEN-def456"),
+            "creds leaked into Debug: {shown}"
+        );
+        assert!(
+            shown.contains("<set>"),
+            "presence should still show: {shown}"
+        );
+        // An unset credential reads as `<unset>`, not an empty string.
+        let empty = board_config(&SettingsTree::default()).expect("valid");
+        assert!(format!("{empty:?}").contains("<unset>"));
+    }
+
+    #[test]
+    fn malformed_max_in_flight_faults() {
+        let err = board_config(&SettingsTree::from_entries(vec![scalar(
+            "max_in_flight",
+            "lots",
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "max_in_flight");
+    }
+}

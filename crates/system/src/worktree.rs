@@ -1,0 +1,562 @@
+//! The real [`Worktrees`] adapter over `git worktree`.
+//!
+//! Each run gets a private checkout off a base revision, into a hidden per-run
+//! directory, on a per-run branch named from the run token. A same-named branch
+//! left over from a crashed run is **reset** (`-B`) rather than colliding.
+//! Teardown force-removes the copy and deletes the branch and never throws.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use afkd_engine::context::RunToken;
+use afkd_engine::log::{CapturedOutput, LogStream};
+use afkd_engine::worktree::{BackingStore, Worktree, WorktreeError, Worktrees};
+
+use afkd_engine::sandbox::SandboxStack;
+
+use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+
+/// The directory under the repo that holds per-run worktree copies, inside the
+/// `.afkd/` runtime namespace afkd owns (ADR-0019 §2/§3): a copy lives at
+/// `.afkd/worktrees/<token>`, a sibling of the per-run scratch area rather than
+/// the old sibling `.afkd-worktrees`. The `.afkd/` ignore line covers it.
+const WORKTREE_DIR: &str = ".afkd/worktrees";
+
+// ADR-0015 §6 backing-store layout — the **only** place these git path names live
+// (the engine, the sandbox policy algebra, and `config` name none of them; this
+// adapter owns all VCS knowledge, ADR-0015 §5). A worktree's `.git` is a file
+// pointing at the per-worktree gitdir; the shared **commondir** holds the store git
+// writes on `add`/`commit` (`objects`, `refs`, `logs`, …). Granting the commondir
+// read-write covers all of those *and* the per-worktree gitdir (which lives under
+// it). Within that read-write store these two subdirs/files are carved **read-only**
+// to close the sandbox-escape vector: a confined agent that could plant a hook or
+// set `core.hooksPath`/`filter.*`/`core.fsmonitor` would get code execution in the
+// **unconfined** git afkd runs around the repo (e.g. `git worktree remove`).
+
+/// The hooks dir inside the commondir — read-only carve-out (a planted hook would
+/// run unconfined at the next git invocation, ADR-0015 §6).
+const HOOKS_SUBPATH: &str = "hooks";
+/// The repo config file inside the commondir — read-only carve-out (config-injected
+/// `core.hooksPath`/`filter.*` would execute unconfined, ADR-0015 §6).
+const CONFIG_SUBPATH: &str = "config";
+/// The per-worktree config override, in the per-worktree gitdir — read-only
+/// carve-out for the same reason as `config`: if writable it could set
+/// `core.hooksPath` (honored per-worktree when `extensions.worktreeConfig` is on),
+/// planting code the **unconfined** git runs (ADR-0015 §6). Git creates this file
+/// only lazily (on the first per-worktree config write), so the adapter **touches**
+/// an empty one at worktree creation (see [`GitWorktrees::touch_config_worktree`])
+/// to guarantee it exists before the backing store is computed — then it is carved
+/// read-only **unconditionally**, so a confined agent can never create or modify it
+/// (and enabling `worktreeConfig` later cannot open a hole). An empty
+/// `config.worktree` is semantically inert: git reads it as no per-worktree
+/// overrides whether or not the extension is enabled.
+const CONFIG_WORKTREE_FILE: &str = "config.worktree";
+
+/// Creates and tears down `git` worktrees under one repository.
+pub struct GitWorktrees {
+    repo: PathBuf,
+    process_groups: Arc<ChildProcessGroups>,
+    /// The per-service narration channel (the service-log overhaul): the `{sink,
+    /// prefix}` pair the **real** worktree git commands narrate their tagged `[ RUN ]`
+    /// / result lines through, so they land in the same per-service ring as the
+    /// `run_cmd` path and the interpreter's `[ wt  ]` enter/leave lines. `None` (the
+    /// default, and unit-test construction) ⇒ the adapter narrates nothing; the
+    /// `ServiceRunner` shares the one sink onto it via `set_narration`.
+    narration: Option<CapturedOutput>,
+}
+
+impl GitWorktrees {
+    /// A worktree adapter rooted at `repo`, sharing `process_groups`.
+    pub fn new(repo: impl Into<PathBuf>, process_groups: Arc<ChildProcessGroups>) -> Self {
+        Self {
+            repo: repo.into(),
+            process_groups,
+            narration: None,
+        }
+    }
+
+    /// Route the **real** worktree git commands' narration through `narration` (the
+    /// consuming builder form). The per-service runner mirrors this via
+    /// [`Self::set_narration`] so the adapter and the interpreter share the one
+    /// channel.
+    pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
+        self.narration = narration;
+        self
+    }
+
+    /// Set the adapter's narration channel in place — the `&mut self` form
+    /// [`ServiceRunner::with_narration`](crate::service::ServiceRunner::with_narration)
+    /// uses, which holds the adapter behind a field and so cannot consume + rebuild it.
+    pub fn set_narration(&mut self, narration: Option<CapturedOutput>) {
+        self.narration = narration;
+    }
+
+    /// Emit one tagged narration line for a real git command into the per-service
+    /// ring, framed identically to the `run_cmd` and interpreter narration via the
+    /// shared `engine::narrate` tag column. A no-op when no channel is installed.
+    fn narrate(&self, tag_label: &str, text: &str) {
+        if let Some(narration) = &self.narration {
+            narration.emit(
+                LogStream::Stderr,
+                &format!("{} {text}", afkd_engine::narrate::tag(tag_label)),
+            );
+        }
+    }
+
+    /// The per-run branch name derived from a run token.
+    fn branch_for(token: &RunToken) -> String {
+        format!("afkd/run/{}", token.as_str())
+    }
+
+    /// The per-run worktree directory for a run token.
+    fn dir_for(&self, token: &RunToken) -> PathBuf {
+        self.repo.join(WORKTREE_DIR).join(token.as_str())
+    }
+
+    /// Ensure an empty `config.worktree` exists in the copy's per-worktree gitdir,
+    /// so it is **always** present before [`Self::backing_store_for`] computes the
+    /// store and can be carved read-only unconditionally (ADR-0015 §6).
+    ///
+    /// Git creates `config.worktree` only lazily (on the first per-worktree config
+    /// write); were it absent at spawn, the backing store's `.exists()` filter would
+    /// drop the carve-out and leave the file **writable** inside the read-write
+    /// gitdir — a confined agent could then write `[core] hooksPath = …` there and
+    /// get code execution in the unconfined git afkd runs around the worktree.
+    /// An empty `config.worktree` is inert (git reads it as no per-worktree
+    /// overrides), so materializing it changes no behavior but closes the vector.
+    ///
+    /// Resolves the per-worktree gitdir by asking git from inside the copy (all VCS
+    /// path knowledge stays here, ADR-0015 §5). Best-effort: if the path cannot be
+    /// resolved the create still proceeds; the carve-out simply falls back to its
+    /// prior conditional behavior, and the spawn's working tree is unaffected.
+    fn touch_config_worktree(&self, dir: &Path) {
+        let Some(lines) =
+            self.git_lines_in(dir, &["rev-parse", "--path-format=absolute", "--git-dir"])
+        else {
+            return;
+        };
+        let Some(git_dir) = lines.first() else {
+            return;
+        };
+        let path = PathBuf::from(git_dir).join(CONFIG_WORKTREE_FILE);
+        if !path.exists() {
+            // Create-new only: never truncate an existing per-worktree config.
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+        }
+    }
+
+    /// Run a `git` subcommand in the repo, tracked in its own process group,
+    /// returning whether it succeeded, its exit code (when it exited with one), and
+    /// its captured stderr. **Silent** — the narrated callers wrap it; the best-effort
+    /// pre-`add` leftover-clear and the internal rev-parse queries use it directly so
+    /// they emit nothing (the clear is not a real workflow command — the card §9 says
+    /// not to log it).
+    fn git(&self, token: &str, args: &[&str]) -> (bool, Option<i32>, String) {
+        // The chokepoint builds the `Command` from this spec (mechanism (b)); the
+        // capture stdio (null stdin, piped stdout+stderr) is requested here and
+        // applied there, so it survives any (unused-here) launcher prefix.
+        let spec = SpawnSpec::new("git")
+            .arg("-C")
+            .arg(self.repo.as_os_str())
+            .args(args.iter().map(OsString::from))
+            .stdio(SpawnStdio::PipedCapture);
+        // afkd's own git infrastructure spawns are never confined: they manage
+        // the worktree the confined workload runs *in*, so they pass an empty
+        // stack (compose → None ⇒ unconfined).
+        match self
+            .process_groups
+            .output_tracked(token, &spec, &SandboxStack::default())
+        {
+            Ok(out) => (
+                out.status.success(),
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ),
+            Err(err) => (false, None, err.to_string()),
+        }
+    }
+
+    /// Run a **real** worktree git command (worktree add/remove, branch -D) with
+    /// narration: a `[ RUN ] git <args>` start line, then `[{OK|ERR}] git <args>
+    /// (exit N, <dur>)` — rendered without the `-C <repo>` noise so the line reads as a
+    /// real git command. Returns `(ok, stderr)` for the caller's control flow. The
+    /// best-effort leftover-clear and the rev-parse queries stay on the silent
+    /// [`Self::git`] (card §9: the clear is not logged).
+    fn git_narrated(&self, token: &str, args: &[&str]) -> (bool, String) {
+        let rendered = format!("git {}", args.join(" "));
+        self.narrate("RUN", &rendered);
+        let started = Instant::now();
+        let (ok, code, stderr) = self.git(token, args);
+        let dur = started.elapsed();
+        let tag = if ok { "OK" } else { "ERR" };
+        self.narrate(
+            tag,
+            &format!(
+                "{rendered} (exit {}, {})",
+                code.unwrap_or(127),
+                afkd_engine::narrate::format_duration(dur)
+            ),
+        );
+        (ok, stderr)
+    }
+
+    /// Capture a `git` subcommand's **stdout** (trimmed lines), run inside `cwd`
+    /// (the worktree copy, so relative-to-this-worktree resolutions are correct),
+    /// or `None` on failure. Used to resolve the backing-store paths from git itself
+    /// rather than guessing the `.git` layout (ADR-0015 §6).
+    fn git_lines_in(&self, cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
+        let spec = SpawnSpec::new("git")
+            .arg("-C")
+            .arg(cwd.as_os_str())
+            .args(args.iter().map(OsString::from))
+            .stdio(SpawnStdio::PipedCapture);
+        match self
+            .process_groups
+            .output_tracked("", &spec, &SandboxStack::default())
+        {
+            Ok(out) if out.status.success() => Some(
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The backing store a confined spawn in worktree copy `dir` must reach to
+    /// persist its work (ADR-0015 §5/§6).
+    ///
+    /// Resolves, by asking git from inside the copy:
+    /// - the **commondir** (the shared store: `objects`, `refs`, `logs`,
+    ///   `packed-refs`, `HEAD`, `config`, `hooks`, …) — granted **read-write**;
+    /// - the **per-worktree gitdir** — also granted read-write (it usually lives
+    ///   under the commondir, but is granted explicitly for split layouts).
+    ///
+    /// Inside that read-write store, carves **read-only**: `hooks`, `config` (in the
+    /// commondir), and the per-worktree `config.worktree` — the escape vectors of
+    /// ADR-0015 §6. The carve-outs are subpaths of a read-write grant; the policy
+    /// algebra forces them read-only *after* the read-write parent, so they survive
+    /// as read-only islands (the security property, proven by the live test).
+    ///
+    /// All git path knowledge is confined to this method (ADR-0015 §5). If git
+    /// cannot be queried (a non-repo `dir`, or a git failure), returns an **empty**
+    /// store — the spawn still gets its working tree, but no backing store; the
+    /// failure is the caller's to surface, not silently widened.
+    fn backing_store_for(&self, dir: &Path) -> BackingStore {
+        // `--path-format=absolute` so both paths are absolute (bind targets must be).
+        let lines = match self.git_lines_in(
+            dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--git-dir",
+            ],
+        ) {
+            Some(lines) if lines.len() >= 2 => lines,
+            _ => return BackingStore::default(),
+        };
+        let common_dir = PathBuf::from(&lines[0]);
+        let git_dir = PathBuf::from(&lines[1]);
+
+        // Read-write: the shared store + the per-worktree gitdir (distinct only in a
+        // split layout; harmless to grant both).
+        let mut read_write = vec![common_dir.clone()];
+        if git_dir != common_dir {
+            read_write.push(git_dir.clone());
+        }
+
+        // Read-only carve-outs (ADR-0015 §6), inside the read-write grant above.
+        // A carve-out binds a real path, so a backend that binds by source path
+        // (e.g. bwrap) faults on a missing one — every candidate is filtered to
+        // those that exist on disk. `hooks`/`config` always exist in a fresh repo;
+        // `config.worktree` is git-created only lazily, so the adapter touches an
+        // empty one at worktree creation ([`Self::touch_config_worktree`]) so it is
+        // **always** present here and thus carved read-only unconditionally — never
+        // left writable, which would re-open the `core.hooksPath` escape (ADR-0015
+        // §6). The filter then only ever drops a genuinely-impossible path.
+        let read_only = [
+            common_dir.join(HOOKS_SUBPATH),
+            common_dir.join(CONFIG_SUBPATH),
+            git_dir.join(CONFIG_WORKTREE_FILE),
+        ]
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect();
+
+        BackingStore::new(read_write, read_only)
+    }
+}
+
+impl Worktrees for GitWorktrees {
+    fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError> {
+        let branch = Self::branch_for(token);
+        let dir = self.dir_for(token);
+        let dir_arg = path_str(&dir);
+        let key = token.as_str();
+
+        // Ensure the `.afkd/worktrees/` parent exists before `git worktree add`
+        // creates the per-run leaf (ADR-0019 §3): the copy now nests one level
+        // deeper under the `.afkd/` namespace, so the intermediate dir must be
+        // present. Best-effort: a failure here surfaces as the `add` below failing.
+        if let Some(parent) = dir.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        // Clear any leftover copy from a crashed run so `add` does not collide
+        // on the directory (best-effort; the branch is reset by `-B` below). This is
+        // **not** narrated (card §9): it exits non-zero on a clean run and would look
+        // alarming in the log.
+        let _ = self.git(key, &["worktree", "remove", "--force", &dir_arg]);
+
+        let (ok, stderr) = self.git_narrated(
+            key,
+            &["worktree", "add", "--force", "-B", &branch, &dir_arg, from],
+        );
+        if ok {
+            // ADR-0015 §6: materialize an empty `config.worktree` *before* the store
+            // is computed, so the per-worktree config carve-out is always present and
+            // thus carved read-only unconditionally (closing the `core.hooksPath`
+            // escape through the otherwise read-write gitdir).
+            self.touch_config_worktree(&dir);
+            // ADR-0015 §5/§6: contribute the copy's backing store so a confined
+            // spawn in the body can persist its work (commit) past teardown, with
+            // the hooks/config escape vectors carved read-only.
+            let backing_store = self.backing_store_for(&dir);
+            Ok(Worktree::new(dir, branch).with_backing_store(backing_store))
+        } else {
+            Err(WorktreeError::new(from, stderr))
+        }
+    }
+
+    fn teardown(&self, worktree: Worktree) {
+        // Best-effort, never throws: remove the copy, then delete the branch.
+        // The token is not carried on the handle, so these run untracked — they
+        // are short-lived cleanups that the forced-shutdown path need not chase.
+        let dir = path_str(worktree.path());
+        let _ = self.git_narrated("", &["worktree", "remove", "--force", &dir]);
+        let _ = self.git_narrated("", &["branch", "-D", worktree.branch()]);
+    }
+}
+
+/// A path as an owned string, lossily. Git paths in tests and real repos are
+/// UTF-8; should a non-UTF-8 path ever appear, its bytes become replacement
+/// characters (a best-effort argument git may still resolve) rather than
+/// collapsing to an empty string that would silently target the wrong path.
+fn path_str(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    /// Make a tiny git repo with one commit on `main`; return its dir.
+    fn init_repo() -> TempDir {
+        let dir = TempDir::new().unwrap();
+        let run = |args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.email", "t@t"]);
+        run(&["config", "user.name", "t"]);
+        // Enable per-worktree config so a `config.worktree` exists to be carved
+        // read-only (ADR-0015 §6) — exercises that carve-out branch.
+        run(&["config", "extensions.worktreeConfig", "true"]);
+        std::fs::write(dir.path().join("seed.txt"), "seed").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "seed"]);
+        dir
+    }
+
+    #[test]
+    fn create_then_teardown_a_real_worktree() {
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let token = RunToken::new("abc123");
+
+        let wt = wts.create("main", &token).expect("create worktree");
+        assert!(wt.path().exists(), "copy dir exists");
+        assert!(wt.path().join("seed.txt").exists(), "copy has the commit");
+        assert_eq!(wt.branch(), "afkd/run/abc123");
+
+        // ADR-0015 §5/§6: the handle carries the copy's backing store.
+        let store = wt.backing_store();
+        assert!(
+            !store.is_empty(),
+            "a real worktree contributes a backing store"
+        );
+        // The read-write grant includes the shared commondir (the real `.git`),
+        // which is where git writes objects/refs on commit.
+        let common = std::fs::canonicalize(repo.path().join(".git")).unwrap();
+        assert!(
+            store.read_write.iter().any(|p| std::fs::canonicalize(p)
+                .map(|c| c == common)
+                .unwrap_or(false)),
+            "commondir granted read-write: {:?}",
+            store.read_write
+        );
+        // The read-only carve-outs name the escape vectors (hooks + config) inside
+        // that read-write store (ADR-0015 §6).
+        let ro_names: Vec<String> = store
+            .read_only
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(ro_names.contains(&"hooks".to_string()), "{ro_names:?}");
+        assert!(ro_names.contains(&"config".to_string()), "{ro_names:?}");
+        // `config.worktree` is touched at creation (ADR-0015 §6) so it is **always**
+        // present and carved read-only unconditionally — never left writable, which
+        // would re-open the `core.hooksPath` escape through the read-write gitdir.
+        assert!(
+            ro_names.contains(&"config.worktree".to_string()),
+            "config.worktree must be carved read-only unconditionally: {ro_names:?}"
+        );
+        // And the file really exists on disk (touched at create), so the carve-out
+        // binds a real path rather than being a phantom the `.exists()` filter drops.
+        assert!(
+            store.read_only.iter().any(|p| p
+                .file_name()
+                .map(|n| n == "config.worktree")
+                .unwrap_or(false)
+                && p.exists()),
+            "the touched config.worktree must exist on disk: {:?}",
+            store.read_only
+        );
+        // Every carve-out is a subpath of a granted read-write dir (a read-only
+        // island inside the read-write store, never a free-standing grant).
+        for ro in &store.read_only {
+            assert!(
+                store.read_write.iter().any(|rw| ro.starts_with(rw)),
+                "carve-out {ro:?} must sit inside a read-write grant {:?}",
+                store.read_write
+            );
+        }
+
+        // Creating again with the same token resets rather than colliding.
+        let wt2 = wts.create("main", &token).expect("recreate resets");
+        assert_eq!(wt2.path(), wt.path());
+
+        wts.teardown(wt2);
+        assert!(!repo.path().join(WORKTREE_DIR).join("abc123").exists());
+    }
+
+    #[test]
+    fn config_worktree_is_carved_read_only_when_present() {
+        // When a per-worktree config holds real content, it must still be carved
+        // read-only (ADR-0015 §6: it can set `core.hooksPath` per worktree). The file
+        // is already touched empty at create; here it is filled with a per-worktree
+        // value, and the carve-out must persist.
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let token = RunToken::new("cfgwt");
+
+        let wt = wts.create("main", &token).expect("create worktree");
+        // `--worktree` writes a value into the per-worktree gitdir's `config.worktree`
+        // (already touched empty by create). Recreating would reset the copy, so
+        // resolve the store directly off this copy.
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(wt.path())
+            .args(["config", "--worktree", "user.name", "isolated"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "writing a per-worktree config");
+
+        // Re-resolve the backing store now that config.worktree exists on disk.
+        let store = wts.backing_store_for(wt.path());
+        let ro_names: Vec<String> = store
+            .read_only
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            ro_names.contains(&"config.worktree".to_string()),
+            "a present config.worktree must be carved read-only: {ro_names:?}"
+        );
+        wts.teardown(wt);
+    }
+
+    #[test]
+    fn create_off_a_bad_revision_faults() {
+        let repo = init_repo();
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        let err = wts
+            .create("no-such-rev", &RunToken::new("x"))
+            .expect_err("bad revision must fault");
+        assert_eq!(err.from, "no-such-rev");
+    }
+
+    /// A capturing [`afkd_engine::log::LogSink`] recording each framed narration line.
+    struct CapturingSink(std::sync::Mutex<Vec<String>>);
+    impl afkd_engine::log::LogSink for CapturingSink {
+        fn write_line(&self, _stream: LogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(String::from_utf8_lossy(line).trim_end().to_string());
+        }
+    }
+
+    #[test]
+    fn narrates_real_git_commands_and_suppresses_the_pre_add_clear() {
+        // The real worktree git commands (add on create, remove + branch -D on
+        // teardown) narrate `[ RUN ]`/result lines through the per-service channel,
+        // while the best-effort pre-`add` leftover-clear `worktree remove` is NOT
+        // logged — so exactly one narrated `worktree remove` appears (the teardown's).
+        let repo = init_repo();
+        let captured = Arc::new(CapturingSink(std::sync::Mutex::new(Vec::new())));
+        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new()).with_narration(Some(
+            CapturedOutput {
+                sink: Arc::clone(&captured) as _,
+                prefix: Arc::from(&b"[svc] "[..]),
+            },
+        ));
+        let token = RunToken::new("narr");
+
+        let wt = wts.create("main", &token).expect("create worktree");
+        wts.teardown(wt);
+
+        let lines = captured.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("[ RUN ] git worktree add"),
+            "worktree add narrated: {lines:?}"
+        );
+        assert!(
+            joined.contains("git worktree remove"),
+            "worktree remove narrated: {lines:?}"
+        );
+        assert!(
+            joined.contains("git branch -D afkd/run/narr"),
+            "branch delete narrated as a real git command: {lines:?}"
+        );
+        // The pre-`add` leftover-clear remove is silent: only the teardown's remove
+        // start line appears.
+        let remove_starts = lines
+            .iter()
+            .filter(|l| l.contains("[ RUN ] git worktree remove"))
+            .count();
+        assert_eq!(
+            remove_starts, 1,
+            "the pre-add clear must not be logged: {lines:?}"
+        );
+    }
+}

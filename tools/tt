@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+# Run the full workspace test suite (e2e included). Extra args narrow the run.
+exec cargo test --workspace --locked "$@"

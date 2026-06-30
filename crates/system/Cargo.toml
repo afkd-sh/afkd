@@ -1,0 +1,19 @@
+[package]
+name = "afkd-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd generic effectful adapters: the real command/filesystem/git-worktree/clock/signal/process-group facilities behind the engine's concept seams, plus the ServiceRunner that bridges a trigger to the interpreter. Names no vendor."
+
+[dependencies]
+afkd-config.workspace = true
+afkd-engine.workspace = true
+afkd-sandbox.workspace = true
+jiff = "0.2.29"
+nix = { version = "0.31", features = ["signal", "process"] }
+notify = "8"
+signal-hook = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

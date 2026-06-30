@@ -1,0 +1,11 @@
+[package]
+name = "afkd-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd agentic engine: pure control flow (step interpreter, triggers, supervisor) and the concept seams the effectful adapters implement (incl. the worker seam)."
+
+[dependencies]
+afkd-config.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,6 @@
+/target
+# afkd's runtime namespace (ADR-0019 §2) — every artifact afkd writes at run
+# time (per-run scratch, worktree copies, staged skills, future state) lives here.
+.afkd/
+.claude/worktrees/
+

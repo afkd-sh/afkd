@@ -1,0 +1,2346 @@
+//! The interactive run-loop: attach the `afkd-tui` dashboard to a supervised
+//! run (ADR-0024, ADR-0025).
+//!
+//! This is **thin wiring** in the one composition root: it seeds the dashboard
+//! view-model from config, attaches the TUI observer to the engine
+//! [`Supervisor`](afkd_engine::supervisor::Supervisor) through the
+//! `with_reporter` seam, runs the supervisor on a background thread, and drives the
+//! terminal shell on the main thread. The user controls are `q` (quit — drive the
+//! existing graceful drain) and `s`/`x` (per-service start/stop, ADR-0026). No engine
+//! change beyond the observer/control seams: `q` injects a first interrupt through the
+//! **same** [`StopToken`] path the supervisor already drains on.
+//!
+//! **The supervisor runs exactly once per process** (ADR-0025 removed reload). That
+//! single-run invariant is load-bearing: the [`InterruptInbox`] is never reused across
+//! runs, so no stale interrupt forwarder can steal a later run's shutdown wake-up.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use afkd_config::{Config, ConfigError, Service};
+use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
+use afkd_engine::interrupt::{Interrupt, SignalSource};
+use afkd_engine::report::Reporter;
+use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
+use afkd_engine::wallclock::WallClock;
+use afkd_system::{ChildProcessGroups, SignalListener, SystemWallClock};
+use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, ServiceEvent, Shell};
+
+#[cfg(test)]
+use crate::SupervisorBuild;
+use crate::{
+    build_first, build_reload, outcome_of, reconcile, sandbox_registry, uses_in_sandbox,
+    ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor, DAILY_KIND, HOURLY_KIND,
+    INTERVAL_KIND, WATCH_KIND,
+};
+
+/// How often the shell redraws / polls for a key when idle.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The app-side cold-reload state (ADR-0028) the drive loop carries: the inputs a
+/// reload re-builds from (`config_path`, the **retained** chokepoint, the `sink_for`
+/// factory), the last-good [`ConfigOfRecord`], and the two deferred-action sets keyed
+/// off the stop edge. Held only while a supervisor is live; a refused (never-running)
+/// config has none, so `Ctrl-R`/`r` are inert there.
+struct ReloadState<'a> {
+    /// The config path a reload re-loads from.
+    config_path: &'a Path,
+    /// The retained chokepoint reloaded services spawn through (and `kill_all` runs on).
+    process_groups: Arc<ChildProcessGroups>,
+    /// The per-service capturing-sink factory, kept open so a reload can mint sinks for
+    /// new/restarted services (the log channel stays alive for the whole session).
+    sink_for: SinkFor<'a>,
+    /// The live dashboard observer, re-handed to reloaded/restarted services so their
+    /// trello trigger's non-fire errors reach the same dashboard. Non-optional —
+    /// interactive always has an observer attached.
+    reporter: Arc<dyn Reporter>,
+    /// The last-good config-of-record: the baseline a reload reconciles against and the
+    /// recipe source `s`/`r`/the deferred restart clone from.
+    cor: ConfigOfRecord,
+    /// Services whose stop edge should trigger a re-arm onto the current cor recipe.
+    pending_restart: HashSet<String>,
+    /// Services whose stop edge should drop their card (an orphan stop-and-drop).
+    pending_drop: HashSet<String>,
+}
+
+/// Run the configured services with the interactive TUI dashboard attached,
+/// returning the exit intent.
+///
+/// **The supervisor runs exactly once** (ADR-0025 removed reload): build it, run it on
+/// a background thread, drive the shell on the main thread until the user quits, then
+/// drain and map the outcome. Once the shell is entered its RAII guard restores the
+/// terminal on **every** exit path — a clean quit, an `?`-propagated [`ConfigError`] (a
+/// bad vendor setting still surfaces through the same path `run` uses), or a panic
+/// unwind — so the terminal is never left in raw mode.
+pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, ConfigError> {
+    // coverage: Category-A effectful exclusion — this body and the `drive_shell`
+    // scaffold below need a real raw-mode TTY (`Shell::enter`) and a live supervisor
+    // thread (`build_supervisor_with_sink` + `thread::spawn`/`join`), so they are not
+    // hermetically testable. The liftable decision logic is in `dispatch_control`
+    // (unit-tested) and the seed/control/gating free fns; the `cli` e2e suite covers
+    // the non-interactive run path. The dashboard observer (an `Arc<dyn Reporter>`) and
+    // the channel the shell drains; the model seeded once from config (names, trigger
+    // labels, sandbox indicator).
+    let (observer, events) = afkd_tui::observer();
+    // The SEPARATE log-capture channel (ADR-0027): a per-service sink factory plus the
+    // receiver the shell drains into each service's `LogRing`. Distinct from the
+    // `ServiceEvent` channel above so log volume never back-pressures the observer.
+    let (sink_for, log_lines) = afkd_tui::log_channel();
+    let mut model = seed_dashboard(&config, config_path);
+
+    // The composite interrupt inbox: `q`/Ctrl-C raise a first interrupt through the
+    // SAME StopToken path the supervisor drains on, and a real SIGINT is forwarded
+    // into it too (best-effort) — one shutdown mechanism, not two. Built once and used
+    // by the single supervisor run, so no stale forwarder can outlive it (P0-B).
+    let inbox = Arc::new(InterruptInbox::new());
+    forward_sigint(&inbox);
+
+    // Enter raw mode (RAII-restored on drop/panic). If the terminal cannot be put
+    // into raw mode there is no dashboard to drive, so refuse.
+    let mut shell = match Shell::enter() {
+        Ok(shell) => shell,
+        Err(_) => return Ok(Outcome::Failure),
+    };
+
+    // Build the supervisor through the shared first-build path (ADR-0028 keeps BOTH the
+    // chokepoint and the services so a cold reload can retain a recipe map) — exactly
+    // once — with the per-service capturing sink attached (ADR-0027): every `run_cmd`
+    // line and every supervisor init/cleanup-fault line routes into the service's
+    // scrollback instead of the alternate screen.
+    let (handle, running, control, mut reload_state) =
+        match build_first(&config, Some(&sink_for), Some(Arc::clone(&observer)))? {
+            FirstBuild::Ready {
+                process_groups,
+                services,
+            } => {
+                // Retain one arm-recipe per service (clone) before the services move into the
+                // supervisor — the cold-reload config-of-record (ADR-0028).
+                let recipes: HashMap<String, SupervisedService> = services
+                    .iter()
+                    .map(|svc| (svc.name.clone(), svc.clone()))
+                    .collect();
+                // The per-service control seam (ADR-0026): the supervisor owns the receiver;
+                // the app holds the sender to translate `s`/`x`/`r` intents into engine
+                // `ServiceControl`.
+                let (control_sender, control_rx) = control_channel();
+                let supervisor = Supervisor::new(services)
+                    .with_reporter(Arc::clone(&observer))
+                    .with_control(Some(control_rx));
+                let signals: Arc<dyn SignalSource + Send + Sync> =
+                    Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+                let groups = Arc::clone(&process_groups);
+                // The supervisor blocks on its own thread; the shell render/input loop owns
+                // the main thread. A no-op notify keeps the supervisor's graceful-shutdown
+                // message off the alternate screen.
+                let handle =
+                    thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
+                let reload_state = ReloadState {
+                    config_path,
+                    process_groups,
+                    sink_for: &sink_for,
+                    reporter: Arc::clone(&observer),
+                    cor: ConfigOfRecord { config, recipes },
+                    pending_restart: HashSet::new(),
+                    pending_drop: HashSet::new(),
+                };
+                (Some(handle), true, Some(control_sender), Some(reload_state))
+            }
+            // A declared sandbox cannot be honored: show it inline and wait for a quit
+            // rather than tearing the dashboard down. There is no live supervisor, so the
+            // header reflects the genuinely-stopped state (RunState::Stopped).
+            FirstBuild::Refused(why) => {
+                model.pin_flash(why);
+                model.run_state = RunState::Stopped;
+                (None, false, None, None)
+            }
+        };
+
+    // NOTE: `sink_for` is deliberately NOT dropped here (ADR-0028): a reload must mint
+    // capturing sinks for new/restarted services, so the log channel stays open for the
+    // whole session. It closes when this function returns just after the drive loop.
+
+    // Drive the shell until the quit drain completes. The control sender (if any) lets
+    // `s`/`x`/`r`/`Ctrl-R` reach the running supervisor; the log receiver feeds the
+    // per-service scrollback. `q` raises the FIRST interrupt onto the existing shutdown
+    // machine and enters quitting mode (the dashboard keeps rendering the drain); a
+    // second `q` raises the force-confirm modal, and its `y` raises the SECOND
+    // (forced/kill_all). The loop returns once the supervisor thread has finished
+    // draining — or at once for a refused (never-running) config.
+    drive_shell(
+        &mut shell,
+        &mut model,
+        &events,
+        &log_lines,
+        control.as_ref(),
+        &inbox,
+        handle.as_ref(),
+        reload_state.as_mut(),
+    );
+
+    // The supervisor has already drained (the drive loop returned on its completion);
+    // join it for the shutdown outcome. A best-effort `raise` first covers the rare
+    // input-error exit path where the drive loop returned without the user quitting.
+    let shutdown = match handle {
+        Some(handle) => {
+            // `raise` is a counting increment, not idempotent — but this extra raise is
+            // harmless: the drive loop only returns once the supervisor has finished
+            // draining, so this interrupt lands on an already-drained (about-to-join)
+            // supervisor and is never consumed. It only matters on the rare
+            // input-error exit path, where the loop returned without the user quitting:
+            // there it nudges the supervisor to shut down before the join.
+            inbox.raise();
+            handle.join().unwrap_or(Shutdown::Graceful)
+        }
+        None => Shutdown::Graceful,
+    };
+
+    // A refused (never-running) config quits as a failure; a drained run maps its
+    // shutdown to the exit intent.
+    Ok(if running {
+        outcome_of(shutdown)
+    } else {
+        Outcome::Failure
+    })
+}
+
+/// The shell tick loop: drain observer events into the model, redraw, and read a key.
+///
+/// Two phases, one loop (ADR-0026 quit-reuses-the-machine):
+///
+/// - **Before quitting** — `q`/Ctrl-C raises the **first** interrupt onto the existing
+///   shutdown machine through `inbox` and enters quitting mode (the dashboard does
+///   **not** return; it keeps rendering the drain). `s`/`x` reach the running
+///   supervisor; selection/filter/log intents apply to the model.
+/// - **While quitting** — the loop keeps draining events + redrawing so the drain
+///   progress (`draining N in-flight`) updates live. A second `q` raises the
+///   force-confirm modal; the modal's `y` then raises the **second** interrupt → the
+///   forced `kill_all` path (`n`/`Esc` dismiss it). The loop returns once the supervisor
+///   thread `handle` has finished (the drain completed), so the caller can join it and
+///   restore the terminal.
+///
+/// A refused (never-running) config has no `handle`: there the first `q` returns at
+/// once. A terminal read error returns too, so the RAII guard restores the terminal
+/// rather than spinning on broken input.
+// The drive loop wires together the shell, the two engine channels, the interrupt
+// inbox, the supervisor handle, and the cold-reload state — each a distinct collaborator
+// the loop genuinely needs; grouping them into a struct would only relocate the breadth
+// (mirrors `run_service_lifecycle`'s same allow).
+#[allow(clippy::too_many_arguments)]
+fn drive_shell(
+    shell: &mut Shell,
+    model: &mut DashboardModel,
+    events: &std::sync::mpsc::Receiver<afkd_tui::ServiceEvent>,
+    log_lines: &std::sync::mpsc::Receiver<LogLine>,
+    control: Option<&ControlSender>,
+    inbox: &Arc<InterruptInbox>,
+    handle: Option<&thread::JoinHandle<Shutdown>>,
+    mut reload: Option<&mut ReloadState>,
+) {
+    loop {
+        // Fold every pending observer event into the model, each stamped with its
+        // arrival instant (the shell owns the clock; the engine seam is clock-free).
+        // The stop edge (`Paused{paused:true}`) is intercepted while folding so a
+        // deferred restart/drop fires once the service has actually drained (ADR-0028):
+        // the pure `on_stop_edge` decides; the effectful send/card-removal stays here.
+        while let Ok(event) = events.try_recv() {
+            let edge = match (&event, reload.as_deref_mut()) {
+                (
+                    ServiceEvent::Paused {
+                        service,
+                        paused: true,
+                    },
+                    Some(rs),
+                ) => Some((
+                    service.clone(),
+                    on_stop_edge(
+                        service,
+                        &rs.cor,
+                        &mut rs.pending_restart,
+                        &mut rs.pending_drop,
+                    ),
+                )),
+                _ => None,
+            };
+            model.apply(event, Instant::now());
+            if let Some((name, action)) = edge {
+                apply_edge_action(name, action, model, control);
+            }
+        }
+        // Drain every captured log line into its service's scrollback ring (ADR-0027).
+        // A separate channel from the observer events, so neither back-pressures the
+        // other.
+        while let Ok(line) = log_lines.try_recv() {
+            model.apply_log(line);
+        }
+        // While quitting, the drain runs on the supervisor thread: once it has joined
+        // every service, finish so the caller can map the outcome and restore the TTY.
+        if model.is_quitting() {
+            match handle {
+                Some(handle) if handle.is_finished() => return,
+                // A refused config never had a supervisor to drain.
+                None => return,
+                Some(_) => {}
+            }
+        }
+        // Redraw; a transient I/O error on a frame is non-fatal (try again next
+        // tick) so a flaky write never tears the dashboard down.
+        let _ = shell.draw(model, Instant::now());
+        // Poll one control and act on it. The decision logic lives in the pure
+        // `dispatch_control` (a testability seam); the scaffold above (drains,
+        // drain-check, draw) and the poll itself stay here, effectful. A terminal
+        // read error narrows to `Err(())` → `Step::Stop`, so the RAII guard restores
+        // the terminal rather than spinning on broken input.
+        let polled = shell
+            .poll_control(
+                TICK,
+                model.is_confirming_force(),
+                model.is_help_open(),
+                model.is_filter_typing(),
+                model.is_log_view(),
+                model.is_info_view(),
+            )
+            .map_err(|_| ());
+        if dispatch_control(polled, model, control, inbox, reload.as_deref_mut()) == Step::Stop {
+            return;
+        }
+    }
+}
+
+/// The drive loop's control-flow outcome, lifted out so the dispatch is testable:
+/// keep looping, or stop and let the caller join + restore the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Keep driving the shell.
+    Continue,
+    /// Stop the drive loop (terminal read error).
+    Stop,
+}
+
+/// Map one polled control to its model/inbox/control effect, returning whether the
+/// drive loop should continue or stop. This is the **decision** half of the loop —
+/// pure routing of a keypress to `begin_quit`/`send_control`/`apply_intent_gated`,
+/// extracted from the effectful [`drive_shell`] scaffold as a behavior-preserving
+/// testability seam (the loop calls it; it touches no TTY and no supervisor thread).
+fn dispatch_control(
+    ctl: Result<Control, ()>,
+    model: &mut DashboardModel,
+    control: Option<&ControlSender>,
+    inbox: &Arc<InterruptInbox>,
+    reload: Option<&mut ReloadState>,
+) -> Step {
+    match ctl {
+        // `q`/Ctrl-C: first press begins the graceful drain (first interrupt + quitting
+        // mode); a second press while already draining raises the force-confirm modal
+        // (raising NOTHING — only `y` forces). Do NOT stop: the loop keeps drawing until
+        // the supervisor finishes. A refused config (no handle) ends on the next
+        // top-of-loop check.
+        Ok(Control::Quit) => quit_pressed(model, inbox),
+        // The modal's `y`: the user confirmed the forced kill → raise the SECOND
+        // interrupt onto the same machine, the supervisor's `kill_all` path.
+        Ok(Control::ForceConfirmed) => inbox.raise(),
+        // The modal's `n`/`Esc`: dismiss it back to plain draining; raise nothing.
+        Ok(Control::ForceCancelled) => model.cancel_force(),
+        // `s`/`x`: translate the neutral start/stop intent + the selected service
+        // name into an engine `ServiceControl`, gated by the selected badge's
+        // state (ADR-0026). The pure model holds no engine type; the app maps it.
+        // Inert once quitting (the run is winding down). `s` carries the current cor
+        // recipe so a reloaded-but-stopped service starts onto the new config (ADR-0028).
+        Ok(Control::StartSelected) if !model.is_quitting() => {
+            let recipes = reload.as_deref().map(|rs| &rs.cor.recipes);
+            send_control(control, model, true, recipes);
+        }
+        Ok(Control::StopSelected) if !model.is_quitting() => {
+            send_control(control, model, false, None)
+        }
+        // `Ctrl-R`: reload the config (ADR-0028) — rebuild, reconcile, apply. Inert while
+        // quitting and a no-op for a refused (never-running) config.
+        Ok(Control::Reload) if !model.is_quitting() => {
+            if let Some(rs) = reload {
+                reload_now(rs, model, control);
+            }
+        }
+        // `r`: restart the selected service (ADR-0028) — stop-and-restart a running one,
+        // stop-and-drop an orphan, or start a stopped one onto the current cor recipe.
+        Ok(Control::RestartSelected) if !model.is_quitting() => {
+            if let Some(rs) = reload {
+                restart_selected(rs, model, control);
+            }
+        }
+        // A pure selection/filter/log intent: apply it to the model (the source of
+        // truth); the next redraw reflects the new selection/filter. GATED while
+        // quitting (P0-B) inside `apply_intent_gated`: once the drain has begun the
+        // dashboard must stay on the ADR-0026 drain-progress frame — a stray
+        // `l`/navigation/filter key must not re-open the log view or move off it.
+        // Only `q`/`Ctrl-C` stay live while quitting.
+        Ok(Control::Intent(intent)) => apply_intent_gated(model, intent),
+        // The gated start/stop/reload/restart controls while quitting, and a no-op tick.
+        Ok(Control::StartSelected)
+        | Ok(Control::StopSelected)
+        | Ok(Control::Reload)
+        | Ok(Control::RestartSelected)
+        | Ok(Control::Continue) => {}
+        // A terminal read error: stop driving so the RAII guard restores the
+        // terminal rather than spinning on a broken input.
+        Err(()) => return Step::Stop,
+    }
+    Step::Continue
+}
+
+/// Not `Debug` (the carried recipe holds trait objects); tests match on the variant.
+enum EdgeAction {
+    /// Re-arm the service from the carried recipe (a `r` restart of a running service).
+    StartFrom(Box<SupervisedService>),
+    DropCard,
+    /// No deferred action for this stop edge.
+    None,
+}
+
+/// The **pure** stop-edge decision (ADR-0028): consult the deferred-action sets and the
+/// config-of-record, returning what the effectful caller should do when the named
+/// service finishes draining. A pending restart re-arms onto the **current** cor recipe
+/// (read at the edge, so a `Ctrl-R` that landed mid-drain is the one adopted); a pending
+/// drop removes the orphan's card. The sets are consumed (the deferral fires once).
+fn on_stop_edge(
+    name: &str,
+    cor: &ConfigOfRecord,
+    pending_restart: &mut HashSet<String>,
+    pending_drop: &mut HashSet<String>,
+) -> EdgeAction {
+    if pending_restart.remove(name) {
+        // Re-arm from the current config-of-record recipe (bound at the edge, not at the
+        // keypress). A missing recipe (the service was removed mid-drain) drops through.
+        if let Some(recipe) = cor.recipes.get(name) {
+            return EdgeAction::StartFrom(Box::new(recipe.clone()));
+        }
+    }
+    if pending_drop.remove(name) {
+        return EdgeAction::DropCard;
+    }
+    EdgeAction::None
+}
+
+/// Apply a stop-edge [`EdgeAction`] (the effectful half of the deferred restart/drop):
+/// send the re-arm `Start`, or remove the orphan's card. The supervisor's parked
+/// `Stopped` entry for a dropped service is left inert — Phase 1 needs no engine
+/// "remove" primitive (documented).
+fn apply_edge_action(
+    name: String,
+    action: EdgeAction,
+    model: &mut DashboardModel,
+    control: Option<&ControlSender>,
+) {
+    match action {
+        EdgeAction::StartFrom(recipe) => {
+            if let Some(control) = control {
+                control.send(ServiceControl::Start {
+                    name: name.clone(),
+                    recipe: Some(recipe),
+                });
+                // Reflect the deferred re-arm immediately (the `starting` badge).
+                model.apply(ServiceEvent::Starting { service: name }, Instant::now());
+            }
+        }
+        EdgeAction::DropCard => model.cards.retain(|c| c.name != name),
+        EdgeAction::None => {}
+    }
+}
+
+/// Reload the config (ADR-0028 `Ctrl-R`): rebuild against the retained chokepoint, reconcile
+/// against the running set, and apply. The **single keep-last-good + flash** path: a parse
+/// failure, an unhonorable sandbox, or the confiner-presence refusal all converge on posting
+/// a `model.flash` and touching nothing running. On success it sends an `Insert` per added
+/// service, folds the reconcile events through `model.apply`, and swaps the
+/// config-of-record.
+fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<&ControlSender>) {
+    // The app layer owns the clock: one `now` stamps both the reconcile-event fold and the
+    // transient flash, so the failure / refusal / no-op / success paths all share it.
+    let now = Instant::now();
+    let build = build_reload(
+        rs.config_path,
+        &rs.process_groups,
+        Some(rs.sink_for),
+        Some(Arc::clone(&rs.reporter)),
+    );
+    match build {
+        // A malformed reload: keep last-good, surface the structured fault as a flash.
+        Err(err) => model.flash(
+            format!("reload failed: {err} — previous config still active"),
+            now,
+        ),
+        // An unhonorable sandbox / confiner-presence refusal: keep last-good + flash.
+        Ok(ReloadBuild::Refused(why)) => {
+            model.flash(format!("{why} — previous config still active"), now)
+        }
+        Ok(ReloadBuild::Ready {
+            config: new,
+            services,
+        }) => {
+            // No-op: the freshly built config equals the config-of-record, so nothing in
+            // the file changed. Surface a distinct flash and touch nothing running.
+            if new == rs.cor.config {
+                model.flash("Config unchanged", now);
+                return;
+            }
+            let recipes: HashMap<String, SupervisedService> = services
+                .iter()
+                .map(|svc| (svc.name.clone(), svc.clone()))
+                .collect();
+            let running = running_set(model);
+            let result = reconcile(&rs.cor, &new, &running);
+
+            // Added: park a new Stopped service in the supervisor AND add its card.
+            for name in &result.added {
+                if let Some(recipe) = recipes.get(name) {
+                    if let Some(control) = control {
+                        control.send(ServiceControl::Insert(Box::new(recipe.clone())));
+                    }
+                    model.apply(
+                        ServiceEvent::Added {
+                            service: name.clone(),
+                            trigger_label: added_trigger_label(&new, name),
+                            trigger_detail: added_trigger_detail(&new, name),
+                            confined: added_confined(&new, name),
+                        },
+                        now,
+                    );
+                }
+            }
+            for name in &result.orphaned {
+                model.apply(
+                    ServiceEvent::Orphaned {
+                        service: name.clone(),
+                    },
+                    now,
+                );
+            }
+            for name in &result.adopted {
+                model.apply(
+                    ServiceEvent::Adopted {
+                        service: name.clone(),
+                    },
+                    now,
+                );
+            }
+            for name in &result.stale {
+                // `reconcile` folds `adopted` into `stale`, but an adopted service is
+                // reported as *adopted* only — it carries no `*` (R2/C3). Skipping it here
+                // makes the displayed stale set exactly `stale − adopted`, equal to the
+                // summary's `changed` count.
+                if result.adopted.contains(name) {
+                    continue;
+                }
+                model.apply(
+                    ServiceEvent::StaleChanged {
+                        service: name.clone(),
+                        stale: true,
+                    },
+                    now,
+                );
+            }
+
+            // Build the success summary before `new` is moved into the cor.
+            let summary = reload_summary(&result);
+
+            // Swap the config-of-record and surface the outcome summary.
+            rs.cor = ConfigOfRecord {
+                config: new,
+                recipes,
+            };
+            model.flash(summary, now);
+        }
+    }
+}
+
+/// Build the success summary for a reload from its reconcile result (C1/C2): the locked
+/// sentence-case strings, no `~`/`+`/`-` anywhere. `changed` is the drifted-*replaced*
+/// subset — `stale` minus the `adopted` it was extended with (the two sets are disjoint,
+/// so the subtraction is exact), keeping `changed` equal to the displayed `*` count (C3).
+///
+/// - All four counts zero → `Config reloaded: no changes`.
+/// - Exactly one category non-zero → the noun is spelled: `Config reloaded: 3 services
+///   changed` (singular/plural by the count).
+/// - More than one non-zero → the noun is dropped and the non-zero parts are comma-joined
+///   in the fixed order **added, removed, changed, adopted**: `Config reloaded: 2 added,
+///   1 removed, 1 changed`.
+fn reload_summary(result: &Reconcile) -> String {
+    let added = result.added.len();
+    let removed = result.orphaned.len();
+    let changed = result.stale.len() - result.adopted.len();
+    let adopted = result.adopted.len();
+
+    // The non-zero parts in fixed order, each `N <verb>` — the single source of order both
+    // the single-category and the multi-category branch read from.
+    let parts: Vec<(usize, &str)> = [
+        (added, "added"),
+        (removed, "removed"),
+        (changed, "changed"),
+        (adopted, "adopted"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .collect();
+
+    match parts.as_slice() {
+        // No material change (an empty diff, or only adopted-and-drifted folding out).
+        [] => "Config reloaded: no changes".to_string(),
+        // Exactly one category: spell the noun, agreeing with the count.
+        [(n, verb)] => {
+            let plural = if *n == 1 { "" } else { "s" };
+            format!("Config reloaded: {n} service{plural} {verb}")
+        }
+        // More than one: drop the noun and comma-join the non-zero parts.
+        _ => {
+            let joined = parts
+                .iter()
+                .map(|(n, verb)| format!("{n} {verb}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Config reloaded: {joined}")
+        }
+    }
+}
+
+/// Restart the **selected** service (ADR-0028 `r`): an orphan is a gated stop-and-drop;
+/// a running service (idle/busy/ERR) is a stop-then-restart onto the current cor recipe
+/// at the stop edge; a stopped service is a start onto the current recipe (so a
+/// reloaded-then-stopped service restarts onto the new config). A down service with no
+/// startable state is a no-op.
+fn restart_selected(
+    rs: &mut ReloadState,
+    model: &mut DashboardModel,
+    control: Option<&ControlSender>,
+) {
+    let Some(card) = model.selected_card() else {
+        return;
+    };
+    let name = card.name.clone();
+    if card.orphan {
+        // Orphan: gated stop-and-drop.
+        if let Some(control) = control {
+            control.send(ServiceControl::Stop(name.clone()));
+        }
+        rs.pending_drop.insert(name);
+    } else if is_running_badge(card.badge) {
+        // Running (idle/busy/starting/stopping): stop, then re-arm onto the current cor
+        // at the edge. Reflect the in-flight stop immediately (the `stopping` badge).
+        if let Some(control) = control {
+            control.send(ServiceControl::Stop(name.clone()));
+        }
+        rs.pending_restart.insert(name.clone());
+        model.apply(ServiceEvent::Stopping { service: name }, Instant::now());
+    } else if matches!(card.badge, Badge::Stopped | Badge::Crashed) {
+        // Stopped/crashed: start onto the current cor recipe (the reloaded config), if
+        // known. Reflect the in-flight start immediately (the `starting` badge).
+        if let Some(recipe) = rs.cor.recipes.get(&name) {
+            if let Some(control) = control {
+                control.send(ServiceControl::Start {
+                    name: name.clone(),
+                    recipe: Some(Box::new(recipe.clone())),
+                });
+            }
+            model.apply(ServiceEvent::Starting { service: name }, Instant::now());
+        }
+    }
+}
+
+/// Whether a stored badge means the service has a **live supervised instance**
+/// (ADR-0028): idle/busy and the two transitional states (starting/stopping) all have a
+/// supervised thread; voluntarily `stopped` and `crashed` (init-faulted / never armed)
+/// do not. The reconcile "running" set and the `r` restart routing share this one
+/// definition.
+fn is_running_badge(badge: Badge) -> bool {
+    matches!(
+        badge,
+        Badge::Idle | Badge::Busy | Badge::Starting | Badge::Stopping
+    )
+}
+
+/// The set of service names with a live supervised instance (ADR-0028 reconcile input):
+/// every card whose badge is running ([`is_running_badge`]). An orphan keeps its running
+/// badge, so it is included — exactly what the reconcile adopt/orphan cases need.
+fn running_set(model: &DashboardModel) -> HashSet<String> {
+    model
+        .cards
+        .iter()
+        .filter(|c| is_running_badge(c.badge))
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// The trigger label to seed an added card with (ADR-0028), mirroring `seed_dashboard`:
+/// the new service's [`trigger_label`], or empty if the service vanished mid-reconcile.
+fn added_trigger_label(config: &Config, name: &str) -> String {
+    config
+        .services
+        .iter()
+        .find(|s| s.name == name)
+        .map(trigger_label)
+        .unwrap_or_default()
+}
+
+/// The expanded info-view trigger string to seed an added card with (ADR-0034), the
+/// sibling of [`added_trigger_label`]: the new service's [`trigger_detail`], or empty if
+/// the service vanished mid-reconcile.
+fn added_trigger_detail(config: &Config, name: &str) -> String {
+    config
+        .services
+        .iter()
+        .find(|s| s.name == name)
+        .map(trigger_detail)
+        .unwrap_or_default()
+}
+
+/// Whether an added service applies an `in_sandbox` scope (ADR-0028), mirroring
+/// `seed_dashboard`'s sandbox indicator: resolved against the new config's registry.
+fn added_confined(config: &Config, name: &str) -> bool {
+    let registry = sandbox_registry(&config.sandboxes);
+    config
+        .services
+        .iter()
+        .find(|s| s.name == name)
+        .map(|svc| uses_in_sandbox(config, svc, &registry))
+        .unwrap_or(false)
+}
+
+/// Handle a `q`/`Ctrl-C` press (ADR-0026 quit machine): the **first** press begins the
+/// graceful drain ([`begin_quit`]); a press while already draining (but not yet
+/// confirming) raises the force-confirm modal ([`DashboardModel::request_force`]) — it
+/// raises **no** interrupt, so the modal is a real gate (only `y`/[`Control::ForceConfirmed`]
+/// raises the second interrupt). A press while the modal is already up is a no-op (the
+/// modal is a capturing translator, so this is unreachable from the shell; the guard keeps
+/// it honest).
+fn quit_pressed(model: &mut DashboardModel, inbox: &Arc<InterruptInbox>) {
+    if !model.is_quitting() {
+        begin_quit(model, inbox);
+    } else if !model.is_confirming_force() {
+        model.request_force();
+    }
+}
+
+/// Begin the graceful quit drain (ADR-0026): raise the **first** interrupt onto the
+/// existing shutdown machine and enter the model's quitting mode so the dashboard
+/// renders the drain. **Idempotent** — only the *first* `q` raises an interrupt; a
+/// repeated `q` while already quitting is routed by [`quit_pressed`] to the confirm
+/// modal instead, so it can never be mistaken for the second (forced) interrupt that
+/// only the modal's `y` raises.
+fn begin_quit(model: &mut DashboardModel, inbox: &Arc<InterruptInbox>) {
+    if model.is_quitting() {
+        return;
+    }
+    model.begin_quitting();
+    inbox.raise();
+}
+
+/// Apply a pure UI [`intent`](afkd_tui::UiIntent) to the model **unless** the
+/// dashboard is already quitting (P0-B). While quitting, every view-changing /
+/// model-mutating intent — `LogToggle`, navigation, filter — is ignored so the drain
+/// frame (ADR-0026) cannot be navigated away or have the log re-opened over it. Quit
+/// (`q`/`Ctrl-C`) is a separate control, not an intent, so it stays live.
+fn apply_intent_gated(model: &mut DashboardModel, intent: afkd_tui::UiIntent) {
+    if model.is_quitting() {
+        return;
+    }
+    model.apply_intent(intent);
+}
+
+/// Translate a neutral start/stop request (`s`/`x`) into an engine
+/// [`ServiceControl`] for the **selected** service and send it (ADR-0026).
+///
+/// This is the one place the neutral TUI intent meets the engine control type — the
+/// pure model never imports it. The request is **gated** by the selected service's
+/// badge: `start` only when it can start (stopped/ERR), `stop` only when it can stop
+/// (idle/busy), so a mis-fired key is a silent no-op rather than a bad command. With
+/// no control sender (a refused, never-running config) it is a no-op.
+fn send_control(
+    control: Option<&ControlSender>,
+    model: &mut DashboardModel,
+    start: bool,
+    recipes: Option<&HashMap<String, SupervisedService>>,
+) {
+    let Some(control) = control else { return };
+    let Some(card) = model.selected_card() else {
+        return;
+    };
+    let gated = if start {
+        card.badge.can_start()
+    } else {
+        card.badge.can_stop()
+    };
+    if !gated {
+        return;
+    }
+    let name = card.name.clone();
+    let command = if start {
+        // Carry the current config-of-record recipe (ADR-0028) so a reloaded-but-stopped
+        // service starts onto the NEW config rather than the supervisor's retained spec.
+        // With no cor (a refused/never-running config) the recipe is `None` — a plain
+        // re-arm from the retained spec, today's behaviour.
+        let recipe = recipes
+            .and_then(|r| r.get(&name))
+            .map(|svc| Box::new(svc.clone()));
+        ServiceControl::Start {
+            name: name.clone(),
+            recipe,
+        }
+    } else {
+        ServiceControl::Stop(name.clone())
+    };
+    control.send(command);
+    // Reflect the in-flight transition immediately (ADR-0026): the engine's later
+    // `Armed` / `Paused(true)` confirmation settles the terminal `idle` / `stopped`.
+    let edge = if start {
+        ServiceEvent::Starting { service: name }
+    } else {
+        ServiceEvent::Stopping { service: name }
+    };
+    model.apply(edge, Instant::now());
+}
+
+/// Seed the dashboard model from config: the config path, the attach instant, and
+/// one card per service (name, trigger label, sandbox indicator), in config order.
+fn seed_dashboard(config: &Config, config_path: &Path) -> DashboardModel {
+    let registry = sandbox_registry(&config.sandboxes);
+    // One launch instant shared by the header uptime and the info-view timing anchors
+    // (ADR-0034): the wall-clock anchor below projects from the same `started`.
+    let started = Instant::now();
+    let cards = config
+        .services
+        .iter()
+        .map(|svc| {
+            let mut card = CardModel::seed(
+                svc.name.clone(),
+                trigger_label(svc),
+                uses_in_sandbox(config, svc, &registry),
+            );
+            // The expanded info-view trigger string is formatted app-side and handed
+            // across pre-rendered (ADR-0034 §2): the settings tree never enters the core.
+            card.trigger_detail = trigger_detail(svc);
+            card
+        })
+        .collect();
+    let mut model = DashboardModel::seed(config_path.display().to_string(), started, cards);
+    // Read the real wall clock once (ADR-0034 §1): seconds since system-local midnight at
+    // launch. The pure core projects every info-view time of day from this + the monotonic
+    // `started`, so no clock read enters `afkd-tui`.
+    let civil = SystemWallClock::new().civil_now("");
+    let started_tod =
+        u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
+    model.set_started_tod(started_tod);
+    model
+}
+
+/// `"interval 30s"`), seeded from config — never probed.
+fn trigger_label(service: &Service) -> String {
+    let kind = &service.trigger.kind;
+    if kind == INTERVAL_KIND {
+        if let Ok(every) = service.trigger.settings.duration("every") {
+            return format!("interval {}s", every.as_secs());
+        }
+    }
+    kind.clone()
+}
+
+/// List-valued keys are space-joined; scalar keys are echoed verbatim. Only keys
+/// actually set appear; a kind outside the expansion set (gitea, `manual`, unknown)
+/// degrades to the bare kind — the same value those info-view rows show today.
+/// Formatted app-side so the settings tree never enters the pure core (the
+/// ADR-0030/ADR-0024 boundary).
+fn trigger_detail(service: &Service) -> String {
+    let kind = service.trigger.kind.as_str();
+    // (key, is_list) in display order, per kind. An empty slice ⇒ the bare-kind fallback.
+    let keys: &[(&str, bool)] = if kind == INTERVAL_KIND {
+        &[("every", false)]
+    } else if kind == DAILY_KIND {
+        &[("at", true), ("days", true), ("timezone", false)]
+    } else if kind == HOURLY_KIND {
+        &[
+            ("at", true),
+            ("between", true),
+            ("days", true),
+            ("timezone", false),
+        ]
+    } else if kind == WATCH_KIND {
+        &[
+            ("paths", true),
+            ("events", true),
+            ("glob", true),
+            ("debounce", false),
+        ]
+    } else if kind == afkd_trello::TRIGGER_KIND {
+        &[
+            ("board", false),
+            ("pick_from", false),
+            ("poll_interval", false),
+            ("max_in_flight", false),
+            ("max_attempts", false),
+        ]
+    } else {
+        // gitea (excluded by scope), `manual`, and any unknown kind → bare kind.
+        return kind.to_string();
+    };
+
+    let settings = &service.trigger.settings;
+    let mut detail = kind.to_string();
+    for (key, is_list) in keys {
+        let value = if *is_list {
+            let items = settings.list(key);
+            if items.is_empty() {
+                continue;
+            }
+            items.join(" ")
+        } else {
+            match settings.opt_scalar(key) {
+                Some(v) if !v.is_empty() => v.to_string(),
+                _ => continue,
+            }
+        };
+        detail.push_str(&format!(" · {key} {value}"));
+    }
+    detail
+}
+
+/// Forward a real SIGINT into the `inbox` (best-effort): install the system
+/// listener and, on a background thread, raise the inbox for each interrupt it
+/// delivers. If installation fails the dashboard still drives shutdown via
+/// `q`/Ctrl-C, so this is a courtesy, not a requirement.
+fn forward_sigint(inbox: &Arc<InterruptInbox>) {
+    if let Ok(listener) = SignalListener::install() {
+        let inbox = Arc::clone(inbox);
+        thread::spawn(move || loop {
+            listener.next_interrupt();
+            inbox.raise();
+        });
+    }
+}
+
+/// A counting interrupt inbox the dashboard `raise`s and the supervisor drains on:
+/// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
+/// unchanged) whose interrupts arrive from the TUI (`q`) and a forwarded real
+/// SIGINT alike. One shutdown mechanism, not two.
+pub(crate) struct InterruptInbox {
+    pending: Mutex<usize>,
+    woken: Condvar,
+}
+
+impl InterruptInbox {
+    /// A fresh inbox with no pending interrupts.
+    pub(crate) fn new() -> Self {
+        Self {
+            pending: Mutex::new(0),
+            woken: Condvar::new(),
+        }
+    }
+
+    /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
+    pub(crate) fn raise(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        *pending += 1;
+        self.woken.notify_one();
+    }
+}
+
+impl SignalSource for InterruptInbox {
+    fn next_interrupt(&self) -> Interrupt {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if *pending > 0 {
+                *pending -= 1;
+                return Interrupt;
+            }
+            pending = self.woken.wait(pending).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::{ConfigLoader, MemoryLoader};
+    use afkd_engine::supervisor::Supervisor;
+    use afkd_system::ChildProcessGroups;
+    use afkd_tui::ServiceEvent;
+
+    /// A two-card model with the selection on row 0, for control-gating tests.
+    fn control_model() -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("nightly_docs", "interval·1h", false),
+            ],
+        )
+    }
+
+    #[test]
+    fn send_control_stops_an_idle_selected_service_and_starts_a_stopped_one() {
+        // The intent→ServiceControl mapping (ADR-0026): `x` on an idle service sends
+        // Stop(name); `s` on a stopped service sends Start(name) — both for the
+        // SELECTED row, resolved from the pure model.
+        let (sender, rx) = control_channel();
+        let mut model = control_model();
+        // Arm deploy_stage → idle; selection is on row 0 (deploy_stage).
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+
+        // `x` (stop) on the idle selected service → Stop(deploy_stage). `ServiceControl`
+        // is no longer `PartialEq` (a recipe carries trait objects, ADR-0028), so the
+        // command is asserted via `matches!` on the variant + name.
+        send_control(Some(&sender), &mut model, false, None);
+        assert!(
+            matches!(rx.try_recv().unwrap(), ServiceControl::Stop(name) if name == "deploy_stage")
+        );
+
+        // Now the service is stopped (badge → Paused via the engine event).
+        model.apply(
+            ServiceEvent::Paused {
+                service: "deploy_stage".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        // `s` (start) on the stopped selected service → Start(deploy_stage).
+        send_control(Some(&sender), &mut model, true, None);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::Start { name, .. } if name == "deploy_stage"
+        ));
+    }
+
+    #[test]
+    fn send_control_is_gated_by_the_selected_badge_state() {
+        // Gating (ADR-0026 §key gating): `s` (start) on an IDLE service is a no-op
+        // (start needs stopped/ERR); `x` (stop) on a STOPPED service is a no-op
+        // (stop needs idle/busy). Neither sends a command.
+        let (sender, rx) = control_channel();
+        let mut model = control_model();
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+
+        // `s` (start) on an idle service: gated out, no command.
+        send_control(Some(&sender), &mut model, true, None);
+        assert!(rx.try_recv().is_err(), "start on idle must not send");
+
+        // Stop it, then `x` (stop) on the already-stopped service: gated out.
+        model.apply(
+            ServiceEvent::Paused {
+                service: "deploy_stage".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        send_control(Some(&sender), &mut model, false, None);
+        assert!(rx.try_recv().is_err(), "stop on stopped must not send");
+    }
+
+    #[test]
+    fn send_control_with_no_sender_is_a_noop() {
+        // A refused (never-running) config has no control sender: `s`/`x` are inert.
+        let mut model = control_model();
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        send_control(None, &mut model, false, None); // no panic, nothing to assert beyond that
+    }
+
+    #[test]
+    fn begin_quit_is_idempotent_and_raises_exactly_one_interrupt() {
+        // `q` → graceful: `begin_quit` enters quitting mode and raises the FIRST
+        // interrupt. A repeated `q` while already quitting must NOT raise again — so it
+        // can never be mistaken for the second (forced) interrupt that only the modal's
+        // `y` (Control::ForceConfirmed) raises.
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        assert!(!model.is_quitting());
+        begin_quit(&mut model, &inbox);
+        assert!(model.is_quitting(), "q enters quitting mode");
+        // Exactly one interrupt is pending now; draining the empty service set with it
+        // yields Graceful (one consumed interrupt = graceful).
+        begin_quit(&mut model, &inbox); // idempotent: no second raise
+        let groups = ChildProcessGroups::new();
+        let signals: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+        let outcome = Supervisor::new(Vec::new()).run(signals, groups.as_ref(), &|_| {});
+        assert_eq!(
+            outcome,
+            Shutdown::Graceful,
+            "one interrupt → graceful, never forced"
+        );
+    }
+
+    #[test]
+    fn q_raises_one_interrupt_and_confirmed_force_raises_a_second() {
+        // The quit machine onto the existing two-interrupt mechanism (ADR-0026): the first
+        // `q` raises the FIRST interrupt (graceful), a second `q` raises the modal, and the
+        // modal's `y` (ForceConfirmed) raises the SECOND (forced). We assert the raised
+        // counts directly against the `SignalSource` the supervisor drains. (The
+        // supervisor's own suite proves the second interrupt escalates to `kill_all`.)
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        quit_pressed(&mut model, &inbox); // q → first interrupt
+        assert!(model.is_quitting());
+        quit_pressed(&mut model, &inbox); // q again → modal, no interrupt
+        assert!(model.is_confirming_force());
+        // `y` on the modal → the second interrupt.
+        dispatch_control(Ok(Control::ForceConfirmed), &mut model, None, &inbox, None);
+        // Two interrupts are now consumable through the SignalSource the supervisor reads
+        // — the first would drive graceful, the second forced.
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+    }
+
+    #[test]
+    fn a_raised_interrupt_drains_the_supervisor_gracefully() {
+        // The composite signal source: a TUI `q` (a `raise`) produces the first
+        // interrupt the supervisor drains on → Graceful, through the SAME
+        // SignalSource seam the real listener satisfies. An empty service set drains
+        // immediately once the first interrupt is consumed.
+        let inbox = Arc::new(InterruptInbox::new());
+        inbox.raise();
+        let groups = ChildProcessGroups::new();
+        let signals: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+        let outcome = Supervisor::new(Vec::new()).run(signals, groups.as_ref(), &|_| {});
+        assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    #[test]
+    fn force_is_reachable_after_ctrl_c_while_filter_typing() {
+        // P0-A: a Ctrl-C while typing a filter enters quitting mode. `begin_quitting`
+        // clears the filter, so `is_filter_typing()` is false — the shell then routes a
+        // second `q` through the list key table (not into the filter), raising the
+        // confirm modal whose `y` forces. Here we cover the app side: the cleared-typing
+        // model lets the modal→`y` flow raise the SECOND interrupt onto the same machine.
+        use afkd_tui::UiIntent;
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        // Type a filter.
+        model.apply_intent(UiIntent::FilterBegin);
+        model.apply_intent(UiIntent::FilterPush('d'));
+        assert!(model.is_filter_typing(), "mid-filter before Ctrl-C");
+        // Ctrl-C while typing → graceful quit (first interrupt) + quitting mode.
+        quit_pressed(&mut model, &inbox); // mirrors Control::Quit handling
+        assert!(model.is_quitting());
+        // Filter typing is now cleared, so the shell uses the LIST key table where a
+        // second `q` raises the modal rather than a filter keystroke.
+        assert!(
+            !model.is_filter_typing(),
+            "quitting cleared the filter (P0-A)"
+        );
+        // Second `q` → modal; `y` → second interrupt onto the same machine.
+        quit_pressed(&mut model, &inbox);
+        assert!(model.is_confirming_force());
+        dispatch_control(Ok(Control::ForceConfirmed), &mut model, None, &inbox, None);
+        assert!(matches!(inbox.next_interrupt(), Interrupt)); // first (graceful)
+        assert!(matches!(inbox.next_interrupt(), Interrupt)); // second (forced)
+    }
+
+    #[test]
+    fn intents_are_gated_while_quitting_so_the_drain_frame_stays() {
+        // P0-B: once quitting, a view-changing/model-mutating intent (here `l`,
+        // LogToggle) must be a no-op — otherwise it would re-open the log view and hide
+        // the ADR-0026 drain-progress frame. Before quitting the same intent applies.
+        use afkd_tui::UiIntent;
+        let mut model = control_model();
+        // Before quitting: `l` opens the log view.
+        apply_intent_gated(&mut model, UiIntent::LogToggle);
+        assert!(model.is_log_view(), "l opens the log view before quitting");
+        // Back to the list, then begin quitting.
+        apply_intent_gated(&mut model, UiIntent::LogToggle);
+        assert!(!model.is_log_view());
+        let inbox = Arc::new(InterruptInbox::new());
+        begin_quit(&mut model, &inbox);
+        assert!(model.is_quitting());
+        // While quitting: `l` is a no-op — the dashboard stays on the (list) drain frame.
+        apply_intent_gated(&mut model, UiIntent::LogToggle);
+        assert!(
+            !model.is_log_view(),
+            "l while quitting is gated (P0-B): stays on the drain frame"
+        );
+        // Navigation is also inert while quitting (selection does not move).
+        let before = model.selected_index();
+        apply_intent_gated(&mut model, UiIntent::SelectDown);
+        assert_eq!(
+            model.selected_index(),
+            before,
+            "navigation gated while quitting"
+        );
+    }
+
+    #[test]
+    fn dispatch_i_opens_and_closes_the_info_view() {
+        // ADR-0030: an `i` (InfoToggle) intent flows through dispatch_control →
+        // apply_intent_gated → the model, opening then closing the info/detail view (no
+        // terminal, no new Control variant — it rides the existing Intent path).
+        use afkd_tui::UiIntent;
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        assert!(!model.is_info_view());
+        let step = dispatch_control(
+            Ok(Control::Intent(UiIntent::InfoToggle)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        assert_eq!(step, Step::Continue);
+        assert!(model.is_info_view(), "i opens the info view");
+        // Toggling again returns to the list.
+        dispatch_control(
+            Ok(Control::Intent(UiIntent::InfoToggle)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        assert!(!model.is_info_view(), "i again returns to the list");
+    }
+
+    #[test]
+    fn dispatch_quit_enters_quitting_and_raises_one_interrupt() {
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        let step = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert_eq!(
+            step,
+            Step::Continue,
+            "quit keeps the loop draining the drain"
+        );
+        assert!(model.is_quitting());
+        // Exactly one interrupt is consumable.
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+    }
+
+    #[test]
+    fn dispatch_first_quit_drains_then_second_shows_confirm_modal() {
+        // AC 7/14: the first `q` enters quitting + raises ONE interrupt; a second `q`
+        // while draining raises the force-confirm modal and raises NOTHING more (only the
+        // modal's `y` forces).
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        let step = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert_eq!(step, Step::Continue);
+        assert!(model.is_quitting());
+        assert!(
+            !model.is_confirming_force(),
+            "first q does not show the modal"
+        );
+        // Second `q`: the modal appears, but no second interrupt is raised yet.
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert!(
+            model.is_confirming_force(),
+            "second q raises the confirm modal"
+        );
+        // Exactly ONE interrupt is consumable (the first); the second press raised none.
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+        // A repeated `q` while the modal is up is a no-op (still no extra interrupt).
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert!(model.is_confirming_force());
+    }
+
+    #[test]
+    fn dispatch_force_confirmed_raises_the_second_interrupt() {
+        // AC 7/14: the modal's `y` (ForceConfirmed) raises the SECOND interrupt → the
+        // forced kill_all path. Drive q (first) → q (modal) → y (second).
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // first interrupt
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // modal up
+        let step = dispatch_control(Ok(Control::ForceConfirmed), &mut model, None, &inbox, None);
+        assert_eq!(step, Step::Continue);
+        // Two interrupts are now consumable (first graceful, second forced).
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+    }
+
+    #[test]
+    fn dispatch_force_cancelled_returns_to_draining() {
+        // AC 7/14: the modal's `n`/`Esc` (ForceCancelled) dismisses it back to plain
+        // draining and raises nothing.
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // first interrupt
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // modal up
+        assert!(model.is_confirming_force());
+        let step = dispatch_control(Ok(Control::ForceCancelled), &mut model, None, &inbox, None);
+        assert_eq!(step, Step::Continue);
+        assert!(!model.is_confirming_force(), "cancel dismisses the modal");
+        assert!(model.is_quitting(), "still draining after cancel");
+        // Only the first interrupt was ever raised.
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+    }
+
+    #[test]
+    fn first_quit_with_nothing_in_flight_drains_gracefully() {
+        // AC 14: with no in-flight fires the first `q` raises one interrupt and the
+        // (empty) service set drains immediately to Graceful — no modal needed.
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert!(model.is_quitting());
+        assert!(!model.is_confirming_force());
+        let groups = ChildProcessGroups::new();
+        let signals: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+        let outcome = Supervisor::new(Vec::new()).run(signals, groups.as_ref(), &|_| {});
+        assert_eq!(
+            outcome,
+            Shutdown::Graceful,
+            "one interrupt + nothing in flight → graceful, no modal"
+        );
+    }
+
+    #[test]
+    fn sigint_path_forces_on_the_second_without_a_modal() {
+        // AC 9/17: a real OS SIGINT bypasses the modal entirely — the signal forwarder
+        // raises the inbox directly. Two raises yield two consumable interrupts and the
+        // model's `is_confirming_force()` stays false (the modal is in-TUI only).
+        let inbox = Arc::new(InterruptInbox::new());
+        let model = control_model();
+        inbox.raise(); // first SIGINT
+        inbox.raise(); // second SIGINT → forces directly
+        assert!(
+            !model.is_confirming_force(),
+            "the SIGINT path never sets the modal flag"
+        );
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+    }
+
+    #[test]
+    fn dispatch_x_stops_the_selected_service() {
+        // AC 10: `x` (StopSelected) sends Stop(name) for the selected service through the
+        // existing send_control path.
+        let inbox = Arc::new(InterruptInbox::new());
+        let (sender, rx) = control_channel();
+        let mut model = control_model();
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        let step = dispatch_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert_eq!(step, Step::Continue);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::Stop(name) if name == "deploy_stage"
+        ));
+    }
+
+    #[test]
+    fn dispatch_start_stop_is_gated_and_inert_while_quitting() {
+        let inbox = Arc::new(InterruptInbox::new());
+        let (sender, rx) = control_channel();
+        let mut model = control_model();
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+
+        // `x` (stop) on the idle selected service → Stop(deploy_stage). Matched via
+        // `matches!` since `ServiceControl` is no longer `PartialEq` (ADR-0028).
+        let step = dispatch_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert_eq!(step, Step::Continue);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::Stop(name) if name == "deploy_stage"
+        ));
+
+        // Once quitting, start/stop are inert (fall through the gated arms).
+        begin_quit(&mut model, &inbox);
+        dispatch_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        dispatch_control(
+            Ok(Control::StartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "start/stop are inert while quitting"
+        );
+    }
+
+    #[test]
+    fn dispatch_intent_applies_then_is_gated_while_quitting() {
+        use afkd_tui::UiIntent;
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        // Before quitting: `l` opens the log view.
+        dispatch_control(
+            Ok(Control::Intent(UiIntent::LogToggle)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        assert!(model.is_log_view());
+        // Back to the list, begin quitting, then `l` is gated.
+        dispatch_control(
+            Ok(Control::Intent(UiIntent::LogToggle)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        begin_quit(&mut model, &inbox);
+        dispatch_control(
+            Ok(Control::Intent(UiIntent::LogToggle)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        assert!(
+            !model.is_log_view(),
+            "intents are gated while quitting (P0-B)"
+        );
+    }
+
+    #[test]
+    fn dispatch_continue_is_a_noop_and_err_stops_the_loop() {
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        // A no-actionable poll keeps the loop going without touching the model.
+        assert_eq!(
+            dispatch_control(Ok(Control::Continue), &mut model, None, &inbox, None),
+            Step::Continue,
+        );
+        assert!(!model.is_quitting());
+        // A terminal read error stops the loop so the RAII guard restores the TTY.
+        assert_eq!(
+            dispatch_control(Err(()), &mut model, None, &inbox, None),
+            Step::Stop,
+        );
+    }
+
+    fn load_src(src: &str) -> Config {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .unwrap()
+    }
+
+    #[test]
+    fn build_supervisor_is_ready_for_a_well_formed_config() {
+        // `build_supervisor` parity with `run`'s path: a well-formed config builds a
+        // ready supervisor (the same construction `run` reaches).
+        let config = load_src(
+            r#"service s { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+        );
+        match crate::build_supervisor(&config).expect("builds") {
+            SupervisorBuild::Ready { .. } => {}
+            SupervisorBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        }
+    }
+
+    #[test]
+    fn seed_dashboard_builds_one_card_per_service_with_trigger_labels() {
+        // The dashboard model is seeded once from config (ADR-0025: reload removed, the
+        // supervisor runs once): one card per service in config order, each with its
+        // trigger label (interval cadence appended, watch by kind).
+        let path = std::path::Path::new("afkd.conf");
+        let config = load_src(
+            r#"
+            service keep { root "/repo" trigger interval { every "30s" } on_trigger { run_cmd "true" } }
+            service added { root "/repo" trigger watch { paths "src" } on_trigger { run_cmd "true" } }
+            "#,
+        );
+        let model = seed_dashboard(&config, path);
+        assert_eq!(model.cards.len(), 2);
+        let keep = model.cards.iter().find(|c| c.name == "keep").unwrap();
+        assert_eq!(keep.trigger_label, "interval 30s");
+        // The expanded info-view detail is seeded alongside the compact label (ADR-0034).
+        assert_eq!(keep.trigger_detail, "interval · every 30s");
+        assert_eq!(keep.fires, 0);
+        let added = model.cards.iter().find(|c| c.name == "added").unwrap();
+        assert_eq!(added.trigger_label, "watch");
+        assert_eq!(added.trigger_detail, "watch · paths src");
+        assert_eq!(added.fires, 0);
+    }
+
+    /// Build a one-service config with the given `trigger <body>` and return that
+    /// service's info-view trigger detail (ADR-0034).
+    fn detail_of(trigger_body: &str) -> String {
+        let src = format!(
+            r#"service s {{ root "/repo" trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+        );
+        let config = load_src(&src);
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        trigger_detail(svc)
+    }
+
+    #[test]
+    fn trigger_detail_expands_each_kind() {
+        // One worked string per kind in the expansion set (ADR-0034 §5).
+        assert_eq!(
+            detail_of(r#"interval { every "30s" }"#),
+            "interval · every 30s"
+        );
+        assert_eq!(
+            detail_of(r#"daily { at "09:00"; days "mon" "tue"; timezone "Europe/Amsterdam" }"#),
+            "daily · at 09:00 · days mon tue · timezone Europe/Amsterdam"
+        );
+        assert_eq!(
+            detail_of(r#"hourly { at ":15"; between "08:00" "20:00" }"#),
+            "hourly · at :15 · between 08:00 20:00"
+        );
+        assert_eq!(
+            detail_of(
+                r#"watch { paths "docs/"; events "modify"; glob "**/*.md"; debounce "500ms" }"#
+            ),
+            "watch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
+        );
+        assert_eq!(
+            detail_of(
+                r#"trello { board "myboard"; pick_from "Inbox"; poll_interval "10s"; max_in_flight "1"; max_attempts "1" }"#
+            ),
+            "trello · board myboard · pick_from Inbox · poll_interval 10s · max_in_flight 1 · max_attempts 1"
+        );
+    }
+
+    #[test]
+    fn trigger_detail_shows_only_set_keys() {
+        // A daily with just `at` omits the unset days/timezone keys entirely (ADR-0034 §5).
+        assert_eq!(detail_of(r#"daily { at "09:00" }"#), "daily · at 09:00");
+    }
+
+    #[test]
+    fn trigger_detail_degrades_to_bare_kind_outside_the_set() {
+        // gitea is excluded by scope → bare kind; an unknown kind degrades gracefully.
+        assert_eq!(detail_of(r#"gitea { }"#), "gitea");
+        assert_eq!(detail_of(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
+    }
+
+    // ---- ADR-0028 cold reload: reload / restart / stop-edge wiring ------------
+
+    /// A no-op per-service sink factory for tests (the default console sink).
+    fn test_sink(_name: &str) -> Arc<dyn afkd_engine::log::LogSink> {
+        SupervisedService::stdio_sink()
+    }
+
+    /// Write `src` to a unique temp config file and seed the model + config-of-record +
+    /// chokepoint from it (the start-up build path), returning the pieces a reload test
+    /// drives. The chokepoint is a plain (no-confiner) `new()`.
+    fn reload_setup(
+        tag: &str,
+        src: &str,
+    ) -> (
+        std::path::PathBuf,
+        DashboardModel,
+        ConfigOfRecord,
+        Arc<ChildProcessGroups>,
+    ) {
+        let dir = std::env::temp_dir().join(format!("afkd-itest-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("afkd.conf");
+        std::fs::write(&path, src).expect("write config");
+        let config = crate::load(&path).expect("config loads");
+        let model = seed_dashboard(&config, &path);
+        let (process_groups, services) = match build_first(&config, None, None).expect("builds") {
+            FirstBuild::Ready {
+                process_groups,
+                services,
+            } => (process_groups, services),
+            FirstBuild::Refused(why) => panic!("fixture build refused: {why}"),
+        };
+        let recipes = services
+            .iter()
+            .map(|s| (s.name.clone(), s.clone()))
+            .collect();
+        (
+            path,
+            model,
+            ConfigOfRecord { config, recipes },
+            process_groups,
+        )
+    }
+
+    /// Mark each named card as running (armed → idle), so the reconcile "running" set
+    /// and the `r` routing see a live instance.
+    fn mark_running(model: &mut DashboardModel, names: &[&str]) {
+        for name in names {
+            model.apply(
+                ServiceEvent::Armed {
+                    service: (*name).into(),
+                },
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Count the `Insert`/`Start`/`Stop` commands on the receiver, by variant.
+    fn classify(rx: &std::sync::mpsc::Receiver<ServiceControl>) -> (usize, usize, usize) {
+        let mut inserts = 0;
+        let mut starts = 0;
+        let mut stops = 0;
+        for cmd in rx.try_iter() {
+            match cmd {
+                ServiceControl::Insert(_) => inserts += 1,
+                ServiceControl::Start { .. } => starts += 1,
+                ServiceControl::Stop(_) => stops += 1,
+            }
+        }
+        (inserts, starts, stops)
+    }
+
+    #[test]
+    fn reload_summary_emits_the_locked_strings() {
+        // The C1 locked table, exact: sentence case, colon separator, no `~`/`+`/`-`.
+        // A reconcile from the four category counts (stale = changed + adopted, since the
+        // engine folds adopted into stale).
+        let recon = |added: usize, removed: usize, changed: usize, adopted: usize| Reconcile {
+            added: (0..added).map(|i| format!("a{i}")).collect(),
+            replaced: vec![],
+            orphaned: (0..removed).map(|i| format!("o{i}")).collect(),
+            adopted: (0..adopted).map(|i| format!("d{i}")).collect(),
+            // stale carries the changed services AND the adopted ones folded in.
+            stale: (0..changed)
+                .map(|i| format!("c{i}"))
+                .chain((0..adopted).map(|i| format!("d{i}")))
+                .collect(),
+        };
+
+        let cases: &[(Reconcile, &str)] = &[
+            (recon(0, 0, 0, 0), "Config reloaded: no changes"),
+            (recon(0, 0, 1, 0), "Config reloaded: 1 service changed"),
+            (recon(0, 0, 3, 0), "Config reloaded: 3 services changed"),
+            (recon(2, 0, 0, 0), "Config reloaded: 2 services added"),
+            (recon(0, 1, 0, 0), "Config reloaded: 1 service removed"),
+            (
+                recon(2, 1, 1, 0),
+                "Config reloaded: 2 added, 1 removed, 1 changed",
+            ),
+            (recon(1, 0, 0, 1), "Config reloaded: 1 added, 1 adopted"),
+        ];
+        for (result, expected) in cases {
+            let got = reload_summary(result);
+            assert_eq!(&got, expected, "got {got:?}");
+            // No diagnostic sigils survive in any summary (C4).
+            for forbidden in ['~', '+', '-'] {
+                assert!(
+                    !got.contains(forbidden),
+                    "summary carries {forbidden:?}: {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reload_success_reports_a_summary_and_swaps_the_cor() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-ok",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // Edit the body (a replace of a running service → drift), reload.
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+        )
+        .unwrap();
+        let (_sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&_sender));
+        let now = Instant::now();
+        // A successful reload reports a summary naming the drift.
+        let flash = model
+            .flash_message(now)
+            .expect("a successful reload flashes");
+        assert_eq!(flash, "Config reloaded: 1 service changed", "got {flash:?}");
+        // The cor swapped to the edited config.
+        assert!(rs.cor.config.services.iter().any(|s| s.name == "a"));
+        // A running edited service is marked stale.
+        assert!(model.cards.iter().find(|c| c.name == "a").unwrap().stale);
+    }
+
+    #[test]
+    fn reload_noop_reports_config_unchanged() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-noop",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let before: Vec<String> = cor.config.services.iter().map(|s| s.name.clone()).collect();
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // Write the identical config back: the freshly built config equals the cor.
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            Some("Config unchanged")
+        );
+        assert_eq!(classify(&rx), (0, 0, 0), "a no-op touches nothing running");
+        let after: Vec<String> = rs
+            .cor
+            .config
+            .services
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(before, after, "the cor service set is unchanged");
+    }
+
+    #[test]
+    fn reload_changed_but_empty_diff_is_success_not_noop() {
+        // A single *stopped* service whose body is edited: the config differs (so not a
+        // no-op) but `stale` is running-only, so the reconcile diff is all-empty. The
+        // "no changes" success summary stands — never the byte-identical "Config unchanged" no-op.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-empty-diff",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        // Seeded cards start `Starting` (a running badge); settle `a` to `Stopped` so the
+        // edited body lands in `replaced` and `stale` (running-only) stays empty.
+        model.apply(
+            ServiceEvent::Paused {
+                service: "a".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a changed reload flashes");
+        // The config differs but the reconcile diff is all-empty → the "no changes" summary
+        // (success), never the byte-identical "Config unchanged" no-op.
+        assert_eq!(flash, "Config reloaded: no changes", "got {flash:?}");
+        assert_ne!(flash, "Config unchanged", "a changed config is not a no-op");
+        assert_eq!(classify(&rx), (0, 0, 0), "the empty diff touches nothing");
+    }
+
+    #[test]
+    fn reload_failure_keeps_last_good_and_flashes() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-bad",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let before: Vec<String> = rs
+            .cor
+            .config
+            .services
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        // A malformed edit: an unknown trigger kind.
+        std::fs::write(&path, r#"service a { trigger bogus { } }"#).unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let now = Instant::now();
+        let flash = model.flash_message(now).expect("a failed reload flashes");
+        assert!(flash.contains("reload failed"), "got {flash:?}");
+        assert!(
+            flash.contains("previous config still active"),
+            "a failed reload states the old config stands: {flash:?}"
+        );
+        let after: Vec<String> = rs
+            .cor
+            .config
+            .services
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(before, after, "the last-good cor is untouched");
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "a failed reload touches nothing running"
+        );
+    }
+
+    #[test]
+    fn reload_refusing_a_new_confiner_need_keeps_last_good_and_flashes() {
+        // Feedback #1 end-to-end: a no-confiner session reloaded with an edit that adds
+        // an `in_sandbox` is refused at reload time — flash set, cor unchanged, nothing
+        // running touched.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-confiner",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"
+            sandbox repo-only { network none; read_write "/repo" }
+            service a {
+              root "/repo"
+              trigger interval { every "1s" }
+              on_trigger { in_sandbox repo-only { run_cmd "x" } }
+            }
+            "#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("the confiner-presence refusal flashes");
+        assert!(
+            flash.contains("previous config still active"),
+            "a refused reload states the old config stands: {flash:?}"
+        );
+        // The cor still has the original unconfined service body (no swap).
+        assert_eq!(classify(&rx), (0, 0, 0), "nothing running is touched");
+    }
+
+    #[test]
+    fn reload_adds_a_new_service_as_stopped_and_sends_insert_but_no_start() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-add",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo" trigger interval { every "2s" } on_trigger { run_cmd "y" } }
+            "#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        // Exactly one Insert (for b), no Start/Stop.
+        assert_eq!(classify(&rx), (1, 0, 0));
+        // The new card is present, seeded Stopped, with its trigger label.
+        let b = model
+            .cards
+            .iter()
+            .find(|c| c.name == "b")
+            .expect("b card added");
+        assert_eq!(b.badge, Badge::Stopped, "added as Stopped, not autostarted");
+        assert_eq!(b.trigger_label, "interval 2s");
+    }
+
+    #[test]
+    fn reload_marks_a_removed_running_service_orphan() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-orphan",
+            r#"
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            "#,
+        );
+        mark_running(&mut model, &["a", "b"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        )
+        .unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let b = model.cards.iter().find(|c| c.name == "b").unwrap();
+        assert!(b.orphan, "a removed-but-running service is flagged orphan");
+        assert_eq!(b.badge, Badge::Idle, "the orphan keeps its running badge");
+    }
+
+    #[test]
+    fn a_returning_id_adopts_the_orphan_no_duplicate() {
+        // The cor lacks `b`, but a running orphan `b` card exists; re-adding `b` adopts
+        // it (orphan cleared) with no duplicate card and no Insert.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-adopt",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        // Inject a running orphan `b` card (a prior reload orphaned it): add it, drive a
+        // fire so its badge is a running state (Idle), then orphan it.
+        model.apply(
+            ServiceEvent::Added {
+                service: "b".into(),
+                trigger_label: "interval 1s".into(),
+                trigger_detail: "interval · every 1s".into(),
+                confined: false,
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::FireStarted {
+                service: "b".into(),
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::FireOk {
+                service: "b".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::Orphaned {
+                service: "b".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            "#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let bs: Vec<_> = model.cards.iter().filter(|c| c.name == "b").collect();
+        assert_eq!(bs.len(), 1, "no duplicate card for the adopted id");
+        assert!(
+            !bs[0].orphan,
+            "the returning id is adopted → orphan cleared"
+        );
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "an adopted id sends no Insert/Start"
+        );
+    }
+
+    #[test]
+    fn adopted_service_is_reported_adopted_not_changed_and_has_no_sigil() {
+        // C3: an adopted-and-drifted service is reported as *adopted* only — it carries no
+        // `*` — so the summary's `changed` count equals the number of `*` sigils shown.
+        // Drive a reload that drifts a running `a` AND re-adopts a running orphan `b`:
+        // reconcile yields stale=[a,b], adopted=[b], so changed = 1.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-adopt-drift",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        // Inject a running orphan `b` (a prior reload orphaned it).
+        model.apply(
+            ServiceEvent::Added {
+                service: "b".into(),
+                trigger_label: "interval 1s".into(),
+                trigger_detail: "interval · every 1s".into(),
+                confined: false,
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::FireStarted {
+                service: "b".into(),
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::FireOk {
+                service: "b".into(),
+                elapsed: Duration::ZERO,
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::Orphaned {
+                service: "b".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // Edit `a` (drift) and re-add `b` (adopt the running orphan).
+        std::fs::write(
+            &path,
+            r#"
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }
+            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            "#,
+        )
+        .unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        // The drifted `a` shows the sigil; the adopted `b` does not (no `*`).
+        assert!(
+            model.cards.iter().find(|c| c.name == "a").unwrap().stale,
+            "the drifted service shows the sigil"
+        );
+        assert!(
+            !model.cards.iter().find(|c| c.name == "b").unwrap().stale,
+            "an adopted service carries no sigil"
+        );
+        // The summary reports `1 changed` (and the adopt), matching the lone `*`.
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a successful reload flashes");
+        assert_eq!(
+            flash, "Config reloaded: 1 changed, 1 adopted",
+            "got {flash:?}"
+        );
+        // changed count (1) == number of `*` sigils shown (1).
+        let sigils = model.cards.iter().filter(|c| c.stale).count();
+        assert_eq!(sigils, 1, "exactly one `*` is shown");
+    }
+
+    #[test]
+    fn reload_marks_stale_via_a_shared_agent_edit() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-stale",
+            r#"
+            agent shared { worker claude { model opus } }
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            "#,
+        );
+        mark_running(&mut model, &["a", "b"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"
+            agent shared { worker claude { model sonnet } }
+            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            "#,
+        )
+        .unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        assert!(model.cards.iter().find(|c| c.name == "a").unwrap().stale);
+        assert!(model.cards.iter().find(|c| c.name == "b").unwrap().stale);
+    }
+
+    #[test]
+    fn reload_outcomes_are_distinguishable() {
+        // Drive a success, a no-op, and a parse error against the same fixture; the three
+        // flash strings are pairwise distinct and each names its outcome family.
+        let original = r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#;
+        let make_sink = test_sink;
+
+        let flash_for = |tag: &str, edit: &str| -> String {
+            let (path, mut model, cor, groups) = reload_setup(tag, original);
+            mark_running(&mut model, &["a"]);
+            let mut rs = ReloadState {
+                config_path: path.as_path(),
+                process_groups: groups,
+                sink_for: &make_sink,
+                reporter: Arc::new(afkd_engine::report::NoopReporter),
+                cor,
+                pending_restart: HashSet::new(),
+                pending_drop: HashSet::new(),
+            };
+            std::fs::write(&path, edit).unwrap();
+            let (sender, _rx) = control_channel();
+            reload_now(&mut rs, &mut model, Some(&sender));
+            model
+                .flash_message(Instant::now())
+                .expect("every outcome flashes")
+                .to_string()
+        };
+
+        let success = flash_for(
+            "distinct-ok",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+        );
+        let noop = flash_for("distinct-noop", original);
+        let error = flash_for("distinct-bad", r#"service a { trigger bogus { } }"#);
+
+        assert!(success.starts_with("Config reloaded"), "got {success:?}");
+        assert_eq!(noop, "Config unchanged");
+        assert!(error.contains("reload failed"), "got {error:?}");
+        assert_ne!(success, noop);
+        assert_ne!(success, error);
+        assert_ne!(noop, error);
+    }
+
+    #[test]
+    fn restart_a_running_service_stops_then_starts_from_current_cor_at_the_edge() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-run",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]); // selection defaults to row 0 = a
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        // `r` on the running selected service → Stop + a pending restart.
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 1),
+            "a running restart sends exactly one Stop"
+        );
+        assert!(rs.pending_restart.contains("a"));
+
+        // A `Ctrl-R` lands mid-drain, swapping the cor recipe; the edge then binds the NEWEST
+        // recipe (read from the current cor, not a snapshot).
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+        )
+        .unwrap();
+        let (reload_sender, _reload_rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&reload_sender));
+
+        // Now the stop edge fires: it re-arms from the current cor recipe.
+        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        match action {
+            EdgeAction::StartFrom(recipe) => assert_eq!(recipe.name, "a"),
+            _ => panic!("a pending restart must yield StartFrom at the edge"),
+        }
+        assert!(!rs.pending_restart.contains("a"), "the deferral fires once");
+    }
+
+    #[test]
+    fn restart_an_orphan_is_stop_and_drop() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-orphan",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        model.apply(
+            ServiceEvent::Orphaned {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(classify(&rx), (0, 0, 1), "an orphan restart sends one Stop");
+        assert!(rs.pending_drop.contains("a"));
+        // At the edge the card is dropped and NO Start is sent.
+        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        assert!(matches!(action, EdgeAction::DropCard));
+        apply_edge_action("a".into(), action, &mut model, Some(&sender));
+        assert!(
+            model.cards.iter().all(|c| c.name != "a"),
+            "the orphan card is dropped"
+        );
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "no Start is sent for a dropped orphan"
+        );
+    }
+
+    #[test]
+    fn a_second_restart_on_a_stopping_service_does_not_double_enqueue() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-double",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, _rx) = control_channel();
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        // The badge is still running (no Paused edge yet); a second `r` does not add a
+        // second pending entry (the set dedups — no double-enqueue).
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            rs.pending_restart.len(),
+            1,
+            "the pending restart is not double-enqueued"
+        );
+    }
+
+    #[test]
+    fn reload_and_restart_are_inert_while_quitting() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "quitting-inert",
+            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let inbox = Arc::new(InterruptInbox::new());
+        let (sender, rx) = control_channel();
+        begin_quit(&mut model, &inbox);
+        dispatch_control(
+            Ok(Control::Reload),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            Some(&mut rs),
+        );
+        dispatch_control(
+            Ok(Control::RestartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            Some(&mut rs),
+        );
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "reload/restart are inert while quitting"
+        );
+        assert!(rs.pending_restart.is_empty() && rs.pending_drop.is_empty());
+    }
+}

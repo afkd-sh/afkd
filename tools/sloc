@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+# Count Rust LOC under crates/. Prefers tokei; falls back to wc -l.
+if command -v tokei >/dev/null 2>&1; then
+  exec tokei crates
+fi
+find crates -name '*.rs' -exec wc -l {} +

@@ -1,0 +1,11 @@
+[package]
+name = "afkd-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd vendor-blind sandbox policy algebra (ADR-0011): the canonical ResolvedPolicy + `compose` (validate the intent keys, take the per-axis meet, force the structural dirs read-write) + the `Confiner` port. Key-aware (it interprets network/read_only/read_write) but tool-blind — it names no isolation backend. Pure: no I/O, reusable by the runtime chokepoint and by offline validation."
+
+[dependencies]
+afkd-config.workspace = true
+afkd-engine.workspace = true

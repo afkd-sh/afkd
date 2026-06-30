@@ -1,0 +1,128 @@
+//! The control seam: the **write-side** mirror of the read-only
+//! [`Reporter`](crate::report::Reporter) (ADR-0026).
+//!
+//! Where the observer carries events *out* of the supervisor, this carries
+//! commands *in*: a front-end (the `afkd-tui` dashboard) can **start** or
+//! **stop** an *individual* service while the supervisor runs. The seam is
+//! **OS-free and vendor-blind** — a plain enum naming a service by `String`, with
+//! no TTY, no `std::process`, and no render vocabulary, exactly like the observer.
+//!
+//! The supervisor owns the receiver; the front-end holds the sender. Like the
+//! observer's `with_reporter`, the control channel is **optional**: the supervisor
+//! takes an `Option<Receiver<ServiceControl>>`, and with `None` attached it blocks only
+//! on the interrupt and behaves byte-for-byte as before (the headless `run` path is
+//! unchanged).
+
+use crate::supervisor::SupervisedService;
+
+/// A command into the supervisor naming one service (ADR-0026, ADR-0028).
+///
+/// Names a service — and, for the reload primitives, carries the engine-native
+/// [`SupervisedService`] recipe the command arms from. It still names no OS or
+/// process concept; the recipe is an engine type built by the wiring, not a config or
+/// vendor one. The supervisor reads these off the receiver half ([`control_channel`])
+/// and dispatches per-service start/stop:
+///
+/// - [`Start`](ServiceControl::Start) — re-run the service's `init`, then re-arm its
+///   trigger on a fresh thread with a fresh stop. A no-op if it is not currently
+///   stopped. With `recipe: Some(_)` the supervisor **replaces** the retained spec
+///   with the supplied one before arming (the ADR-0028 replaceable-spec amendment, so
+///   a reloaded service starts onto the current config); with `None` it re-arms from
+///   the retained spec (today's headless behaviour, byte-for-byte).
+/// - [`Stop`](ServiceControl::Stop) — flip *that* service's stop so its in-flight
+///   fire drains, run its `cleanup`, then park the service. A no-op if it is
+///   already stopped.
+/// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
+///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
+///   A no-op if a service of that name already exists.
+///
+/// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
+/// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A
+/// hand-written [`Debug`](std::fmt::Debug) prints the variant + service name and elides
+/// the opaque recipe; tests match on the variant rather than comparing by value.
+pub enum ServiceControl {
+    /// Start (re-arm) the named service — only if it is currently stopped. `recipe`
+    /// `Some(_)` replaces the retained spec before arming; `None` re-arms from it.
+    Start {
+        /// The service to (re-)arm.
+        name: String,
+        /// The replacement arm-recipe, or `None` to re-arm from the retained spec.
+        recipe: Option<Box<SupervisedService>>,
+    },
+    /// Stop (drain → cleanup → park) the named service — only if it is running.
+    Stop(String),
+    /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
+    /// later `Start` arms it. A no-op if the name already exists.
+    Insert(Box<SupervisedService>),
+}
+
+impl std::fmt::Debug for ServiceControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Print the variant + service name; the recipe is opaque (trait objects), so it
+        // is elided to keep the seam vendor-blind and the impl total.
+        match self {
+            ServiceControl::Start { name, recipe } => f
+                .debug_struct("Start")
+                .field("name", name)
+                .field("recipe", &recipe.as_ref().map(|_| "<recipe>"))
+                .finish(),
+            ServiceControl::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
+            ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
+        }
+    }
+}
+
+/// The sender half a front-end holds to drive per-service start/stop. A best-effort
+/// handle: a send after the supervisor has wound down is simply dropped (the front-end
+/// never back-pressures or panics on the run).
+#[derive(Clone)]
+pub struct ControlSender {
+    tx: std::sync::mpsc::Sender<ServiceControl>,
+}
+
+impl ControlSender {
+    /// Send a control command to the supervisor. Best-effort: a closed channel (the
+    /// supervisor wound down) drops the command rather than faulting.
+    pub fn send(&self, control: ServiceControl) {
+        let _ = self.tx.send(control);
+    }
+}
+
+/// Build a connected control pair: the [`ControlSender`] the front-end holds and the
+/// receiver the supervisor owns (passed to
+/// [`with_control`](crate::supervisor::Supervisor::with_control) as `Some(rx)`).
+pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ServiceControl>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (ControlSender { tx }, rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sent_command_arrives_on_the_receiver() {
+        // `ServiceControl` is no longer `PartialEq` (a recipe carries trait objects),
+        // so the round-trip is asserted via `matches!` on the variant + name rather
+        // than an `assert_eq!` by value (ADR-0028).
+        let (sender, rx) = control_channel();
+        sender.send(ServiceControl::Stop("svc".into()));
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        assert!(matches!(rx.recv().unwrap(), ServiceControl::Stop(name) if name == "svc"));
+        assert!(matches!(
+            rx.recv().unwrap(),
+            ServiceControl::Start { name, recipe: None } if name == "svc"
+        ));
+    }
+
+    #[test]
+    fn a_send_after_the_receiver_drops_is_silently_ignored() {
+        let (sender, rx) = control_channel();
+        drop(rx);
+        // No panic, no fault — the front-end never back-pressures the run.
+        sender.send(ServiceControl::Stop("svc".into()));
+    }
+}

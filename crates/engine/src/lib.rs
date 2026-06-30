@@ -1,0 +1,109 @@
+//! afkd agentic engine: the **pure control flow** of the runtime plus the
+//! **concept seams** the effectful adapters implement (ADR-0005 decision 2,
+//! ADR-0006 §8.1).
+//!
+//! This crate has no `std::process`, no real filesystem/git, and no signal
+//! handling. Everything that touches the outside world is a trait defined in a
+//! concept-named seam module ([`command`], [`filesystem`], [`worktree`],
+//! [`clock`], [`interrupt`], [`process`], [`step`]); everything timing-related
+//! goes through a [`clock::Clock`] the tests fake. The dependency arrow points
+//! *into* this crate, so effectful code physically cannot leak back in — the
+//! interpreter, triggers, and supervisor are unit-testable with mock seams, a
+//! [`worker::MockWorker`], a fake clock, and a scripted signal source,
+//! with zero real-world effects.
+//!
+//! Modules form a one-way internal DAG, leaves first:
+//! - [`signal`] — the [`signal::Signal`] control-flow result vocabulary (leaf).
+//! - [`sync`] — the [`sync::StopToken`] cooperative stop primitive (leaf).
+//! - [`recover`] — the [`recover::RecoveryScope`] thread-local marker (leaf): a
+//!   self-recovering thread (a trigger catching its own unit panic to keep
+//!   polling) marks its `catch_unwind` window so a process-global panic hook
+//!   stands down rather than tearing down a shared terminal mid-session.
+//! - [`report`] — the [`report::Reporter`] observer seam and the
+//!   [`report::ReportHandle`] carried in the context (leaf, ADR-0024): a
+//!   fire-and-forget, OS-free, vendor-blind seam an attached front-end implements,
+//!   defaulting to a zero-cost [`report::NoopReporter`].
+//! - [`log`] — the [`log::LogSink`] log-capture seam (leaf, ADR-0027): generalises
+//!   *where* a service's prefixed output lines go. The default [`log::StdioSink`]
+//!   keeps headless output byte-for-byte identical; an interactive front-end's
+//!   capturing sink routes lines off the terminal into a scrollback buffer. Defined
+//!   here (not `system`) so the supervisor's fault diagnostics can route through it
+//!   too while the crate stays OS-free.
+//! - [`context`] — the [`context::RunContext`] threaded through a run, plus
+//!   literal path resolution (leaf; carries a [`report::ReportHandle`]).
+//! - [`sandbox`] — the confinement **carriage** seam (ADR-0011 §6/§7): the opaque
+//!   [`sandbox::SandboxStack`] of [`sandbox::SandboxPolicy`] attachments carried
+//!   to the spawn chokepoint but never interpreted here, plus the OS-free
+//!   confinement *data* ([`sandbox::SpawnDirs`], [`sandbox::LaunchPlan`],
+//!   [`sandbox::ConfinementError`]). The composition meet and the `Confiner` port
+//!   live in the key-aware `afkd-sandbox` crate; `system` composes the stack at
+//!   the chokepoint and a backend applies the result.
+//! - the concept seams the adapters implement (sit above the leaves):
+//!   [`command`], [`filesystem`], [`worktree`], [`clock`], [`interrupt`],
+//!   [`process`], the per-fire [`step::StepsRunner`], and the [`worker`] seam
+//!   ([`worker::Worker`] + [`worker::MockWorker`], folded in from the former
+//!   `afkd-worker` crate per ADR-0006 §8.1).
+//! - [`skills`] — the pure skill-preparation step (ADR-0017 §5/§6, Revision §2):
+//!   resolve named skills against the search roots through the
+//!   [`filesystem::FileSystem`] seam, stage each flat under the run's scratch plugin
+//!   dir (never `.claude/`, ADR-0019), and grant the resolved dir reachable
+//!   read-only. Vendor-blind and OS-free; unit-tested against a fake FS.
+//! - [`interp`] — the step interpreter: the sequence runner, every step kind,
+//!   and prompt reading (via the [`filesystem::FileSystem`] seam), wiring the
+//!   skill-prep step at the `run_agent` chokepoint.
+//! - [`wallclock`] — the [`wallclock::WallClock`] **calendar** seam (ADR-0016 §5):
+//!   the engine's only civil-time source, defined here and satisfied in `system`
+//!   over an IANA database; the monotonic [`clock::Clock`] stays calendar-blind.
+//! - [`schedule`] — the pure `daily`/`hourly` schedule arithmetic (ADR-0016 §2/§5):
+//!   given the configured `at`/`days`/`between` and a [`wallclock::CivilTime`], the
+//!   [`std::time::Duration`] to the next firing instant, fakeable and unit-tested.
+//! - [`fire`] — the no-overlap single-slot [`fire::FireSlot`] the `drive` loops use
+//!   to coalesce a burst of fires into one follow-up run (ADR-0016 §4).
+//! - [`fswatch`] — the [`fswatch::FsWatch`] **filesystem-watch** seam (ADR-0016 §6):
+//!   the engine's only file-change source, defined here and satisfied in `system`
+//!   over a vendor watch crate; yields OS-free [`fswatch::PathEvent`]s, faked in tests.
+//! - [`glob`] — the dependency-free shell-glob matcher the `watch` path filter uses
+//!   (ADR-0016 §3); pure, OS-free, unit-tested against strings.
+//! - [`watch`] — the [`watch::WatchTrigger`]: the pure glob/ignore/event
+//!   [`watch::WatchFilter`] plus the trailing-debounce state machine over the
+//!   [`fswatch::FsWatch`] source (ADR-0016 §3/§6).
+//! - [`trigger`] — the [`trigger::Trigger`] seam and the [`trigger::IntervalTrigger`],
+//!   [`trigger::DailyTrigger`], and [`trigger::HourlyTrigger`] implementations.
+//! - [`supervisor`] — the service supervisor and the shutdown state machine.
+
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![warn(missing_docs)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod clock;
+pub mod command;
+pub mod context;
+pub mod control;
+pub mod filesystem;
+pub mod fire;
+pub mod fswatch;
+pub mod glob;
+pub mod interp;
+pub mod interrupt;
+pub mod log;
+pub mod logclock;
+pub mod narrate;
+pub mod process;
+pub mod readiness;
+pub mod recover;
+pub mod report;
+pub mod sandbox;
+pub mod schedule;
+pub mod signal;
+pub mod skills;
+pub mod step;
+pub mod supervisor;
+pub mod sync;
+pub mod trigger;
+pub mod wallclock;
+pub mod watch;
+pub mod worker;
+pub mod worktree;
+
+#[cfg(test)]
+mod testutil;

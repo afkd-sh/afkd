@@ -1,0 +1,80 @@
+//! End-to-end **watch trigger** test: a service armed with `trigger watch` fires
+//! its `on_trigger` when a watched path changes, producing observable side
+//! effects — proven through the whole binary (config → watcher → supervisor →
+//! interpreter → spawn), complementing the engine-seam `FakeFsWatch` tests.
+//!
+//! ## Beating watcher-arm timing
+//!
+//! The OS file watcher arms asynchronously after the service starts, so a single
+//! early write could be missed. Instead of guessing a fixed arm delay, the test
+//! **repeatedly touches** the watched path until the sentinel marker appears.
+//! The sentinel guard (`if run_cmd "test ! -f done.marker" { … }`) makes every fire past
+//! the first a no-op, so repeated writes are safe and the observable artifact is
+//! stable no matter how many change events land. This keeps the e2e deterministic
+//! rather than timing-sensitive (the pre-authorized fallback in the plan — demote
+//! to a smoke-level "arms and drains" assertion — proved unnecessary).
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+
+/// A `watch` trigger fires when a file under a watched path is created/modified:
+/// the guarded `on_trigger` writes `result.txt` and touches the marker. We drive
+/// the change ourselves and wait on the marker, then drain cleanly on interrupt.
+#[test]
+fn watch_trigger_fires_when_a_watched_path_changes() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger watch {
+            paths    "watched"
+            events   create modify
+            debounce 50ms
+          }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    // The watched root must exist when the watcher arms (the watcher refuses a
+    // missing path); create it before spawning.
+    let watched = dir.path().join("watched");
+    std::fs::create_dir_all(&watched).expect("mk watched dir");
+
+    let child = spawn_run(dir.path());
+
+    // Repeatedly touch a file under the watched path until the marker appears.
+    // The guard makes every fire idempotent, so over-writing is harmless and the
+    // loop simply outlasts however long the watcher takes to arm.
+    let marker = dir.path().join(DONE);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut fired = false;
+    let mut n = 0u32;
+    while Instant::now() < deadline {
+        n += 1;
+        std::fs::write(watched.join("file.txt"), format!("change {n}\n"))
+            .expect("write watched file");
+        if wait_for(&marker, Duration::from_millis(300)) {
+            fired = true;
+            break;
+        }
+    }
+
+    interrupt(child.id());
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    assert!(
+        fired,
+        "the watch trigger never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+}

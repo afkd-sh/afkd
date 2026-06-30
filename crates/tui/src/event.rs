@@ -1,0 +1,294 @@
+//! The view-model adapter over the engine's [`Reporter`] vocabulary (ADR-0024).
+//!
+//! The engine defines the observer seam; this module consumes it, defining **no**
+//! parallel vocabulary of its own beyond the [`ServiceEvent`] value the channel
+//! carries (a one-to-one transcription of a [`Reporter`] call). The
+//! [`ChannelReporter`] is the `Arc<dyn Reporter>` the app attaches to the
+//! supervisor: each engine call becomes one `ServiceEvent` pushed onto an
+//! `mpsc::Sender`, drained by the shell's tick loop on the main thread. Service
+//! threads only ever *send*; the render loop only ever *reads* — no shared mutable
+//! model crosses threads.
+
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use afkd_engine::report::Reporter;
+
+/// One observed event folded into the dashboard model.
+///
+/// **Two groups, one fold.** Most variants are a direct one-to-one transcription of a
+/// [`Reporter`] method call: [`ChannelReporter`] turns each engine call into one of
+/// these and sends it down the channel (the engine seam is clock-free, so the shell
+/// stamps an arrival [`std::time::Instant`] when it folds the event).
+///
+/// The **reconcile group** ([`Added`](ServiceEvent::Added),
+/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted),
+/// [`StaleChanged`](ServiceEvent::StaleChanged)) is different (ADR-0028): these are
+/// **app-synthesized** by the cold-reload wiring and applied **app-side** via
+/// [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the *same* single
+/// fold reducer the Reporter transcriptions take, so every model transition stays in one
+/// auditable place. They are **never** produced by [`ChannelReporter`] and **never**
+/// cross the engine channel; the engine `Reporter` trait is untouched and never learns
+/// the word "stale". Routing them through `apply` (rather than a second pure-model
+/// method) keeps the model's one-pathway boundary intact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceEvent {
+    /// [`Reporter::service_armed`].
+    Armed {
+        /// The service that armed.
+        service: String,
+    },
+    /// [`Reporter::service_paused`].
+    Paused {
+        /// The service whose pause state changed.
+        service: String,
+        /// The new pause state.
+        paused: bool,
+    },
+    /// [`Reporter::fire_started`].
+    FireStarted {
+        /// The service whose fire began.
+        service: String,
+    },
+    /// [`Reporter::step_entered`].
+    StepEntered {
+        /// The service the breadcrumb belongs to.
+        service: String,
+        /// The render-agnostic breadcrumb label.
+        breadcrumb: String,
+    },
+    /// [`Reporter::fire_ok`].
+    FireOk {
+        /// The service whose fire finished cleanly.
+        service: String,
+        /// The engine-measured fire duration (authoritative; the model folds it
+        /// rather than subtracting arrival instants).
+        elapsed: Duration,
+    },
+    /// [`Reporter::fire_failed`].
+    FireFailed {
+        /// The service whose fire faulted.
+        service: String,
+        /// The fault's message.
+        reason: String,
+        /// The engine-measured fire duration (authoritative; the model folds it
+        /// rather than subtracting arrival instants).
+        elapsed: Duration,
+    },
+    /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
+    /// visible error indicator without counting it as a failed fire.
+    Errored {
+        /// The service whose trigger/service diagnostic fired.
+        service: String,
+        /// The diagnostic's message.
+        reason: String,
+    },
+    /// [`Reporter::service_crashed`]: the service exited involuntarily (its `init`
+    /// faulted), so it is no longer running — folded to the terminal `crashed` badge.
+    Crashed {
+        /// The service that crashed.
+        service: String,
+        /// The crash's message (the init-fault reason).
+        reason: String,
+    },
+    // --- optimistic transitional group (ADR-0026): app-synthesized, never
+    // Reporter-transcribed, never channel-carried. The dashboard owns the control
+    // channel, so when it sends a `Start`/`Stop` it folds one of these to reflect the
+    // in-flight transition *immediately*; the engine's later `Armed` / `Paused(true)`
+    // confirmation settles the terminal `idle` / `stopped`. Folded app-side via
+    // `DashboardModel::apply` so every transition stays in the one reducer. ---
+    /// A start is in flight (the dashboard sent a `Start`): show the `starting`
+    /// transitional badge until `Armed` confirms `idle` (or `Crashed` overrides it).
+    Starting {
+        /// The service being started.
+        service: String,
+    },
+    /// A stop is in flight (the dashboard sent a `Stop`): show the `stopping`
+    /// transitional badge until `Paused(true)` confirms `stopped`.
+    Stopping {
+        /// The service being stopped.
+        service: String,
+    },
+    // --- reconcile group (ADR-0028): app-synthesized, never Reporter-transcribed,
+    // never channel-carried; folded app-side via `DashboardModel::apply`. ---
+    /// A new service from a reload (the reconcile "added" case): append a card seeded
+    /// as Stopped (not auto-started), with its trigger label + sandbox indicator.
+    Added {
+        /// The new service's name.
+        service: String,
+        /// The trigger·cadence label to seed the card with (the compact list cell).
+        trigger_label: String,
+        /// The expanded info-view trigger string (ADR-0034), parallel to
+        /// `trigger_label` — so a reconcile-added service gets full detail too.
+        trigger_detail: String,
+        /// Whether the new service applies an `in_sandbox` scope (the indicator).
+        confined: bool,
+    },
+    /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
+    /// card orphan; its running badge is left untouched.
+    Orphaned {
+        /// The orphaned service's name.
+        service: String,
+    },
+    /// A returning id re-bound to its running orphan (the reconcile "adopted" case):
+    /// clear the orphan flag.
+    Adopted {
+        /// The re-bound service's name.
+        service: String,
+    },
+    /// An effective-definition drift hint (the reconcile "stale" case): set or clear
+    /// the card's stale flag.
+    StaleChanged {
+        /// The service whose stale state changed.
+        service: String,
+        /// The new stale state.
+        stale: bool,
+    },
+}
+
+/// The [`Reporter`] the app attaches: every engine call is transcribed to a
+/// [`ServiceEvent`] and sent down the channel. An `mpsc::Sender` is already `Sync`
+/// (rustc ≥ 1.96), so the bare sender is shared across every service thread without a
+/// `Mutex` (and so without a poison branch). A send that fails — the receiver (the
+/// shell) has gone — is dropped: the dashboard is a best-effort observer, never a
+/// back-pressure on the run.
+pub struct ChannelReporter {
+    tx: Sender<ServiceEvent>,
+}
+
+impl ChannelReporter {
+    /// Build a reporter that sends each event on `tx`.
+    pub fn new(tx: Sender<ServiceEvent>) -> Self {
+        Self { tx }
+    }
+
+    /// Best-effort send: drop the event if the receiver is gone (never
+    /// `unwrap`/`expect`, never block the run).
+    fn emit(&self, event: ServiceEvent) {
+        let _ = self.tx.send(event);
+    }
+}
+
+impl Reporter for ChannelReporter {
+    fn service_armed(&self, service: &str) {
+        self.emit(ServiceEvent::Armed {
+            service: service.to_string(),
+        });
+    }
+
+    fn service_paused(&self, service: &str, paused: bool) {
+        self.emit(ServiceEvent::Paused {
+            service: service.to_string(),
+            paused,
+        });
+    }
+
+    fn fire_started(&self, service: &str) {
+        self.emit(ServiceEvent::FireStarted {
+            service: service.to_string(),
+        });
+    }
+
+    fn step_entered(&self, service: &str, breadcrumb: &str) {
+        self.emit(ServiceEvent::StepEntered {
+            service: service.to_string(),
+            breadcrumb: breadcrumb.to_string(),
+        });
+    }
+
+    fn fire_ok(&self, service: &str, elapsed: Duration) {
+        self.emit(ServiceEvent::FireOk {
+            service: service.to_string(),
+            elapsed,
+        });
+    }
+
+    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.emit(ServiceEvent::FireFailed {
+            service: service.to_string(),
+            reason: reason.to_string(),
+            elapsed,
+        });
+    }
+
+    fn service_error(&self, service: &str, reason: &str) {
+        self.emit(ServiceEvent::Errored {
+            service: service.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+
+    fn service_crashed(&self, service: &str, reason: &str) {
+        self.emit(ServiceEvent::Crashed {
+            service: service.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn each_reporter_call_transcribes_to_one_event() {
+        let (tx, rx) = mpsc::channel();
+        let reporter = ChannelReporter::new(tx);
+        reporter.service_armed("svc");
+        reporter.fire_started("svc");
+        reporter.step_entered("svc", "in_worktree");
+        reporter.fire_ok("svc", Duration::from_millis(29));
+        reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.service_paused("svc", true);
+        reporter.service_error("svc", "board unreachable");
+        reporter.service_crashed("svc", "init failed: boom");
+        let got: Vec<ServiceEvent> = rx.try_iter().collect();
+        assert_eq!(
+            got,
+            vec![
+                ServiceEvent::Armed {
+                    service: "svc".into()
+                },
+                ServiceEvent::FireStarted {
+                    service: "svc".into()
+                },
+                ServiceEvent::StepEntered {
+                    service: "svc".into(),
+                    breadcrumb: "in_worktree".into()
+                },
+                // The engine-measured `elapsed` lands on the event verbatim.
+                ServiceEvent::FireOk {
+                    service: "svc".into(),
+                    elapsed: Duration::from_millis(29)
+                },
+                ServiceEvent::FireFailed {
+                    service: "svc".into(),
+                    reason: "boom".into(),
+                    elapsed: Duration::from_millis(7)
+                },
+                ServiceEvent::Paused {
+                    service: "svc".into(),
+                    paused: true
+                },
+                ServiceEvent::Errored {
+                    service: "svc".into(),
+                    reason: "board unreachable".into()
+                },
+                ServiceEvent::Crashed {
+                    service: "svc".into(),
+                    reason: "init failed: boom".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_send_after_the_receiver_drops_is_silently_ignored() {
+        let (tx, rx) = mpsc::channel();
+        let reporter = ChannelReporter::new(tx);
+        drop(rx);
+        // No panic, no fault — the dashboard never back-pressures the run.
+        reporter.fire_ok("svc", Duration::ZERO);
+    }
+}

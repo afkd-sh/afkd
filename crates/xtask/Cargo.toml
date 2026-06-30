@@ -1,0 +1,15 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd build/dev automation (cargo-xtask). Not a production crate; depends on nothing in the workspace DAG."
+publish = false
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

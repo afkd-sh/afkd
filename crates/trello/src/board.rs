@@ -1,0 +1,663 @@
+//! The mockable card-board seam the Trello trigger drives, plus an in-memory
+//! mock board (`MockBoard`, test-only) for offline tests.
+//!
+//! [`TrelloTrigger`](crate::trigger::TrelloTrigger) does network I/O, so
+//! it is an effectful provider adapter — but its *logic* (the comment-based claim
+//! lock, resume, attempt counting, lifecycle actions) is unit-tested with no
+//! network by talking only to this trait. The real implementation lives beside
+//! it in [`crate::client`]; this module owns the trait, the plain value
+//! types it exchanges, the typed [`BoardError`], and the mock.
+//!
+//! The trait carries only what the trigger needs, **by meaning** — resolve a
+//! named list, read/post/delete comments, move/archive/complete a card — so the
+//! Trello REST mapping stays confined to the real adapter.
+
+use std::time::SystemTime;
+
+use thiserror::Error;
+
+use crate::settings::ListPosition;
+
+/// A card on the board: the unit of work the trigger turns into a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// The card's stable identity on the board.
+    pub id: String,
+    /// The card's short title (the first line of the task text).
+    pub title: String,
+    /// The card's longer description (the task-text body; empty when absent).
+    pub description: String,
+}
+
+/// A comment on a card: the trigger's claims and attempt markers are comments,
+/// so it reads them back to judge a claim and to count failed attempts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    /// The comment's stable identity (used to delete a claim we posted).
+    pub id: String,
+    /// The comment body.
+    pub text: String,
+    /// The identity of whoever posted the comment.
+    pub author: String,
+    /// When the comment was posted, as the board reports it. Claim lifetimes are
+    /// measured from each claim's own post time, so this is read, never trusted
+    /// against a local clock.
+    pub posted_at: SystemTime,
+}
+
+/// A failure reaching the board, tagged with the stage it struck so a swallowed
+/// poll error logs *where* it happened.
+#[derive(Debug, Error)]
+pub enum BoardError {
+    /// The board answered with a non-success HTTP status.
+    #[error("trello {stage}: board returned status {status}")]
+    Status {
+        /// The stage of work the call belonged to (e.g. `list cards`).
+        stage: &'static str,
+        /// The HTTP status code returned.
+        status: u16,
+    },
+    /// The request never produced a response (connection/transport failure).
+    #[error("trello {stage}: no response ({reason})")]
+    Transport {
+        /// The stage of work the call belonged to.
+        stage: &'static str,
+        /// A human-readable transport reason.
+        reason: String,
+    },
+    /// The response body could not be decoded into the expected shape.
+    #[error("trello {stage}: undecodable response ({reason})")]
+    Decode {
+        /// The stage of work the call belonged to.
+        stage: &'static str,
+        /// A human-readable decode reason.
+        reason: String,
+    },
+    /// A named list was not found on the board.
+    #[error("trello {stage}: no list named '{name}'")]
+    ListNotFound {
+        /// The stage of work the call belonged to.
+        stage: &'static str,
+        /// The list name that was sought.
+        name: String,
+    },
+}
+
+impl BoardError {
+    /// The stage label this error was tagged with (for swallowed-poll logging).
+    pub fn stage(&self) -> &'static str {
+        match self {
+            BoardError::Status { stage, .. }
+            | BoardError::Transport { stage, .. }
+            | BoardError::Decode { stage, .. }
+            | BoardError::ListNotFound { stage, .. } => stage,
+        }
+    }
+}
+
+/// The card-board operations the trigger needs, by meaning (not by REST shape).
+///
+/// `Send + Sync` because the trigger shares one client across its poll loop and
+/// the background unit threads it launches.
+pub trait BoardClient: Send + Sync {
+    /// Resolve the id of the list named `name` on board `board_id`.
+    fn resolve_list(&self, board_id: &str, name: &str) -> Result<String, BoardError>;
+
+    /// List the cards currently in list `list_id`, in board order.
+    fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError>;
+
+    /// Read the comments on card `card_id`.
+    fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError>;
+
+    /// Post `text` as a comment on card `card_id`, returning the created comment
+    /// (its id and post time, which the claim lock needs).
+    fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError>;
+
+    /// Delete comment `comment_id` from card `card_id` (releasing a claim lease).
+    fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError>;
+
+    /// Move card `card_id` into list `list_id`, landing at `position`.
+    fn move_card(
+        &self,
+        card_id: &str,
+        list_id: &str,
+        position: ListPosition,
+    ) -> Result<(), BoardError>;
+
+    /// Archive (close) card `card_id`.
+    fn archive_card(&self, card_id: &str) -> Result<(), BoardError>;
+
+    /// Mark card `card_id` complete (set its done state).
+    fn complete_card(&self, card_id: &str) -> Result<(), BoardError>;
+}
+
+/// Sharing a board behind an [`Arc`](std::sync::Arc) keeps it a `BoardClient`,
+/// so a caller can retain a handle while also handing the trigger a boxed client.
+impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
+    fn resolve_list(&self, board_id: &str, name: &str) -> Result<String, BoardError> {
+        (**self).resolve_list(board_id, name)
+    }
+    fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError> {
+        (**self).list_cards(list_id)
+    }
+    fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
+        (**self).card_comments(card_id)
+    }
+    fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
+        (**self).post_comment(card_id, text)
+    }
+    fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
+        (**self).delete_comment(card_id, comment_id)
+    }
+    fn move_card(
+        &self,
+        card_id: &str,
+        list_id: &str,
+        position: ListPosition,
+    ) -> Result<(), BoardError> {
+        (**self).move_card(card_id, list_id, position)
+    }
+    fn archive_card(&self, card_id: &str) -> Result<(), BoardError> {
+        (**self).archive_card(card_id)
+    }
+    fn complete_card(&self, card_id: &str) -> Result<(), BoardError> {
+        (**self).complete_card(card_id)
+    }
+}
+
+#[cfg(test)]
+pub use mock::{Action, MockBoard};
+
+#[cfg(test)]
+mod mock {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// A list and the cards it holds.
+    #[derive(Default)]
+    struct List {
+        id: String,
+        name: String,
+        cards: Vec<String>,
+    }
+
+    /// The mutable state of one card on the mock board.
+    #[derive(Default)]
+    struct CardState {
+        title: String,
+        description: String,
+        comments: Vec<Comment>,
+        complete: bool,
+        archived: bool,
+    }
+
+    /// What a recorded board mutation was.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Action {
+        /// A card was moved to a list at a position.
+        Move {
+            /// The card moved.
+            card: String,
+            /// The destination list id.
+            list: String,
+            /// Where in the list it landed.
+            position: ListPosition,
+        },
+        /// A card was archived.
+        Archive(String),
+        /// A card was marked complete.
+        Complete(String),
+        /// A comment was deleted from a card.
+        DeleteComment {
+            /// The card the comment was on.
+            card: String,
+            /// The deleted comment id.
+            comment: String,
+        },
+    }
+
+    /// An in-memory [`BoardClient`] with controllable comment post times.
+    ///
+    /// Tests seed lists, cards, and comments (each with an explicit post time),
+    /// then drive the trigger against it and inspect the recorded actions. A
+    /// stage can be made to fail to exercise the swallow-and-continue path.
+    #[derive(Default)]
+    pub struct MockBoard {
+        lists: Mutex<Vec<List>>,
+        cards: Mutex<HashMap<String, CardState>>,
+        actions: Mutex<Vec<Action>>,
+        /// A stage name that should fail with a transport error, if any.
+        fail_stage: Mutex<Option<&'static str>>,
+        /// A stage name that should panic (not error), if any — used to drive the
+        /// trigger's panic-safe slot release.
+        panic_stage: Mutex<Option<&'static str>>,
+        /// Monotonic counter giving each posted comment a unique id + time.
+        next_post: AtomicU64,
+    }
+
+    impl MockBoard {
+        /// A fresh, empty board.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Add a named list, returning its id (its name doubles as its id).
+        pub fn add_list(&self, name: &str) -> String {
+            let mut lists = lock(&self.lists);
+            lists.push(List {
+                id: name.to_string(),
+                name: name.to_string(),
+                cards: Vec::new(),
+            });
+            name.to_string()
+        }
+
+        /// Add a card to a list with a title and description.
+        pub fn add_card(&self, list: &str, id: &str, title: &str, description: &str) {
+            lock(&self.lists)
+                .iter_mut()
+                .find(|l| l.id == list)
+                .expect("list exists")
+                .cards
+                .push(id.to_string());
+            lock(&self.cards).insert(
+                id.to_string(),
+                CardState {
+                    title: title.to_string(),
+                    description: description.to_string(),
+                    ..CardState::default()
+                },
+            );
+        }
+
+        /// Seed a pre-existing comment on a card, posted `secs` seconds after the
+        /// epoch (the explicit post time the claim lock reasons about).
+        pub fn seed_comment(&self, card: &str, id: &str, text: &str, secs: u64) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .comments
+                .push(Comment {
+                    id: id.to_string(),
+                    text: text.to_string(),
+                    author: "seed".to_string(),
+                    posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+                });
+        }
+
+        /// Make every call belonging to `stage` fail until cleared.
+        pub fn fail(&self, stage: &'static str) {
+            *lock(&self.fail_stage) = Some(stage);
+        }
+
+        /// Make every call belonging to `stage` panic, reproducing a board call
+        /// that panics mid-wind-down (the slot-stranding vector).
+        pub fn panic_on(&self, stage: &'static str) {
+            *lock(&self.panic_stage) = Some(stage);
+        }
+
+        /// Stop failing.
+        pub fn clear_failure(&self) {
+            *lock(&self.fail_stage) = None;
+        }
+
+        /// Set the wall-clock base (seconds since epoch) the next posted comment
+        /// is stamped with, so a test controls a fresh claim's post time.
+        pub fn set_clock(&self, secs: u64) {
+            self.next_post.store(secs, Ordering::SeqCst);
+        }
+
+        /// The mutations recorded so far, in order.
+        pub fn actions(&self) -> Vec<Action> {
+            lock(&self.actions).clone()
+        }
+
+        /// The current comments on a card (for assertions).
+        pub fn comments_on(&self, card: &str) -> Vec<Comment> {
+            lock(&self.cards)
+                .get(card)
+                .map(|c| c.comments.clone())
+                .unwrap_or_default()
+        }
+
+        fn guard(&self, stage: &'static str) -> Result<(), BoardError> {
+            if *lock(&self.panic_stage) == Some(stage) {
+                panic!("mock board panic at stage '{stage}'");
+            }
+            if *lock(&self.fail_stage) == Some(stage) {
+                Err(BoardError::Transport {
+                    stage,
+                    reason: "mock failure".into(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl BoardClient for MockBoard {
+        fn resolve_list(&self, _board_id: &str, name: &str) -> Result<String, BoardError> {
+            self.guard("resolve list")?;
+            lock(&self.lists)
+                .iter()
+                .find(|l| l.name == name)
+                .map(|l| l.id.clone())
+                .ok_or_else(|| BoardError::ListNotFound {
+                    stage: "resolve list",
+                    name: name.to_string(),
+                })
+        }
+
+        fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError> {
+            self.guard("list cards")?;
+            let lists = lock(&self.lists);
+            let cards = lock(&self.cards);
+            let Some(list) = lists.iter().find(|l| l.id == list_id) else {
+                return Ok(Vec::new());
+            };
+            Ok(list
+                .cards
+                .iter()
+                .filter_map(|id| {
+                    cards.get(id).filter(|c| !c.archived).map(|c| Card {
+                        id: id.clone(),
+                        title: c.title.clone(),
+                        description: c.description.clone(),
+                    })
+                })
+                .collect())
+        }
+
+        fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
+            self.guard("read comments")?;
+            Ok(lock(&self.cards)
+                .get(card_id)
+                .map(|c| c.comments.clone())
+                .unwrap_or_default())
+        }
+
+        fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
+            self.guard("post comment")?;
+            let secs = self.next_post.fetch_add(1, Ordering::SeqCst);
+            let comment = Comment {
+                id: format!("c{secs}"),
+                text: text.to_string(),
+                author: "mock-self".into(),
+                posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+            };
+            lock(&self.cards)
+                .get_mut(card_id)
+                .expect("card exists")
+                .comments
+                .push(comment.clone());
+            Ok(comment)
+        }
+
+        fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
+            self.guard("delete comment")?;
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                card.comments.retain(|c| c.id != comment_id);
+            }
+            lock(&self.actions).push(Action::DeleteComment {
+                card: card_id.to_string(),
+                comment: comment_id.to_string(),
+            });
+            Ok(())
+        }
+
+        fn move_card(
+            &self,
+            card_id: &str,
+            list_id: &str,
+            position: ListPosition,
+        ) -> Result<(), BoardError> {
+            self.guard("move card")?;
+            let mut lists = lock(&self.lists);
+            for list in lists.iter_mut() {
+                list.cards.retain(|c| c != card_id);
+            }
+            if let Some(dest) = lists.iter_mut().find(|l| l.id == list_id) {
+                match position {
+                    ListPosition::Top => dest.cards.insert(0, card_id.to_string()),
+                    ListPosition::Bottom => dest.cards.push(card_id.to_string()),
+                }
+            }
+            lock(&self.actions).push(Action::Move {
+                card: card_id.to_string(),
+                list: list_id.to_string(),
+                position,
+            });
+            Ok(())
+        }
+
+        fn archive_card(&self, card_id: &str) -> Result<(), BoardError> {
+            self.guard("archive card")?;
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                card.archived = true;
+            }
+            lock(&self.actions).push(Action::Archive(card_id.to_string()));
+            Ok(())
+        }
+
+        fn complete_card(&self, card_id: &str) -> Result<(), BoardError> {
+            self.guard("complete card")?;
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                card.complete = true;
+            }
+            lock(&self.actions).push(Action::Complete(card_id.to_string()));
+            Ok(())
+        }
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[test]
+    fn resolve_list_finds_by_name_else_errors() {
+        let board = MockBoard::new();
+        let id = board.add_list("Up for Grabs");
+        assert_eq!(board.resolve_list("b", "Up for Grabs").unwrap(), id);
+        assert!(matches!(
+            board.resolve_list("b", "Missing"),
+            Err(BoardError::ListNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn cards_listed_in_order_and_skip_archived() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_card("src", "c2", "two", "d2");
+        assert_eq!(
+            board
+                .list_cards("src")
+                .unwrap()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["c1", "c2"]
+        );
+        board.archive_card("c1").unwrap();
+        assert_eq!(
+            board
+                .list_cards("src")
+                .unwrap()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["c2"]
+        );
+    }
+
+    #[test]
+    fn posted_comments_get_increasing_times_and_delete_removes() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.set_clock(100);
+        let a = board.post_comment("c1", "first").unwrap();
+        let b = board.post_comment("c1", "second").unwrap();
+        assert!(b.posted_at > a.posted_at);
+        board.delete_comment("c1", &a.id).unwrap();
+        let left = board.comments_on("c1");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, b.id);
+    }
+
+    #[test]
+    fn failure_injection_is_scoped_to_a_stage() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.fail("list cards");
+        assert!(board.list_cards("src").is_err());
+        board.clear_failure();
+        assert!(board.list_cards("src").is_ok());
+    }
+
+    #[test]
+    fn list_cards_on_an_unknown_list_is_empty() {
+        let board = MockBoard::new();
+        assert!(board.list_cards("nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn move_to_bottom_appends_and_records_the_action() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_list("dst");
+        board.add_card("dst", "c0", "zero", "");
+        board.add_card("src", "c1", "one", "");
+        board.move_card("c1", "dst", ListPosition::Bottom).unwrap();
+        assert_eq!(
+            board
+                .list_cards("dst")
+                .unwrap()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["c0", "c1"],
+        );
+        assert_eq!(
+            board.actions(),
+            vec![Action::Move {
+                card: "c1".into(),
+                list: "dst".into(),
+                position: ListPosition::Bottom,
+            }]
+        );
+    }
+
+    #[test]
+    fn complete_card_marks_complete_and_records_the_action() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.complete_card("c1").unwrap();
+        assert_eq!(board.actions(), vec![Action::Complete("c1".into())]);
+    }
+
+    #[test]
+    fn failure_injection_covers_every_stage() {
+        for stage in [
+            "resolve list",
+            "read comments",
+            "post comment",
+            "delete comment",
+            "move card",
+            "archive card",
+            "complete card",
+        ] {
+            let board = MockBoard::new();
+            board.add_list("src");
+            board.add_card("src", "c1", "one", "");
+            board.fail(stage);
+            let err = match stage {
+                "resolve list" => board.resolve_list("b", "src").err(),
+                "read comments" => board.card_comments("c1").err(),
+                "post comment" => board.post_comment("c1", "x").err(),
+                "delete comment" => board.delete_comment("c1", "z").err(),
+                "move card" => board.move_card("c1", "src", ListPosition::Top).err(),
+                "archive card" => board.archive_card("c1").err(),
+                "complete card" => board.complete_card("c1").err(),
+                _ => unreachable!(),
+            };
+            assert_eq!(err.expect("stage fails").stage(), stage);
+        }
+    }
+}
+
+#[cfg(test)]
+mod board_error_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn stage_is_reported_for_every_error_variant() {
+        assert_eq!(
+            BoardError::Status {
+                stage: "list cards",
+                status: 500
+            }
+            .stage(),
+            "list cards"
+        );
+        assert_eq!(
+            BoardError::Transport {
+                stage: "move card",
+                reason: "boom".into()
+            }
+            .stage(),
+            "move card"
+        );
+        assert_eq!(
+            BoardError::Decode {
+                stage: "post comment",
+                reason: "bad".into()
+            }
+            .stage(),
+            "post comment"
+        );
+        assert_eq!(
+            BoardError::ListNotFound {
+                stage: "resolve list",
+                name: "X".into()
+            }
+            .stage(),
+            "resolve list"
+        );
+    }
+
+    #[test]
+    fn arc_board_delegates_every_operation_to_the_inner_board() {
+        let board = Arc::new(MockBoard::new());
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "desc");
+
+        // Read paths delegate.
+        assert_eq!(board.resolve_list("b", "src").unwrap(), "src");
+        assert_eq!(board.list_cards("src").unwrap().len(), 1);
+        assert!(board.card_comments("c1").unwrap().is_empty());
+
+        // Mutating paths delegate (post/delete/move/archive/complete).
+        let posted = board.post_comment("c1", "hi").unwrap();
+        board.delete_comment("c1", &posted.id).unwrap();
+        board.move_card("c1", "src", ListPosition::Top).unwrap();
+        board.complete_card("c1").unwrap();
+        board.archive_card("c1").unwrap();
+
+        // The Arc handle and the inner board are the same state.
+        assert!(board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Archive(c) if c == "c1")));
+        assert!(board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Complete(c) if c == "c1")));
+    }
+}

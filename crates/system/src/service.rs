@@ -1,0 +1,874 @@
+//! The [`StepsRunner`] adapter bridging a trigger to the engine interpreter.
+//!
+//! A [`ServiceRunner`] owns one service's effectful seams (worker, command
+//! runner, filesystem, worktrees) plus its workflow/agent registries and step
+//! body. Each fire derives a per-run context from the trigger's base context and
+//! interprets the service's steps once.
+//!
+//! How the per-run scratch directory is chosen depends on the trigger (its
+//! [`ScratchPolicy`]):
+//! - [`ScratchPolicy::PerRunSubdir`] (the interval trigger): the base scratch is
+//!   a shared *root*, so each fire mints a unique run token and a fresh per-run
+//!   subdirectory under it — created here, the one effect this layer adds.
+//! - [`ScratchPolicy::CallerPrepared`] (the card-board trigger): the trigger has
+//!   already prepared a per-card-attempt scratch directory (named from the card
+//!   id + attempt#) and written the task text into it, so the runner uses the
+//!   base context verbatim.
+//!
+//! It implements an engine seam using engine types; no control-flow *logic*
+//! lives here, only the per-run setup the pure interpreter cannot do itself.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use afkd_config::{Agent, EnvBinding, Step, Workflow};
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::filesystem::FileSystem;
+use afkd_engine::interp::Interpreter;
+use afkd_engine::sandbox::SandboxPolicy;
+use afkd_engine::signal::Signal;
+use afkd_engine::skills::SkillPrep;
+use afkd_engine::step::StepsRunner;
+use afkd_engine::worker::Worker;
+
+use crate::clock::SystemClock;
+use crate::command::ShellCommandRunner;
+use crate::fs::RealFileSystem;
+use crate::prefix::LinePrefix;
+use crate::subprocess::ChildProcessGroups;
+use crate::worktree::GitWorktrees;
+
+/// How [`ServiceRunner`] obtains each fire's per-run scratch directory.
+pub enum ScratchPolicy {
+    /// Mint a fresh per-run subdirectory under the base scratch root, naming it
+    /// from `prefix` + a monotonic counter (the interval trigger).
+    PerRunSubdir {
+        /// Token-safe slug prefixing each run token / scratch subdir name.
+        prefix: String,
+        /// Monotonic per-fire counter.
+        counter: AtomicU64,
+    },
+    /// Use the base context verbatim: the caller already prepared a unique
+    /// per-run scratch directory and its contents (the card-board trigger).
+    CallerPrepared,
+}
+
+/// The service's "program" handed to a [`ServiceRunner`]: the per-fire body plus
+/// the workflow/agent registries its steps resolve names against. Grouped so the
+/// three values that always travel together into a runner stay together at the
+/// call site (and keep the constructors under the positional-argument limit).
+pub struct ServiceDef {
+    /// The `on_trigger` body run once per trigger fire (ADR-0012 §2).
+    pub on_trigger: Vec<Step>,
+    /// Workflows a `run_workflow` step resolves by name.
+    pub workflows: Vec<Workflow>,
+    /// Agents a `run_agent` step resolves by name.
+    pub agents: Vec<Agent>,
+    /// The service-level `env { … }` baseline bindings (ADR-0023), merged onto
+    /// every fire's context beneath any enclosing `in_env` scope. Empty for a
+    /// service with no `env` block.
+    pub env: Vec<EnvBinding>,
+}
+
+/// The two name-derived labels a service carries, grouped so the slug source and
+/// the human-readable label travel together. Both originate from the service name
+/// at the wiring call site, so pairing them removes the transposition hazard of
+/// two adjacent name-derived arguments and keeps [`ServiceRunner::new`] under the
+/// positional-argument limit.
+pub struct ServiceLabels {
+    /// The slug source for run tokens / scratch dir names (via [`sanitize`]).
+    pub token_prefix: String,
+    /// The human-readable `[name]` label stamped on the service's command output.
+    pub prefix: LinePrefix,
+}
+
+/// Drives one service's steps on each trigger fire.
+pub struct ServiceRunner {
+    worker: Arc<dyn Worker + Send + Sync>,
+    commands: ShellCommandRunner,
+    fs: RealFileSystem,
+    worktrees: GitWorktrees,
+    /// The shared child process-group adapter, doubling as the engine's
+    /// [`afkd_engine::process::ProcessGroups`] seam so the interpreter can cut
+    /// an over-running agent run short on its deadline (ADR-0006 OQ1).
+    process_groups: Arc<ChildProcessGroups>,
+    /// The clock seam handed to the interpreter (ADR-0009 §8). The real
+    /// [`SystemClock`] is stateless, so one shared instance serves every fire; a
+    /// future `sleep` step waits on it. Slice-A plumbing: no current step reads
+    /// it.
+    clock: SystemClock,
+    workflows: Vec<Workflow>,
+    agents: Vec<Agent>,
+    /// The service's per-fire body — the `on_trigger` block (ADR-0012 §2), run
+    /// once each time the trigger fires. The once-per-lifetime `init`/`cleanup`
+    /// bodies are handed to [`StepsRunner::run_body`] directly by the supervisor
+    /// and are not stored here.
+    on_trigger: Vec<Step>,
+    scratch: ScratchPolicy,
+    /// The named confinement policies an `in_sandbox NAME` scoping step resolves
+    /// against (ADR-0015 §2). Assembled **key-blind** by the wiring (each entry
+    /// pairs a top-level `sandbox` name with its opaque [`SandboxPolicy`]); the
+    /// interpreter looks a name up here and pushes the attachment onto the run's
+    /// confinement stack for the body's dynamic extent. There is no per-service
+    /// sandbox seed anymore (ADR-0015 §3): confinement is applied only by
+    /// `in_sandbox`, so a service with no `in_sandbox` step is unsandboxed.
+    sandboxes: Vec<(String, SandboxPolicy)>,
+    /// The **resolved** service-level environment baseline (ADR-0023): the `env`
+    /// block's literal bindings, computed once at construction. Merged onto every
+    /// fire's context in [`Self::context_for`] (after the scratch-policy match, so it
+    /// reaches both the interval and the caller-prepared/Trello path), winning a
+    /// clash with a wiring-injected base var. Empty for a service with no `env`.
+    service_env: BTreeMap<String, String>,
+    /// The skill-preparation config the interpreter resolves/stages/grants an
+    /// agent's skills with (ADR-0017 §4/§8 Revision §2): the search roots and the
+    /// `kind → staging-subdir` map, assembled once config-wide by the wiring and
+    /// handed to every fire's interpreter. Empty by default (no roots/kinds) ⇒
+    /// skill staging is a no-op, so a config that names no skills is unaffected.
+    skill_prep: SkillPrep,
+    /// The per-fire captured-output payload stamped onto every fire's context
+    /// (ADR-0027): the service's capturing sink plus its rendered `[name]` prefix, so a
+    /// `run_agent` worker streams its child stdout/stderr into the same scrollback the
+    /// `run_cmd` path uses. `None` headless (the worker drains its pipes as before). Held
+    /// here — not on the base context — because [`Self::context_for`] rebuilds a fresh
+    /// context for the `PerRunSubdir` policy and would otherwise drop a base-stamped
+    /// value (the same reason `report`/`stop` are carried forward).
+    worker_capture: Option<afkd_engine::log::CapturedOutput>,
+    /// The per-fire **narration** channel stamped onto every fire's context (the
+    /// service-log overhaul): the service's stamped sink plus its rendered `[name]`
+    /// prefix, through which the interpreter frames its tagged step start/result
+    /// lines. Built **unconditionally** (both modes — the stamped sink reaches the
+    /// console headless and the scrollback interactive), so narration appears on both
+    /// surfaces. Held here — not on the base context — for the same `PerRunSubdir`
+    /// rebuild reason as `worker_capture`. Also handed to the worktree adapter (so its
+    /// real git commands narrate through the one channel) by [`Self::with_narration`].
+    narration: Option<afkd_engine::log::CapturedOutput>,
+}
+
+impl ServiceRunner {
+    /// Build a runner for one service.
+    ///
+    /// `repo` is the service's working location (the worktree base); `worker` is
+    /// a shared `Arc` so production injects one vendor-blind worker router across
+    /// every service (ADR-0006 §6) while tests inject a mock. The command runner,
+    /// filesystem, and worktree adapters are built over the shared `process_groups`,
+    /// which is also retained as the interpreter's process-group seam.
+    ///
+    /// `labels` carries the two name-derived values (both from the service name at
+    /// the wiring call site): `token_prefix`, the slug source for run tokens /
+    /// scratch dir names (via [`sanitize`]), and `prefix`, the human-readable
+    /// `[name]` label stamped on the service's command output.
+    pub fn new(
+        worker: Arc<dyn Worker + Send + Sync>,
+        process_groups: Arc<ChildProcessGroups>,
+        repo: impl Into<PathBuf>,
+        def: ServiceDef,
+        labels: ServiceLabels,
+    ) -> Self {
+        let ServiceLabels {
+            token_prefix,
+            prefix,
+        } = labels;
+        Self::with_scratch_policy(
+            worker,
+            process_groups,
+            repo,
+            def,
+            ScratchPolicy::PerRunSubdir {
+                prefix: sanitize(&token_prefix),
+                counter: AtomicU64::new(0),
+            },
+            prefix,
+        )
+    }
+
+    /// Build a runner with an explicit [`ScratchPolicy`] (the card-board trigger
+    /// uses [`ScratchPolicy::CallerPrepared`]). `prefix` is the human-readable
+    /// `[name]` label stamped on the service's command output; this path needs no
+    /// slug source because the caller supplies the scratch policy directly.
+    pub fn with_scratch_policy(
+        worker: Arc<dyn Worker + Send + Sync>,
+        process_groups: Arc<ChildProcessGroups>,
+        repo: impl Into<PathBuf>,
+        def: ServiceDef,
+        scratch: ScratchPolicy,
+        prefix: LinePrefix,
+    ) -> Self {
+        let repo = repo.into();
+        let ServiceDef {
+            on_trigger,
+            workflows,
+            agents,
+            env,
+        } = def;
+        // Resolve the service `env` baseline once into its literal values (ADR-0023).
+        let service_env = resolve_env(&env);
+        Self {
+            worker,
+            commands: ShellCommandRunner::new(Arc::clone(&process_groups), prefix),
+            fs: RealFileSystem::new(),
+            worktrees: GitWorktrees::new(repo, Arc::clone(&process_groups)),
+            process_groups,
+            clock: SystemClock::new(),
+            workflows,
+            agents,
+            on_trigger,
+            scratch,
+            sandboxes: Vec::new(),
+            service_env,
+            skill_prep: SkillPrep::default(),
+            worker_capture: None,
+            narration: None,
+        }
+    }
+
+    /// Set the named confinement policies `in_sandbox NAME` steps resolve against
+    /// (ADR-0015 §2). Assembled key-blind by the wiring; left empty when the
+    /// config defines no `sandbox`. The base context is always unsandboxed — a
+    /// policy is applied only by an `in_sandbox` scope in a step body.
+    pub fn with_sandboxes(mut self, sandboxes: Vec<(String, SandboxPolicy)>) -> Self {
+        self.sandboxes = sandboxes;
+        self
+    }
+
+    /// Set the skill-preparation config the interpreter uses to resolve, stage, and
+    /// grant an agent's skills (ADR-0017 §4/§8 Revision §2). Assembled once
+    /// config-wide by the wiring (the search roots + the `kind → staging-subdir`
+    /// map); left empty (no roots/kinds) when nothing names a skill, in which case
+    /// skill staging is a no-op.
+    pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
+        self.skill_prep = skill_prep;
+        self
+    }
+
+    /// Route this service's `run_cmd` output through `sink` instead of the default
+    /// console [`StdioSink`](afkd_engine::log::StdioSink) (ADR-0027): the
+    /// interactive front-end installs a capturing sink so a child's stdout/stderr is
+    /// retained for the per-service log view and never reaches the alternate-screen
+    /// terminal. The headless `run` path leaves this unset, so output stays
+    /// byte-for-byte on the console.
+    pub fn with_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
+        self.commands.set_sink(sink);
+        self
+    }
+
+    /// Set the per-fire captured-output payload stamped onto every fire's context so a
+    /// `run_agent` worker streams its child stdout/stderr into the service's scrollback
+    /// (ADR-0027) — the `run_agent` sibling of [`Self::with_sink`]. Left `None` headless,
+    /// where the worker drains its pipes byte-for-byte as before. The interactive
+    /// front-end passes the same `Arc` sink it hands `with_sink`, so an agent's output
+    /// and a `run_cmd`'s output share one ring.
+    pub fn with_worker_capture(
+        mut self,
+        capture: Option<afkd_engine::log::CapturedOutput>,
+    ) -> Self {
+        self.worker_capture = capture;
+        self
+    }
+
+    /// Set the per-fire narration channel (the service-log overhaul): stored for
+    /// [`Self::context_for`] to stamp onto every fire's context **and** handed to the
+    /// worktree adapter via `set_narration`, so the interpreter's tagged step lines and
+    /// the adapter's real git-command lines ride the one shared channel.
+    pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
+        self.worktrees.set_narration(narration.clone());
+        self.narration = narration;
+        self
+    }
+
+    /// Derive the per-run context for one fire from `base`, per the policy.
+    fn context_for(&self, base: &RunContext) -> RunContext {
+        let mut ctx = match &self.scratch {
+            ScratchPolicy::PerRunSubdir { prefix, counter } => {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let token = RunToken::new(format!("{prefix}-{n}"));
+                let scratch = base.scratch_dir.join(token.as_str());
+                // The one effect this layer adds: make the per-run scratch area
+                // exist before the steps (and the agent) reference it.
+                // Best-effort: a failure surfaces later as a missing-file fault
+                // in a step, not a panic here.
+                let _ = self.fs.create_dir_all(&scratch);
+                let mut ctx = RunContext::new(base.working_dir.clone(), scratch, token);
+                ctx.extra_env = base.extra_env.clone();
+                // The base context is unsandboxed (ADR-0015 §3): a policy is applied
+                // only by an `in_sandbox` scope the interpreter pushes per body.
+                // Carry the run's cooperative stop forward from the base the
+                // trigger stamped it onto (ADR-0009 §8), so the per-run context
+                // the interpreter sees can observe a graceful-shutdown flip.
+                ctx.stop = base.stop.clone();
+                // Carry the run's observer handle forward, exactly as the stop is
+                // (ADR-0024 §2f): this arm builds a FRESH RunContext, so without
+                // this the supervisor's ReportingRunner-stamped handle would be
+                // reset to the no-op default here — silently dropping every
+                // breadcrumb for the interval/daily/hourly/watch triggers.
+                ctx.report = base.report.clone();
+                ctx
+            }
+            // The trigger already prepared (and populated) the scratch directory;
+            // its context is used verbatim (unsandboxed at the base, ADR-0015 §3).
+            ScratchPolicy::CallerPrepared => base.clone(),
+        };
+        // Merge the resolved service `env` baseline AFTER the match (ADR-0023, B1):
+        // both scratch policies route through here, so applying it post-match reaches
+        // the interval path AND the caller-prepared/Trello path — the exact services
+        // carrying the wiring-injected creds this feature composes with. The baseline
+        // wins a clash with the wiring-injected base var (deliberate shadowing, Q3);
+        // an enclosing `in_env` later wins over it (applied by the interpreter).
+        for (name, value) in &self.service_env {
+            ctx.extra_env.insert(name.clone(), value.clone());
+        }
+        // Stamp the per-fire captured-output payload AFTER the scratch-policy match
+        // (ADR-0027), so it reaches BOTH the `PerRunSubdir` rebuild — which mints a
+        // fresh `RunContext` that would otherwise drop a base-stamped field — and the
+        // `CallerPrepared`/Trello path. This is what lets a `run_agent` worker stream
+        // its child output into the service's scrollback. `None` headless.
+        ctx.captured_output = self.worker_capture.clone();
+        // Stamp the per-fire narration channel the SAME way and for the SAME
+        // carry-forward reason (the service-log overhaul): it must reach both scratch
+        // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
+        // step lines land on every trigger, not just the caller-prepared one.
+        ctx.narration = self.narration.clone();
+        ctx
+    }
+}
+
+/// Resolve a binding list into its literal values (ADR-0023): each binding's value
+/// is taken verbatim. A later binding wins a name clash (intra-block duplicates are
+/// already a load-time fault).
+fn resolve_env(bindings: &[EnvBinding]) -> BTreeMap<String, String> {
+    let mut resolved = BTreeMap::new();
+    for binding in bindings {
+        resolved.insert(binding.name.clone(), binding.value.clone());
+    }
+    resolved
+}
+
+impl StepsRunner for ServiceRunner {
+    fn run_once(&self, base: &RunContext) -> Signal {
+        // The per-fire entry is just the arbitrary-body entry over the service's
+        // stored `on_trigger` body (ADR-0012 §4): one interpreter, one context
+        // construction, used identically for `init`/`on_trigger`/`cleanup`.
+        self.run_body(base, &self.on_trigger)
+    }
+
+    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+        // Derive the per-run context exactly as a fire does — same scratch policy
+        // and run-token minting — and hand the interpreter the same `in_sandbox`
+        // registry, so an `init`/`cleanup` spawn is confined identically to an
+        // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
+        // inside the body (ADR-0015 §2/§3), never by a per-service seed.
+        let ctx = self.context_for(base);
+        Interpreter::new(
+            &*self.worker,
+            &self.commands,
+            &self.fs,
+            &self.worktrees,
+            &self.workflows,
+            &self.agents,
+            self.process_groups.as_ref(),
+            &self.clock,
+            &self.sandboxes,
+            &self.skill_prep,
+        )
+        .run(body, &ctx)
+    }
+}
+
+/// Reduce a service name to a token-safe slug (used in run tokens, scratch dir
+/// names, and worktree branch names): keep word characters, fold the rest to
+/// `-`.
+fn sanitize(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if slug.is_empty() {
+        "run".to_string()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::SettingsTree;
+    use afkd_engine::worker::{MockWorker, RunOutcome};
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    fn base_in(dir: &TempDir) -> RunContext {
+        RunContext::new(
+            dir.path(),
+            dir.path().join("scratch"),
+            RunToken::new("base"),
+        )
+    }
+
+    fn agent(name: &str) -> Agent {
+        Agent {
+            name: name.into(),
+            line: 1,
+            worker_kind: "test-worker".into(),
+            timeout: Duration::from_secs(3600),
+            skills: Vec::new(),
+            settings: SettingsTree::default(),
+        }
+    }
+
+    #[test]
+    fn run_once_drives_a_real_command_and_creates_scratch() {
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunCmd {
+                    cmd: "true".into(),
+                    timeout: None,
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "watcher".into(),
+                prefix: LinePrefix::plain("watcher"),
+            },
+        );
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        // The per-run scratch dir was created under the base scratch root.
+        assert!(dir.path().join("scratch/watcher-0").exists());
+    }
+
+    #[test]
+    fn run_once_drives_an_agent_via_the_injected_worker() {
+        let dir = TempDir::new().unwrap();
+        let mock = MockWorker::new();
+        mock.push(RunOutcome::finished());
+        let runner = ServiceRunner::new(
+            Arc::new(mock),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunAgent {
+                    name: "planner".into(),
+                    over: afkd_config::AgentOverride {
+                        prompt: afkd_config::Prompt::Inline("hi".into()),
+                        ..Default::default()
+                    },
+                }],
+                workflows: Vec::new(),
+                agents: vec![agent("planner")],
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "svc".into(),
+                prefix: LinePrefix::plain("svc"),
+            },
+        );
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+    }
+
+    #[test]
+    fn skill_prep_stages_a_resolved_skill_flat_under_scratch() {
+        // ADR-0017 §4/§6/§8 Revision §1/§2/§3 end to end through the runner: a
+        // skill-prep config with a real search root + a scratch-relative staging
+        // subdir drives the interpreter to stage the resolved skill FLAT under
+        // <scratch>/<subdir>/skills/<flat> when an agent runs — never under the
+        // working dir, never `.claude/` (ADR-0019). The per-fire scratch dir the
+        // runner mints (`<scratch root>/<svc>-0`) is where the plugin lands.
+        use std::collections::HashMap;
+        let dir = TempDir::new().unwrap();
+        // Plant a resolvable skill (its SKILL.md) under a real search root.
+        let root = dir.path().join("skills-root");
+        std::fs::create_dir_all(root.join("code/review")).unwrap();
+        std::fs::write(root.join("code/review/SKILL.md"), "do review").unwrap();
+
+        let mock = MockWorker::new();
+        mock.push(RunOutcome::finished());
+        let mut subdirs = HashMap::new();
+        subdirs.insert("test-worker".to_string(), PathBuf::from("plugin"));
+        let skill_prep = SkillPrep::new(vec![root.clone()], subdirs);
+
+        let mut planner = agent("planner");
+        planner.skills = vec!["code/review".into()];
+        let runner = ServiceRunner::new(
+            Arc::new(mock),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunAgent {
+                    name: "planner".into(),
+                    over: afkd_config::AgentOverride {
+                        prompt: afkd_config::Prompt::Inline("go".into()),
+                        ..Default::default()
+                    },
+                }],
+                workflows: Vec::new(),
+                agents: vec![planner],
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "svc".into(),
+                prefix: LinePrefix::plain("svc"),
+            },
+        )
+        .with_skill_prep(skill_prep);
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        // The resolved skill was staged (as a unit) FLAT under the per-fire scratch
+        // dir's plugin subdir, with the namespaced name flattened (`/` → `-`).
+        let staged = dir.path().join("scratch/svc-0/plugin/skills/code-review");
+        assert!(staged.exists(), "expected staged skill at {staged:?}");
+        // Nothing was written under the working dir.
+        assert!(!dir.path().join(".claude/skills/code/review").exists());
+    }
+
+    #[test]
+    fn service_env_baseline_reaches_every_lifecycle_body() {
+        // The resolved `service_env` baseline merges in `context_for`, visible to
+        // the per-run context every lifecycle body (`init`/`on_trigger`/`cleanup`)
+        // runs under, and WINNING over a clashing wiring-injected base var. Checked
+        // over BOTH scratch policies (B1): the bug was the baseline being dropped on
+        // the `CallerPrepared`/Trello arm, so without a `CallerPrepared` assertion
+        // the gap is invisible.
+        let dir = TempDir::new().unwrap();
+        let env = vec![
+            EnvBinding {
+                name: "SVC".into(),
+                value: "base-val".into(),
+                line: 0,
+            },
+            EnvBinding {
+                name: "CLASH".into(),
+                value: "svc-wins".into(),
+                line: 0,
+            },
+        ];
+        // A base context carrying a clashing wiring-injected var plus a base-only one.
+        let mut base = base_in(&dir);
+        base.extra_env.insert("CLASH".into(), "base-loses".into());
+        base.extra_env.insert("BASE_ONLY".into(), "kept".into());
+
+        for scratch in [
+            ScratchPolicy::PerRunSubdir {
+                prefix: "svc".into(),
+                counter: AtomicU64::new(0),
+            },
+            ScratchPolicy::CallerPrepared,
+        ] {
+            let runner = ServiceRunner::with_scratch_policy(
+                Arc::new(MockWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: Vec::new(),
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: env.clone(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            );
+            let ctx = runner.context_for(&base);
+            assert_eq!(
+                ctx.extra_env.get("SVC").map(String::as_str),
+                Some("base-val")
+            );
+            // The service baseline wins the clash with the wiring-injected base var.
+            assert_eq!(
+                ctx.extra_env.get("CLASH").map(String::as_str),
+                Some("svc-wins")
+            );
+            // A base-only var (no baseline binding) survives untouched.
+            assert_eq!(
+                ctx.extra_env.get("BASE_ONLY").map(String::as_str),
+                Some("kept")
+            );
+        }
+    }
+
+    #[test]
+    fn perrunsubdir_fire_carries_the_report_handle_through_context_for() {
+        // §2f (B1): a real PerRunSubdir fire (the interval/daily/hourly/watch path)
+        // must carry the supervisor-stamped report handle THROUGH the rebuilt
+        // per-run context, or every breadcrumb is a silent no-op for those
+        // triggers. Stamp a recording reporter onto the base via `with_report`,
+        // drive `run_once`, and assert a `run_agent` breadcrumb reaches the
+        // recorder. This FAILS without the one-line `ctx.report = base.report` fix.
+        use afkd_engine::report::{ReportHandle, Reporter};
+        use std::sync::Mutex;
+
+        struct Rec(Mutex<Vec<String>>);
+        impl Reporter for Rec {
+            fn service_armed(&self, _: &str) {}
+            fn service_paused(&self, _: &str, _: bool) {}
+            fn fire_started(&self, _: &str) {}
+            fn step_entered(&self, service: &str, breadcrumb: &str) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{service}:{breadcrumb}"));
+            }
+            fn fire_ok(&self, _: &str, _: std::time::Duration) {}
+            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
+            fn service_error(&self, _: &str, _: &str) {}
+            fn service_crashed(&self, _: &str, _: &str) {}
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mock = MockWorker::new();
+        mock.push(RunOutcome::finished());
+        let runner = ServiceRunner::new(
+            Arc::new(mock),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunAgent {
+                    name: "coder".into(),
+                    over: afkd_config::AgentOverride {
+                        prompt: afkd_config::Prompt::Inline("go".into()),
+                        ..Default::default()
+                    },
+                }],
+                workflows: Vec::new(),
+                agents: vec![agent("coder")],
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "svc".into(),
+                prefix: LinePrefix::plain("svc"),
+            },
+        );
+        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        let base = base_in(&dir).with_report(ReportHandle::new(rec.clone(), "svc"));
+        assert_eq!(runner.run_once(&base), Signal::Proceed);
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec!["svc:▶ coder".to_string()],
+            "the run_agent breadcrumb reached the recorder through the rebuilt context",
+        );
+    }
+
+    #[test]
+    fn run_cmd_narration_reaches_the_sink_on_every_trigger() {
+        // The start + exit narration rides the command runner's
+        // per-service sink — the SAME field that streams child output — so it covers
+        // EVERY trigger, not just the caller-prepared one. Drive a real `RunCmd`
+        // through a `ServiceRunner` with a capturing sink over BOTH scratch policies
+        // (the `PerRunSubdir` arm IS the interval/daily/hourly/watch path, the one
+        // the `ctx.log` route drops on) and assert both lines land. This is the
+        // all-trigger proof the narration is off the `ctx.log` path entirely.
+        use afkd_engine::log::{LogSink, LogStream};
+        use std::sync::Mutex;
+
+        struct CapturingSink(Arc<Mutex<Vec<String>>>);
+        impl LogSink for CapturingSink {
+            fn write_line(&self, _stream: LogStream, line: &[u8]) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(String::from_utf8_lossy(line).into_owned());
+            }
+        }
+
+        for scratch in [
+            ScratchPolicy::PerRunSubdir {
+                prefix: "svc".into(),
+                counter: AtomicU64::new(0),
+            },
+            ScratchPolicy::CallerPrepared,
+        ] {
+            let dir = TempDir::new().unwrap();
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let runner = ServiceRunner::with_scratch_policy(
+                Arc::new(MockWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: vec![Step::RunCmd {
+                        cmd: "true".into(),
+                        timeout: None,
+                    }],
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            )
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                lines.iter().any(|l| l.contains("run_cmd: true")),
+                "start narration reached the sink: {lines:?}",
+            );
+            assert!(
+                lines.iter().any(|l| l.contains("exit 0")),
+                "exit narration reached the sink: {lines:?}",
+            );
+        }
+    }
+
+    /// A capturing [`afkd_engine::log::LogSink`] recording each framed line as a
+    /// string — shared by the interpreter-narration service tests.
+    struct RecordingSink(Arc<std::sync::Mutex<Vec<String>>>);
+    impl afkd_engine::log::LogSink for RecordingSink {
+        fn write_line(&self, _stream: afkd_engine::log::LogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(String::from_utf8_lossy(line).into_owned());
+        }
+    }
+
+    #[test]
+    fn interpreter_narration_reaches_the_sink_on_every_trigger() {
+        // The interpreter's tagged step narration rides the per-service channel
+        // stamped by `with_narration`, so it covers EVERY trigger — driven here over
+        // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
+        // watch path that rebuilds a fresh context). A real `file_exists` step lands
+        // its `[ RUN ]`/`[ OK  ]` lines on the sink; headless uses the same `Arc` sink,
+        // so the same lines flow to the console — the parity proof.
+        for scratch in [
+            ScratchPolicy::PerRunSubdir {
+                prefix: "svc".into(),
+                counter: AtomicU64::new(0),
+            },
+            ScratchPolicy::CallerPrepared,
+        ] {
+            let dir = TempDir::new().unwrap();
+            std::fs::write(dir.path().join("marker"), "x").unwrap();
+            let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink: Arc<dyn afkd_engine::log::LogSink> =
+                Arc::new(RecordingSink(Arc::clone(&captured)));
+            let runner = ServiceRunner::with_scratch_policy(
+                Arc::new(MockWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: vec![Step::FileExists {
+                        path: "marker".into(),
+                    }],
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            )
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[svc] "[..]),
+            }));
+            assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("[ RUN ] file_exists marker")),
+                "interpreter start line reached the sink: {lines:?}",
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("[ OK  ] file_exists marker")),
+                "interpreter result line reached the sink: {lines:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn if_false_guard_logs_err_run_cmd_without_faulting() {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: Arc<dyn afkd_engine::log::LogSink> =
+            Arc::new(RecordingSink(Arc::clone(&captured)));
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::If {
+                    guard: Box::new(Step::RunCmd {
+                        cmd: "test -f /no/such/afkd/file".into(),
+                        timeout: None,
+                    }),
+                    body: vec![Step::RunCmd {
+                        cmd: "echo ran".into(),
+                        timeout: None,
+                    }],
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "svc".into(),
+                prefix: LinePrefix::plain("svc"),
+            },
+        )
+        .with_sink(Arc::clone(&sink))
+        .with_narration(Some(afkd_engine::log::CapturedOutput {
+            sink: Arc::clone(&sink),
+            prefix: Arc::from(&b"[svc] "[..]),
+        }));
+        // The run proceeds: a false guard is not a fault.
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        // The guard's own run_cmd is `[ ERR ]` (exit non-zero) — from the runner.
+        assert!(
+            lines.iter().any(|l| l.contains("[ ERR ]")
+                && l.contains("run_cmd: test -f /no/such/afkd/file")),
+            "the false guard's run_cmd logs `[ ERR ]`: {lines:?}",
+        );
+        // The interpreter's decision line, distinct from the guard's own line.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[ if  ] test -f /no/such/afkd/file -> false (skipped)")),
+            "the `[ if  ]` decision line is present: {lines:?}",
+        );
+        // The body never ran (skipped): no narration for `echo ran`.
+        assert!(
+            !lines.iter().any(|l| l.contains("echo ran")),
+            "the skipped body did not run: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn fresh_token_each_fire() {
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunCmd {
+                    cmd: "true".into(),
+                    timeout: None,
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ServiceLabels {
+                token_prefix: "svc".into(),
+                prefix: LinePrefix::plain("svc"),
+            },
+        );
+        runner.run_once(&base_in(&dir));
+        runner.run_once(&base_in(&dir));
+        assert!(dir.path().join("scratch/svc-0").exists());
+        assert!(dir.path().join("scratch/svc-1").exists());
+    }
+}

@@ -1,0 +1,299 @@
+//! The observer seam: a fire-and-forget [`Reporter`] the supervisor drives so an
+//! attached front-end (the `afkd-tui` dashboard, ADR-0024) can watch a run
+//! without the engine learning the front-end exists.
+//!
+//! This is a **leaf** module (ADR-0005 decision 8): it depends on nothing else in
+//! the crate, so [`crate::context`] may carry a [`ReportHandle`] exactly as it
+//! carries the [`crate::sync::StopToken`] and the confinement stack. The seam is
+//! **OS-free and vendor-blind** — every method is `&self`, returns `()`, names no
+//! TTY, no `std::process`, and no render vocabulary, and the default
+//! [`NoopReporter`] is zero-cost, so a run with no observer attached behaves
+//! exactly as before.
+//!
+//! The **completion** events carry an engine-measured `elapsed`
+//! ([`fire_ok`](Reporter::fire_ok)/[`fire_failed`](Reporter::fire_failed)) as
+//! data — the authoritative fire duration the supervisor brackets with a plain
+//! span (ADR-0024). It is carried as a value, not a clock: no method exposes a
+//! time *source*, the seam stays OS-free and vendor-blind, and the front-end
+//! model stays a deterministic fold that reads no clock. Uptime and
+//! arrival-stamped timings remain front-end-owned.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A fire-and-forget observer of a service's lifecycle and per-fire boundaries.
+///
+/// Every method takes `&self`, returns `()`, and must not block or fault: the
+/// engine emits these on its hot path and never inspects a result. Implementations
+/// live in the front-end (`afkd-tui`); the engine only ever calls them. The
+/// `Send + Sync` bound lets one observer be shared (`Arc`) across every service
+/// thread the supervisor spawns.
+pub trait Reporter: Send + Sync {
+    /// The service's `init` succeeded and its trigger is about to arm (ADR-0012).
+    /// Emitted once per service, between `init` and the drive loop — never on an
+    /// init fault (the drive is skipped, so the service never arms).
+    fn service_armed(&self, service: &str);
+
+    /// The service's pause state changed. Defined now for the front-end's
+    /// header/badge to reflect; only a future control seam (ADR-0024) will *cause*
+    /// it, so the engine itself never calls this today.
+    fn service_paused(&self, service: &str, paused: bool);
+
+    /// A fire began — the service's `on_trigger` body is about to run.
+    fn fire_started(&self, service: &str);
+
+    /// A breadcrumb-worthy step was entered inside a fire (or a lifecycle body):
+    /// `breadcrumb` is a short, render-agnostic label (e.g. `"in_worktree"`).
+    fn step_entered(&self, service: &str, breadcrumb: &str);
+
+    /// A fire finished without faulting; `elapsed` is the engine-measured fire
+    /// duration (the span the supervisor brackets around the fire body).
+    fn fire_ok(&self, service: &str, elapsed: Duration);
+
+    /// A fire faulted; `reason` is the fault's message and `elapsed` is the
+    /// engine-measured fire duration up to the fault.
+    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration);
+
+    /// afkd's own trigger/service diagnostic fired (poll/claim/lifecycle/scratch) —
+    /// not a fire fault; the front-end surfaces it as a visible error indicator
+    /// without counting it as a failed fire.
+    fn service_error(&self, service: &str, reason: &str);
+
+    /// The service exited **involuntarily** and is no longer running — its `init`
+    /// faulted, so the trigger never armed (ADR-0012 §5). Distinct from a transient
+    /// fire fault ([`fire_failed`](Reporter::fire_failed), which leaves the service
+    /// armed and idle) and from a voluntary control stop
+    /// ([`service_paused(true)`](Reporter::service_paused)): the front-end surfaces a
+    /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
+    fn service_crashed(&self, service: &str, reason: &str);
+}
+
+/// The default no-op observer: every method is empty, so attaching it costs
+/// nothing and a run with no front-end behaves exactly as before.
+pub struct NoopReporter;
+
+impl Reporter for NoopReporter {
+    fn service_armed(&self, _service: &str) {}
+    fn service_paused(&self, _service: &str, _paused: bool) {}
+    fn fire_started(&self, _service: &str) {}
+    fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+    fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+    fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+    fn service_error(&self, _service: &str, _reason: &str) {}
+    fn service_crashed(&self, _service: &str, _reason: &str) {}
+}
+
+/// The value carried in the [`RunContext`](crate::context::RunContext): a shared
+/// [`Reporter`] bound to one service's name, with thin forwarders that stamp the
+/// name so a step need only say *what* happened, not *which* service.
+///
+/// Cloned freely (an `Arc` + a `String`) so the context's `..self.clone()`
+/// builders propagate it for free, and stamped onto the per-fire/per-body context
+/// by the [`ReportingRunner`](crate::supervisor::ReportingRunner) so the
+/// interpreter can read `ctx.report` to emit per-step breadcrumbs.
+#[derive(Clone)]
+pub struct ReportHandle {
+    reporter: Arc<dyn Reporter>,
+    service: String,
+}
+
+impl std::fmt::Debug for ReportHandle {
+    /// Print the bound service name and a placeholder for the trait object — the
+    /// `Arc<dyn Reporter>` is not `Debug` (the trait carries only `Send + Sync`),
+    /// so [`RunContext`](crate::context::RunContext)'s derived `Debug` needs this
+    /// hand impl to compile.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReportHandle")
+            .field("service", &self.service)
+            .field("reporter", &"<reporter>")
+            .finish()
+    }
+}
+
+impl ReportHandle {
+    /// A handle bound to no service over the zero-cost [`NoopReporter`] — the
+    /// context default, so a step always has a handle to call and never has to
+    /// branch on an absent observer.
+    pub fn noop() -> Self {
+        Self {
+            reporter: Arc::new(NoopReporter),
+            service: String::new(),
+        }
+    }
+
+    /// A handle forwarding to `reporter`, binding `service` onto every event.
+    pub fn new(reporter: Arc<dyn Reporter>, service: impl Into<String>) -> Self {
+        Self {
+            reporter,
+            service: service.into(),
+        }
+    }
+
+    /// Forward [`Reporter::service_armed`] for the bound service.
+    pub fn service_armed(&self) {
+        self.reporter.service_armed(&self.service);
+    }
+
+    /// Forward [`Reporter::service_paused`] for the bound service.
+    pub fn service_paused(&self, paused: bool) {
+        self.reporter.service_paused(&self.service, paused);
+    }
+
+    /// Forward [`Reporter::fire_started`] for the bound service.
+    pub fn fire_started(&self) {
+        self.reporter.fire_started(&self.service);
+    }
+
+    /// Forward [`Reporter::step_entered`] for the bound service.
+    pub fn step_entered(&self, breadcrumb: &str) {
+        self.reporter.step_entered(&self.service, breadcrumb);
+    }
+
+    /// Forward [`Reporter::fire_ok`] for the bound service.
+    pub fn fire_ok(&self, elapsed: Duration) {
+        self.reporter.fire_ok(&self.service, elapsed);
+    }
+
+    /// Forward [`Reporter::fire_failed`] for the bound service.
+    pub fn fire_failed(&self, reason: &str, elapsed: Duration) {
+        self.reporter.fire_failed(&self.service, reason, elapsed);
+    }
+
+    /// Forward [`Reporter::service_error`] for the bound service.
+    pub fn service_error(&self, reason: &str) {
+        self.reporter.service_error(&self.service, reason);
+    }
+
+    /// Forward [`Reporter::service_crashed`] for the bound service.
+    pub fn service_crashed(&self, reason: &str) {
+        self.reporter.service_crashed(&self.service, reason);
+    }
+}
+
+impl Default for ReportHandle {
+    fn default() -> Self {
+        Self::noop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// A test double recording every forwarded event as a tagged string.
+    struct Recorder(Mutex<Vec<String>>);
+
+    impl Reporter for Recorder {
+        fn service_armed(&self, service: &str) {
+            self.0.lock().unwrap().push(format!("armed:{service}"));
+        }
+        fn service_paused(&self, service: &str, paused: bool) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("paused:{service}:{paused}"));
+        }
+        fn fire_started(&self, service: &str) {
+            self.0.lock().unwrap().push(format!("started:{service}"));
+        }
+        fn step_entered(&self, service: &str, breadcrumb: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("step:{service}:{breadcrumb}"));
+        }
+        fn fire_ok(&self, service: &str, elapsed: Duration) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("ok:{service}:{}", elapsed.as_millis()));
+        }
+        fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("failed:{service}:{reason}:{}", elapsed.as_millis()));
+        }
+        fn service_error(&self, service: &str, reason: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("service_error:{service}:{reason}"));
+        }
+        fn service_crashed(&self, service: &str, reason: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("crashed:{service}:{reason}"));
+        }
+    }
+
+    #[test]
+    fn handle_binds_the_service_name_onto_every_forwarder() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = ReportHandle::new(rec.clone(), "svc");
+        handle.service_armed();
+        handle.fire_started();
+        handle.step_entered("in_worktree");
+        handle.fire_ok(Duration::from_millis(29));
+        handle.fire_failed("boom", Duration::from_millis(7));
+        handle.service_error("board unreachable");
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                "armed:svc",
+                "started:svc",
+                "step:svc:in_worktree",
+                // The engine-measured `elapsed` forwards verbatim through the handle.
+                "ok:svc:29",
+                "failed:svc:boom:7",
+                "service_error:svc:board unreachable",
+            ],
+        );
+    }
+
+    #[test]
+    fn noop_reporter_every_method_is_an_inert_no_op() {
+        // Drive every method through `&dyn Reporter` so each empty body is hit,
+        // including `service_paused` (the engine never calls it today).
+        let reporter: &dyn Reporter = &NoopReporter;
+        reporter.service_armed("svc");
+        reporter.service_paused("svc", true);
+        reporter.fire_started("svc");
+        reporter.step_entered("svc", "in_worktree");
+        reporter.fire_ok("svc", Duration::from_millis(29));
+        reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.service_error("svc", "board unreachable");
+    }
+
+    #[test]
+    fn default_handle_is_the_noop_handle() {
+        // `ReportHandle::default()` is the zero-cost no-op handle: every forwarder
+        // is inert and the Debug carries an empty bound service.
+        let handle = ReportHandle::default();
+        handle.service_armed();
+        handle.fire_ok(Duration::ZERO);
+        assert!(format!("{handle:?}").contains("\"\""));
+    }
+
+    #[test]
+    fn handle_forwards_service_paused_with_the_bound_name() {
+        // Covers the paused forwarder and the recorder's paused arm.
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        ReportHandle::new(rec.clone(), "svc").service_paused(true);
+        assert_eq!(*rec.0.lock().unwrap(), vec!["paused:svc:true"]);
+    }
+
+    #[test]
+    fn noop_handle_is_inert_and_debug_hides_the_reporter() {
+        let handle = ReportHandle::noop();
+        // Every forwarder is a no-op (it does not panic and records nothing).
+        handle.service_armed();
+        handle.fire_ok(Duration::ZERO);
+        // The hand Debug impl prints the bound service and a reporter placeholder.
+        let shown = format!("{handle:?}");
+        assert!(shown.contains("service"));
+        assert!(shown.contains("<reporter>"));
+    }
+}

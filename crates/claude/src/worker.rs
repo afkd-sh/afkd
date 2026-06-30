@@ -1,0 +1,783 @@
+//! The real [`Worker`]: launch the `claude` CLI for an agent step, spawning it
+//! (without a shell) in its own tracked process group, streaming its `stream-json`
+//! events live into the service log, and classifying the terminal result envelope
+//! extracted from that stream (ADR-0005 decision 3, ADR-0035).
+//!
+//! The per-agent settings were validated and mapped at construction time
+//! ([`crate::settings`] / [`crate::args`]); this module owns only the thin
+//! effectful glue: spawn, drain both pipes, reap, classify. It no longer races a
+//! deadline — the engine guarantees the timeout (ADR-0006 OQ1), racing every
+//! `Worker::run` and killing this worker's process group on expiry. The worker
+//! still registers its group — and, per ADR-0008 §7, it does so through the
+//! **same single spawn chokepoint** the shell-command path uses
+//! ([`ChildProcessGroups::spawn_in_group`]) so that kill reaches it and a future
+//! confinement composition (ADR-0011 §7) wraps this launch too. A *live* `claude`
+//! run is checked by hand, never CI.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+
+use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
+use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_system::prefix::emit_line;
+use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+
+use crate::args::build_args;
+use crate::settings::ClaudeAgentConfig;
+
+/// The real worker: launches the `claude` CLI for each agent step, mapping each
+/// task to the per-agent configuration validated when the worker was built.
+pub struct ClaudeWorker {
+    program: String,
+    process_groups: Arc<ChildProcessGroups>,
+    /// Validated per-agent configuration, keyed by agent name. An agent absent
+    /// here (only in narrow tests; production registers every agent) runs with
+    /// the default configuration (no flags).
+    configs: BTreeMap<String, ClaudeAgentConfig>,
+}
+
+impl ClaudeWorker {
+    /// A worker that runs the `claude` program with the given per-agent configs.
+    pub fn new(
+        process_groups: Arc<ChildProcessGroups>,
+        configs: BTreeMap<String, ClaudeAgentConfig>,
+    ) -> Self {
+        Self::with_program("claude", process_groups, configs)
+    }
+
+    /// A worker that runs `program` instead of `claude`, sharing `process_groups`.
+    ///
+    /// The default is `claude`; this seam exists so a test can point the worker
+    /// at a stub binary without invoking the real CLI.
+    pub fn with_program(
+        program: impl Into<String>,
+        process_groups: Arc<ChildProcessGroups>,
+        configs: BTreeMap<String, ClaudeAgentConfig>,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            process_groups,
+            configs,
+        }
+    }
+}
+
+/// Classify the terminal `claude` result envelope into a [`RunOutcome`], keyed
+/// defensively off `is_error` + `subtype`. Under `stream-json` the envelope is one
+/// line of the JSONL stdout; [`crate::stream::result_envelope`] locates it and feeds
+/// it here, so this keeps its single-envelope contract (ADR-0035).
+///
+/// A real success envelope looks like
+/// `{"type":"result","subtype":"success","is_error":false,"result":...,
+/// "num_turns":...,"terminal_reason":"completed"}`. The exact turn-limit subtype
+/// string is pinned by a live run; until then it is matched by a
+/// `max`/`turn` prefix probe.
+pub fn classify(stdout: &str) -> RunOutcome {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return RunOutcome::NoReply;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return RunOutcome::NoReply;
+    };
+    let is_error = value.get("is_error").and_then(serde_json::Value::as_bool);
+    let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
+    match (is_error, subtype) {
+        (Some(false), Some("success")) => {
+            // Parse the metadata the `[ OK  ]` narration line shows, each only when
+            // its envelope field is actually present (the envelope-verification
+            // rule): `num_turns` is confirmed present in the known envelope, while
+            // `total_cost_usd` is shown only when it appears. No duration field is
+            // read — duration is measured at the narration site.
+            let turns = value
+                .get("num_turns")
+                .and_then(serde_json::Value::as_u64)
+                .map(|n| n as u32);
+            let cost = value
+                .get("total_cost_usd")
+                .and_then(serde_json::Value::as_f64);
+            RunOutcome::Finished { turns, cost }
+        }
+        (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
+        // Any other error subtype, permission denials, or a missing/garbled
+        // envelope: the run produced no usable reply.
+        _ => RunOutcome::NoReply,
+    }
+}
+
+/// Emit a bounded snippet of a worker's stderr when its run did not finish, so
+/// an acceptance failure has a diagnostic trail without dumping a chatty child's
+/// full (potentially multi-megabyte) stderr.
+fn log_stderr(agent: &str, stderr: &str) {
+    const MAX: usize = 4096;
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed.len() <= MAX {
+        eprintln!("afkd: agent '{agent}' did not finish; stderr:\n{trimmed}");
+    } else {
+        let mut end = MAX;
+        while !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        eprintln!(
+            "afkd: agent '{agent}' did not finish; stderr ({} bytes, truncated):\n{}…",
+            trimmed.len(),
+            &trimmed[..end]
+        );
+    }
+}
+
+/// Whether a `claude` error subtype names a turn-limit stop.
+fn is_turn_limit(subtype: &str) -> bool {
+    let s = subtype.to_ascii_lowercase();
+    s.contains("max_turns") || s.contains("max-turns") || s.contains("maxturns")
+}
+
+/// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, and
+/// — when `capture` is `Some` — decode each event line and stream the rendered,
+/// source-tagged result through the sink **as it arrives** (the live-streaming half
+/// of the service-log overhaul; ADR-0035).
+///
+/// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
+/// [`drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
+/// pure/effectful boundary (the bytes are never the decoder's rendered text). When
+/// `capture` is `Some`, each input line is rendered by [`crate::stream::decode_event`],
+/// split on `\r\n`/`\r`/`\n`, and each physical line is emitted through [`emit_line`]
+/// framed with `prefix` (the source-tagged stdout prefix), so a multi-line decoded body
+/// wears the tag on every line and each sub-line is independently framed and downstream
+/// stamped. When `None` (headless), nothing is streamed — identical to the pre-overhaul
+/// drain.
+fn drain_decoding(mut reader: impl BufRead, capture: Option<(&dyn LogSink, &[u8])>) -> Vec<u8> {
+    let mut acc = Vec::new();
+    let mut chunk = Vec::new();
+    loop {
+        chunk.clear();
+        match reader.read_until(b'\n', &mut chunk) {
+            Ok(0) | Err(_) => return acc,
+            Ok(_) => {
+                if let Some((sink, prefix)) = capture {
+                    let rendered = crate::stream::decode_event(&String::from_utf8_lossy(&chunk));
+                    // One decoded event may render to several physical lines (a
+                    // multi-line assistant body), and an embedded `\r` is a line break
+                    // too. Normalize CRs to LF first — the `\r\n`-before-`\r` order keeps
+                    // a CRLF pair from synthesizing a spurious empty — then frame each
+                    // physical line so every one wears the tag and is separately stamped.
+                    let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
+                    for physical in normalized.split('\n') {
+                        let mut line = Vec::with_capacity(physical.len() + 1);
+                        line.extend_from_slice(physical.as_bytes());
+                        line.push(b'\n');
+                        emit_line(sink, prefix, LogStream::Stdout, &line);
+                    }
+                }
+                acc.extend_from_slice(&chunk);
+            }
+        }
+    }
+}
+
+impl DeclaresHostNeeds for ClaudeWorker {
+    /// Declare the host need this provider's run-time launch has (ADR-0014 §3/§7):
+    /// the worker program (`claude`, or the test stub it was pointed at) must
+    /// **resolve on `PATH` and be runnable**. Named here in the vendor crate — the
+    /// core never spells `claude` — and probed with the benign `--version`-class
+    /// call (ADR-0014 §12: a present-but-unrunnable binary is the not-ready case
+    /// worth catching). OS-free: this only *names* the need; the system side
+    /// resolves and runs it.
+    fn host_requirements(&self) -> Vec<HostRequirement> {
+        vec![HostRequirement::Executable {
+            program: self.program.clone(),
+            probe_args: vec!["--version".to_string()],
+        }]
+    }
+}
+
+impl Worker for ClaudeWorker {
+    fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        let default = ClaudeAgentConfig::default();
+        let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
+
+        // Skill plugin (ADR-0017 Revision §2): the engine staged this agent's skills,
+        // flat, under `task.skill_staging_dir` (a vendor-blind value — `None` when no
+        // skill resolved). A `--plugin-dir` plugin loads nothing without its manifest,
+        // so write `<dir>/.claude-plugin/plugin.json` HOST-SIDE before the spawn (this
+        // is afkd's own scratch, written unconfined, ADR-0019 §2). Best-effort: a
+        // manifest that cannot be written is logged and skipped — the agent still runs,
+        // just without the staged skills — never a fatal run failure (Revision policy).
+        // Two-phase staging is intentional (ADR-0017 Revision §2): the engine wrote the
+        // skill symlinks during the chokepoint step, the provider writes the manifest
+        // here at spawn. It is crash-safe because both phases write the SAME per-run
+        // scratch — a crash between them leaves only a torn scratch dir, never a half
+        // state in the project tree, and the next run gets a fresh scratch.
+        if let Some(plugin_dir) = &task.skill_staging_dir {
+            if let Err(err) = crate::plugin::write_manifest(plugin_dir) {
+                eprintln!(
+                    "afkd: could not write the skills plugin manifest for agent '{}' at {}: {err} (skills skipped)",
+                    task.agent_name,
+                    plugin_dir.display(),
+                );
+            }
+        }
+        let args = build_args(
+            cfg,
+            &task.prompt,
+            &task.granted_dirs,
+            task.skill_staging_dir.as_deref(),
+        );
+
+        // The chokepoint builds the `Command` from this spec (ADR-0008 §7,
+        // mechanism (b)): we describe the program, args, working dir, env, and
+        // the capture stdio (null stdin, piped stdout+stderr) and let the one
+        // spawn site construct + confine the `Command`. Building it there means a
+        // confinement launcher prefix can never strand this launch's piped
+        // stdout/stderr or null stdin — they are reproduced after the prefix.
+        let spec = SpawnSpec::new(&self.program)
+            .args(args)
+            .current_dir(&task.working_dir)
+            // Carry the engine-tracked granted dirs as STRUCTURAL spawn dirs
+            // (ADR-0008 §4): a confining backend binds them read-write alongside
+            // the working dir without their being named in the policy. They are
+            // structural context only — the no-policy spawn path ignores them.
+            .granted_dirs(task.granted_dirs.clone())
+            // Read-only carve-outs inside the granted dirs (ADR-0015 §6): a worktree
+            // backing store grants its dirs read-write but carves hooks/config
+            // read-only so a confined agent cannot plant a sandbox-escape vector.
+            .read_only_carveouts(task.read_only_carveouts.clone())
+            .envs(task.extra_env.clone())
+            .stdio(SpawnStdio::PipedCapture);
+
+        // Spawn through the one shared chokepoint (ADR-0008 §7): the adapter
+        // owns process-group placement + registration there, so this launch and
+        // the shell-command launch are created in exactly one place. The engine
+        // (not this worker) owns the deadline that may kill this group; the
+        // tracked-group registration here is what lets that kill reach it.
+        // Carry the task's confinement stack to the chokepoint, where the adapter
+        // composes it and applies the launch plan before spawn (ADR-0011 §7).
+        let (mut child, pgid) =
+            match self
+                .process_groups
+                .spawn_in_group(&task.run_token, &spec, &task.sandbox)
+            {
+                Ok(pair) => pair,
+                Err(err) => {
+                    eprintln!(
+                        "afkd: could not launch worker for agent '{}': {err}",
+                        task.agent_name
+                    );
+                    return Ok(RunOutcome::NoReply);
+                }
+            };
+
+        // A reaper thread drains BOTH pipes to EOF and reaps the child, sending
+        // the captured output back.
+        //
+        // stderr is drained on its own thread, concurrently with stdout: claude
+        // can emit far more than a pipe buffer (64 KiB) holds, and a child that
+        // blocks mid-write to an unread stderr pipe would never reach stdout EOF
+        // — wedging both drains and the `wait` behind them. Reading both at once
+        // means the child can always make progress to exit.
+        //
+        // The **stdout** pipe is drained through `drain_decoding` (ADR-0035): it returns
+        // the complete raw JSONL bytes (fed to the result-envelope extractor + `classify`,
+        // exactly as the prior drain did) and, when a capture sink is present, decodes
+        // each `stream-json` event and streams the rendered, source-tagged line live into
+        // the service's log. The **stderr** pipe is drained raw through `drain_capturing`
+        // — `claude`'s stderr is not stream-json, so it is streamed verbatim — with the
+        // `[…:err]` source-tagged prefix. Both source tags name this run's agent;
+        // the sink is an `Arc`, cloned per thread. `None` headless ⇒ no streaming.
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let out_capture = task.log_capture.as_ref().map(|c| {
+            (
+                Arc::clone(&c.sink),
+                source_prefix(c.prefix.as_ref(), &task.agent_name, LogStream::Stdout),
+            )
+        });
+        let err_capture = task.log_capture.as_ref().map(|c| {
+            (
+                Arc::clone(&c.sink),
+                source_prefix(c.prefix.as_ref(), &task.agent_name, LogStream::Stderr),
+            )
+        });
+        let (tx, rx) = mpsc::channel();
+        let reaper = thread::spawn(move || {
+            let stderr_drain = thread::spawn(move || match stderr {
+                Some(err) => drain_capturing(
+                    BufReader::new(err),
+                    err_capture
+                        .as_ref()
+                        .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
+                    LogStream::Stderr,
+                ),
+                None => Vec::new(),
+            });
+            let buf = match stdout {
+                Some(out) => drain_decoding(
+                    BufReader::new(out),
+                    out_capture
+                        .as_ref()
+                        .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
+                ),
+                None => Vec::new(),
+            };
+            let errbuf = stderr_drain.join().unwrap_or_default();
+            let _ = child.wait();
+            let _ = tx.send((buf, errbuf));
+        });
+
+        // Block on the reaper: the engine bounds this call against the agent's
+        // deadline on a thread above us and, on expiry, kills our process group
+        // (via the adapter), which makes the child exit and the reaper return.
+        let outcome = match rx.recv() {
+            Ok((stdout, stderr)) => {
+                // Under `stream-json` the stdout is JSONL, not one envelope: locate the
+                // terminal `result` line and feed only that to the unchanged `classify`
+                // (a stream with no result line → `classify("")` → `NoReply`).
+                let stdout_str = String::from_utf8_lossy(&stdout);
+                let outcome = classify(crate::stream::result_envelope(&stdout_str).unwrap_or(""));
+                // stderr is purely diagnostic — never fed to classify() — but on
+                // a non-finish it is the only clue to *why*. Surface a bounded
+                // snippet ONLY when no capture sink is installed (the headless
+                // path, byte-for-byte as before): with a sink the full stderr is
+                // already streamed line-by-line into the ring, so a raw `eprintln!`
+                // here would be both redundant and alternate-screen-corrupting
+                // (ADR-0027 OQ2).
+                if !matches!(outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
+                    log_stderr(&task.agent_name, &String::from_utf8_lossy(&stderr));
+                }
+                outcome
+            }
+            Err(_) => RunOutcome::NoReply,
+        };
+        let _ = reaper.join();
+        self.process_groups.deregister(pgid);
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
+    use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
+    use std::sync::Mutex;
+
+    /// A confiner recording the **composed** policy it saw **and** returning a
+    /// non-empty launch plan whose launcher script `touch`es a marker, then execs
+    /// the worker program. It proves both that the worker launch carries
+    /// `task.sandbox` to the chokepoint (which composes it) and that the launcher
+    /// prefix is applied to the worker spawn (the same application the shell path
+    /// gets — ADR-0011 §7).
+    struct MarkingRecorder {
+        seen: Arc<Mutex<Vec<ResolvedPolicy>>>,
+        launcher: std::path::PathBuf,
+    }
+    impl Confiner for MarkingRecorder {
+        fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(policy.clone());
+            Ok(LaunchPlan {
+                launcher: vec![self.launcher.to_string_lossy().into_owned()],
+                env: Vec::new(),
+            })
+        }
+    }
+
+    /// A single-element stack setting `network none` — composes to a real policy.
+    fn sandboxed_stack() -> SandboxStack {
+        SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "network".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("none".into())),
+                block: None,
+            },
+        ]))])
+    }
+
+    /// The worker launch flows its task's confinement stack through the same
+    /// chokepoint the shell path uses; the chokepoint composes it (folding the
+    /// structural working dir + granted dirs into the grant as read-write, §4.3)
+    /// and applies the launch plan's launcher prefix to the worker spawn (ADR-0011
+    /// §7): the launcher's marker appears and the port saw the composed policy. The
+    /// worker program is a stub (`true`) so no real CLI is invoked.
+    #[test]
+    fn worker_spawn_composes_then_applies_the_launcher_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let marker = dir.path().join("confined");
+        let launcher = dir.path().join("fake-confiner");
+        std::fs::write(
+            &launcher,
+            format!("#!/bin/sh\ntouch '{}'\nexec \"$@\"\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
+            seen: Arc::clone(&seen),
+            launcher,
+        }));
+        let worker = ClaudeWorker::with_program("true", process_groups, BTreeMap::new());
+
+        let granted = dir.path().join("scratch");
+        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
+            .with_run_token("run-w")
+            .with_granted_dirs(vec![granted.clone()])
+            .with_sandbox(sandboxed_stack());
+        let _ = worker.run(&task);
+
+        // The launcher prefix was applied to the worker spawn.
+        assert!(
+            marker.exists(),
+            "the launcher ran ahead of the worker program"
+        );
+        // ...and the port saw the COMPOSED policy: `network none`, with the
+        // structural working dir + granted dir folded into `fs` as read-write
+        // (§4.3) — proof `compose` ran before `confine`.
+        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(recorded.len(), 1);
+        let rp = &recorded[0];
+        assert_eq!(rp.network, afkd_sandbox::NetworkMode::None);
+        assert!(rp
+            .fs
+            .contains(&(dir.path().to_path_buf(), FsMode::ReadWrite)));
+        assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
+    }
+
+    #[test]
+    fn new_defaults_the_program_to_claude() {
+        // The `new` constructor defaults the program to `claude` (the production
+        // entry point); `host_requirements` then names that default program.
+        let worker = ClaudeWorker::new(ChildProcessGroups::new(), BTreeMap::new());
+        match &worker.host_requirements()[0] {
+            HostRequirement::Executable { program, .. } => assert_eq!(program, "claude"),
+            other => panic!("expected an Executable requirement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn staged_skills_plugin_manifest_is_written_before_the_spawn() {
+        // ADR-0017 Revision §2: when the task carries a staged skill plugin dir, the
+        // worker writes the plugin manifest HOST-SIDE (so a `--plugin-dir` plugin
+        // loads) before spawning. A `true` stub stands in for the CLI so no real run
+        // happens; we assert the manifest landed under the staged dir.
+        let dir = tempfile::TempDir::new().unwrap();
+        let plugin = dir.path().join("claude-plugin");
+        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
+        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
+            .with_run_token("run-skill")
+            .with_skill_staging_dir(Some(plugin.clone()));
+        let _ = worker.run(&task);
+        // The manifest was written into the staged plugin dir's meta subdir.
+        let manifest = crate::plugin::manifest_path(&plugin);
+        assert!(manifest.exists(), "plugin manifest written before spawn");
+    }
+
+    #[test]
+    fn an_unwritable_staged_plugin_manifest_is_non_fatal() {
+        // Best-effort (Revision policy): if the manifest cannot be written (here the
+        // plugin dir's parent is a FILE, so creating the meta dir fails), the run is
+        // not faulted — the worker logs and proceeds (the `true` stub still runs).
+        let dir = tempfile::TempDir::new().unwrap();
+        // A regular file where a directory would need to be: create_dir_all under it
+        // fails, exercising the non-fatal manifest-write error branch.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "not a dir").unwrap();
+        let plugin = blocker.join("claude-plugin");
+        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
+        let task = WorkerTask::new("planner", "claude", "do it", dir.path())
+            .with_run_token("run-skill-fail")
+            .with_skill_staging_dir(Some(plugin.clone()));
+        // The run completes (the stub `true` exits 0 with no JSON ⇒ NoReply), proving
+        // the failed manifest write did not abort the spawn.
+        let outcome = worker.run(&task).expect("run does not error");
+        assert_eq!(outcome, RunOutcome::NoReply);
+        assert!(
+            !crate::plugin::manifest_path(&plugin).exists(),
+            "no manifest could be written"
+        );
+    }
+
+    #[test]
+    fn declares_its_program_as_an_executable_requirement() {
+        // The worker declares an executable readiness requirement naming its own
+        // program (the test stub here), with a benign `--version` probe — OS-free
+        // (ADR-0014 §3/§7). The default is `claude`; named only in this crate.
+        let worker =
+            ClaudeWorker::with_program("claude", ChildProcessGroups::new(), BTreeMap::new());
+        let reqs = worker.host_requirements();
+        assert_eq!(reqs.len(), 1);
+        match &reqs[0] {
+            HostRequirement::Executable {
+                program,
+                probe_args,
+            } => {
+                assert_eq!(program, "claude");
+                assert_eq!(probe_args, &["--version".to_string()]);
+            }
+            other => panic!("expected an Executable requirement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn log_stderr_emits_short_and_truncates_long() {
+        // A short non-empty stderr is emitted whole; an over-MAX one is truncated
+        // at a char boundary. (Empty is a no-op — the early return.)
+        log_stderr("agent", ""); // empty: returns early, no output
+        log_stderr("agent", "boom"); // short: emitted whole
+        let long = "x".repeat(5000); // > MAX (4096): truncated path
+        log_stderr("agent", &long);
+        // A multibyte tail near the boundary exercises the char-boundary backstep.
+        let mut multi = "a".repeat(4095);
+        multi.push('é'); // a 2-byte char straddling the 4096 boundary
+        multi.push_str(&"b".repeat(500));
+        log_stderr("agent", &multi);
+    }
+
+    #[test]
+    fn classify_success_envelope_is_finished_with_parsed_turns() {
+        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
+            "result":"done","num_turns":3,"terminal_reason":"completed"}"#;
+        // The success arm parses the present `num_turns` for the `[ OK  ]` line; the
+        // envelope carries no `total_cost_usd`, so cost is omitted (left `None`).
+        match classify(envelope) {
+            RunOutcome::Finished { turns, cost } => {
+                assert_eq!(turns, Some(3));
+                assert_eq!(cost, None);
+            }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_success_envelope_parses_cost_when_present() {
+        // When the envelope reports `total_cost_usd`, the cost rides the result.
+        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
+            "result":"done","num_turns":2,"total_cost_usd":0.0123}"#;
+        match classify(envelope) {
+            RunOutcome::Finished { turns, cost } => {
+                assert_eq!(turns, Some(2));
+                assert_eq!(cost, Some(0.0123));
+            }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_turn_limit_is_unfinished() {
+        let envelope = r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#;
+        assert_eq!(classify(envelope), RunOutcome::Unfinished);
+    }
+
+    /// A capturing sink recording every `(stream, line)` it sees — the in-crate
+    /// stand-in for the tui crate's `ChannelLogSink`, mirroring the doubles in
+    /// `engine::log`/`system::prefix`. Behind an `Arc<Mutex<…>>` so the test reads
+    /// back what the reaper threads streamed through the shared `Arc<dyn LogSink>`.
+    type CapturedLines = Arc<Mutex<Vec<(LogStream, Vec<u8>)>>>;
+    struct CapturingSink(CapturedLines);
+    impl afkd_engine::log::LogSink for CapturingSink {
+        fn write_line(&self, stream: LogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((stream, line.to_vec()));
+        }
+    }
+
+    /// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with
+    /// its owning `TempDir` (kept alive so the script survives the call). Mirrors the
+    /// launcher stub minted in `worker_spawn_composes_then_applies_the_launcher_prefix`.
+    fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = dir.path().join("stub.sh");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, script)
+    }
+
+    /// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
+    /// (which the worker reports as `NoReply` after logging "could not launch"). That
+    /// race is a TEST artifact only: when one harness thread forks while another is
+    /// still holding a write fd to a freshly-written stub script, the exec sees the
+    /// file busy. The real `claude` is a stable installed binary, so production never
+    /// hits this — but a freshly-`chmod`'d stub under parallel tests can, so we retry.
+    fn run_until_launched(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
+        for _ in 0..50 {
+            let outcome = worker.run(task).expect("run does not error");
+            if outcome != RunOutcome::NoReply {
+                return outcome;
+            }
+        }
+        worker.run(task).expect("run does not error")
+    }
+
+    /// The terminal `result` envelope a stub prints on stdout — the SAME literal
+    /// `classify_success_envelope_is_finished` asserts is `Finished`. Under
+    /// `stream-json` it is one line of the JSONL stdout; `result_envelope` locates it
+    /// and feeds it to `classify`.
+    const SUCCESS_ENVELOPE: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3,"terminal_reason":"completed"}"#;
+
+    /// The `stream-json` stdout a streaming stub prints: a `system/init`, an assistant
+    /// text turn, an assistant `tool_use`, then the terminal `result` envelope — one
+    /// JSON object per line, as the live CLI emits them.
+    const STREAM_INIT: &str = r#"{"type":"system","subtype":"init"}"#;
+    const STREAM_TEXT: &str =
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#;
+    const STREAM_TOOL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#;
+    /// A `tool_result` event whose `content` carries embedded `\n` escapes (the
+    /// `tool result:` / `167-` grep-dump symptom shape). serde un-escapes them to real
+    /// newlines, so the decoded body spans several physical lines — pinning that the
+    /// source prefix lands on **every** line, not just the head.
+    const STREAM_TOOL_RESULT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"167-a\n168-b\n169-c"}]}}"#;
+
+    #[test]
+    fn agent_stdout_events_are_decoded_and_streamed_when_capture_present() {
+        // With a capture installed, each `stream-json` stdout event is decoded and
+        // streamed, source-tagged, one line per event in order (proving per-line, not
+        // buffered-to-exit emission); stderr is streamed raw with the `:err` tag; and the
+        // result envelope still classifies `Finished`.
+        let (_dir, script) = shell_stub(&format!(
+            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{STREAM_TOOL}' '{STREAM_TOOL_RESULT}' '{SUCCESS_ENVELOPE}'\necho oops 1>&2"
+        ));
+        let worker = ClaudeWorker::with_program(
+            script.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let task = WorkerTask::new("selfdev_critic", "claude", "go", _dir.path())
+            .with_run_token("run-cap")
+            .with_log_capture(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::new(CapturingSink(Arc::clone(&captured))),
+                prefix: Arc::from(&b"[svc] "[..]),
+            }));
+
+        let outcome = run_until_launched(&worker, &task);
+
+        let seen = captured.lock().unwrap_or_else(|p| p.into_inner());
+        // (a) the decoded stdout lines appear in order, each source-tagged with the agent
+        // name: the init/result lines fall back to raw, the text/tool lines decode.
+        let stdout: Vec<String> = seen
+            .iter()
+            .filter(|(s, _)| *s == LogStream::Stdout)
+            .map(|(_, l)| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        assert_eq!(
+            stdout,
+            vec![
+                format!("[svc] [selfdev_critic] {STREAM_INIT}\n"),
+                "[svc] [selfdev_critic] thinking\n".to_string(),
+                "[svc] [selfdev_critic] tool: Bash(cargo check)\n".to_string(),
+                // The multi-line tool_result body: the prefix on EVERY physical line,
+                // no bare continuation, each line terminated.
+                "[svc] [selfdev_critic] tool result: 167-a\n".to_string(),
+                "[svc] [selfdev_critic] 168-b\n".to_string(),
+                "[svc] [selfdev_critic] 169-c\n".to_string(),
+                format!("[svc] [selfdev_critic] {SUCCESS_ENVELOPE}\n"),
+            ],
+            "each event decoded+tagged, one line per event, in order: {seen:?}"
+        );
+        // (b) the stderr line WAS streamed raw with the `:err` source tag.
+        assert!(
+            seen.iter().any(|(s, l)| *s == LogStream::Stderr
+                && String::from_utf8_lossy(l).contains("[svc] [selfdev_critic:err] oops")),
+            "stderr line streamed with the :err source tag: {seen:?}",
+        );
+        // (c) the result envelope still classifies `Finished`.
+        assert!(matches!(outcome, RunOutcome::Finished { .. }));
+    }
+
+    #[test]
+    fn decode_split_breaks_on_embedded_carriage_returns() {
+        // An embedded `\r` (and a `\r\n`) in a decoded body is a line break — each
+        // sub-line is framed independently with the source prefix, so none reaches the
+        // stamping sink carrying a raw `\r`. A non-JSON input line decodes verbatim, so
+        // `foo\rbar` and `foo\r\nbar` both render to the two lines `foo` / `bar`, with no
+        // spurious empty from the CRLF pair (D6).
+        for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
+            let captured: CapturedLines = Arc::new(Mutex::new(Vec::new()));
+            let sink = CapturingSink(Arc::clone(&captured));
+            drain_decoding(input, Some((&sink, b"[svc] ")));
+            let lines: Vec<String> = captured
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|(_, l)| String::from_utf8_lossy(l).into_owned())
+                .collect();
+            assert_eq!(
+                lines,
+                vec!["[svc] foo\n".to_string(), "[svc] bar\n".to_string()],
+                "input {input:?} should split into two prefixed lines, no spurious empty",
+            );
+        }
+    }
+
+    #[test]
+    fn headless_drain_is_byte_identical_and_records_nothing() {
+        // With `None` capture, `drain_decoding` returns the input
+        // bytes unchanged and streams nothing — the headless path is wholly untouched.
+        let input = b"a\r\nb\n";
+        let acc = drain_decoding(&input[..], None);
+        assert_eq!(acc, input);
+    }
+
+    #[test]
+    fn classify_from_stream_finds_the_result_envelope() {
+        // A JSONL stdout's terminal `result` line is located and classified —
+        // `Finished` here — while a stream with no result line classifies `NoReply`.
+        let stream = format!("{STREAM_INIT}\n{STREAM_TEXT}\n{SUCCESS_ENVELOPE}\n");
+        let envelope = crate::stream::result_envelope(&stream).unwrap_or("");
+        assert!(matches!(classify(envelope), RunOutcome::Finished { .. }));
+
+        let no_result = format!("{STREAM_INIT}\n{STREAM_TEXT}\n");
+        let envelope = crate::stream::result_envelope(&no_result).unwrap_or("");
+        assert_eq!(classify(envelope), RunOutcome::NoReply);
+    }
+
+    #[test]
+    fn no_capture_keeps_classify_and_skips_streaming() {
+        // A `stream-json` stub with `log_capture: None` (the headless path) still
+        // classifies `Finished` off the extracted result envelope, with no sink installed
+        // and no console stdout dump.
+        let (_dir, script) = shell_stub(&format!(
+            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{SUCCESS_ENVELOPE}'"
+        ));
+        let worker = ClaudeWorker::with_program(
+            script.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+        let task = WorkerTask::new("svc", "claude", "go", _dir.path()).with_run_token("run-nocap");
+        assert!(task.log_capture.is_none());
+        assert!(matches!(
+            run_until_launched(&worker, &task),
+            RunOutcome::Finished { .. }
+        ));
+    }
+
+    #[test]
+    fn classify_other_error_and_garbage_are_no_reply() {
+        assert_eq!(
+            classify(r#"{"subtype":"error_during_execution","is_error":true}"#),
+            RunOutcome::NoReply
+        );
+        assert_eq!(
+            classify(r#"{"permission_denials":["x"],"is_error":true,"subtype":"error"}"#),
+            RunOutcome::NoReply
+        );
+        assert_eq!(classify("not json"), RunOutcome::NoReply);
+        assert_eq!(classify("   "), RunOutcome::NoReply);
+    }
+}

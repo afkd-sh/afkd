@@ -1,0 +1,153 @@
+//! The real [`FileSystem`] adapter over `std::fs`.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs as unix_fs;
+use std::path::Path;
+
+use afkd_engine::filesystem::FileSystem;
+
+/// A [`FileSystem`] backed by the local filesystem.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealFileSystem;
+
+impl RealFileSystem {
+    /// The real filesystem adapter.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl FileSystem for RealFileSystem {
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    fn delete(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir_all(path)
+    }
+
+    fn read(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path)
+    }
+
+    fn link_skill(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        // Never overwrite an existing leaf — a project's own copy of a skill
+        // wins over the bundled one.
+        if dst.exists() || dst.symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        unix_fs::symlink(src, dst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn exists_read_create_delete_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem::new();
+        let file = dir.path().join("note.txt");
+
+        assert!(!fs.exists(&file));
+        std::fs::write(&file, "hello").unwrap();
+        assert!(fs.exists(&file));
+        assert_eq!(fs.read(&file).unwrap(), "hello");
+
+        let nested = dir.path().join("a/b/c");
+        fs.create_dir_all(&nested).unwrap();
+        assert!(fs.exists(&nested));
+
+        fs.delete(&file).unwrap();
+        assert!(!fs.exists(&file));
+        assert!(fs.delete(&file).is_err()); // already gone
+    }
+
+    #[test]
+    fn directory_ops_roundtrip_over_std_fs() {
+        // ADR-0033 §6: the directory verbs wire to `std::fs` faithfully — `is_dir`
+        // discriminates, strict `create_dir`/`remove_dir` enforce parent/emptiness,
+        // and `remove_dir_all` clears a non-empty tree.
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem::new();
+        let sub = dir.path().join("sub");
+
+        // create_dir over a present dir errors (already-exists); fresh succeeds.
+        assert!(!fs.is_dir(&sub));
+        fs.create_dir(&sub).unwrap();
+        assert!(fs.is_dir(&sub));
+        assert!(fs.create_dir(&sub).is_err(), "already-exists must error");
+        // A missing parent makes a strict create_dir fail.
+        assert!(fs.create_dir(&dir.path().join("a/b")).is_err());
+
+        // A file is not a directory.
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!fs.is_dir(&file));
+
+        // remove_dir is strict: a non-empty dir errors, an empty one succeeds.
+        std::fs::write(sub.join("child"), "y").unwrap();
+        assert!(fs.remove_dir(&sub).is_err(), "non-empty rmdir must error");
+        fs.remove_dir_all(&sub).unwrap();
+        assert!(!fs.exists(&sub));
+
+        let empty = dir.path().join("empty");
+        fs.create_dir(&empty).unwrap();
+        fs.remove_dir(&empty).unwrap();
+        assert!(!fs.exists(&empty));
+    }
+
+    #[test]
+    fn link_skill_symlinks_and_never_overwrites() {
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem::new();
+        let src = dir.path().join("skill-src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "do a thing").unwrap();
+
+        let dst = dir.path().join(".skills/my-skill");
+        fs.link_skill(&src, &dst).unwrap();
+        assert!(dst.exists());
+        assert_eq!(
+            std::fs::read_to_string(dst.join("SKILL.md")).unwrap(),
+            "do a thing"
+        );
+
+        // A second link to a different src must not overwrite the existing leaf.
+        let other = dir.path().join("other-src");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "different").unwrap();
+        fs.link_skill(&other, &dst).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dst.join("SKILL.md")).unwrap(),
+            "do a thing",
+            "existing skill leaf must be left untouched"
+        );
+    }
+}

@@ -1,0 +1,2170 @@
+//! The card-board trigger: an effectful provider adapter implementing the engine's
+//! [`Trigger`] seam (ADR-0005 decision 6).
+//!
+//! It polls a board through the mockable [`BoardClient`] seam and, when there is
+//! capacity, launches one card as a tracked background unit. Its logic — the
+//! comment-based claim lock, attempt counting, lifecycle actions, the in-flight
+//! set — is unit-tested with no network by driving it against an in-memory mock
+//! board (`board::MockBoard`) and a fake clock.
+//!
+//! Work is only ever *claimed from the source list*; a card already in the
+//! in-progress list is never picked up. That card may be a human's work, or one
+//! a crashed run left mid-flight — either way this process must not seize it. To
+//! retry such a card, a human moves it back to the source list.
+//!
+//! SoC: the *board protocol* lives behind [`BoardClient`]; *running the steps*
+//! lives behind [`StepsRunner`]; this module owns only the trigger's own
+//! control flow. The pure decision helpers (claim tie-break, task-text
+//! assembly, marker formatting) sit at the bottom of the file, free of any seam.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use afkd_engine::clock::{Clock, WaitOutcome};
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::report::ReportHandle;
+use afkd_engine::signal::Signal;
+use afkd_engine::step::StepsRunner;
+use afkd_engine::sync::StopToken;
+use afkd_engine::trigger::Trigger;
+
+use crate::board::{BoardClient, BoardError, Card, Comment};
+use crate::settings::{BoardConfig, LifecycleAction, ListPosition};
+
+/// Marker prefix on a claim comment (the lightweight lock).
+const CLAIM_MARKER: &str = "[afkd-claim]";
+
+/// Marker prefix on a failed-attempt comment.
+const ATTEMPT_MARKER: &str = "[afkd-attempt]";
+
+/// Marker prefix on the durable high-water-mark comment posted at run end.
+const RAN_MARKER: &str = "[afkd-ran]";
+
+/// A claim's lifetime, measured from its own post time.
+const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
+
+/// The default settle period waited after posting a claim before re-reading.
+const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
+
+// --- Scratch-directory layout (referenced by these constants, never spelled inline). ---
+
+/// The Markdown brief written at the scratch directory's root (becomes the
+/// agent's prompt via a `prompt file` step referencing it by its literal path).
+pub const TASK_FILE: &str = "task.md";
+
+/// The dedicated sub-location holding the bare card id, so the bundled
+/// card-board skill can find which card a run belongs to.
+pub const CARD_DIR: &str = "card";
+/// The file under [`CARD_DIR`] holding the bare card id.
+pub const CARD_ID_FILE: &str = "id";
+
+// --- Environment merged into the worker child (credential + locator
+// names). ---
+
+/// Env var carrying the board API key to the worker child.
+pub const ENV_API_KEY: &str = "TRELLO_API_KEY";
+/// Env var carrying the board token to the worker child.
+pub const ENV_TOKEN: &str = "TRELLO_TOKEN";
+/// Env var carrying the board id to the worker child.
+pub const ENV_BOARD_ID: &str = "TRELLO_BOARD_ID";
+/// Env var carrying the active card id to the worker child.
+pub const ENV_CARD_ID: &str = "TRELLO_CARD_ID";
+/// Env var carrying the per-run scratch directory location to the worker child.
+pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+
+/// One card taken on as a unit of work.
+struct Unit {
+    card: Card,
+    /// Our claim comment id, to delete on lease release.
+    claim_id: String,
+    /// Human-feedback comments delivered in this run's brief (computed once, at
+    /// claim time, from the comment read used to judge the claim).
+    feedback: Vec<Comment>,
+    /// The delivery boundary stamped onto this run's `[afkd-ran]` watermark:
+    /// the newest comment time this run has accounted for (prior watermark or
+    /// newest delivered comment). Fixed at the claim read, so a comment that
+    /// arrives mid-run falls strictly after it and reaches the next run rather
+    /// than being silently swallowed by a run-end timestamp.
+    delivered_upto: SystemTime,
+}
+
+/// The card-board trigger.
+pub struct TrelloTrigger {
+    board: Box<dyn BoardClient>,
+    board_id: String,
+    /// Source list new work is claimed from.
+    pick_from: String,
+    poll_interval: Duration,
+    settle: Duration,
+    claim_lifetime: Duration,
+    max_in_flight: usize,
+    max_attempts: u32,
+    on_start: Vec<LifecycleAction>,
+    on_finish: Vec<LifecycleAction>,
+    on_fail: Vec<LifecycleAction>,
+    /// This process's claim owner identity.
+    owner: String,
+    /// Root the per-card-attempt scratch directories are created under.
+    scratch_root: PathBuf,
+    /// Working directory each run uses (the service root).
+    working_dir: PathBuf,
+    /// Credentials merged into every run's environment (board key/token/id).
+    creds_env: BTreeMap<String, String>,
+    /// Where this trigger's own diagnostics (poll/claim/lifecycle/scratch faults) go:
+    /// the per-service scrollback under `run -i`, the byte-for-byte console default
+    /// ([`StdioSink`](afkd_engine::log::StdioSink)) headless. Stamped at wiring time via
+    /// [`with_sink`](Self::with_sink), exactly as `LazyFsWatch` stores its arm-time sink.
+    sink: Arc<dyn LogSink>,
+    /// The status-signal destination for those same diagnostics: a non-fire
+    /// `service_error` so the dashboard card reads visibly non-idle. The no-op handle
+    /// headless, the observer-bound handle under `run -i`.
+    report: ReportHandle,
+}
+
+impl TrelloTrigger {
+    /// Build a trigger for `cfg`, talking to the board through `board`.
+    ///
+    /// `working_dir` is the service root each run uses; `scratch_root` is where
+    /// per-card-attempt scratch directories are created; `owner` is this
+    /// process's claim identity.
+    pub fn new(
+        board: Box<dyn BoardClient>,
+        cfg: &BoardConfig,
+        working_dir: impl Into<PathBuf>,
+        scratch_root: impl Into<PathBuf>,
+        owner: impl Into<String>,
+    ) -> Self {
+        let mut creds_env = BTreeMap::new();
+        creds_env.insert(ENV_API_KEY.to_string(), cfg.api_key.clone());
+        creds_env.insert(ENV_TOKEN.to_string(), cfg.token.clone());
+        creds_env.insert(ENV_BOARD_ID.to_string(), cfg.board_id.clone());
+        Self {
+            board,
+            board_id: cfg.board_id.clone(),
+            pick_from: cfg.pick_from.clone(),
+            poll_interval: cfg.poll_interval,
+            settle: DEFAULT_SETTLE,
+            claim_lifetime: CLAIM_LIFETIME,
+            max_in_flight: cfg.max_in_flight.max(1) as usize,
+            max_attempts: cfg.max_attempts.max(1),
+            on_start: cfg.on_start.clone(),
+            on_finish: cfg.on_finish.clone(),
+            on_fail: cfg.on_fail.clone(),
+            owner: owner.into(),
+            scratch_root: scratch_root.into(),
+            working_dir: working_dir.into(),
+            creds_env,
+            // Default to the headless no-ops so `new` keeps its current behaviour: the
+            // wiring stamps the real per-service destinations via the builders below.
+            sink: stdio_sink(),
+            report: ReportHandle::noop(),
+        }
+    }
+
+    /// Route this trigger's own diagnostics into `sink` — the per-service scrollback
+    /// under `run -i` (mirrors `LazyFsWatch::with_sink`). The headless default is the
+    /// console [`StdioSink`](afkd_engine::log::StdioSink), so omitting this is byte-for-byte
+    /// the prior `eprintln!` behaviour.
+    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.sink = sink;
+        self
+    }
+
+    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
+    /// `report` so the dashboard card reads non-idle. The headless default is the no-op
+    /// handle (no observer attached).
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
+    }
+
+    /// Surface one of afkd's own trigger diagnostics: byte-for-byte the old `eprintln!`
+    /// line under the default [`StdioSink`](afkd_engine::log::StdioSink) (headless),
+    /// captured into the service's scrollback under an interactive sink, AND a non-fire
+    /// error signal so the dashboard card reads non-idle. Never a raw terminal write.
+    fn diagnose(&self, msg: &str) {
+        self.sink
+            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
+        self.report.service_error(msg);
+    }
+
+    /// One poll's bookkeeping: when below the in-flight ceiling, claim the next
+    /// source card. Returns the unit to launch (already recorded in
+    /// `in_flight`), or `None`. A card already in progress is never picked up —
+    /// only cards this process can claim from the source list are worked, so a
+    /// human's in-progress card (or one a crashed run left mid-flight) is left
+    /// untouched. Board failures are logged with their stage and swallowed
+    /// (returning `None`).
+    fn poll(
+        &self,
+        clock: &dyn Clock,
+        stop: &StopToken,
+        in_flight: &Mutex<HashSet<String>>,
+    ) -> Option<Unit> {
+        let busy = lock(in_flight).clone();
+        if busy.len() >= self.max_in_flight {
+            return None;
+        }
+        match self.try_claim_next(clock, stop, &busy, in_flight) {
+            Ok(unit) => unit,
+            Err(e) => {
+                self.log_board(&e);
+                None
+            }
+        }
+    }
+
+    /// Claim the next source card via the comment lock: post a claim, settle,
+    /// re-read, and win only as the single earliest still-live claim.
+    fn try_claim_next(
+        &self,
+        clock: &dyn Clock,
+        stop: &StopToken,
+        busy: &HashSet<String>,
+        in_flight: &Mutex<HashSet<String>>,
+    ) -> Result<Option<Unit>, BoardError> {
+        let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
+        let cards = self.board.list_cards(&list_id)?;
+        let Some(card) = cards.into_iter().find(|c| !busy.contains(&c.id)) else {
+            return Ok(None);
+        };
+
+        let claim = self
+            .board
+            .post_comment(&card.id, &claim_text(&self.owner))?;
+        // Settle so a rival's earlier claim has time to be seen; a stop here
+        // abandons the attempt and releases our claim.
+        if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
+            let _ = self.board.delete_comment(&card.id, &claim.id);
+            return Ok(None);
+        }
+        let comments = match self.board.card_comments(&card.id) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = self.board.delete_comment(&card.id, &claim.id);
+                return Err(e);
+            }
+        };
+        if wins_claim(&comments, &claim.id, self.claim_lifetime) {
+            // First claim of this card: narrate the win, then the on_start
+            // lifecycle runs now (its own success lines follow this one).
+            self.narrate(&claimed_line(&card));
+            self.apply_actions(&self.on_start, &card);
+            lock(in_flight).insert(card.id.clone());
+            // The human-feedback delta for this run, computed once from the
+            // comment read that judged the claim (no extra board read). Our
+            // just-posted claim is present but dropped by `is_afkd`; this
+            // run's own `[afkd-ran]` does not exist yet (posted at release),
+            // so it cannot pollute the watermark. The delivery boundary is
+            // fixed here, at the read, so comments arriving during the run land
+            // strictly after it and are delivered next run (never swallowed).
+            let feedback = feedback_comments(&comments);
+            let delivered = delivered_upto(&comments, &feedback);
+            Ok(Some(Unit {
+                card,
+                claim_id: claim.id,
+                feedback,
+                delivered_upto: delivered,
+            }))
+        } else {
+            let _ = self.board.delete_comment(&card.id, &claim.id);
+            Ok(None)
+        }
+    }
+
+    /// Run one unit, guaranteeing the in-flight slot is released on every exit
+    /// path. The [`SlotGuard`] frees the slot on both a normal return and an
+    /// unwind, so a panic anywhere in the run or wind-down can never strand the
+    /// only slot under `max_in_flight = 1`. A caught panic is surfaced as a
+    /// non-fire diagnostic (the loop keeps polling) rather than propagated to the
+    /// scope-join at shutdown. The `catch_unwind` runs inside a
+    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
+    /// front-end's global panic hook stands down — the swallowed panic must not
+    /// tear the live dashboard's terminal down mid-session.
+    fn run_unit(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        in_flight: &Mutex<HashSet<String>>,
+    ) {
+        let _slot = SlotGuard {
+            in_flight,
+            card_id: unit.card.id.clone(),
+        };
+        // `AssertUnwindSafe` is sound here: the only shared mutable state is the
+        // in-flight set, which is plain data behind `lock()`'s poison-recovering
+        // guard, so a panic leaves no torn invariant to observe.
+        //
+        // Mark this `catch_unwind` window as a recovery scope: the panic hook runs
+        // mid-unwind, before the `Err` lands here, so an interactive front-end's
+        // global terminal-restoring hook would otherwise tear the live session's
+        // screen down for a panic we are about to swallow. The marker tells that
+        // hook to stand down (ADR-0024); headless runs are unaffected (the default
+        // hook does not consult it).
+        let outcome = {
+            let _recover = afkd_engine::recover::RecoveryScope::enter();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.run_unit_inner(runner, stop, unit);
+            }))
+        };
+        if let Err(payload) = outcome {
+            self.diagnose(&format!(
+                "afkd: unit panicked during run/wind-down: {}",
+                panic_message(payload.as_ref())
+            ));
+        }
+        // `_slot` drops here on both the Ok and Err paths, freeing the slot.
+    }
+
+    /// The unit body: attempts until clean or exhausted, then the terminal
+    /// lifecycle and lease release. Slot release is the caller's
+    /// [`SlotGuard`]'s job, so this never touches `in_flight`.
+    fn run_unit_inner(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
+        let clean = self.run_attempts(runner, stop, unit);
+        // Terminal lifecycle: run the moment's actions; release the lease only
+        // if they all succeeded (else leave the claim to age out).
+        let actions = if clean {
+            &self.on_finish
+        } else {
+            &self.on_fail
+        };
+        if self.apply_actions(actions, &unit.card) {
+            // Release the lease; narrate it only when the delete actually
+            // succeeds (mirroring the success-only contract of the action lines).
+            match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
+                Ok(()) => self.narrate(&released_line(&unit.card)),
+                Err(e) => self.log_board(&e),
+            }
+        }
+        // Post the durable high-water mark (clean or exhausted): it draws the
+        // line the next run's feedback delta is measured from. Crucially it
+        // carries `delivered_upto` — the boundary fixed at the claim read — not
+        // its own post time, so comments added *during this run* (after the read,
+        // before now) sit strictly after the line and are delivered next run.
+        // Never deleted. Best-effort — a post failure is logged and swallowed;
+        // the next run then re-delivers the same comments, which is safe.
+        if let Err(e) = self
+            .board
+            .post_comment(&unit.card.id, &ran_text(&self.owner, unit.delivered_upto))
+        {
+            self.log_board(&e);
+        }
+    }
+
+    /// Run up to `max_attempts` attempts, stopping on the first clean run. A
+    /// faulting attempt posts a marked comment. Returns whether a clean run was
+    /// reached.
+    fn run_attempts(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+    ) -> bool {
+        for n in 1..=self.max_attempts {
+            match self.run_one_attempt(runner, stop, &unit.card, &unit.feedback, n) {
+                Signal::Proceed | Signal::Break => return true,
+                Signal::Fault(reason) => {
+                    let text = attempt_text(n, self.max_attempts, &reason);
+                    if let Err(e) = self.board.post_comment(&unit.card.id, &text) {
+                        self.log_board(&e);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Prepare a fresh per-card-attempt scratch directory (task text + card id),
+    /// then run the service workflow once against it.
+    fn run_one_attempt(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        card: &Card,
+        feedback: &[Comment],
+        n: u32,
+    ) -> Signal {
+        let scratch = self.prepare_scratch(card, feedback, n);
+        let token = RunToken::new(format!("{}-{n}", sanitize(&card.id)));
+        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
+        ctx.extra_env = self.creds_env.clone();
+        ctx.extra_env
+            .insert(ENV_CARD_ID.to_string(), card.id.clone());
+        ctx.extra_env.insert(
+            ENV_SCRATCH_DIR.to_string(),
+            scratch.to_string_lossy().into_owned(),
+        );
+        // Stamp the trigger loop's cooperative stop onto the run (ADR-0009 §8) so
+        // the interpreter can observe a graceful-shutdown flip — the same token
+        // `drive` waits on. Slice-A plumbing: no current step reads it.
+        ctx = ctx.with_stop(stop.clone());
+        runner.run_once(&ctx)
+    }
+
+    /// Create the scratch directory and write the task text + card id into it.
+    /// Best-effort: a write failure is logged and surfaces later as a step fault.
+    fn prepare_scratch(&self, card: &Card, feedback: &[Comment], n: u32) -> PathBuf {
+        let dir = self
+            .scratch_root
+            .join(format!("{}-{n}", sanitize(&card.id)));
+        let card_dir = dir.join(CARD_DIR);
+        if let Err(e) = std::fs::create_dir_all(&card_dir)
+            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, feedback)))
+            .and_then(|()| std::fs::write(card_dir.join(CARD_ID_FILE), &card.id))
+        {
+            let msg = format!(
+                "afkd: trello could not prepare scratch for card '{}': {e}",
+                card.id
+            );
+            self.diagnose(&msg);
+        }
+        dir
+    }
+
+    /// Run a lifecycle moment's actions in order, surfacing and stopping on the
+    /// first failure. Returns whether every action succeeded.
+    fn apply_actions(&self, actions: &[LifecycleAction], card: &Card) -> bool {
+        for action in actions {
+            if let Err(e) = self.do_action(action, card) {
+                self.log_board(&e);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Carry out one (already-flattened) lifecycle action against a card, and on
+    /// success narrate it into the service log. Each fallible board call is
+    /// `?`-propagated *before* the narration, so a failing action returns `Err`
+    /// and emits no success line — the error path stays the caller's `log_board`.
+    fn do_action(&self, action: &LifecycleAction, card: &Card) -> Result<(), BoardError> {
+        match action {
+            LifecycleAction::MarkComplete => self.board.complete_card(&card.id)?,
+            LifecycleAction::Archive => self.board.archive_card(&card.id)?,
+            LifecycleAction::MoveTo { list, position } => {
+                let list_id = self.board.resolve_list(&self.board_id, list)?;
+                self.board.move_card(&card.id, &list_id, *position)?;
+            }
+        }
+        self.narrate(&action_line(action, card));
+        Ok(())
+    }
+
+    /// Surface one of afkd's own trigger success lines: a human-readable account of
+    /// a completed lifecycle action, routed through the same `self.sink` `diagnose`
+    /// uses (so it wears the per-service stamping and reaches both the interactive
+    /// `l` view and the headless console). Unlike `diagnose`, a success is
+    /// informational: it goes on [`LogStream::Stdout`] and raises no `service_error`
+    /// signal, so a successful action never marks the dashboard card non-idle.
+    fn narrate(&self, line: &str) {
+        self.sink
+            .write_line(LogStream::Stdout, format!("{line}\n").as_bytes());
+    }
+
+    fn log_board(&self, err: &BoardError) {
+        let msg = format!("afkd: {err}");
+        self.diagnose(&msg);
+    }
+}
+
+impl Trigger for TrelloTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        // Scoped threads: every launched unit is joined when the scope ends, so
+        // `drive` returns only once all in-flight work has drained.
+        thread::scope(|scope| loop {
+            match clock.wait(self.poll_interval, stop) {
+                // Stop polling; the scope then drains in-flight units.
+                WaitOutcome::Interrupted => break,
+                WaitOutcome::Elapsed => {
+                    if let Some(unit) = self.poll(clock, stop, &in_flight) {
+                        let in_flight = &in_flight;
+                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight));
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Reduce a card id to a slug safe for a scratch dir / run token name.
+fn sanitize(id: &str) -> String {
+    let slug: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if slug.is_empty() {
+        "card".to_string()
+    } else {
+        slug
+    }
+}
+
+/// Lock a mutex, recovering the guard if a previous holder panicked (the set is
+/// plain data, so a poisoned lock carries no torn invariant).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Holds a unit's in-flight slot for the duration of its run, releasing it on
+/// drop. As an RAII guard it frees the slot on *every* exit path — normal return
+/// and unwind alike — so a panic can never permanently consume the only slot
+/// under `max_in_flight = 1`. `lock()` recovers a poisoned mutex, so the removal
+/// still lands even if the panic happened while the set's lock was held.
+struct SlotGuard<'a> {
+    in_flight: &'a Mutex<HashSet<String>>,
+    card_id: String,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.in_flight).remove(&self.card_id);
+    }
+}
+
+/// Render a caught panic payload as a readable line. Rust's common panic
+/// payloads are `&str` / `String`; anything else falls back to a generic note.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+// --- Pure helpers (no seam): claim/marker logic, task text, action flattening.
+
+/// The text of a claim comment carrying `owner`'s identity.
+fn claim_text(owner: &str) -> String {
+    format!("{CLAIM_MARKER} owner={owner}")
+}
+
+/// Whether a comment's text is a claim comment.
+fn is_claim(text: &str) -> bool {
+    text.trim_start().starts_with(CLAIM_MARKER)
+}
+
+/// The text of a failed-attempt marker comment (`n/max: reason`).
+fn attempt_text(n: u32, max: u32, reason: &str) -> String {
+    format!("{ATTEMPT_MARKER} {n}/{max}: {reason}")
+}
+
+/// The tag every trigger success line wears, naming the vendor family. Visually
+/// distinct from child output (which carries the per-service `[name]` prefix) and
+/// from `diagnose`'s `afkd:`-framed error lines.
+const ACTION_TAG: &str = "[trello]";
+
+/// The human-readable success line for a completed lifecycle `action` on `card`.
+/// Names the card's title (never its id) and, for a move, the *configured* list
+/// name and the effective placement — the names that mean something to a person
+/// reading the log.
+fn action_line(action: &LifecycleAction, card: &Card) -> String {
+    let title = &card.title;
+    match action {
+        LifecycleAction::MarkComplete => format!("{ACTION_TAG} marking card \"{title}\" complete"),
+        LifecycleAction::Archive => format!("{ACTION_TAG} archiving card \"{title}\""),
+        LifecycleAction::MoveTo { list, position } => {
+            let pos = position_word(*position);
+            format!("{ACTION_TAG} moving card \"{title}\" to list \"{list}\" (at {pos})")
+        }
+    }
+}
+
+/// The placement word logged for a move's [`ListPosition`].
+fn position_word(position: ListPosition) -> &'static str {
+    match position {
+        ListPosition::Top => "top",
+        ListPosition::Bottom => "bottom",
+    }
+}
+
+/// The success line for a won claim, naming the card's title.
+fn claimed_line(card: &Card) -> String {
+    format!("{ACTION_TAG} claimed card \"{}\"", card.title)
+}
+
+/// The success line for a released lease, naming the card's title.
+fn released_line(card: &Card) -> String {
+    format!("{ACTION_TAG} released claim on card \"{}\"", card.title)
+}
+
+/// Whether our claim is the unique minimum among still-live claims under the
+/// total order `(posted_at, id)`.
+///
+/// Trello comment post-times are only second-granular (recovered from the
+/// ObjectId prefix), so two claims posted in the same second carry *equal*
+/// `posted_at`. Ordering on `posted_at` alone is not a total order: with equality
+/// each contender sees the other as "at or before" and both back off, so the card
+/// is never claimed (the same-second livelock fixed here). We instead break ties
+/// by the unique comment id, giving a total order both processes — reading the
+/// same comment set — compute identically and so agree on exactly one winner.
+///
+/// Liveness is judged relative to our own claim's post time `t0` (no shared clock
+/// is trusted): a *different* claim `c` is a threat iff it is still within
+/// `lifetime` of `t0` *and* strictly earlier in the order —
+/// `c.posted_at < t0 || (c.posted_at == t0 && c.id < my_id)`. A same-second rival
+/// has age 0 (live); the smaller id wins it. We win iff nothing threatens.
+fn wins_claim(comments: &[Comment], my_id: &str, lifetime: Duration) -> bool {
+    let claims: Vec<&Comment> = comments.iter().filter(|c| is_claim(&c.text)).collect();
+    let Some(mine) = claims.iter().find(|c| c.id == my_id) else {
+        return false;
+    };
+    let t0 = mine.posted_at;
+    !claims.iter().any(|c| {
+        let earlier_in_order = c.posted_at < t0 || (c.posted_at == t0 && c.id.as_str() < my_id);
+        c.id != my_id
+            && earlier_in_order
+            && t0
+                .duration_since(c.posted_at)
+                .map(|age| age <= lifetime)
+                .unwrap_or(false)
+    })
+}
+
+/// Build the task text: the title, or the title, a blank line, then the body.
+fn task_text(card: &Card) -> String {
+    if card.description.trim().is_empty() {
+        card.title.clone()
+    } else {
+        format!("{}\n\n{}", card.title, card.description)
+    }
+}
+
+/// Text of the run-end watermark comment: the marker, `owner` (for
+/// debuggability; only the prefix is matched), and the delivery boundary
+/// `upto=<epoch-seconds>` the next run measures its delta from. The boundary is
+/// the run's *delivered* line, not its post time, so it never advances past a
+/// comment the run never delivered.
+fn ran_text(owner: &str, upto: SystemTime) -> String {
+    let secs = upto
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{RAN_MARKER} owner={owner} upto={secs}")
+}
+
+/// Whether a comment is the run-end watermark marker.
+fn is_ran(text: &str) -> bool {
+    text.trim_start().starts_with(RAN_MARKER)
+}
+
+/// The delivery boundary stamped on an `[afkd-ran]` marker's text, if present.
+/// `None` for a non-marker, or a marker with no parseable `upto=` field (a
+/// legacy marker predating the stamp — the caller falls back to its post time).
+fn ran_upto(text: &str) -> Option<SystemTime> {
+    let t = text.trim_start();
+    if !t.starts_with(RAN_MARKER) {
+        return None;
+    }
+    t.split_whitespace()
+        .find_map(|w| w.strip_prefix("upto="))
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|secs| UNIX_EPOCH + Duration::from_secs(secs))
+}
+
+/// The high-water mark set by prior `[afkd-ran]` markers: the newest delivery
+/// boundary they carry (a legacy marker without a stamp falls back to its own
+/// post time). `None` when no prior marker exists — the first run.
+fn watermark_of(comments: &[Comment]) -> Option<SystemTime> {
+    comments
+        .iter()
+        .filter(|c| is_ran(&c.text))
+        .map(|c| ran_upto(&c.text).unwrap_or(c.posted_at))
+        .max()
+}
+
+/// The delivery boundary to stamp on this run's watermark: the latest comment
+/// time the run has accounted for — the prior watermark or the newest delivered
+/// comment, whichever is later. Anchored to `Comment.posted_at` (never the local
+/// clock) and drawn from the claim-read set, so it never advances past a comment
+/// that arrived after the read; such mid-run comments sit strictly after it and
+/// are delivered by the next run instead of being silently swallowed.
+fn delivered_upto(comments: &[Comment], feedback: &[Comment]) -> SystemTime {
+    let prior = watermark_of(comments);
+    let newest_delivered = feedback.iter().map(|c| c.posted_at).max();
+    [prior, newest_delivered]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(UNIX_EPOCH)
+}
+
+/// Whether a comment is one afkd itself posted (claim / attempt / ran marker).
+/// Identity is by marker **prefix** only — sufficient because every comment
+/// afkd posts today carries one. (Member-id filtering via `Comment.author`
+/// is deliberately deferred: it would need a new token→member lookup and the
+/// interpretation marks it optional/belt-and-suspenders.)
+fn is_afkd(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with(CLAIM_MARKER) || t.starts_with(ATTEMPT_MARKER) || t.starts_with(RAN_MARKER)
+}
+
+/// The human-feedback delta to deliver this run: comments posted strictly after
+/// the newest prior `[afkd-ran]` watermark, with afkd's own comments dropped,
+/// returned oldest-first so a multi-comment review thread reads chronologically
+/// in the brief (the real board returns comment actions newest-first). With no
+/// prior watermark, all human comments are kept (first run).
+///
+/// Driven solely by `Comment.posted_at` and marker identity — no local clock.
+/// Correctness of "exclude this run's own marker" is structural: this is called
+/// at claim time, before the run posts its own `[afkd-ran]` at release, so the
+/// run's own marker is never present in `comments` here.
+fn feedback_comments(comments: &[Comment]) -> Vec<Comment> {
+    let watermark = watermark_of(comments);
+    let mut kept: Vec<Comment> = comments
+        .iter()
+        .filter(|c| !is_afkd(&c.text))
+        .filter(|c| watermark.is_none_or(|w| c.posted_at > w))
+        .cloned()
+        .collect();
+    kept.sort_by_key(|c| c.posted_at);
+    kept
+}
+
+/// The brief written to `task.md`: the standing brief (title/description) then,
+/// if any, a feedback section with the delivered comments oldest-first.
+fn brief_text(card: &Card, feedback: &[Comment]) -> String {
+    let mut s = task_text(card);
+    if !feedback.is_empty() {
+        s.push_str("\n\n## New comments\n");
+        for c in feedback {
+            s.push('\n');
+            s.push_str(c.text.trim_end());
+            s.push('\n');
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{Action, MockBoard};
+    use crate::settings::ListPosition;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::{Instant, UNIX_EPOCH};
+    use tempfile::TempDir;
+
+    // --- Test doubles (the engine's are private to its crate). ---
+
+    /// A clock returning scripted wait outcomes; defaults to `Interrupted` once
+    /// exhausted so a `drive` loop always terminates.
+    struct StepClock {
+        ticks: Mutex<VecDeque<WaitOutcome>>,
+    }
+    impl StepClock {
+        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
+            Self {
+                ticks: Mutex::new(ticks.into_iter().collect()),
+            }
+        }
+    }
+    impl Clock for StepClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            lock(&self.ticks)
+                .pop_front()
+                .unwrap_or(WaitOutcome::Interrupted)
+        }
+    }
+
+    /// A [`StepsRunner`] replaying scripted signals and recording each base.
+    struct ScriptRunner {
+        signals: Mutex<VecDeque<Signal>>,
+        seen: Mutex<Vec<RunContext>>,
+    }
+    impl ScriptRunner {
+        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
+            Self {
+                signals: Mutex::new(signals.into_iter().collect()),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        fn seen(&self) -> Vec<RunContext> {
+            lock(&self.seen).clone()
+        }
+    }
+    impl StepsRunner for ScriptRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.clone());
+            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
+        }
+
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            // The Trello drive tests fire only `run_once`; the supervisor's
+            // lifecycle bracket (which calls `run_body`) is exercised in the engine
+            // crate, so here it suffices to mirror `run_once` for trait completeness.
+            self.run_once(base)
+        }
+    }
+
+    /// A [`StepsRunner`] that records whether the thread is inside a panic
+    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) at run time, then
+    /// panics — modelling a unit body that panics mid-run. The recorded flag lets
+    /// a test observe, race-free and on-thread, that the trigger marked the
+    /// recovery window (so an interactive front-end's global panic hook stands
+    /// down instead of tearing the live terminal down).
+    struct PanicRunner {
+        recovering_at_run: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl StepsRunner for PanicRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.recovering_at_run.store(
+                afkd_engine::recover::recovering(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            panic!("unit body blew up");
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    fn move_to(list: &str) -> LifecycleAction {
+        LifecycleAction::MoveTo {
+            list: list.to_string(),
+            position: ListPosition::Top,
+        }
+    }
+
+    fn move_to_at(list: &str, position: ListPosition) -> LifecycleAction {
+        LifecycleAction::MoveTo {
+            list: list.to_string(),
+            position,
+        }
+    }
+
+    fn cfg(
+        max_in_flight: u32,
+        max_attempts: u32,
+        on_start: Vec<LifecycleAction>,
+        on_finish: Vec<LifecycleAction>,
+        on_fail: Vec<LifecycleAction>,
+    ) -> BoardConfig {
+        BoardConfig {
+            board_address: "https://trello.com/b/BID/x".into(),
+            board_id: "BID".into(),
+            api_key: "k".into(),
+            token: "t".into(),
+            pick_from: "Up for Grabs".into(),
+            max_in_flight,
+            max_attempts,
+            poll_interval: Duration::from_secs(10),
+            on_start,
+            on_finish,
+            on_fail,
+        }
+    }
+
+    /// A trigger over a shared [`MockBoard`], with a settle of zero ticks unless
+    /// the test scripts one via the clock.
+    struct Harness {
+        _tmp: TempDir,
+        board: Arc<MockBoard>,
+        trigger: TrelloTrigger,
+    }
+    impl Harness {
+        fn new(cfg: BoardConfig, owner: &str) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let board = Arc::new(MockBoard::new());
+            let trigger = TrelloTrigger::new(
+                Box::new(Arc::clone(&board)),
+                &cfg,
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+                owner,
+            );
+            Self {
+                _tmp: tmp,
+                board,
+                trigger,
+            }
+        }
+    }
+
+    fn empty_in_flight() -> Mutex<HashSet<String>> {
+        Mutex::new(HashSet::new())
+    }
+
+    // --- Pure helpers ---
+
+    #[test]
+    fn task_text_is_title_or_title_blank_line_body() {
+        let titled = Card {
+            id: "1".into(),
+            title: "Fix".into(),
+            description: "  ".into(),
+        };
+        assert_eq!(task_text(&titled), "Fix");
+        let full = Card {
+            id: "1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+        };
+        assert_eq!(task_text(&full), "Fix\n\ndo x");
+    }
+
+    fn comment(id: &str, text: &str, secs: u64) -> Comment {
+        Comment {
+            id: id.into(),
+            text: text.into(),
+            author: "x".into(),
+            posted_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    /// An `[afkd-ran]` watermark whose delivery boundary is `upto_secs` and
+    /// which was itself posted at `posted_secs` (the two differ whenever the run
+    /// took time: the boundary is the read line, the post time is run end).
+    fn ran(id: &str, upto_secs: u64, posted_secs: u64) -> Comment {
+        comment(
+            id,
+            &ran_text("me", UNIX_EPOCH + Duration::from_secs(upto_secs)),
+            posted_secs,
+        )
+    }
+
+    #[test]
+    fn wins_claim_when_sole_live_and_earliest() {
+        let mine = comment("mine", &claim_text("me"), 100);
+        // Sole claim.
+        assert!(wins_claim(
+            std::slice::from_ref(&mine),
+            "mine",
+            CLAIM_LIFETIME
+        ));
+        // A later rival does not beat us.
+        let later = comment("r", &claim_text("rival"), 200);
+        assert!(wins_claim(&[mine.clone(), later], "mine", CLAIM_LIFETIME));
+    }
+
+    #[test]
+    fn loses_claim_to_an_earlier_still_live_claim() {
+        let earlier = comment("r", &claim_text("rival"), 50);
+        let mine = comment("mine", &claim_text("me"), 100);
+        assert!(!wins_claim(&[earlier, mine], "mine", CLAIM_LIFETIME));
+    }
+
+    #[test]
+    fn earlier_claim_past_its_lifetime_does_not_block() {
+        // Rival posted 2h before ours: aged out, so we win.
+        let stale = comment("r", &claim_text("rival"), 100);
+        let mine = comment("mine", &claim_text("me"), 100 + 7200);
+        assert!(wins_claim(&[stale, mine], "mine", CLAIM_LIFETIME));
+    }
+
+    // Regression: two `afkd` instances racing for one card processed it 0
+    // times. Trello post-times are second-granular, so claims landing in the same
+    // second had equal `posted_at`; the old "at or before" rule made each see the
+    // other as a threat, so BOTH backed off and deleted their claims — starvation.
+    // The `(posted_at, id)` total order below breaks the tie so exactly one wins.
+
+    #[test]
+    fn same_second_tie_is_broken_by_id_so_exactly_one_wins() {
+        // Two claims with EQUAL posted_at, different ids.
+        let a = comment("aaa", &claim_text("inst-a"), 100);
+        let b = comment("bbb", &claim_text("inst-b"), 100);
+        let pair = [a, b];
+        // The smaller-id claim wins; the larger-id claim loses.
+        let a_wins = wins_claim(&pair, "aaa", CLAIM_LIFETIME);
+        let b_wins = wins_claim(&pair, "bbb", CLAIM_LIFETIME);
+        assert!(a_wins);
+        assert!(!b_wins);
+        // Exactly one of the contenders considers itself the winner.
+        assert_eq!([a_wins, b_wins].iter().filter(|w| **w).count(), 1);
+    }
+
+    #[test]
+    fn many_same_second_claims_yield_exactly_one_winner() {
+        // N (>= 3) claims all posted in the same second: exactly one wins.
+        let ids = ["c", "a", "e", "b", "d"];
+        let claims: Vec<Comment> = ids
+            .iter()
+            .map(|id| comment(id, &claim_text("inst"), 100))
+            .collect();
+        let winners = ids
+            .iter()
+            .filter(|id| wins_claim(&claims, id, CLAIM_LIFETIME))
+            .count();
+        assert_eq!(winners, 1);
+        // It is the unique minimum id ("a").
+        assert!(wins_claim(&claims, "a", CLAIM_LIFETIME));
+    }
+
+    // --- Feedback delta + brief (pure helpers, no seam) ---
+
+    #[test]
+    fn feedback_first_run_includes_all_human_comments() {
+        // No prior `[afkd-ran]` watermark: every non-afkd comment is kept,
+        // in board order.
+        let comments = [
+            comment("h1", "please also fix the typo", 100),
+            comment("h2", "and add a test", 200),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["please also fix the typo", "and add a test"]);
+    }
+
+    #[test]
+    fn feedback_rerun_with_no_new_comment_is_empty() {
+        // A prior run delivered the only human comment (boundary upto=100) and
+        // posted its watermark later (t=200), so a re-run with nothing new
+        // delivers an empty delta ("exactly once").
+        let comments = [comment("h1", "do the thing", 100), ran("ran1", 100, 200)];
+        assert!(feedback_comments(&comments).is_empty());
+    }
+
+    #[test]
+    fn feedback_keeps_only_comments_after_the_watermark() {
+        // human@t1, ran(boundary=t1)@t2, human@t3 ⇒ only the t3 comment is
+        // delivered (h1 was delivered by the run the watermark records).
+        let comments = [
+            comment("h1", "old note", 100),
+            ran("ran1", 100, 200),
+            comment("h2", "new note", 300),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["new note"]);
+    }
+
+    #[test]
+    fn feedback_drops_afkd_own_comments() {
+        // Claim/attempt/ran markers are all afkd's own and never echoed back,
+        // even when newer than the watermark.
+        assert!(is_afkd(&claim_text("me")));
+        assert!(is_afkd(&attempt_text(1, 3, "boom")));
+        assert!(is_afkd(&ran_text("me", UNIX_EPOCH)));
+        assert!(!is_afkd("a human comment"));
+        assert!(is_ran(&ran_text("me", UNIX_EPOCH)));
+        assert!(!is_ran(&claim_text("me")));
+
+        let comments = [
+            ran("ran0", 50, 100),
+            comment("claim1", &claim_text("me"), 200),
+            comment("att1", &attempt_text(1, 3, "boom"), 300),
+            comment("h1", "real feedback", 400),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["real feedback"]);
+    }
+
+    #[test]
+    fn feedback_uses_only_prior_ran_marker() {
+        // The watermark is the prior run's `[afkd-ran]`; a later human comment
+        // is kept. The run's own marker is, by construction, absent at delta time
+        // (posted only at release), so the line is drawn from the prior marker.
+        let comments = [
+            ran("ran1", 100, 100),
+            comment("h1", "added after the last run", 200),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["added after the last run"]);
+    }
+
+    #[test]
+    fn feedback_orders_comments_oldest_first_regardless_of_input_order() {
+        // The real board returns comment actions newest-first; the delta must
+        // still read chronologically so a review thread isn't reversed in the
+        // brief. Feed reversed input and expect oldest-first output.
+        let comments = [
+            comment("h2", "second note", 200),
+            comment("h1", "first note", 100),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["first note", "second note"]);
+    }
+
+    #[test]
+    fn watermark_records_delivered_line_so_mid_run_comments_are_not_lost() {
+        // Regression for the silent mid-run loss: the watermark a run posts at
+        // *release* must carry the boundary fixed at the *claim read*, not its
+        // own post time, or comments added while the run was in flight fall under
+        // a too-new line and never reach any run.
+        //
+        // Run A reads at the claim: a prior boundary at t=100 and a human comment
+        // delivered at t=150. The boundary A will stamp is the delivered line.
+        let read_set = [ran("ran0", 100, 100), comment("h1", "delivered now", 150)];
+        let feedback = feedback_comments(&read_set);
+        let boundary = delivered_upto(&read_set, &feedback);
+        assert_eq!(boundary, UNIX_EPOCH + Duration::from_secs(150));
+
+        // Run A posts its watermark at run *end* (t=400) carrying upto=150. A
+        // human comment landed mid-run at t=300 — earlier than the post time but
+        // later than the delivered line. The next run must deliver it.
+        let next_read = [
+            ran("ranA", 150, 400),
+            comment("h2", "added while A was running", 300),
+        ];
+        let next_fb = feedback_comments(&next_read);
+        let got: Vec<&str> = next_fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["added while A was running"]);
+    }
+
+    #[test]
+    fn legacy_ran_marker_without_upto_falls_back_to_post_time() {
+        // A bare `[afkd-ran]` (no `upto=` stamp, e.g. one written before this
+        // change) still bounds the delta by its own post time, so an upgrade does
+        // not re-action feedback already delivered.
+        let comments = [
+            comment("h1", "old", 100),
+            comment("ranX", RAN_MARKER, 200),
+            comment("h2", "new", 300),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["new"]);
+    }
+
+    #[test]
+    fn brief_text_appends_feedback_after_description() {
+        let card = Card {
+            id: "1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+        };
+        // With no feedback the brief is exactly the task text — no section.
+        assert_eq!(brief_text(&card, &[]), task_text(&card));
+        // With feedback, the section follows the standing brief, each comment
+        // under a `## New comments` heading.
+        let feedback = [
+            comment("h1", "also handle empty input", 100),
+            comment("h2", "rename the flag", 200),
+        ];
+        assert_eq!(
+            brief_text(&card, &feedback),
+            "Fix\n\ndo x\n\n## New comments\n\nalso handle empty input\n\nrename the flag\n"
+        );
+    }
+
+    // --- Claim protocol ---
+
+    fn seed_source_card(board: &MockBoard, id: &str) {
+        board.add_list("Up for Grabs");
+        board.add_list("In Progress");
+        board.add_list("Review");
+        board.add_card("Up for Grabs", id, "Title", "Body");
+    }
+
+    #[test]
+    fn claim_wins_runs_on_start_and_tracks_in_flight() {
+        let h = Harness::new(
+            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert!(!unit.claim_id.is_empty());
+        assert!(lock(&in_flight).contains("card1"));
+        // on_start moved the card into In Progress.
+        assert!(h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "In Progress")));
+    }
+
+    #[test]
+    fn claim_captures_feedback_delta_on_the_unit() {
+        // A human comment with no prior watermark is captured on the unit at
+        // claim time; the just-posted claim comment is excluded from the delta.
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "h1", "please also fix the typo", 500);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+        let texts: Vec<&str> = unit.feedback.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, vec!["please also fix the typo"]);
+        // The claim afkd posted is not echoed back as feedback.
+        assert!(!unit.feedback.iter().any(|c| is_claim(&c.text)));
+        // The delivery boundary is fixed at the read: the delivered comment's
+        // own time (t=500), not the later claim/run-end time.
+        assert_eq!(unit.delivered_upto, UNIX_EPOCH + Duration::from_secs(500));
+    }
+
+    #[test]
+    fn claim_loses_to_earlier_live_claim_and_deletes_own() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        // A rival's earlier, still-live claim already sits on the card.
+        h.board
+            .seed_comment("card1", "rival1", &claim_text("rival"), 500);
+        h.board.set_clock(1000); // our claim posts later than the rival's
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        assert!(lock(&in_flight).is_empty());
+        // Our own claim comment was deleted; the rival's remains.
+        let ids: Vec<String> = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, vec!["rival1".to_string()]);
+    }
+
+    #[test]
+    fn stale_rival_claim_lets_us_win() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "rival1", &claim_text("rival"), 10);
+        h.board.set_clock(10 + 7200); // 2h later: rival aged out
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
+    }
+
+    #[test]
+    fn in_flight_card_is_not_claimed_again() {
+        let h = Harness::new(cfg(2, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
+        // Second poll: the only card is already in flight, so nothing is claimed
+        // and no second claim comment is posted.
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        let claims = h
+            .board
+            .comments_on("card1")
+            .into_iter()
+            .filter(|c| is_claim(&c.text))
+            .count();
+        assert_eq!(claims, 1);
+    }
+
+    #[test]
+    fn max_in_flight_bounds_concurrency() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("other".to_string()); // already at the ceiling
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+    }
+
+    // --- A card already in progress is never picked up ---
+
+    #[test]
+    fn a_card_only_in_the_in_progress_list_is_never_picked_up() {
+        // Regression: the trigger must only claim from the source list. A card
+        // sitting in the in-progress list (a human's work, or one a crashed run
+        // left mid-flight) must be left untouched — never resumed.
+        let h = Harness::new(
+            cfg(1, 3, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        h.board.add_list("Up for Grabs"); // source list: empty
+        h.board.add_list("In Progress");
+        h.board.add_card("In Progress", "card1", "T", "B");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        // Nothing to claim from the source list, so the poll yields no unit and
+        // the in-progress card stays put and unclaimed.
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        assert!(lock(&in_flight).is_empty());
+        assert!(h.board.comments_on("card1").is_empty());
+    }
+
+    // --- Attempts + lifecycle (run_unit) ---
+
+    fn claimed_unit(id: &str) -> Unit {
+        Unit {
+            card: Card {
+                id: id.into(),
+                title: "T".into(),
+                description: "B".into(),
+            },
+            claim_id: "myclaim".into(),
+            feedback: vec![],
+            delivered_upto: UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn attempts_stop_on_first_clean_and_post_markers_on_fault() {
+        let h = Harness::new(cfg(1, 3, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        // Two attempts ran (fault, then clean); one marked failure comment.
+        assert_eq!(runner.seen().len(), 2);
+        let markers = h
+            .board
+            .comments_on("card1")
+            .iter()
+            .filter(|c| c.text.trim_start().starts_with(ATTEMPT_MARKER))
+            .count();
+        assert_eq!(markers, 1);
+        // on_finish moved to Review, then the lease (claim comment) was released.
+        let acts = h.board.actions();
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "Review")));
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { comment, .. } if comment == "myclaim")));
+        assert!(!lock(&in_flight).contains("card1"));
+    }
+
+    #[test]
+    fn all_attempts_failing_runs_on_fail_then_releases_lease() {
+        let h = Harness::new(cfg(1, 2, vec![], vec![], vec![move_to("Backlog")]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.add_list("Backlog");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Fault("a".into()), Signal::Fault("b".into())]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        assert_eq!(runner.seen().len(), 2);
+        let acts = h.board.actions();
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "Backlog")));
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { comment, .. } if comment == "myclaim")));
+    }
+
+    #[test]
+    fn on_finish_move_to_applies_the_configured_list_position_to_the_board() {
+        // The configured `position` on a card-lifecycle `move_to` is threaded through
+        // to the board call, not just the list. A clean run's on_finish moves the card
+        // to a list at the BOTTOM, and the recorded board action carries
+        // `position: Bottom`. Every other lifecycle test pins the destination list but
+        // defaults the position to `Top`; this is the one that pins `position`.
+        let h = Harness::new(
+            cfg(
+                1,
+                1,
+                vec![],
+                vec![move_to_at("Review", ListPosition::Bottom)],
+                vec![],
+            ),
+            "me",
+        );
+        seed_source_card(&h.board, "card1"); // seeds the "Review" list
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        // The clean run reached on_finish and moved the card to Review at the bottom.
+        assert!(
+            h.board.actions().iter().any(|a| matches!(
+                a,
+                Action::Move { list, position: ListPosition::Bottom, .. } if list == "Review"
+            )),
+            "on_finish must apply the configured list AND position, saw {:?}",
+            h.board.actions(),
+        );
+    }
+
+    #[test]
+    fn failed_terminal_action_leaves_the_lease_to_age_out() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        h.board.fail("move card"); // the on_finish move fails
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        // The terminal move failed first, so the claim comment is NOT deleted.
+        assert!(h
+            .board
+            .comments_on("card1")
+            .iter()
+            .any(|c| c.id == "myclaim"));
+        assert!(!h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { .. })));
+    }
+
+    #[test]
+    fn run_unit_posts_ran_marker_on_release() {
+        // At run end the durable `[afkd-ran]` watermark is posted and left in
+        // place (the claim comment, by contrast, is deleted on lease release).
+        let h = Harness::new(cfg(1, 1, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        let comments = h.board.comments_on("card1");
+        // The watermark is present and not removed; the claim is gone.
+        assert!(comments.iter().any(|c| is_ran(&c.text)));
+        assert!(!comments.iter().any(|c| c.id == "myclaim"));
+        // The watermark carries a parseable delivery boundary (the `upto=` stamp).
+        assert!(comments.iter().any(|c| ran_upto(&c.text).is_some()));
+    }
+
+    #[test]
+    fn old_attempt_markers_do_not_reduce_budget() {
+        // Guards criterion 4: attempt budgeting is purely in-memory. Pre-existing
+        // `[afkd-attempt]` markers (e.g. from a card moved back for rework) do
+        // not eat into the fresh budget — a fault then a clean run both fire.
+        let h = Harness::new(cfg(1, 2, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        for (i, secs) in [10u64, 20, 30].iter().enumerate() {
+            h.board.seed_comment(
+                "card1",
+                &format!("old{i}"),
+                &attempt_text(i as u32 + 1, 2, "stale"),
+                *secs,
+            );
+        }
+        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &claimed_unit("card1"),
+            &in_flight,
+        );
+
+        // The full in-memory budget ran (fault, then clean) despite three stale
+        // attempt markers on the card.
+        assert_eq!(runner.seen().len(), 2);
+        assert!(h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "Review")));
+    }
+
+    #[test]
+    fn attempt_writes_task_text_and_card_id_and_env() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+        };
+        let signal = h
+            .trigger
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+        assert_eq!(signal, Signal::Proceed);
+
+        let base = &runner.seen()[0];
+        // Scratch dir holds the task text and the card id sub-location.
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
+            "Fix\n\ndo x"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(CARD_DIR).join(CARD_ID_FILE)).unwrap(),
+            "card1"
+        );
+        // Credentials + card id + scratch location reach the run environment.
+        assert_eq!(
+            base.extra_env.get(ENV_CARD_ID).map(String::as_str),
+            Some("card1")
+        );
+        assert_eq!(
+            base.extra_env.get(ENV_API_KEY).map(String::as_str),
+            Some("k")
+        );
+        assert_eq!(
+            base.extra_env.get(ENV_BOARD_ID).map(String::as_str),
+            Some("BID")
+        );
+        assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
+        assert_eq!(base.working_dir, h._tmp.path().join("work"));
+    }
+
+    #[test]
+    fn brief_file_contains_description_and_new_comment() {
+        // A non-empty feedback slice surfaces in the written brief: the standing
+        // description, then the `## New comments` section with the comment text.
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+        };
+        let feedback = [comment("h1", "also handle empty input", 100)];
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &card, &feedback, 1);
+
+        let base = &runner.seen()[0];
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
+            "Fix\n\ndo x\n\n## New comments\n\nalso handle empty input\n"
+        );
+    }
+
+    // --- Error swallowing + the drive loop ---
+
+    #[test]
+    fn a_poll_board_error_is_swallowed() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        h.board.fail("list cards");
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+        // No panic, no card.
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        // After the transient failure clears, a later poll claims as normal.
+        h.board.clear_failure();
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
+    }
+
+    // --- The trigger's own diagnostics route to the sink + status signal -------
+
+    /// A capturing [`LogSink`] double recording every `(stream, line)` it sees —
+    /// stands in for the tui crate's `ChannelLogSink` (the interactive scrollback).
+    struct CaptureSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
+    impl LogSink for CaptureSink {
+        fn write_line(&self, stream: LogStream, line: &[u8]) {
+            lock(&self.0).push((stream, line.to_vec()));
+        }
+    }
+
+    /// A recording [`Reporter`](afkd_engine::report::Reporter) double tagging each
+    /// forwarded event, so a test can assert a `service_error` fired (and no
+    /// `fire_failed` did — a swallowed trigger diagnostic is not a fire).
+    struct RecordingReporter(Mutex<Vec<String>>);
+    impl afkd_engine::report::Reporter for RecordingReporter {
+        fn service_armed(&self, _: &str) {}
+        fn service_paused(&self, _: &str, _: bool) {}
+        fn fire_started(&self, _: &str) {}
+        fn step_entered(&self, _: &str, _: &str) {}
+        fn fire_ok(&self, _: &str, _: std::time::Duration) {}
+        fn fire_failed(&self, s: &str, r: &str, _: std::time::Duration) {
+            lock(&self.0).push(format!("fire_failed:{s}:{r}"));
+        }
+        fn service_error(&self, s: &str, r: &str) {
+            lock(&self.0).push(format!("service_error:{s}:{r}"));
+        }
+        fn service_crashed(&self, s: &str, r: &str) {
+            lock(&self.0).push(format!("crashed:{s}:{r}"));
+        }
+    }
+
+    /// A trigger whose own diagnostics route into a fresh capture sink + recorder,
+    /// over a shared [`MockBoard`] — the seam-test analogue of [`Harness`].
+    struct DiagHarness {
+        _tmp: TempDir,
+        board: Arc<MockBoard>,
+        capture: Arc<CaptureSink>,
+        recorder: Arc<RecordingReporter>,
+        trigger: TrelloTrigger,
+    }
+    impl DiagHarness {
+        fn new(cfg: BoardConfig, owner: &str) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let board = Arc::new(MockBoard::new());
+            let capture = Arc::new(CaptureSink(Mutex::new(Vec::new())));
+            let recorder = Arc::new(RecordingReporter(Mutex::new(Vec::new())));
+            let trigger = TrelloTrigger::new(
+                Box::new(Arc::clone(&board)),
+                &cfg,
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+                owner,
+            )
+            .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
+            .with_report(ReportHandle::new(
+                Arc::clone(&recorder) as Arc<dyn afkd_engine::report::Reporter>,
+                "svc",
+            ));
+            Self {
+                _tmp: tmp,
+                board,
+                capture,
+                recorder,
+                trigger,
+            }
+        }
+        fn captured(&self) -> Vec<(LogStream, String)> {
+            lock(&self.capture.0)
+                .iter()
+                .map(|(s, l)| (*s, String::from_utf8_lossy(l).into_owned()))
+                .collect()
+        }
+        fn events(&self) -> Vec<String> {
+            lock(&self.recorder.0).clone()
+        }
+    }
+
+    /// The captured lines on a given stream, trimmed of their trailing newline.
+    /// Filtering by stream keeps each assertion coupled only to the stream it is
+    /// about, so additive narration on the other stream never perturbs it.
+    fn lines_on(h: &DiagHarness, stream: LogStream) -> Vec<String> {
+        h.captured()
+            .into_iter()
+            .filter(|(s, _)| *s == stream)
+            .map(|(_, l)| l.trim_end_matches('\n').to_string())
+            .collect()
+    }
+
+    /// The success narration the trigger writes on [`LogStream::Stdout`].
+    fn stdout_lines(h: &DiagHarness) -> Vec<String> {
+        lines_on(h, LogStream::Stdout)
+    }
+
+    /// The `afkd:`-framed diagnostics the trigger writes on [`LogStream::Stderr`].
+    fn stderr_lines(h: &DiagHarness) -> Vec<String> {
+        lines_on(h, LogStream::Stderr)
+    }
+
+    #[test]
+    fn a_poll_board_error_routes_to_the_sink_and_raises_service_error() {
+        // Interactive intent (criterion 2) + status signal (criterion 3): a swallowed
+        // board poll error is delivered to the capturing sink as one `afkd:`-framed
+        // Stderr line (never a raw terminal write — only the capture sees it) AND raises
+        // exactly one non-fire `service_error`; no `fire_failed` is emitted.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        h.board.fail("list cards");
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+
+        let lines = h.captured();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, LogStream::Stderr);
+        // The `afkd:` framing is preserved byte-for-byte, as one newline-terminated line
+        // (criterion 1: identical to the prior `eprintln!`).
+        assert!(lines[0].1.starts_with("afkd:"));
+        assert!(lines[0].1.ends_with('\n'));
+
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:afkd:"));
+        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
+    }
+
+    // --- Successful lifecycle actions narrate themselves to the service log -----
+
+    #[test]
+    fn move_to_logs_friendly_line_with_title_list_and_placement() {
+        // A successful move logs one line per action through the capturing sink
+        // (the interactive-scrollback stand-in), naming the card title, the
+        // configured list name, and the effective placement (top *and* bottom).
+        // The lines carry no error signal.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        h.board.add_list("In Progress");
+        h.board.add_list("Review");
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+        };
+
+        assert!(h.trigger.apply_actions(
+            &[
+                move_to_at("In Progress", ListPosition::Top),
+                move_to_at("Review", ListPosition::Bottom),
+            ],
+            &card,
+        ));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 2);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("Fix the bug"));
+        assert!(outs[0].contains("In Progress"));
+        assert!(outs[0].contains("top"));
+        assert!(outs[1].starts_with(ACTION_TAG));
+        assert!(outs[1].contains("Fix the bug"));
+        assert!(outs[1].contains("Review"));
+        assert!(outs[1].contains("bottom"));
+        // A success is informational: no `service_error` is raised.
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn mark_complete_logs_friendly_line() {
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            title: "Ship it".into(),
+            description: "B".into(),
+        };
+
+        assert!(h
+            .trigger
+            .apply_actions(&[LifecycleAction::MarkComplete], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("Ship it"));
+        assert!(outs[0].contains("complete"));
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn archive_logs_friendly_line() {
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            title: "Old card".into(),
+            description: "B".into(),
+        };
+
+        assert!(h.trigger.apply_actions(&[LifecycleAction::Archive], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("Old card"));
+        assert!(outs[0].contains("archiv"));
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn a_failed_action_emits_no_success_line_and_keeps_the_error_path() {
+        // When an action fails, no success line is emitted and the existing
+        // failure diagnostic still routes through `diagnose`/`log_board`: one
+        // `afkd:`-framed Stderr line and exactly one non-fire `service_error`.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        h.board.add_list("In Progress");
+        h.board.fail("move card");
+        let card = Card {
+            id: "card1".into(),
+            title: "T".into(),
+            description: "B".into(),
+        };
+
+        assert!(!h.trigger.apply_actions(&[move_to("In Progress")], &card));
+
+        // No success narration on Stdout.
+        assert!(stdout_lines(&h).is_empty());
+        // The error path is intact: one `afkd:` Stderr diagnostic.
+        let errs = stderr_lines(&h);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].starts_with("afkd:"));
+        // Exactly one non-fire `service_error`, no `fire_failed`.
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:"));
+        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
+    }
+
+    #[test]
+    fn a_won_claim_logs_a_friendly_line() {
+        // Stretch: a won claim narrates a tagged line naming the card title,
+        // routed through the same sink, with no error signal. `on_start` is empty
+        // here so the claim line is the only narration.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1"); // title "Title"
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs, vec![format!("{ACTION_TAG} claimed card \"Title\"")]);
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn releasing_the_lease_logs_a_friendly_line() {
+        // Stretch: releasing the lease narrates a tagged line naming the card
+        // title. `on_finish` is empty, so the only narration is the release line.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("card1".into());
+        let unit = Unit {
+            card: Card {
+                id: "card1".into(),
+                title: "Ship it".into(),
+                description: "B".into(),
+            },
+            claim_id: "myclaim".into(),
+            feedback: vec![],
+            delivered_upto: UNIX_EPOCH,
+        };
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit, &in_flight);
+
+        let outs = stdout_lines(&h);
+        assert_eq!(
+            outs,
+            vec![format!("{ACTION_TAG} released claim on card \"Ship it\"")]
+        );
+        assert!(h.events().is_empty());
+    }
+
+    // --- In-flight slot release is guaranteed on every wind-down exit path -----
+
+    fn seed_second_source_card(board: &MockBoard, id: &str) {
+        board.add_card("Up for Grabs", id, "Title", "Body");
+    }
+
+    #[test]
+    fn a_unit_panic_in_wind_down_releases_the_slot_and_surfaces_a_service_error() {
+        // `on_start` moves the claimed card out of the pick list so the next poll
+        // unambiguously claims `card2`.
+        let h = DiagHarness::new(
+            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        seed_second_source_card(&h.board, "card2");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card1");
+        assert_eq!(unit.card.id, "card1");
+        assert!(lock(&in_flight).contains("card1"));
+
+        // A board call panics mid-wind-down, after the claim is recorded.
+        h.board.panic_on("delete comment");
+        // `run_unit` catches the panic; it must not propagate out here.
+        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+
+        assert!(lock(&in_flight).is_empty());
+        let next = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card2");
+        assert_eq!(next.card.id, "card2");
+
+        // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
+        // panic message; no `fire_failed`. The on_start success lines narrate on
+        // Stdout, so we count only the Stderr stream this test exercises.
+        let errs = stderr_lines(&h);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("panicked"));
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:afkd:"));
+        assert!(events[0].contains("panicked"));
+        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
+    }
+
+    #[test]
+    fn b_clean_completion_releases_the_slot_so_the_next_card_is_claimed() {
+        // A regression guard for the happy path, not a gate.
+        let h = DiagHarness::new(
+            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        seed_second_source_card(&h.board, "card2");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card1");
+        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+        assert!(lock(&in_flight).is_empty());
+
+        let next = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card2");
+        assert_eq!(next.card.id, "card2");
+        // The clean path raises no diagnostics.
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn c_wind_down_board_error_releases_the_slot_and_surfaces_a_service_error() {
+        let h = DiagHarness::new(
+            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        seed_second_source_card(&h.board, "card2");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card1");
+        h.board.fail("delete comment");
+        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+        h.board.clear_failure();
+
+        assert!(lock(&in_flight).is_empty());
+        let next = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card2");
+        assert_eq!(next.card.id, "card2");
+
+        // Filter to the diagnostic stream this test is about: the claimed/on_start
+        // success lines correctly narrate on Stdout (one per claim), so we count
+        // only the single `afkd:` Stderr diagnostic the wind-down error produces.
+        let errs = stderr_lines(&h);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].starts_with("afkd:"));
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:"));
+        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
+    }
+
+    #[test]
+    fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
+        // The trigger/TUI seam: a unit panic that `run_unit` swallows must run
+        // inside a panic `RecoveryScope`, so the interactive front-end's
+        // process-global terminal-restoring panic hook stands down (consulting
+        // `recover::recovering()`) instead of tearing the live dashboard down
+        // mid-poll. Observed on-thread at panic time (race-free, no global hook):
+        // the marker is thread-local and stable from scope entry through the
+        // panic, so reading it in the panicking body is what the hook would read.
+        let h = DiagHarness::new(
+            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let recovering_at_run = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let runner = PanicRunner {
+            recovering_at_run: recovering_at_run.clone(),
+        };
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        let in_flight = empty_in_flight();
+
+        let unit = h
+            .trigger
+            .poll(&clock, &stop, &in_flight)
+            .expect("claimed card1");
+        // The panic during the run is caught; it must not propagate out here.
+        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+
+        assert!(
+            recovering_at_run.load(std::sync::atomic::Ordering::SeqCst),
+            "the unit body must run inside a RecoveryScope so the panic hook stands down"
+        );
+        // And the swallowed panic still frees the slot + surfaces as a service_error.
+        assert!(lock(&in_flight).is_empty());
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:afkd:"));
+        assert!(events[0].contains("panicked"));
+    }
+
+    #[test]
+    fn scratch_prep_failure_routes_through_sink_and_report() {
+        // A scratch-prep failure surfaces the same way: one captured line + one
+        // service_error. Force the failure by planting a FILE where the per-attempt
+        // scratch directory must be created, so `create_dir_all` faults.
+        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let scratch_root = h._tmp.path().join("scratch");
+        std::fs::create_dir_all(&scratch_root).unwrap();
+        std::fs::write(scratch_root.join("card1-1"), b"blocker").unwrap();
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let card = Card {
+            id: "card1".into(),
+            title: "T".into(),
+            description: "B".into(),
+        };
+
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+
+        assert!(h
+            .captured()
+            .iter()
+            .any(|(s, l)| *s == LogStream::Stderr && l.contains("could not prepare scratch")));
+        assert!(h.events().iter().any(
+            |e| e.starts_with("service_error:svc:") && e.contains("could not prepare scratch")
+        ));
+    }
+
+    #[test]
+    fn drive_loops_through_a_board_error_then_stops_on_interrupt() {
+        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.fail("resolve list");
+        let runner = ScriptRunner::new([]);
+        // poll (Elapsed, swallowed error), then a stop ends the loop.
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+        h.trigger.drive(&runner, &clock, &stop);
+        // Reaching here means the loop continued past the error and drained.
+        assert_eq!(runner.seen().len(), 0);
+    }
+
+    // --- Bounded property tests ---
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A sole claim always wins; adding strictly-later claims never turns a
+        /// win into a loss (only earlier live claims can).
+        #[test]
+        fn prop_later_claims_never_unseat_us(laters in proptest::collection::vec(1u64..3600, 0..6)) {
+            let base = 10_000u64;
+            let mut comments = vec![comment("mine", &claim_text("me"), base)];
+            for (i, dt) in laters.iter().enumerate() {
+                comments.push(comment(&format!("r{i}"), &claim_text("rival"), base + dt));
+            }
+            prop_assert!(wins_claim(&comments, "mine", CLAIM_LIFETIME));
+        }
+    }
+
+    #[test]
+    fn drive_claims_runs_and_finishes_one_card_end_to_end() {
+        let h = Harness::new(
+            cfg(
+                1,
+                1,
+                vec![move_to("In Progress")],
+                vec![move_to("Review")],
+                vec![],
+            ),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        // poll (Elapsed) -> claim -> settle (Elapsed) -> launch; next poll Interrupt.
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        // Exactly one run happened; the card moved start -> finish and the lease
+        // was released — all in-flight work drained before drive returned.
+        assert_eq!(runner.seen().len(), 1);
+        let acts = h.board.actions();
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "In Progress")));
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "Review")));
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { .. })));
+    }
+}

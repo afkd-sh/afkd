@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+# Bump dependencies to semver-incompatible latests (requires cargo-edit).
+if ! command -v cargo-upgrade >/dev/null 2>&1; then
+  echo "error: cargo-edit not installed; run: cargo install cargo-edit" >&2
+  exit 1
+fi
+cargo upgrade --incompatible && cargo update

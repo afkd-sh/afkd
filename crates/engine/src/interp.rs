@@ -1,0 +1,3179 @@
+//! The step interpreter: the sequence runner, every step kind, and prompt
+//! reading (ADR-0005 decision 5).
+//!
+//! Pure control flow: the interpreter only calls seams (the [`Worker`], a
+//! [`CommandRunner`], a [`FileSystem`], a [`Worktrees`], a [`ProcessGroups`])
+//! and never touches the outside world itself. The [`Signal`] it yields lives in
+//! the leaf [`crate::signal`] module so the seams can name it without depending
+//! on this module.
+//!
+//! The deadline is **core-guaranteed** (ADR-0006 OQ1): on a `run_agent` step the
+//! interpreter races the [`Worker`] call against the agent's typed `timeout` on a
+//! scoped thread and, on expiry, kills the run's process group through the
+//! [`ProcessGroups`] seam and reports [`RunOutcome::CutShort`] — so any worker,
+//! even a hung one, is bounded without the provider owning the deadline itself.
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use afkd_config::{Agent, Prompt, Step, Workflow};
+
+use crate::clock::Clock;
+use crate::command::{CommandRunner, CommandStatus};
+use crate::context::RunContext;
+use crate::filesystem::FileSystem;
+use crate::log::LogStream;
+use crate::narrate;
+use crate::process::ProcessGroups;
+use crate::sandbox::SandboxPolicy;
+use crate::signal::Signal;
+use crate::skills::{prepare_skills, SkillPrep};
+use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use crate::worktree::Worktrees;
+
+/// Resolve a step's [`Prompt`] to the text handed to the worker.
+///
+/// - Inline text is handed to the worker verbatim.
+/// - A file prompt's path is anchored to the working dir (taken literally — no
+///   token rewriting), then read through the [`FileSystem`] seam; a file whose
+///   read **fails** (missing or unreadable) surfaces an `Err` naming the
+///   resolved path, which the `run_agent` step turns into a fault — the step
+///   does not run with an empty prompt. A successful read of an empty file is
+///   still empty.
+/// - An absent prompt ([`Prompt::Empty`]) is empty.
+///
+/// Reading a file needs the `FileSystem` seam, so prompt resolution lives with
+/// the interpreter rather than in the leaf `context` module (which must not
+/// depend upward on the seam modules).
+pub fn resolve_prompt(
+    prompt: &Prompt,
+    ctx: &RunContext,
+    fs: &dyn FileSystem,
+) -> Result<String, String> {
+    match prompt {
+        Prompt::Inline(text) => Ok(text.clone()),
+        Prompt::File(raw) => {
+            let path = ctx.resolve_path(raw);
+            // Key on the read's `Err`, not on emptiness: a successful read of an
+            // empty file flows through as `Ok("")`. Both missing and unreadable
+            // fold through the one `map_err` — no branch on `io::ErrorKind`.
+            fs.read(&path)
+                .map_err(|err| format!("cannot read prompt_file '{}': {err}", path.display()))
+        }
+        Prompt::Empty => Ok(String::new()),
+    }
+}
+
+/// Runs a workflow's steps against a [`RunContext`], threading it front to back.
+///
+/// Borrows the seams and the workflow/agent registries for one run; holds no
+/// state of its own, so the same interpreter can run many sequences.
+pub struct Interpreter<'a> {
+    worker: &'a (dyn Worker + Sync),
+    // Every seam is `Sync`: an `in_parallel` (ADR-0009 §4) runs its branches on
+    // scoped threads that each borrow `&self` (and so each seam) concurrently, so
+    // the seams must be shareable across threads — the same reason `worker`/`clock`
+    // already were. The real adapters are `Sync`; the test doubles use interior
+    // mutability behind a `Mutex` (not `RefCell`) for the same reason.
+    commands: &'a (dyn CommandRunner + Sync),
+    fs: &'a (dyn FileSystem + Sync),
+    worktrees: &'a (dyn Worktrees + Sync),
+    process: &'a (dyn ProcessGroups + Sync),
+    /// The clock seam, beside the other seams (ADR-0009 §8). It is **prerequisite
+    /// plumbing** (Slice A): reachable but unread by every current step, so
+    /// behavior is unchanged. A future `sleep` step (ADR-0009 §7) waits on it via
+    /// [`Clock::wait`] — the same interruptible wait the interval trigger uses —
+    /// so `FakeClock` can drive a sleep in tests without really sleeping. `Sync`
+    /// because a future `in_parallel` (ADR-0009 §4) runs branches on scoped
+    /// threads that each borrow the interpreter's seams.
+    clock: &'a (dyn Clock + Sync),
+    workflows: &'a [Workflow],
+    agents: &'a [Agent],
+    /// The named confinement policies an `in_sandbox NAME` scoping step resolves
+    /// against (ADR-0015 §2). Each entry pairs a top-level `sandbox` name with its
+    /// **opaque** [`SandboxPolicy`] attachment, assembled key-blind by the wiring
+    /// (it only *moves* the policy tree — it reads no intent key). `in_sandbox`
+    /// looks a name up here and pushes the attachment onto the run's confinement
+    /// stack for the body's dynamic extent; the meet over the resulting stack is
+    /// the `afkd-sandbox` algebra's job at the chokepoint (ADR-0011 §6).
+    sandboxes: &'a [(String, SandboxPolicy)],
+    /// The skill-preparation config (ADR-0017 §4/§8 Revision §2): the search roots a
+    /// skill name resolves under and the `kind → staging-subdir` map. Injected by the
+    /// wiring the same way the `FileSystem`/workflows/agents are. The `run_agent`
+    /// chokepoint reads it to resolve, stage (under scratch), and grant an agent's
+    /// skills (read-only carve-outs). Defaults to empty (no roots, no kinds) ⇒ skill
+    /// staging is a no-op, so a run with no skills configured behaves exactly as before.
+    skill_prep: &'a SkillPrep,
+}
+
+/// The result of running a step or a sequence: the control-flow [`Signal`] plus the
+/// **aggregate agent cost** observed in that step's dynamic extent (the service-log
+/// overhaul's `run_workflow: finished (<dur>, $<cost>)` line).
+///
+/// Cost is summed purely functionally up the tree — each container adds its body's
+/// cost — so no shared mutable accumulator or extra context field is needed. Only
+/// `run_agent` contributes a non-zero cost (its `Finished` envelope cost, else `0`);
+/// every other leaf passes `0.0` through.
+struct Flow {
+    signal: Signal,
+    cost: f64,
+}
+
+impl Flow {
+    /// A `Proceed` carrying no cost — the common leaf result.
+    fn proceed() -> Self {
+        Flow {
+            signal: Signal::Proceed,
+            cost: 0.0,
+        }
+    }
+
+    /// A bare `signal` carrying no cost (a leaf fault/break).
+    fn of(signal: Signal) -> Self {
+        Flow { signal, cost: 0.0 }
+    }
+}
+
+/// The narration label for the step a `run_workflow` faulted at (the `failed at
+/// <step>` line). Names the **top-level** workflow step that returned the fault
+/// signal — the simplest faithful reading of "the step that produced the fault" —
+/// not the deepest nested leaf. The label is the bare step **kind** (e.g.
+/// `file_exists`), matching the card reference (`failed at file_exists`).
+fn step_label(step: &Step) -> &'static str {
+    match step {
+        Step::RunAgent { .. } => "run_agent",
+        Step::RunWorkflow { .. } => "run_workflow",
+        Step::RunCmd { .. } => "run_cmd",
+        Step::FileExists { .. } => "file_exists",
+        Step::DeleteFile { .. } => "delete_file",
+        Step::DeleteDir { .. } => "delete_dir",
+        Step::CreateDir { .. } => "create_dir",
+        Step::Break { .. } => "break",
+        Step::InWorktree { .. } => "in_worktree",
+        Step::InSandbox { .. } => "in_sandbox",
+        Step::If { .. } => "if",
+        Step::Repeat { .. } => "times",
+        Step::Sleep { .. } => "sleep",
+        Step::InParallel { .. } => "in_parallel",
+        Step::InEnv { .. } => "in_env",
+    }
+}
+
+/// How an `if` guard renders on the `[ if  ] <guard> -> …` decision line
+/// (ADR-0033 §2). A `run_cmd` guard shows its command verbatim; a typed
+/// filesystem-verb guard shows `<verb> <path>`. Any other (non-command) step
+/// falls back to its label — the grammar never produces one, but the match stays
+/// total.
+fn guard_display(step: &Step) -> String {
+    match step {
+        Step::RunCmd { cmd, .. } => cmd.clone(),
+        Step::FileExists { path } => format!("file_exists {path}"),
+        Step::DeleteFile { path, .. } => format!("delete_file {path}"),
+        Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
+        Step::CreateDir { path, .. } => format!("create_dir {path}"),
+        other => step_label(other).to_string(),
+    }
+}
+
+/// The prompt token shown after the agent name on a `run_agent` narration line, with
+/// the card's **two-space** separator: `  prompt_file=<path>` for a file prompt,
+/// `  prompt=<leading-snippet>...` for inline text (a bounded leading snippet, with
+/// newlines folded to spaces so the line stays one line), and the empty string for
+/// no prompt (the line is then just `run_agent: <name>`).
+fn prompt_token(prompt: &Prompt) -> String {
+    /// The leading-snippet width for an inline prompt — enough to identify the call
+    /// without spilling the whole prompt into the log.
+    const SNIPPET: usize = 40;
+    match prompt {
+        Prompt::File(path) => format!("  prompt_file={path}"),
+        Prompt::Inline(text) => {
+            let snippet: String = text
+                .chars()
+                .take(SNIPPET)
+                .map(|c| if c == '\n' { ' ' } else { c })
+                .collect();
+            format!("  prompt={snippet}...")
+        }
+        Prompt::Empty => String::new(),
+    }
+}
+
+impl<'a> Interpreter<'a> {
+    /// Build an interpreter over the given seams and registries.
+    ///
+    /// `worker` is `Sync` because a `run_agent` step runs it on a scoped thread
+    /// to race the agent deadline; `process` is the seam that thread uses to cut
+    /// an over-running run's process group short. `clock` is the time seam a
+    /// future `sleep` step waits on (ADR-0009 §8), `Sync` for the same scoped-thread
+    /// reason as `worker`.
+    ///
+    /// The parameter count is the seam roster itself — one positional per seam
+    /// the interpreter borrows (worker, commands, fs, worktrees, process, clock)
+    /// plus the two registries — so the lint's "bundle into a struct" advice would
+    /// only move the same list behind a parallel type. Each is a distinct concept
+    /// seam (ADR-0005 decision 8), so they stay positional.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        worker: &'a (dyn Worker + Sync),
+        commands: &'a (dyn CommandRunner + Sync),
+        fs: &'a (dyn FileSystem + Sync),
+        worktrees: &'a (dyn Worktrees + Sync),
+        workflows: &'a [Workflow],
+        agents: &'a [Agent],
+        process: &'a (dyn ProcessGroups + Sync),
+        clock: &'a (dyn Clock + Sync),
+        sandboxes: &'a [(String, SandboxPolicy)],
+        skill_prep: &'a SkillPrep,
+    ) -> Self {
+        Self {
+            worker,
+            commands,
+            fs,
+            worktrees,
+            process,
+            clock,
+            workflows,
+            agents,
+            sandboxes,
+            skill_prep,
+        }
+    }
+
+    /// The run's clock seam (ADR-0009 §8). Slice-A plumbing: exposed so a future
+    /// `sleep` step can wait on it; no current step reads it.
+    pub fn clock(&self) -> &(dyn Clock + Sync) {
+        self.clock
+    }
+
+    /// Run `steps` in order; the first [`Signal::Break`]/[`Signal::Fault`] ends
+    /// the sequence and is what the sequence returns, else [`Signal::Proceed`]. The
+    /// public seam — callers (`StepsRunner`, `run_workflow`) keep this `Signal`
+    /// shape; the cost aggregation rides the internal [`Self::run_seq`].
+    pub fn run(&self, steps: &[Step], ctx: &RunContext) -> Signal {
+        self.run_seq(steps, ctx).signal
+    }
+
+    /// The cost-summing sibling of [`Self::run`]: run `steps` in order, returning the
+    /// terminating [`Signal`] **and** the summed agent cost of the steps that ran (the
+    /// faulting step's own cost included). The first `Break`/`Fault` ends the sequence.
+    fn run_seq(&self, steps: &[Step], ctx: &RunContext) -> Flow {
+        let mut cost = 0.0;
+        for step in steps {
+            let flow = self.step_flow(step, ctx);
+            cost += flow.cost;
+            match flow.signal {
+                Signal::Proceed => continue,
+                ended => {
+                    return Flow {
+                        signal: ended,
+                        cost,
+                    }
+                }
+            }
+        }
+        Flow {
+            signal: Signal::Proceed,
+            cost,
+        }
+    }
+
+    /// Emit one afkd-narrated line into the run's per-service narration channel (the
+    /// service-log overhaul): the aligned `tag_label` tag followed by `text`. A no-op
+    /// when the context carries no narration channel (the headless-default / unit-test
+    /// case). All afkd narration rides `LogStream::Stderr` (the convention shared with
+    /// the command runner and the supervisor fault path) and wears **no** indentation
+    /// — nesting is conveyed by tags alone.
+    fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
+        if let Some(narration) = &ctx.narration {
+            narration.emit(
+                LogStream::Stderr,
+                &format!("{} {text}", narrate::tag(tag_label)),
+            );
+        }
+    }
+
+    fn step_flow(&self, step: &Step, ctx: &RunContext) -> Flow {
+        match step {
+            Step::RunAgent { name, over } => {
+                // Breadcrumb for an attached observer (ADR-0024); a no-op handle
+                // (the default) makes this zero-cost, so behavior is unchanged.
+                ctx.report.step_entered(&format!("▶ {name}"));
+                let resolved = match resolve_prompt(&over.prompt, ctx, self.fs) {
+                    Ok(text) => text,
+                    Err(msg) => {
+                        return Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run: {msg}"
+                        )));
+                    }
+                };
+                let Some(agent) = self.agents.iter().find(|a| &a.name == name) else {
+                    return Flow::of(Signal::Fault(format!(
+                        "agent '{name}' did not finish its run: unknown agent"
+                    )));
+                };
+                // Resolve the call to its effective agent variant: the definition
+                // merged with this call's override (ADR-0007 §5). A retuning
+                // override yields a variant the provider registered and validated
+                // up front, named by `variant_name`; the task selects it by that
+                // name — so the seam stays settings-free (ADR-0006 §5/§5.1). A
+                // prompt-only call reuses the base agent unchanged.
+                let variant = agent.effective_variant(over);
+                // Prepare the agent's skills (ADR-0017 §6, Revision §1/§2/§3):
+                // resolve each typed `skills` name against the search roots, STAGE
+                // the resolved dir flat under the run's **scratch** plugin area
+                // (never the working dir, never `.claude/` — ADR-0019 §2/§5), and
+                // collect the dirs to grant reachable READ-ONLY plus the staged
+                // plugin dir to hand the provider. A kind with no staging subdir, or
+                // no skills, yields empty grants and no staging dir (a no-op). The
+                // scratch dir is outside any worktree copy, so even inside a worktree
+                // body the plugin stages in the run's scratch — not the copy's tree.
+                let skill_grants = prepare_skills(
+                    self.skill_prep,
+                    &variant.worker_kind,
+                    &variant.skills,
+                    ctx,
+                    self.fs,
+                );
+                // The per-run scratch directory is always a granted reachable dir (it
+                // lives outside any worktree copy). The granted reachable dirs are the
+                // scratch dir plus, inside a worktree body, the copy's backing store
+                // (ADR-0015 §5): granting it read-write lets the agent persist its work
+                // (commit) past teardown. The resolved skill dirs join the set —
+                // reachable AND forced read-only (ADR-0017 §6, reusing the ADR-0015 §6
+                // carve-out mechanism) so a confined agent reads/runs a shared or
+                // bundled skill but cannot mutate it. The store's own read-only
+                // carve-outs (ADR-0015 §6) ride alongside so a confined agent cannot
+                // plant a hook / inject config to escape the sandbox. Outside a worktree
+                // body the store is empty (scratch + any skills only). The task carries
+                // only generic facts — the provider already holds the variant's
+                // validated vendor settings (ADR-0006 §5).
+                let mut granted = vec![ctx.scratch_dir.clone()];
+                granted.extend(ctx.backing_store.read_write.iter().cloned());
+                granted.extend(skill_grants.reachable);
+                let mut carveouts = ctx.backing_store.read_only.clone();
+                carveouts.extend(skill_grants.read_only);
+                let task = WorkerTask::new(
+                    &variant.name,
+                    &variant.worker_kind,
+                    resolved,
+                    ctx.working_dir.clone(),
+                )
+                .with_run_token(ctx.run_token.as_str())
+                .with_extra_env(ctx.extra_env.clone())
+                .with_granted_dirs(granted)
+                .with_read_only_carveouts(carveouts)
+                // Hand the provider the staged skill plugin dir under scratch
+                // (vendor-blind: the engine names no plugin/--plugin-dir literal,
+                // ADR-0017 Revision §2). `None` when no skill resolved.
+                .with_skill_staging_dir(skill_grants.staging_dir)
+                // Carry the run's confinement stack onto the task, beside the
+                // other structural facts, so the worker spawn reaches the same
+                // chokepoint the `run_cmd` path does (ADR-0011 §7).
+                .with_sandbox(ctx.sandbox.clone())
+                // Carry the per-fire captured-output payload (ADR-0027): in
+                // interactive mode the wiring stamped a capturing sink + prefix
+                // onto the context, so the worker streams its child pipes into the
+                // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
+                .with_log_capture(ctx.captured_output.clone());
+                // The start line and the result lines share one label — `run_agent:
+                // <name>` plus the prompt token — so the reader pairs them. Emit the
+                // start before the deadline race; measure the span across it through
+                // the `Clock` seam so a fake clock drives a deterministic duration.
+                let label = format!("run_agent: {name}{}", prompt_token(&over.prompt));
+                self.narrate(ctx, "RUN", &label);
+                let start = self.clock.now();
+                let outcome =
+                    self.run_within_deadline(&task, variant.timeout, ctx.run_token.as_str());
+                let dur = self.clock.now().saturating_duration_since(start);
+                match outcome {
+                    Ok(RunOutcome::Finished { turns, cost }) => {
+                        // `(<turns>, <dur>, <cost>)`, omitting whichever of turns/cost
+                        // the envelope did not confirm; duration always shows.
+                        let mut parts = Vec::new();
+                        if let Some(t) = turns {
+                            parts.push(format!("{t} turns"));
+                        }
+                        parts.push(narrate::format_duration(dur));
+                        if let Some(c) = cost {
+                            parts.push(format!("${c:.2}"));
+                        }
+                        self.narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
+                        Flow {
+                            signal: Signal::Proceed,
+                            cost: cost.unwrap_or(0.0),
+                        }
+                    }
+                    Ok(RunOutcome::Unfinished) => {
+                        self.narrate(
+                            ctx,
+                            "ERR",
+                            &format!("{label} (turn limit, {})", narrate::format_duration(dur)),
+                        );
+                        Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run (Unfinished)"
+                        )))
+                    }
+                    Ok(RunOutcome::NoReply) => {
+                        self.narrate(
+                            ctx,
+                            "ERR",
+                            &format!("{label} (no reply, {})", narrate::format_duration(dur)),
+                        );
+                        Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run (NoReply)"
+                        )))
+                    }
+                    Ok(RunOutcome::CutShort) => {
+                        // The deadline-reason rides a SEPARATE prior `[ wf  ]` line at
+                        // the point afkd initiated the kill (where it knows the reason);
+                        // the SIG line itself names only what afkd drove the group toward
+                        // (no fabricated reason). afkd's deadline path escalates and is
+                        // **guaranteed** to culminate in SIGKILL (the terminal signal of
+                        // the adapter's kill sequence), so the line names SIGKILL —
+                        // matching the card reference. The engine cannot read which
+                        // escalation signal actually reaped the child (the worker reaps it
+                        // and reports only `CutShort`), so it names the guaranteed final
+                        // signal rather than a per-run wait-status it does not have.
+                        self.narrate(
+                            ctx,
+                            "wf",
+                            &format!(
+                                "run_agent: {name} timed out after {} - sending SIGKILL",
+                                narrate::format_duration(variant.timeout)
+                            ),
+                        );
+                        self.narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
+                        Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run (CutShort)"
+                        )))
+                    }
+                    Err(err) => {
+                        self.narrate(
+                            ctx,
+                            "ERR",
+                            &format!("{label} (no reply, {})", narrate::format_duration(dur)),
+                        );
+                        Flow::of(Signal::Fault(format!(
+                            "agent '{name}' did not finish its run: {err}"
+                        )))
+                    }
+                }
+            }
+            Step::RunWorkflow { name } => {
+                ctx.report.step_entered(&format!("run_workflow {name}"));
+                let Some(workflow) = self.workflows.iter().find(|w| &w.name == name) else {
+                    return Flow::of(Signal::Fault(format!("unknown workflow '{name}'")));
+                };
+                // `[ wf  ]` boundary lines around the body: a start line, then a loop
+                // tracking the top-level step that faulted (for the `failed at` line)
+                // and summing the body's agent cost (for the `finished` line).
+                self.narrate(ctx, "wf", &format!("run_workflow {name}: start"));
+                let start = self.clock.now();
+                let mut cost = 0.0;
+                let mut signal = Signal::Proceed;
+                let mut faulted_at: Option<&'static str> = None;
+                for step in &workflow.steps {
+                    let flow = self.step_flow(step, ctx);
+                    cost += flow.cost;
+                    match flow.signal {
+                        Signal::Proceed => continue,
+                        ended => {
+                            if matches!(ended, Signal::Fault(_)) {
+                                faulted_at = Some(step_label(step));
+                            }
+                            signal = ended;
+                            break;
+                        }
+                    }
+                }
+                let dur = self.clock.now().saturating_duration_since(start);
+                if let Some(at) = faulted_at {
+                    self.narrate(ctx, "wf", &format!("run_workflow {name}: failed at {at}"));
+                } else {
+                    // `finished (<dur>, $<cost>)`, cost omitted when none was observed.
+                    let mut line = format!(
+                        "run_workflow {name}: finished ({}",
+                        narrate::format_duration(dur)
+                    );
+                    if cost > 0.0 {
+                        line.push_str(&format!(", ${cost:.2}"));
+                    }
+                    line.push(')');
+                    self.narrate(ctx, "wf", &line);
+                }
+                Flow { signal, cost }
+            }
+            Step::RunCmd { cmd, timeout } => {
+                // The command line is run verbatim — no token rewriting, so a
+                // literal `.afkd` path the user wrote reaches the shell intact. No
+                // interpreter narration here: the command runner owns the spawn and
+                // narrates the `[ RUN ]`/result lines itself; this only passes cost.
+                // An opt-in `timeout` bounds the command through the same
+                // deadline → `kill_group` race an agent deadline drives (ADR-0037).
+                if self.run_cmd_within_deadline(cmd, ctx, *timeout).succeeded() {
+                    Flow::proceed()
+                } else {
+                    Flow::of(Signal::Fault(format!("command failed: {cmd}")))
+                }
+            }
+            Step::FileExists { path } => {
+                let resolved = ctx.resolve_path(path);
+                self.narrate(ctx, "RUN", &format!("file_exists {path}"));
+                let start = self.clock.now();
+                let exists = self.fs.exists(&resolved);
+                let dur = self.clock.now().saturating_duration_since(start);
+                if exists {
+                    self.narrate(
+                        ctx,
+                        "OK",
+                        &format!("file_exists {path} ({})", narrate::format_duration(dur)),
+                    );
+                    Flow::proceed()
+                } else {
+                    // Absent still FAULTS (semantics unchanged); the `[ ERR ]` tag
+                    // reflects the step's own outcome, independent of the fault.
+                    self.narrate(ctx, "ERR", &format!("file_exists {path} (not found)"));
+                    Flow::of(Signal::Fault(format!("file not found: {path}")))
+                }
+            }
+            Step::DeleteFile { path, props } => {
+                // A fallible operation (ADR-0033 §6): bare it faults when the target
+                // is absent, is not a file, or removal fails. `{ force true }` makes
+                // a *missing* target a no-op (the `rm -f` reading) — absence only;
+                // a removal error on an existing target still faults.
+                let resolved = ctx.resolve_path(path);
+                let force = props.bool("force").unwrap_or(false);
+                self.narrate(ctx, "RUN", &format!("delete_file {path}"));
+                let start = self.clock.now();
+                // A directory is never a deletable file.
+                if self.fs.is_dir(&resolved) {
+                    self.narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
+                    return Flow::of(Signal::Fault(format!("not a file: {path}")));
+                }
+                // Always attempt the delete (so the attempt is recorded), then read
+                // the outcome: Ok ⇒ removed; NotFound ⇒ absent (a no-op under
+                // `force`, else a fault); any other error ⇒ fault.
+                let outcome = self.fs.delete(&resolved);
+                let dur = self.clock.now().saturating_duration_since(start);
+                match outcome {
+                    Ok(()) => {
+                        self.narrate(
+                            ctx,
+                            "OK",
+                            &format!(
+                                "delete_file {path} (deleted, {})",
+                                narrate::format_duration(dur)
+                            ),
+                        );
+                        Flow::proceed()
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if force {
+                            self.narrate(ctx, "OK", &format!("delete_file {path} (absent)"));
+                            Flow::proceed()
+                        } else {
+                            self.narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
+                            Flow::of(Signal::Fault(format!("file not found: {path}")))
+                        }
+                    }
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
+                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}")))
+                    }
+                }
+            }
+            Step::DeleteDir { path, props } => {
+                // Bare = strict `rmdir` (ADR-0033 §6): faults on absent, non-empty,
+                // not-a-dir, or removal error. `recurse true` removes a non-empty
+                // tree; `force true` makes a missing target a no-op (absence only).
+                let resolved = ctx.resolve_path(path);
+                let force = props.bool("force").unwrap_or(false);
+                let recurse = props.bool("recurse").unwrap_or(false);
+                self.narrate(ctx, "RUN", &format!("delete_dir {path}"));
+                let start = self.clock.now();
+                if !self.fs.exists(&resolved) {
+                    return if force {
+                        self.narrate(ctx, "OK", &format!("delete_dir {path} (absent)"));
+                        Flow::proceed()
+                    } else {
+                        self.narrate(ctx, "ERR", &format!("delete_dir {path} (absent)"));
+                        Flow::of(Signal::Fault(format!("directory not found: {path}")))
+                    };
+                }
+                if !self.fs.is_dir(&resolved) {
+                    self.narrate(ctx, "ERR", &format!("delete_dir {path} (not a directory)"));
+                    return Flow::of(Signal::Fault(format!("not a directory: {path}")));
+                }
+                let outcome = if recurse {
+                    self.fs.remove_dir_all(&resolved)
+                } else {
+                    self.fs.remove_dir(&resolved)
+                };
+                let dur = self.clock.now().saturating_duration_since(start);
+                match outcome {
+                    Ok(()) => {
+                        self.narrate(
+                            ctx,
+                            "OK",
+                            &format!(
+                                "delete_dir {path} (deleted, {})",
+                                narrate::format_duration(dur)
+                            ),
+                        );
+                        Flow::proceed()
+                    }
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
+                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}")))
+                    }
+                }
+            }
+            Step::CreateDir { path, props } => {
+                // Bare = strict `mkdir` (ADR-0033 §6): faults if a parent is missing
+                // or `p` already exists. `create_parents true` = `mkdir -p` (creates
+                // parents, idempotent over an existing dir; an existing **file** at
+                // the path still faults — `create_dir_all` errors on a non-dir).
+                let resolved = ctx.resolve_path(path);
+                let create_parents = props.bool("create_parents").unwrap_or(false);
+                self.narrate(ctx, "RUN", &format!("create_dir {path}"));
+                let start = self.clock.now();
+                let outcome = if create_parents {
+                    self.fs.create_dir_all(&resolved)
+                } else {
+                    self.fs.create_dir(&resolved)
+                };
+                let dur = self.clock.now().saturating_duration_since(start);
+                match outcome {
+                    Ok(()) => {
+                        self.narrate(
+                            ctx,
+                            "OK",
+                            &format!(
+                                "create_dir {path} (created, {})",
+                                narrate::format_duration(dur)
+                            ),
+                        );
+                        Flow::proceed()
+                    }
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
+                        Flow::of(Signal::Fault(format!("could not create {path}: {e}")))
+                    }
+                }
+            }
+            Step::Break { .. } => Flow::of(Signal::Break),
+            Step::InWorktree { rev, body } => {
+                ctx.report.step_entered("in_worktree");
+                // `in_worktree <rev> { body }` (ADR-0015 §3): cut a copy from `rev`,
+                // run the body with the working dir switched to it, then tear it
+                // down. ADR-0015 Slice 2: the copy also carries its **backing store**
+                // (the dirs the copy commits into, which live outside the working
+                // tree); under confinement those must be reachable or the body's work
+                // is discarded at teardown. Stamp the store onto the body's context
+                // so every spawn it makes grants the store read-write (with the
+                // adapter's read-only carve-outs) — structural, like the working dir.
+                // `[ wt  ]` enter before the copy is cut; the real worktree git
+                // commands (add/remove/branch -D) narrate from the adapter, landing
+                // between enter and leave on the same ring.
+                self.narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
+                let worktree = match self.worktrees.create(rev, &ctx.run_token) {
+                    Ok(worktree) => worktree,
+                    Err(err) => return Flow::of(Signal::Fault(err.to_string())),
+                };
+                // Body runs with the working dir switched to the copy and the copy's
+                // backing store reachable; the scratch dir still points outside it.
+                let inner = ctx
+                    .with_working_dir(worktree.path())
+                    .with_backing_store(worktree.backing_store().clone());
+                let flow = self.run_seq(body, &inner);
+                // Teardown always runs and never masks the body's outcome.
+                self.worktrees.teardown(worktree);
+                self.narrate(ctx, "wt", &format!("leave in_worktree {rev}"));
+                flow
+            }
+            Step::InSandbox { name, body } => {
+                ctx.report.step_entered(&format!("in_sandbox {name}"));
+                // `in_sandbox NAME { body }` (ADR-0015 §2): resolve NAME to its
+                // opaque policy attachment and push it onto the run's confinement
+                // stack for the body's dynamic extent. Composition is lexical
+                // nesting → meet (ADR-0011 §2): a nested `in_sandbox` pushes another
+                // attachment, so a spawn inside sees the meet of every enclosing
+                // scope. The push is key-blind — the engine reads no intent key; the
+                // meet runs at the chokepoint (`afkd-sandbox`, ADR-0011 §6).
+                //
+                // The name is resolved by `validate` at load time, so a miss here is
+                // a wiring bug; fault loudly rather than silently run unconfined.
+                let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
+                    return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
+                };
+                // `[ sbox]` enter/leave around the body's dynamic extent.
+                self.narrate(ctx, "sbox", &format!("enter {name}"));
+                let inner = ctx.with_pushed_sandbox(policy.clone());
+                let flow = self.run_seq(body, &inner);
+                self.narrate(ctx, "sbox", &format!("leave {name}"));
+                flow
+            }
+            Step::If { guard, body } => {
+                // Evaluate the guard command for truthiness (ADR-0033 §2): Proceed
+                // => true (run body); a guard Fault/Break reads as a *false*
+                // condition — skip the body and proceed silently (the conditional
+                // swallows it). The guard's own `[ RUN ]`/result line comes from
+                // whatever ran it (the command runner for a `run_cmd` guard, the
+                // `file_exists` arm for a typed guard, …); the `[ if  ]` line below
+                // adds only the decision arrow on top — a false `run_cmd` guard still
+                // logs its `[ ERR ]` without the run faulting.
+                let label = guard_display(guard);
+                match self.step_flow(guard, ctx).signal {
+                    Signal::Proceed => {
+                        self.narrate(ctx, "if", &format!("{label} -> true"));
+                        self.run_seq(body, ctx)
+                    }
+                    Signal::Break | Signal::Fault(_) => {
+                        self.narrate(ctx, "if", &format!("{label} -> false (skipped)"));
+                        Flow::proceed()
+                    }
+                }
+            }
+            Step::Repeat { times, body } => {
+                // No dedicated line — loop repetition is visible as repeated body
+                // lines — but the body's agent cost still sums across passes.
+                let mut cost = 0.0;
+                for _ in 0..*times {
+                    let flow = self.run_seq(body, ctx);
+                    cost += flow.cost;
+                    match flow.signal {
+                        Signal::Proceed => {}
+                        Signal::Break => break,
+                        fault @ Signal::Fault(_) => {
+                            return Flow {
+                                signal: fault,
+                                cost,
+                            }
+                        }
+                    }
+                }
+                Flow {
+                    signal: Signal::Proceed,
+                    cost,
+                }
+            }
+            Step::Sleep { dur } => {
+                // A bounded, shutdown-interruptible delay (ADR-0009 §7). It rides
+                // the `Clock`/`StopToken` interruptible-wait seam — the SAME wait
+                // the interval trigger uses — never `std::thread::sleep`: a stop
+                // wakes the waiter instantly, so a `sleep` never blocks graceful
+                // drain. `FakeClock` drives it in tests, so a sleep test does not
+                // actually sleep.
+                //
+                // Either outcome yields `Proceed`: a completed wait obviously
+                // proceeds, and a stop-interrupted wait does too — shutdown is not
+                // a run failure, so the sleep simply stops early and lets the
+                // sequence wind down (the forced-kill path handles "too slow").
+                self.narrate(
+                    ctx,
+                    "RUN",
+                    &format!("sleep {}", narrate::format_duration(*dur)),
+                );
+                let start = self.clock.now();
+                let _ = self.clock.wait(*dur, &ctx.stop);
+                let measured = self.clock.now().saturating_duration_since(start);
+                self.narrate(
+                    ctx,
+                    "OK",
+                    &format!(
+                        "sleep {} ({})",
+                        narrate::format_duration(*dur),
+                        narrate::format_duration(measured)
+                    ),
+                );
+                Flow::proceed()
+            }
+            Step::InParallel { body } => self.run_in_parallel(body, ctx),
+            Step::InEnv { bindings, body } => {
+                // `in_env { <bindings> } { body }` (ADR-0023): build the additions
+                // map from each binding's literal value (inserted verbatim, no
+                // interpolation), then run the body under a child context with the
+                // additions merged on top (child wins). The child is dropped at the
+                // body's end, restoring the prior environment (pop-by-shadowing).
+                // Logs nothing of its own (its bindings carry secrets); just
+                // propagates the body's cost.
+                let mut additions = BTreeMap::new();
+                for binding in bindings {
+                    additions.insert(binding.name.clone(), binding.value.clone());
+                }
+                let inner = ctx.with_env(&additions);
+                self.run_seq(body, &inner)
+            }
+        }
+    }
+
+    /// Run an `in_parallel` block: each direct child step is one concurrent
+    /// branch, joined fail-fast (ADR-0009 §4/§8).
+    ///
+    /// This is the Trello trigger's `std::thread::scope` + `scope.spawn` + join
+    /// shape (`crates/trello/src/trigger.rs`) one level down — fanning *steps
+    /// within a run* instead of *units within a drive*. `scope` lets each branch
+    /// borrow the interpreter's seams and the per-branch context without `Arc`;
+    /// the `Worker`/`Clock` seams are `Sync` for exactly this.
+    ///
+    /// **Outcome.** All branches `Proceed` (a branch `Break` — only reachable via
+    /// a `run_workflow` body, never a lexical `break`, which is a load-time error
+    /// §5 — counts as non-faulting) ⇒ `Proceed`. The **first** branch to `Fault`
+    /// becomes the block's signal; the remaining branches are cancelled
+    /// cooperatively and the block still joins every one. First fault wins; the
+    /// near-simultaneous losers' messages are dropped (ADR-0009 §11, accepted).
+    ///
+    /// **Cooperative cancellation.** Branches run under a *scoped child* of the
+    /// run's stop ([`StopToken::child`]). On the first fault the block flips that
+    /// child, so a sibling parked in an interruptible `sleep`/wait wakes and winds
+    /// down rather than being abandoned mid-write. The child is *linked* to the
+    /// run stop, so a graceful-shutdown flip on `ctx.stop` ALSO propagates into the
+    /// branches. The hard-kill path is untouched: a second interrupt still drives
+    /// `ProcessGroups::kill_all` over every spawn (§4).
+    fn run_in_parallel(&self, body: &[Step], ctx: &RunContext) -> Flow {
+        // The scoped child every branch runs under: flipped on the first fault to
+        // cancel siblings, and flipped automatically if the run's stop flips.
+        let child_stop = ctx.stop.child();
+        let branch_ctx = ctx.clone().with_stop(child_stop.clone());
+
+        // Each branch reports its flow as it finishes; the coordinator flips the
+        // child on the first fault so the rest wind down while still in flight.
+        let (tx, rx) = mpsc::channel::<Flow>();
+        std::thread::scope(|scope| {
+            for step in body {
+                let tx = tx.clone();
+                let branch_ctx = &branch_ctx;
+                scope.spawn(move || {
+                    // The receiver is always alive until every branch is joined, so
+                    // the send only fails if the coordinator already hung up — which
+                    // it does not until it has received one reply per branch.
+                    let _ = tx.send(self.step_flow(step, branch_ctx));
+                });
+            }
+            // Drop our own sender so only the branches' clones remain (tidy; the
+            // count below, not disconnection, governs the receive loop).
+            drop(tx);
+
+            // Collect exactly one reply per branch. The first fault is kept and
+            // cancels the remaining branches; later faults are dropped (§11). Every
+            // branch's cost is summed regardless of which signal it carried.
+            let mut first_fault: Option<Signal> = None;
+            let mut cost = 0.0;
+            for _ in 0..body.len() {
+                match rx.recv() {
+                    Ok(flow) => {
+                        cost += flow.cost;
+                        if let Signal::Fault(reason) = flow.signal {
+                            if first_fault.is_none() {
+                                first_fault = Some(Signal::Fault(reason));
+                                // Cooperatively cancel the siblings still running.
+                                child_stop.stop();
+                            }
+                        }
+                    }
+                    // Unreachable: a branch panic drops its sender, but the scope
+                    // re-raises the panic on join, so we never see a short count.
+                    Err(_) => break,
+                }
+            }
+            Flow {
+                signal: first_fault.unwrap_or(Signal::Proceed),
+                cost,
+            }
+        })
+    }
+
+    /// Run a `run_cmd` command line, optionally bounded by a per-command deadline
+    /// (ADR-0037).
+    ///
+    /// `None` ⇒ the command runs to completion through the existing direct
+    /// [`CommandRunner::run`] call (no thread, no race, no `kill_group`) —
+    /// byte-for-byte today's behaviour. `Some(dur)` ⇒ the call is raced on a scoped
+    /// thread exactly as [`Self::run_within_deadline`] races a worker: on expiry the
+    /// run's process group is torn down through the [`ProcessGroups`] seam (keyed by
+    /// `run_token`) and the command is reported as [`CommandStatus::signalled`]
+    /// (terminated, not a clean exit), so the step faults. The scope joins the runner
+    /// thread on the way out, so the killed child is always reaped before return.
+    fn run_cmd_within_deadline(
+        &self,
+        cmd: &str,
+        ctx: &RunContext,
+        timeout: Option<Duration>,
+    ) -> CommandStatus {
+        let Some(dur) = timeout else {
+            return self.commands.run(cmd, ctx);
+        };
+        let commands = self.commands;
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // The receiver may already be gone (a deadline cut the run
+                // short); the send then simply fails and is dropped.
+                let _ = tx.send(commands.run(cmd, ctx));
+            });
+            match rx.recv_timeout(dur) {
+                Ok(status) => status,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.process.kill_group(ctx.run_token.as_str());
+                    // The scope joins the runner thread on the way out, so the
+                    // group the kill targets is reaped before we return.
+                    CommandStatus::signalled()
+                }
+                // The runner thread panicked, dropping its sender: treat as a
+                // failed (signalled) command rather than masking the fault.
+                Err(RecvTimeoutError::Disconnected) => CommandStatus::signalled(),
+            }
+        })
+    }
+
+    /// Run a [`Worker`] against `task`, bounded by the agent's `timeout`.
+    ///
+    /// The worker call runs on a scoped thread so a hung or misbehaving provider
+    /// cannot outlive its deadline; on expiry the run's process group is killed
+    /// through the [`ProcessGroups`] seam (which reaches the provider's tracked
+    /// children, keyed by `run_token`) and the run is reported as
+    /// [`RunOutcome::CutShort`]. The scope joins the worker thread before
+    /// returning, so the killed child is always reaped (ADR-0006 OQ1).
+    fn run_within_deadline(
+        &self,
+        task: &WorkerTask,
+        timeout: Duration,
+        run_token: &str,
+    ) -> Result<RunOutcome, WorkerError> {
+        let worker = self.worker;
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // The receiver may already be gone (a deadline cut the run
+                // short); the send then simply fails and is dropped.
+                let _ = tx.send(worker.run(task));
+            });
+            match rx.recv_timeout(timeout) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.process.kill_group(run_token);
+                    // The scope joins the worker thread on the way out, so the
+                    // group the kill targets is reaped before we return.
+                    Ok(RunOutcome::CutShort)
+                }
+                Err(RecvTimeoutError::Disconnected) => Ok(RunOutcome::NoReply),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::CommandStatus;
+    use crate::context::RunToken;
+    use crate::sync::StopToken;
+    use crate::testutil::{
+        agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
+    };
+    use crate::worker::MockWorker;
+    use afkd_config::{AgentOverride, Prompt, SettingsEntry, SettingsTree, SettingsValue};
+
+    fn ctx() -> RunContext {
+        RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+    }
+
+    /// A command-step prop bag carrying one boolean, e.g. `{ force true }`
+    /// (ADR-0033) — assembled directly, as the grammar would store it.
+    fn bool_props(key: &str, value: bool) -> SettingsTree {
+        SettingsTree::from_entries(vec![SettingsEntry {
+            key: key.into(),
+            line: 0,
+            value: Some(SettingsValue::Scalar(
+                if value { "true" } else { "false" }.into(),
+            )),
+            block: None,
+        }])
+    }
+
+    /// The `{ force true }` bag.
+    fn force_props() -> SettingsTree {
+        bool_props("force", true)
+    }
+
+    /// An `if` whose guard is the `run_cmd` command `cmd` (no timeout) — a
+    /// command guard (ADR-0033 §2).
+    fn if_cmd(cmd: &str, body: Vec<Step>) -> Step {
+        Step::If {
+            guard: Box::new(Step::RunCmd {
+                cmd: cmd.into(),
+                timeout: None,
+            }),
+            body,
+        }
+    }
+
+    /// A `run_agent NAME` step carrying only a call-site prompt (no retuning).
+    fn run_agent(name: &str, prompt: Prompt) -> Step {
+        Step::RunAgent {
+            name: name.into(),
+            over: AgentOverride {
+                prompt,
+                ..Default::default()
+            },
+        }
+    }
+
+    // ---- resolve_prompt -----------------------------------------------------
+
+    #[test]
+    fn inline_prompt_reaches_agent_verbatim() {
+        // `.afkd` is a literal runtime path, not a scratch shorthand: an inline
+        // prompt mentioning it reaches the agent UNCHANGED (no scratch rewrite).
+        let fs = MockFs::new();
+        let prompt = Prompt::Inline("see .afkd/plan.md".into());
+        assert_eq!(
+            resolve_prompt(&prompt, &ctx(), &fs),
+            Ok("see .afkd/plan.md".into())
+        );
+    }
+
+    #[test]
+    fn file_prompt_reads_resolved_path() {
+        let fs = MockFs::new();
+        fs.put("/work/prompt.txt", "from file");
+        let prompt = Prompt::File("prompt.txt".into());
+        assert_eq!(resolve_prompt(&prompt, &ctx(), &fs), Ok("from file".into()));
+    }
+
+    #[test]
+    fn unreadable_file_prompt_faults() {
+        // A file prompt whose read fails surfaces an `Err` naming the RESOLVED
+        // path, not a silent empty prompt.
+        let fs = MockFs::new();
+        let prompt = Prompt::File("missing.txt".into());
+        let err = resolve_prompt(&prompt, &ctx(), &fs).expect_err("missing file must fault");
+        assert!(err.contains("/work/missing.txt"), "{err}");
+    }
+
+    #[test]
+    fn empty_file_prompt_resolves_empty() {
+        // The fix keys on the read's `Err`, not on emptiness: a successful read
+        // of an empty file resolves to an empty prompt without faulting.
+        let fs = MockFs::new();
+        fs.put("/work/empty.txt", "");
+        let prompt = Prompt::File("empty.txt".into());
+        assert_eq!(resolve_prompt(&prompt, &ctx(), &fs), Ok(String::new()));
+    }
+
+    #[test]
+    fn empty_prompt_is_empty() {
+        let fs = MockFs::new();
+        assert_eq!(
+            resolve_prompt(&Prompt::Empty, &ctx(), &fs),
+            Ok(String::new())
+        );
+    }
+
+    /// Assemble an interpreter from borrowed parts in one place.
+    struct Parts {
+        worker: MockWorker,
+        commands: MockCommands,
+        fs: MockFs,
+        worktrees: MockWorktrees,
+        process: MockProcessGroups,
+        clock: FakeClock,
+        workflows: Vec<Workflow>,
+        agents: Vec<Agent>,
+        sandboxes: Vec<(String, SandboxPolicy)>,
+        skill_prep: SkillPrep,
+    }
+
+    impl Parts {
+        fn new() -> Self {
+            Self {
+                worker: MockWorker::new(),
+                commands: MockCommands::new(),
+                fs: MockFs::new(),
+                worktrees: MockWorktrees::new(),
+                process: MockProcessGroups::new(),
+                // No step waits on the clock in Slice A, so an empty script is
+                // fine; it proves a FakeClock is injectable into the interpreter.
+                clock: FakeClock::new([]),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                sandboxes: Vec::new(),
+                // Empty by default: no roots, no kinds ⇒ skill linking is a no-op,
+                // so the existing step tests behave exactly as before (ADR-0017).
+                skill_prep: SkillPrep::default(),
+            }
+        }
+
+        fn interp(&self) -> Interpreter<'_> {
+            Interpreter::new(
+                &self.worker,
+                &self.commands,
+                &self.fs,
+                &self.worktrees,
+                &self.workflows,
+                &self.agents,
+                &self.process,
+                &self.clock,
+                &self.sandboxes,
+                &self.skill_prep,
+            )
+        }
+
+        fn run(&self, steps: &[Step]) -> Signal {
+            self.interp().run(steps, &ctx())
+        }
+
+        /// Drive `steps` through the interpreter against a context carrying a
+        /// recording narration channel, returning every captured narration line (each
+        /// still wearing the `[svc] ` prefix `CapturedOutput::emit` frames it with).
+        /// The service-log overhaul's interpreter tests assert over these.
+        fn narrated(&self, steps: &[Step]) -> Vec<String> {
+            let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let narration = crate::log::CapturedOutput {
+                sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+                prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            };
+            let c = ctx().with_narration(Some(narration));
+            self.interp().run(steps, &c);
+            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            lines.clone()
+        }
+    }
+
+    /// A recording [`crate::log::LogSink`] for the narration tests: every framed line
+    /// lands in a shared `Vec` so a test can assert the ordered tag column.
+    struct NarrationSink(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl crate::log::LogSink for NarrationSink {
+        fn write_line(&self, _stream: crate::log::LogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(String::from_utf8_lossy(line).trim_end().to_string());
+        }
+    }
+
+    // ---- Slice-A plumbing (ADR-0009 §8) -------------------------------------
+
+    #[test]
+    fn interpreter_sees_the_runs_stop_flip_via_the_context() {
+        // Prove the run's StopToken is reachable inside the interpreter through
+        // the RunContext: stamping it and then flipping it is observable where a
+        // future `sleep`/`in_parallel` step would read it. No existing step reads
+        // it, so this is pure plumbing.
+        let stop = StopToken::new();
+        let c = ctx().with_stop(stop.clone());
+        assert!(!c.stop.is_stopped());
+        stop.stop();
+        assert!(c.stop.is_stopped());
+    }
+
+    #[test]
+    fn interpreter_holds_the_injected_clock_seam() {
+        // Prove a FakeClock is injectable and reachable as an interpreter seam,
+        // so a future `sleep` step can call `Clock::wait` on it. Driving it here
+        // (an exhausted FakeClock blocks until stop, returning Interrupted) shows
+        // the held seam is the one the interpreter would wait on.
+        use crate::clock::WaitOutcome;
+        let p = Parts::new();
+        let interp = p.interp();
+        let stop = StopToken::new();
+        stop.stop();
+        assert_eq!(
+            interp.clock().wait(Duration::from_secs(3600), &stop),
+            WaitOutcome::Interrupted
+        );
+    }
+
+    // ---- observer breadcrumbs (ADR-0024) ------------------------------------
+
+    #[test]
+    fn step_entered_breadcrumbs_flow_through_the_context_handle() {
+        // A body `[in_worktree { run_agent coder }]` run against a context carrying
+        // a RecordingReporter emits `in_worktree` then `▶ coder` breadcrumbs, in
+        // order — proving the interpreter reads `ctx.report`. NB this hands the
+        // reporter via a hand-built context, so it does NOT exercise the system
+        // `context_for` carry-forward; the system integration test (§2f) does.
+        use crate::report::ReportHandle;
+        use crate::testutil::RecordingReporter;
+        use std::sync::Arc;
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::finished());
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
+        let signal = p.interp().run(
+            &[Step::InWorktree {
+                rev: "main".into(),
+                body: vec![run_agent("coder", Prompt::Empty)],
+            }],
+            &c,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "step:svc:in_worktree".to_string(),
+                "step:svc:▶ coder".to_string()
+            ],
+        );
+    }
+
+    // ---- run_agent ----------------------------------------------------------
+
+    #[test]
+    fn run_agent_finished_proceeds() {
+        let mut p = Parts::new();
+        p.agents.push(agent("planner"));
+        p.worker.push(RunOutcome::finished());
+        let step = run_agent("planner", Prompt::Inline("hi".into()));
+        assert_eq!(p.run(&[step]), Signal::Proceed);
+    }
+
+    #[test]
+    fn run_agent_non_finished_outcomes_fault() {
+        for outcome in [
+            RunOutcome::Unfinished,
+            RunOutcome::NoReply,
+            RunOutcome::CutShort,
+        ] {
+            let mut p = Parts::new();
+            p.agents.push(agent("planner"));
+            p.worker.push(outcome);
+            let step = run_agent("planner", Prompt::Empty);
+            assert!(matches!(p.run(&[step]), Signal::Fault(_)), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn run_agent_unknown_agent_faults() {
+        let p = Parts::new();
+        let step = run_agent("ghost", Prompt::Empty);
+        assert!(matches!(p.run(&[step]), Signal::Fault(_)));
+    }
+
+    #[test]
+    fn run_agent_with_unreadable_prompt_file_faults_without_invoking_worker() {
+        // The prompt is resolved before the worker is built, so an unreadable
+        // prompt_file faults at resolution and never reaches the worker. The
+        // un-scripted MockWorker proves it: had the step invoked the worker with
+        // an empty prompt, it would fault with the exhausted message instead of
+        // the resolved path.
+        let mut p = Parts::new();
+        p.agents.push(agent("planner"));
+        let step = run_agent("planner", Prompt::File("missing.txt".into()));
+        let Signal::Fault(msg) = p.run(&[step]) else {
+            panic!("expected a fault");
+        };
+        assert!(msg.contains("/work/missing.txt"), "{msg}");
+    }
+
+    #[test]
+    fn run_agent_deadline_cuts_short_and_kills_the_group() {
+        // A worker that blocks past the agent's deadline (and would otherwise
+        // report success): the engine must cut it short, not wait it out.
+        struct SlowWorker;
+        // No host dependency ⇒ it does not implement `DeclaresHostNeeds` (the
+        // standalone readiness trait is decoupled from `Worker`, ADR-0014 §7).
+        impl Worker for SlowWorker {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RunOutcome::finished())
+            }
+        }
+
+        let worker = SlowWorker;
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![Agent {
+            name: "slow".into(),
+            line: 1,
+            worker_kind: "test-worker".into(),
+            // Far shorter than the worker's block, so the deadline always fires.
+            timeout: Duration::from_millis(20),
+            skills: Vec::new(),
+            settings: Default::default(),
+        }];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(&[run_agent("slow", Prompt::Empty)], &ctx());
+
+        // CutShort is not Finished, so the step faults; the run's group was the
+        // one cut short, keyed by the run token.
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(process.killed_groups(), vec!["run1".to_string()]);
+    }
+
+    #[test]
+    fn run_agent_stages_skills_under_scratch_and_grants_them_read_only_on_the_task() {
+        // ADR-0017 Revision §1/§2/§3: a resolved skill is staged FLAT under the run's
+        // scratch plugin area (never under the working dir or `.claude/`), the
+        // resolved dir reaches the WorkerTask as BOTH a granted (reachable) dir AND a
+        // read-only carve-out, and the staged plugin dir reaches the task's
+        // (vendor-blind) `skill_staging_dir`. A capturing worker records the task.
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        struct CapturingWorker(Mutex<Option<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                *self.0.lock().unwrap() = Some(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+
+        let worker = CapturingWorker(Mutex::new(None));
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        // A resolvable skill under the (only) search root.
+        fs.touch("/skills-root/code/review/SKILL.md");
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![Agent {
+            name: "reviewer".into(),
+            line: 1,
+            worker_kind: "test-worker".into(),
+            timeout: Duration::from_secs(3600),
+            skills: vec!["code/review".into()],
+            settings: Default::default(),
+        }];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        // The wiring's skill-prep config: one root, the test-worker kind's opaque
+        // staging subdir beneath scratch (no `.claude`/`plugin.json` in the engine).
+        let mut subdirs = HashMap::new();
+        subdirs.insert("test-worker".to_string(), std::path::PathBuf::from("stage"));
+        let skill_prep = SkillPrep::new(vec![std::path::PathBuf::from("/skills-root")], subdirs);
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(&[run_agent("reviewer", Prompt::Empty)], &ctx());
+        assert_eq!(signal, Signal::Proceed);
+
+        // The skill was staged FLAT under <scratch>/<subdir>/skills/<flat>, NOT under
+        // the working dir (the ctx scratch is /scratch/run1; `code/review` flattens).
+        assert!(fs.exists(std::path::Path::new(
+            "/scratch/run1/stage/skills/code-review"
+        )));
+        // Nothing was written under the working dir.
+        assert!(!fs.exists(std::path::Path::new("/work/.claude/skills/code/review")));
+
+        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
+        // The resolved dir is granted reachable (beside the scratch dir) AND a
+        // read-only carve-out.
+        let resolved = std::path::PathBuf::from("/skills-root/code/review");
+        assert!(
+            task.granted_dirs.contains(&resolved),
+            "{:?}",
+            task.granted_dirs
+        );
+        assert!(
+            task.read_only_carveouts.contains(&resolved),
+            "{:?}",
+            task.read_only_carveouts
+        );
+        // The staged plugin dir under scratch reached the task vendor-blind.
+        assert_eq!(
+            task.skill_staging_dir,
+            Some(std::path::PathBuf::from("/scratch/run1/stage"))
+        );
+    }
+
+    // ---- run_workflow -------------------------------------------------------
+
+    #[test]
+    fn run_workflow_runs_named_in_same_context() {
+        let mut p = Parts::new();
+        p.workflows.push(Workflow {
+            name: "sub".into(),
+            line: 1,
+            steps: vec![Step::RunCmd {
+                cmd: "ok".into(),
+                timeout: None,
+            }],
+        });
+        p.commands.push(CommandStatus::ok());
+        assert_eq!(
+            p.run(&[Step::RunWorkflow { name: "sub".into() }]),
+            Signal::Proceed
+        );
+    }
+
+    #[test]
+    fn run_workflow_unknown_faults() {
+        let p = Parts::new();
+        assert!(matches!(
+            p.run(&[Step::RunWorkflow {
+                name: "ghost".into()
+            }]),
+            Signal::Fault(_)
+        ));
+    }
+
+    #[test]
+    fn run_workflow_propagates_body_fault() {
+        let mut p = Parts::new();
+        p.workflows.push(Workflow {
+            name: "sub".into(),
+            line: 1,
+            steps: vec![Step::RunCmd {
+                cmd: "boom".into(),
+                timeout: None,
+            }],
+        });
+        p.commands.push(CommandStatus::code(1));
+        assert!(matches!(
+            p.run(&[Step::RunWorkflow { name: "sub".into() }]),
+            Signal::Fault(_)
+        ));
+    }
+
+    // ---- run_cmd ------------------------------------------------------------
+
+    #[test]
+    fn run_cmd_zero_proceeds_nonzero_and_signal_fault() {
+        for (status, proceed) in [
+            (CommandStatus::ok(), true),
+            (CommandStatus::code(2), false),
+            (CommandStatus::signalled(), false),
+        ] {
+            let p = Parts::new();
+            p.commands.push(status);
+            let signal = p.run(&[Step::RunCmd {
+                cmd: "go".into(),
+                timeout: None,
+            }]);
+            assert_eq!(signal == Signal::Proceed, proceed, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn run_cmd_reaches_runner_verbatim() {
+        // The command line reaches the runner exactly as written: `.afkd` is a
+        // literal path, never rewritten to the scratch directory.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.run(&[Step::RunCmd {
+            cmd: "cat .afkd/task.md".into(),
+            timeout: None,
+        }]);
+        assert_eq!(p.commands.seen(), vec!["cat .afkd/task.md"]);
+    }
+
+    #[test]
+    fn run_cmd_preserves_literal_home_afkd_path() {
+        // Regression: a user-written `~/.afkd/afkd.conf` must reach the command
+        // runner intact — the old scratch sugar mangled it to `~//scratch/run1/…`.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.run(&[Step::RunCmd {
+            cmd: "echo ~/.afkd/afkd.conf".into(),
+            timeout: None,
+        }]);
+        assert_eq!(p.commands.seen(), vec!["echo ~/.afkd/afkd.conf"]);
+    }
+
+    /// A `run_cmd` with **no** timeout is never raced — the command runs
+    /// through the direct runner call, its status is observed, and no group is
+    /// killed (no deadline applied), exactly as today.
+    #[test]
+    fn run_cmd_without_timeout_is_never_raced() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let signal = p.run(&[Step::RunCmd {
+            cmd: "go".into(),
+            timeout: None,
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.commands.seen(), vec!["go"]);
+        assert!(p.process.killed_groups().is_empty());
+    }
+
+    /// A `run_cmd` that finishes **before** its (generous) timeout completes
+    /// normally — the deadline is dropped, the real status is observed, and no
+    /// group is killed. A companion with a scripted non-zero status proves the
+    /// deadline does not mask a genuine failure.
+    #[test]
+    fn run_cmd_finishing_before_timeout_completes_normally() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::RunCmd {
+            cmd: "fast".into(),
+            timeout: Some(Duration::from_secs(3600)),
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["fast"]);
+        assert!(p.process.killed_groups().is_empty());
+
+        // The deadline never fires, so a non-zero exit still faults (not masked).
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let signal = p.run(&[Step::RunCmd {
+            cmd: "fails".into(),
+            timeout: Some(Duration::from_secs(3600)),
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert!(p.process.killed_groups().is_empty());
+    }
+
+    /// A `run_cmd` whose command outlasts its timeout is cut short — its
+    /// process group is killed through the run token and the command ends
+    /// signalled, so the step faults (mirrors the agent deadline race).
+    #[test]
+    fn run_cmd_timeout_cuts_short_and_kills_the_group() {
+        // A runner that blocks well past the deadline (and would otherwise report
+        // success): the engine must cut it short, not wait it out.
+        struct BlockingCommands;
+        impl CommandRunner for BlockingCommands {
+            fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandStatus {
+                std::thread::sleep(Duration::from_millis(200));
+                CommandStatus::ok()
+            }
+        }
+
+        let worker = MockWorker::new();
+        let commands = BlockingCommands;
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents: Vec<Agent> = Vec::new();
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(
+            &[Step::RunCmd {
+                cmd: "wedged".into(),
+                // Far shorter than the runner's block, so the deadline always fires.
+                timeout: Some(Duration::from_millis(20)),
+            }],
+            &ctx(),
+        );
+
+        // Signalled ⇒ not succeeded ⇒ the step faults; the run's group was the one
+        // cut short, keyed by the run token.
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(process.killed_groups(), vec!["run1".to_string()]);
+    }
+
+    // ---- file_exists / delete_file -----------------------------------------
+
+    #[test]
+    fn file_exists_present_proceeds_absent_faults() {
+        let p = Parts::new();
+        p.fs.touch("/work/here.txt");
+        assert_eq!(
+            p.run(&[Step::FileExists {
+                path: "here.txt".into()
+            }]),
+            Signal::Proceed
+        );
+        assert!(matches!(
+            p.run(&[Step::FileExists {
+                path: "gone.txt".into()
+            }]),
+            Signal::Fault(_)
+        ));
+    }
+
+    /// The `delete_file` strict flip — bare delete of an absent target now
+    /// **faults** (was always-proceed). The attempt is still recorded.
+    #[test]
+    fn delete_file_bare_absent_faults() {
+        let p = Parts::new();
+        assert!(matches!(
+            p.run(&[Step::DeleteFile {
+                path: "gone.txt".into(),
+                props: SettingsTree::default(),
+            }]),
+            Signal::Fault(_)
+        ));
+        assert_eq!(
+            p.fs.deleted(),
+            vec![std::path::PathBuf::from("/work/gone.txt")]
+        );
+    }
+
+    /// `{ force true }` restores the best-effort no-op-on-absent reading —
+    /// the delete of an absent target proceeds (and is recorded).
+    #[test]
+    fn delete_file_force_absent_proceeds() {
+        let p = Parts::new();
+        assert_eq!(
+            p.run(&[Step::DeleteFile {
+                path: "gone.txt".into(),
+                props: force_props(),
+            }]),
+            Signal::Proceed
+        );
+        assert_eq!(
+            p.fs.deleted(),
+            vec![std::path::PathBuf::from("/work/gone.txt")]
+        );
+    }
+
+    /// `delete_file` is files-only — a directory at the path faults, even
+    /// under `force` (which ignores absence, not a wrong-kind target).
+    #[test]
+    fn delete_file_on_a_directory_faults() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/adir");
+        assert!(matches!(
+            p.run(&[Step::DeleteFile {
+                path: "adir".into(),
+                props: force_props(),
+            }]),
+            Signal::Fault(_)
+        ));
+    }
+
+    /// A present file is removed and the step proceeds.
+    #[test]
+    fn delete_file_present_is_removed_and_proceeds() {
+        let p = Parts::new();
+        p.fs.touch("/work/here.txt");
+        assert_eq!(
+            p.run(&[Step::DeleteFile {
+                path: "here.txt".into(),
+                props: SettingsTree::default(),
+            }]),
+            Signal::Proceed
+        );
+        assert!(!p.fs.exists(std::path::Path::new("/work/here.txt")));
+    }
+
+    // ---- delete_dir (ADR-0033 §6) -------------------------------------------
+
+    fn delete_dir(path: &str, props: SettingsTree) -> Step {
+        Step::DeleteDir {
+            path: path.into(),
+            props,
+        }
+    }
+
+    /// A bare `delete_dir` removes an **empty** directory and proceeds.
+    #[test]
+    fn delete_dir_empty_is_removed() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/d");
+        assert_eq!(
+            p.run(&[delete_dir("d", SettingsTree::default())]),
+            Signal::Proceed
+        );
+        assert!(!p.fs.exists(std::path::Path::new("/work/d")));
+    }
+
+    /// A bare `delete_dir` on a **non-empty** directory faults (`rmdir`).
+    #[test]
+    fn delete_dir_non_empty_bare_faults() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/d");
+        p.fs.touch("/work/d/child");
+        assert!(matches!(
+            p.run(&[delete_dir("d", SettingsTree::default())]),
+            Signal::Fault(_)
+        ));
+        assert!(p.fs.exists(std::path::Path::new("/work/d")), "not removed");
+    }
+
+    /// `recurse true` removes a non-empty tree and proceeds.
+    #[test]
+    fn delete_dir_non_empty_recurse_proceeds() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/d");
+        p.fs.touch("/work/d/child");
+        assert_eq!(
+            p.run(&[delete_dir("d", bool_props("recurse", true))]),
+            Signal::Proceed
+        );
+        assert!(!p.fs.exists(std::path::Path::new("/work/d")));
+        assert!(!p.fs.exists(std::path::Path::new("/work/d/child")));
+    }
+
+    /// A bare `delete_dir` on an absent target faults; `force true` no-ops.
+    #[test]
+    fn delete_dir_absent_bare_faults_force_proceeds() {
+        let p = Parts::new();
+        assert!(matches!(
+            p.run(&[delete_dir("gone", SettingsTree::default())]),
+            Signal::Fault(_)
+        ));
+        assert_eq!(p.run(&[delete_dir("gone", force_props())]), Signal::Proceed);
+    }
+
+    /// A file at the path is not a directory — `delete_dir` faults.
+    #[test]
+    fn delete_dir_on_a_file_faults() {
+        let p = Parts::new();
+        p.fs.touch("/work/f");
+        assert!(matches!(
+            p.run(&[delete_dir("f", force_props())]),
+            Signal::Fault(_)
+        ));
+    }
+
+    // ---- create_dir (ADR-0033 §6) -------------------------------------------
+
+    fn create_dir(path: &str, props: SettingsTree) -> Step {
+        Step::CreateDir {
+            path: path.into(),
+            props,
+        }
+    }
+
+    /// A bare `create_dir` with its parent present creates the directory.
+    #[test]
+    fn create_dir_parent_present_is_created() {
+        let p = Parts::new();
+        p.fs.mkdir("/work");
+        assert_eq!(
+            p.run(&[create_dir("new", SettingsTree::default())]),
+            Signal::Proceed
+        );
+        assert!(p.fs.is_dir(std::path::Path::new("/work/new")));
+    }
+
+    /// A bare `create_dir` faults when a parent is missing (strict `mkdir`).
+    #[test]
+    fn create_dir_parent_missing_bare_faults() {
+        let p = Parts::new();
+        // `/work` is not seeded as a dir, so the parent of `new` is missing.
+        assert!(matches!(
+            p.run(&[create_dir("new", SettingsTree::default())]),
+            Signal::Fault(_)
+        ));
+    }
+
+    /// A bare `create_dir` faults when the target already exists.
+    #[test]
+    fn create_dir_already_exists_bare_faults() {
+        let p = Parts::new();
+        p.fs.mkdir("/work");
+        p.fs.mkdir("/work/d");
+        assert!(matches!(
+            p.run(&[create_dir("d", SettingsTree::default())]),
+            Signal::Fault(_)
+        ));
+    }
+
+    /// `create_parents true` is idempotent over an existing directory.
+    #[test]
+    fn create_dir_create_parents_existing_dir_proceeds() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/d");
+        assert_eq!(
+            p.run(&[create_dir("d", bool_props("create_parents", true))]),
+            Signal::Proceed
+        );
+    }
+
+    /// `create_parents true` creates missing parents (`mkdir -p`).
+    #[test]
+    fn create_dir_create_parents_parent_missing_proceeds() {
+        let p = Parts::new();
+        assert_eq!(
+            p.run(&[create_dir("a/b/c", bool_props("create_parents", true))]),
+            Signal::Proceed
+        );
+        assert!(p.fs.is_dir(std::path::Path::new("/work/a/b/c")));
+    }
+
+    /// `create_parents` idempotency applies only to an existing **directory**
+    /// — an existing **file** at the path still faults.
+    #[test]
+    fn create_dir_create_parents_existing_file_faults() {
+        let p = Parts::new();
+        p.fs.touch("/work/f");
+        assert!(matches!(
+            p.run(&[create_dir("f", bool_props("create_parents", true))]),
+            Signal::Fault(_)
+        ));
+    }
+
+    // ---- break / sequencing -------------------------------------------------
+
+    #[test]
+    fn break_ends_sequence_and_skips_rest() {
+        let p = Parts::new();
+        let signal = p.run(&[
+            Step::RunCmd {
+                cmd: "first".into(),
+                timeout: None,
+            },
+            Step::Break { line: 0 },
+            Step::RunCmd {
+                cmd: "never".into(),
+                timeout: None,
+            },
+        ]);
+        assert_eq!(signal, Signal::Break);
+        assert_eq!(p.commands.seen(), vec!["first"]); // third step not reached
+    }
+
+    #[test]
+    fn fault_ends_sequence_and_skips_rest() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let signal = p.run(&[
+            Step::RunCmd {
+                cmd: "boom".into(),
+                timeout: None,
+            },
+            Step::RunCmd {
+                cmd: "never".into(),
+                timeout: None,
+            },
+        ]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.commands.seen(), vec!["boom"]);
+    }
+
+    // ---- in_worktree (ADR-0015 §3 rename) -----------------------------------
+
+    #[test]
+    fn in_worktree_switches_working_dir_and_tears_down() {
+        let p = Parts::new();
+        // The body anchors a relative path; success proves the working dir was
+        // switched to the copy at /wt/run1.
+        p.fs.touch("/wt/run1/marker");
+        let signal = p.run(&[Step::InWorktree {
+            rev: "origin/main".into(),
+            body: vec![Step::FileExists {
+                path: "marker".into(),
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.worktrees.created(), vec!["origin/main"]);
+        assert_eq!(p.worktrees.teardown_count(), 1);
+    }
+
+    #[test]
+    fn in_worktree_stamps_the_backing_store_onto_body_spawns() {
+        // ADR-0015 §5/§6: a `run_cmd` inside the worktree body must carry the copy's
+        // backing store on its context (granted dirs read-write, carve-outs
+        // read-only), so the chokepoint grants the store; a step OUTSIDE the body
+        // carries an empty store (the surrounding context is unchanged).
+        // The engine carries the store blindly, so the example paths are generic
+        // (no VCS vocabulary here): a read-write store root with two read-only
+        // carve-out subpaths inside it.
+        use crate::worktree::BackingStore;
+        let store = BackingStore::new(
+            vec![std::path::PathBuf::from("/store")],
+            vec![
+                std::path::PathBuf::from("/store/locked"),
+                std::path::PathBuf::from("/store/sealed"),
+            ],
+        );
+        let mut p = Parts::new();
+        p.worktrees = MockWorktrees::with_backing_store(store.clone());
+        let signal = p.run(&[
+            Step::InWorktree {
+                rev: "main".into(),
+                body: vec![Step::RunCmd {
+                    cmd: "inside".into(),
+                    timeout: None,
+                }],
+            },
+            Step::RunCmd {
+                cmd: "outside".into(),
+                timeout: None,
+            },
+        ]);
+        assert_eq!(signal, Signal::Proceed);
+        let stores = p.commands.backing_stores();
+        assert_eq!(p.commands.seen(), vec!["inside", "outside"]);
+        // The body spawn saw the copy's store; the spawn after the body saw none.
+        assert_eq!(stores[0], store, "body spawn carries the backing store");
+        assert!(
+            stores[1].is_empty(),
+            "a spawn outside the worktree body carries no backing store"
+        );
+    }
+
+    #[test]
+    fn in_worktree_tears_down_even_when_body_faults() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let signal = p.run(&[Step::InWorktree {
+            rev: "main".into(),
+            body: vec![Step::RunCmd {
+                cmd: "boom".into(),
+                timeout: None,
+            }],
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.worktrees.teardown_count(), 1);
+    }
+
+    #[test]
+    fn in_worktree_create_failure_faults_without_teardown() {
+        let mut p = Parts::new();
+        p.worktrees = MockWorktrees::failing();
+        let signal = p.run(&[Step::InWorktree {
+            rev: "main".into(),
+            body: vec![Step::Break { line: 0 }],
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.worktrees.teardown_count(), 0);
+    }
+
+    // ---- in_sandbox (ADR-0015 §2) -------------------------------------------
+
+    /// A distinct one-entry policy tree (`sandbox NAME { network none }`), loaded
+    /// through the public config path so the test policy is a real settings tree.
+    fn policy_with_network_none() -> SandboxPolicy {
+        let tree = afkd_config::ConfigLoader::builder()
+            .loader(
+                afkd_config::MemoryLoader::new().with("afkd.conf", "sandbox p { network none }"),
+            )
+            .root("afkd.conf")
+            .load()
+            .unwrap()
+            .sandboxes[0]
+            .policy
+            .clone();
+        SandboxPolicy::new(tree)
+    }
+
+    #[test]
+    fn in_sandbox_pushes_its_policy_onto_the_run_stack_for_the_body() {
+        // `in_sandbox NAME` resolves NAME to its opaque policy and pushes it onto
+        // the confinement stack for the body's dynamic extent, so a `run_cmd`
+        // inside carries the pushed stack to the command runner (the chokepoint).
+        let mut p = Parts::new();
+        let policy = SandboxPolicy::new(afkd_config::SettingsTree::default());
+        p.sandboxes.push(("repo-only".into(), policy.clone()));
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::InSandbox {
+            name: "repo-only".into(),
+            body: vec![Step::RunCmd {
+                cmd: "build".into(),
+                timeout: None,
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        // The body's spawn ran under a one-element stack (the pushed policy); the
+        // base context started empty (unsandboxed), so the body is confined.
+        assert_eq!(p.commands.sandbox_stacks(), vec![vec![policy]]);
+    }
+
+    #[test]
+    fn nested_in_sandbox_scopes_stack_outermost_to_innermost() {
+        // Lexical nesting → the stack grows outermost → innermost (ADR-0011 §2):
+        // a spawn in the inner body carries both attachments, in nesting order.
+        let mut p = Parts::new();
+        let outer = SandboxPolicy::new(afkd_config::SettingsTree::default());
+        let inner = policy_with_network_none();
+        p.sandboxes.push(("outer".into(), outer.clone()));
+        p.sandboxes.push(("inner".into(), inner.clone()));
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::InSandbox {
+            name: "outer".into(),
+            body: vec![Step::InSandbox {
+                name: "inner".into(),
+                body: vec![Step::RunCmd {
+                    cmd: "go".into(),
+                    timeout: None,
+                }],
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.sandbox_stacks(), vec![vec![outer, inner]]);
+    }
+
+    #[test]
+    fn in_sandbox_scope_pops_after_the_body() {
+        // The push is scoped to the body: a `run_cmd` AFTER the `in_sandbox` block
+        // carries the original (empty) stack — the scope did not leak.
+        let mut p = Parts::new();
+        let policy = SandboxPolicy::new(afkd_config::SettingsTree::default());
+        p.sandboxes.push(("repo-only".into(), policy.clone()));
+        p.commands.push(CommandStatus::ok());
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[
+            Step::InSandbox {
+                name: "repo-only".into(),
+                body: vec![Step::RunCmd {
+                    cmd: "inside".into(),
+                    timeout: None,
+                }],
+            },
+            Step::RunCmd {
+                cmd: "outside".into(),
+                timeout: None,
+            },
+        ]);
+        assert_eq!(signal, Signal::Proceed);
+        // First spawn under the pushed stack; second under the empty base stack.
+        assert_eq!(p.commands.sandbox_stacks(), vec![vec![policy], vec![]]);
+    }
+
+    #[test]
+    fn in_sandbox_unknown_name_faults() {
+        // The name is resolved by `validate` at load time, so a miss is a wiring
+        // bug: the interpreter faults loudly rather than running unconfined.
+        let p = Parts::new();
+        let signal = p.run(&[Step::InSandbox {
+            name: "ghost".into(),
+            body: vec![Step::RunCmd {
+                cmd: "x".into(),
+                timeout: None,
+            }],
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+    }
+
+    // ---- conditional --------------------------------------------------------
+
+    #[test]
+    fn if_true_runs_body() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // guard true
+        p.commands.push(CommandStatus::ok()); // body command
+        let signal = p.run(&[if_cmd(
+            "test -f x",
+            vec![Step::RunCmd {
+                cmd: "do".into(),
+                timeout: None,
+            }],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["test -f x", "do"]);
+    }
+
+    #[test]
+    fn if_false_guard_skips_body_and_proceeds() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard false (a fault, swallowed)
+        let signal = p.run(&[if_cmd(
+            "test -f x",
+            vec![Step::RunCmd {
+                cmd: "do".into(),
+                timeout: None,
+            }],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["test -f x"]); // body never ran
+    }
+
+    /// A typed `if file_exists "p"` guard runs the body when `p` is present
+    /// and **skips it with no run-fault** when absent — the guard's own fault is
+    /// read as a false condition, not propagated.
+    #[test]
+    fn if_file_exists_guard_runs_when_present_skips_when_absent() {
+        // Present ⇒ body runs.
+        let p = Parts::new();
+        p.fs.touch("/work/p");
+        let body = vec![Step::RunCmd {
+            cmd: "ran".into(),
+            timeout: None,
+        }];
+        let signal = p.run(&[Step::If {
+            guard: Box::new(Step::FileExists { path: "p".into() }),
+            body: body.clone(),
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["ran"]);
+
+        // Absent ⇒ body skipped, run still proceeds (no fault leaks out).
+        let p = Parts::new();
+        let signal = p.run(&[Step::If {
+            guard: Box::new(Step::FileExists {
+                path: "gone".into(),
+            }),
+            body,
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert!(p.commands.seen().is_empty(), "body must not run");
+    }
+
+    // ---- times --------------------------------------------------------------
+
+    #[test]
+    fn times_runs_body_up_to_count() {
+        let p = Parts::new();
+        for _ in 0..3 {
+            p.commands.push(CommandStatus::ok());
+        }
+        let signal = p.run(&[Step::Repeat {
+            times: 3,
+            body: vec![Step::RunCmd {
+                cmd: "tick".into(),
+                timeout: None,
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen().len(), 3);
+    }
+
+    #[test]
+    fn times_break_stops_loop_early_and_proceeds() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::Repeat {
+            times: 5,
+            body: vec![
+                Step::RunCmd {
+                    cmd: "once".into(),
+                    timeout: None,
+                },
+                Step::Break { line: 0 },
+            ],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen().len(), 1); // loop stopped after first pass
+    }
+
+    #[test]
+    fn times_body_fault_propagates_outward() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let signal = p.run(&[Step::Repeat {
+            times: 5,
+            body: vec![Step::RunCmd {
+                cmd: "boom".into(),
+                timeout: None,
+            }],
+        }]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.commands.seen().len(), 1); // stopped at first faulting pass
+    }
+
+    #[test]
+    fn times_zero_runs_body_never_and_proceeds() {
+        // The lower bound of the loop: `times 0` runs its body zero times and
+        // proceeds. (The grammar's `times_without_a_count_defaults_to_one`
+        // covers the elided-count case; this pins the interpreter at times == 0.)
+        let p = Parts::new();
+        let signal = p.run(&[Step::Repeat {
+            times: 0,
+            body: vec![Step::RunCmd {
+                cmd: "tick".into(),
+                timeout: None,
+            }],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen().len(), 0); // body never ran
+    }
+
+    // ---- sleep (ADR-0009 §7) ------------------------------------------------
+
+    #[test]
+    fn sleep_advances_fakeclock_and_proceeds() {
+        // A `sleep` consumes one `Clock::wait` (driven here by a scripted
+        // FakeClock tick that "elapses" without really sleeping) and yields
+        // Proceed. The next step still runs, proving the sequence continued.
+        use crate::testutil::Tick;
+        let mut p = Parts::new();
+        // One scripted Elapsed for the sleep's wait; the run_cmd needs no clock.
+        p.clock = FakeClock::new([Tick::Elapsed]);
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[
+            Step::Sleep {
+                dur: Duration::from_secs(30),
+            },
+            Step::RunCmd {
+                cmd: "after".into(),
+                timeout: None,
+            },
+        ]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    #[test]
+    fn stop_mid_sleep_wakes_and_proceeds() {
+        // With the run's StopToken already flipped, the sleep's wait returns at
+        // once (Interrupted) and the step still yields Proceed — a stop is not a
+        // fault, so graceful drain is never blocked for the full duration. Driven
+        // deterministically off the StopToken (UntilStop blocks until stop, which
+        // is pre-flipped), never wall-clock timing.
+        use crate::testutil::Tick;
+        let p = {
+            let mut p = Parts::new();
+            // UntilStop blocks until the token flips, then returns Interrupted.
+            p.clock = FakeClock::new([Tick::UntilStop]);
+            p
+        };
+        let stop = StopToken::new();
+        stop.stop(); // pre-flip: the wait returns immediately
+        let c = ctx().with_stop(stop);
+        let signal = p.interp().run(
+            &[
+                Step::Sleep {
+                    // A long nominal duration: only the stop, not the clock, ends it.
+                    dur: Duration::from_secs(3600),
+                },
+                Step::RunCmd {
+                    cmd: "drain".into(),
+                    timeout: None,
+                },
+            ],
+            &c,
+        );
+        // Not a Fault: the interrupted sleep proceeds so the sequence winds down.
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["drain"]);
+    }
+
+    #[test]
+    fn sleep_inside_times_retry_idiom_works() {
+        // The retry-with-backoff shape: `times N { run_cmd …; sleep … }`. Each
+        // pass runs the command and then a sleep; both passes complete and the
+        // loop proceeds.
+        use crate::testutil::Tick;
+        let mut p = Parts::new();
+        p.clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed]);
+        p.commands.push(CommandStatus::ok());
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::Repeat {
+            times: 2,
+            body: vec![
+                Step::RunCmd {
+                    cmd: "try".into(),
+                    timeout: None,
+                },
+                Step::Sleep {
+                    dur: Duration::from_secs(1),
+                },
+            ],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["try", "try"]);
+    }
+
+    // ---- in_parallel (ADR-0009 §4/§8) ---------------------------------------
+
+    #[test]
+    fn in_parallel_all_branches_proceed_and_all_run() {
+        // Every direct child is one concurrent branch; all proceeding ⇒ the block
+        // proceeds, and every branch's effect is observed. MockCommands defaults
+        // to success, so each `run_cmd` branch proceeds; the recorded set (order
+        // is nondeterministic under concurrency) proves all three ran.
+        let p = Parts::new();
+        let signal = p.run(&[Step::InParallel {
+            body: vec![
+                Step::RunCmd {
+                    cmd: "a".into(),
+                    timeout: None,
+                },
+                Step::RunCmd {
+                    cmd: "b".into(),
+                    timeout: None,
+                },
+                Step::RunCmd {
+                    cmd: "c".into(),
+                    timeout: None,
+                },
+            ],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        let mut seen = p.commands.seen();
+        seen.sort();
+        assert_eq!(seen, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn in_parallel_first_fault_cancels_the_siblings() {
+        // One branch faults deterministically (`file_exists` on an absent file);
+        // a sibling is parked in an interruptible `sleep` whose FakeClock tick
+        // blocks UNTIL the (child) stop flips. The block must take the fault AND
+        // cooperatively cancel the sibling — flipping the scoped child stop, which
+        // wakes the parked sleep. Determinism: no wall-clock; the test only
+        // returns once the sibling is woken (the block joins every branch), so a
+        // hang would signal a missing cancellation, and the Proceed-after-wake is
+        // driven purely off the stop token.
+        let p = {
+            let mut p = Parts::new();
+            // Exhausted-script default is UntilStop, so the sibling's sleep parks
+            // until the child stop flips. No Elapsed tick: only the fault's
+            // cancellation can wake it.
+            p.clock = FakeClock::new([]);
+            p
+        };
+        let signal = p.run(&[Step::InParallel {
+            body: vec![
+                // Faults at once: file not found.
+                Step::FileExists {
+                    path: "absent".into(),
+                },
+                // Parks in an interruptible wait until cancelled.
+                Step::Sleep {
+                    dur: Duration::from_secs(3600),
+                },
+            ],
+        }]);
+        // The block yields the branch fault…
+        assert!(matches!(signal, Signal::Fault(_)));
+        // …and we got here at all only because the parked sibling (its `sleep`
+        // waiting UntilStop) was woken by the cooperative cancellation: the block
+        // joins every branch before returning, so a missing cancellation would
+        // hang here rather than reach this assertion.
+    }
+
+    #[test]
+    fn in_parallel_parent_stop_propagates_into_branches() {
+        // A graceful-shutdown flip on the RUN's stop must propagate into the
+        // branches' scoped child stop (ADR-0009 §8): a branch parked in an
+        // interruptible `sleep` wakes and the block winds down to Proceed (a stop
+        // is not a fault). Driven off the pre-flipped run stop — never wall-clock.
+        let p = {
+            let mut p = Parts::new();
+            // UntilStop default: the branch sleep parks until its (child) stop is
+            // flipped — here by the parent run stop being already flipped.
+            p.clock = FakeClock::new([]);
+            p
+        };
+        let stop = StopToken::new();
+        stop.stop(); // the run is already shutting down
+        let c = ctx().with_stop(stop);
+        let signal = p.interp().run(
+            &[Step::InParallel {
+                body: vec![
+                    Step::Sleep {
+                        dur: Duration::from_secs(3600),
+                    },
+                    Step::Sleep {
+                        dur: Duration::from_secs(3600),
+                    },
+                ],
+            }],
+            &c,
+        );
+        // Both branches' waits returned Interrupted (the child was born flipped,
+        // linked to the already-stopped run); a stop is not a fault, so the block
+        // proceeds and graceful drain is never blocked.
+        assert_eq!(signal, Signal::Proceed);
+    }
+
+    #[test]
+    fn in_parallel_empty_body_proceeds() {
+        // A degenerate empty parallel block joins nothing and proceeds.
+        let p = Parts::new();
+        assert_eq!(p.run(&[Step::InParallel { body: vec![] }]), Signal::Proceed);
+    }
+
+    // ---- in_env (ADR-0023) --------------------------------------------------
+
+    fn env_literal(name: &str, value: &str) -> afkd_config::EnvBinding {
+        afkd_config::EnvBinding {
+            name: name.into(),
+            value: value.into(),
+            line: 0,
+        }
+    }
+
+    #[test]
+    fn in_env_scope_pops_after_the_body() {
+        // A `run_cmd` inside the `in_env` body sees the merged env; a sibling AFTER
+        // the body sees the pre-scope (empty) env — the scope did not leak.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[
+            Step::InEnv {
+                bindings: vec![env_literal("FOO", "bar")],
+                body: vec![Step::RunCmd {
+                    cmd: "inside".into(),
+                    timeout: None,
+                }],
+            },
+            Step::RunCmd {
+                cmd: "outside".into(),
+                timeout: None,
+            },
+        ]);
+        assert_eq!(signal, Signal::Proceed);
+        let envs = p.commands.extra_envs();
+        assert_eq!(envs[0].get("FOO").map(String::as_str), Some("bar"));
+        assert!(!envs[1].contains_key("FOO"));
+    }
+
+    #[test]
+    fn in_env_literal_is_passed_through_verbatim() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.run(&[Step::InEnv {
+            bindings: vec![env_literal("HOMEISH", "$HOME/x")],
+            body: vec![Step::RunCmd {
+                cmd: "go".into(),
+                timeout: None,
+            }],
+        }]);
+        assert_eq!(
+            p.commands.extra_envs()[0]
+                .get("HOMEISH")
+                .map(String::as_str),
+            Some("$HOME/x")
+        );
+    }
+
+    #[test]
+    fn nested_in_env_innermost_wins() {
+        // Outer `FOO=a`, inner `FOO=b` ⇒ the inner spawn sees `b`; after the inner
+        // body, a sibling still inside the outer scope sees `a`.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[Step::InEnv {
+            bindings: vec![env_literal("FOO", "a")],
+            body: vec![
+                Step::InEnv {
+                    bindings: vec![env_literal("FOO", "b")],
+                    body: vec![Step::RunCmd {
+                        cmd: "inner".into(),
+                        timeout: None,
+                    }],
+                },
+                Step::RunCmd {
+                    cmd: "sibling".into(),
+                    timeout: None,
+                },
+            ],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        let envs = p.commands.extra_envs();
+        assert_eq!(envs[0].get("FOO").map(String::as_str), Some("b"));
+        assert_eq!(envs[1].get("FOO").map(String::as_str), Some("a"));
+    }
+
+    #[test]
+    fn both_spawn_paths_see_merged_env() {
+        // A `run_cmd` (via MockCommands) and a `run_agent` (via a capturing worker
+        // recording `WorkerTask.extra_env`) inside the same `in_env` scope both
+        // observe the composed env.
+        use std::sync::Mutex;
+        struct CapturingWorker(Mutex<Option<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                *self.0.lock().unwrap() = Some(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+        let worker = CapturingWorker(Mutex::new(None));
+        let commands = MockCommands::new();
+        commands.push(CommandStatus::ok());
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![agent("planner")];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(
+            &[Step::InEnv {
+                bindings: vec![env_literal("FOO", "bar")],
+                body: vec![
+                    Step::RunCmd {
+                        cmd: "cmd".into(),
+                        timeout: None,
+                    },
+                    run_agent("planner", Prompt::Empty),
+                ],
+            }],
+            &ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            commands.extra_envs()[0].get("FOO").map(String::as_str),
+            Some("bar")
+        );
+        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
+        assert_eq!(task.extra_env.get("FOO").map(String::as_str), Some("bar"));
+    }
+
+    #[test]
+    fn captured_output_flows_onto_the_worker_task() {
+        // ADR-0027: a `run_agent` step copies the context's `captured_output` onto the
+        // `WorkerTask.log_capture`, so the interactive wiring's capturing payload reaches
+        // the worker. A capturing worker records the task; with a ctx carrying `Some`
+        // capture, the task carries it too. (Headless/unit ctx is `None`, unchanged.)
+        use std::sync::Mutex;
+        struct CapturingWorker(Mutex<Option<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                *self.0.lock().unwrap() = Some(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+        let worker = CapturingWorker(Mutex::new(None));
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![agent("planner")];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let mut ctx = ctx();
+        ctx.captured_output = Some(crate::log::CapturedOutput {
+            sink: crate::log::stdio_sink(),
+            prefix: std::sync::Arc::from(&b"[svc] "[..]),
+        });
+        let signal = interp.run(&[run_agent("planner", Prompt::Empty)], &ctx);
+        assert_eq!(signal, Signal::Proceed);
+        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
+        assert!(
+            task.log_capture.is_some(),
+            "the ctx capture flowed onto the worker task",
+        );
+    }
+
+    #[test]
+    fn triple_quote_prompt_is_dedented_as_delivered_to_the_worker() {
+        // The `"""…"""` prompt the worker actually RECEIVES has its common
+        // indentation stripped (lexer `dedent`), with relative indentation
+        // preserved and the delimiter lines dropped. The worker is not reachable
+        // through a full-binary e2e (only `claude` is registered at runtime), so
+        // this is the one seam that can observe the delivered prompt: parse the
+        // `"""` block through the real config lexer/parser, then deliver the
+        // resulting `Step` through the interpreter to a capturing `Worker` and
+        // assert the exact text it saw. `alpha`/`gamma` share an indent and `beta`
+        // is two spaces deeper, so the dedent is independent of the source's own
+        // (common) indentation: it collapses to the relative shape below.
+        use std::sync::Mutex;
+        struct CapturingWorker(Mutex<Option<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                *self.0.lock().unwrap() = Some(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+        let src = r#"
+            workflow w {
+              run_agent planner {
+                prompt """
+                  alpha
+                    beta
+                  gamma
+                """
+              }
+            }
+        "#;
+        let config = afkd_config::ConfigLoader::builder()
+            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .expect("the triple-quote config parses");
+        let step = config.workflows[0].steps[0].clone();
+        // Sanity: the parsed step is the run_agent carrying the dedented prompt.
+        assert!(
+            matches!(&step, Step::RunAgent { over, .. } if matches!(&over.prompt, Prompt::Inline(_))),
+            "expected a run_agent with an inline (triple-quote) prompt, got {step:?}",
+        );
+
+        let worker = CapturingWorker(Mutex::new(None));
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![agent("planner")];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(&[step], &ctx());
+        assert_eq!(signal, Signal::Proceed);
+
+        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
+        assert_eq!(
+            task.prompt, "alpha\n  beta\ngamma",
+            "the worker receives the dedented triple-quote text",
+        );
+    }
+
+    // ---- narration (the service-log overhaul) -------------------------------
+    //
+    // The `Parts::narrated` helper drives steps against a recording narration
+    // channel and returns the captured lines (each prefixed `[svc] `). A `run_cmd`'s
+    // own `[ RUN ]`/result lines come from the command runner (the system crate's
+    // suite), not the interpreter, so these tests assert only the interpreter-owned
+    // lines. Durations render `0ms` (the `FakeClock` is a fixed instant).
+
+    /// A happy-path sequence emits its ordered tag lines.
+    #[test]
+    fn narration_happy_path_sequence() {
+        let mut p = Parts::new();
+        p.fs.touch("/work/ready");
+        p.sandboxes.push((
+            "box1".into(),
+            SandboxPolicy::new(afkd_config::SettingsTree::default()),
+        ));
+        // One scripted Elapsed for the sleep's wait; the guard run_cmd defaults to ok.
+        p.clock = FakeClock::new([crate::testutil::Tick::Elapsed]);
+        let lines = p.narrated(&[
+            Step::FileExists {
+                path: "ready".into(),
+            },
+            if_cmd("test -f ready", Vec::new()),
+            Step::Sleep {
+                dur: Duration::from_secs(1),
+            },
+            Step::InSandbox {
+                name: "box1".into(),
+                body: Vec::new(),
+            },
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "[svc] [ RUN ] file_exists ready".to_string(),
+                "[svc] [ OK  ] file_exists ready (0ms)".to_string(),
+                "[svc] [ if  ] test -f ready -> true".to_string(),
+                "[svc] [ RUN ] sleep 1.00s".to_string(),
+                "[svc] [ OK  ] sleep 1.00s (0ms)".to_string(),
+                "[svc] [ sbox] enter box1".to_string(),
+                "[svc] [ sbox] leave box1".to_string(),
+            ],
+        );
+    }
+
+    /// A failure-path sequence — a false `if`-guard then a faulting
+    /// `file_exists` — emits the decision and the `[ ERR ]` outcome in order; the
+    /// false guard's `[ ERR ]` tag (its own `run_cmd`, from the runner) does not make
+    /// the run fault, while the absent `file_exists` does.
+    #[test]
+    fn narration_failure_path_sequence() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard exits non-zero ⇒ false
+        let lines = p.narrated(&[
+            if_cmd(
+                "test -f gone",
+                vec![Step::RunCmd {
+                    cmd: "never".into(),
+                    timeout: None,
+                }],
+            ),
+            Step::FileExists {
+                path: "absent".into(),
+            },
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "[svc] [ if  ] test -f gone -> false (skipped)".to_string(),
+                "[svc] [ RUN ] file_exists absent".to_string(),
+                "[svc] [ ERR ] file_exists absent (not found)".to_string(),
+            ],
+        );
+    }
+
+    /// A `run_workflow` brackets its body with `[ wf  ]` start/finished
+    /// lines, and the `finished` line carries the body's *aggregated* agent cost
+    /// (here two agents at $0.05 + $0.10), `:.2`-formatted.
+    #[test]
+    fn run_workflow_finished_line_carries_aggregated_cost() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(1),
+            cost: Some(0.05),
+        });
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(1),
+            cost: Some(0.10),
+        });
+        p.workflows.push(Workflow {
+            name: "build".into(),
+            line: 1,
+            steps: vec![
+                run_agent("coder", Prompt::Empty),
+                run_agent("coder", Prompt::Empty),
+            ],
+        });
+        let lines = p.narrated(&[Step::RunWorkflow {
+            name: "build".into(),
+        }]);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("[svc] [ wf  ] run_workflow build: start"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("[svc] [ wf  ] run_workflow build: finished (0ms, $0.15)"),
+            "{lines:?}"
+        );
+    }
+
+    /// With no agent cost in the body, the `finished` line omits the
+    /// `$<cost>` suffix entirely (no `$0.00`).
+    #[test]
+    fn run_workflow_finished_omits_cost_when_zero() {
+        let mut p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.workflows.push(Workflow {
+            name: "build".into(),
+            line: 1,
+            steps: vec![Step::RunCmd {
+                cmd: "ok".into(),
+                timeout: None,
+            }],
+        });
+        let lines = p.narrated(&[Step::RunWorkflow {
+            name: "build".into(),
+        }]);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("[svc] [ wf  ] run_workflow build: finished (0ms)"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains('$')),
+            "no cost suffix when zero: {lines:?}"
+        );
+    }
+
+    /// A faulting body replaces the `finished` line with `failed at <kind>`,
+    /// naming the bare top-level step kind that produced the fault.
+    #[test]
+    fn run_workflow_failed_at_names_the_bare_step_kind() {
+        let mut p = Parts::new();
+        p.workflows.push(Workflow {
+            name: "build".into(),
+            line: 1,
+            steps: vec![Step::FileExists {
+                path: "absent".into(),
+            }],
+        });
+        let lines = p.narrated(&[Step::RunWorkflow {
+            name: "build".into(),
+        }]);
+        assert!(
+            lines.contains(&"[svc] [ wf  ] run_workflow build: start".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"[svc] [ wf  ] run_workflow build: failed at file_exists".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("finished")),
+            "a faulted workflow emits no finished line: {lines:?}"
+        );
+    }
+
+    /// `in_env` emits no narration of its own (its bindings carry secrets); the
+    /// body's `run_cmd` is the runner's to narrate, not the interpreter's.
+    #[test]
+    fn in_env_emits_no_narration() {
+        let p = Parts::new();
+        let lines = p.narrated(&[Step::InEnv {
+            bindings: Vec::new(),
+            body: vec![Step::RunCmd {
+                cmd: "secret".into(),
+                timeout: None,
+            }],
+        }]);
+        assert!(lines.is_empty(), "in_env emits no narration: {lines:?}");
+    }
+
+    /// `times` (Repeat) and `break` get no dedicated line.
+    #[test]
+    fn times_and_break_emit_no_dedicated_line() {
+        let p = Parts::new();
+        let lines = p.narrated(&[Step::Repeat {
+            times: 2,
+            body: vec![Step::Break { line: 0 }],
+        }]);
+        assert!(
+            lines.is_empty(),
+            "times/break emit no dedicated line: {lines:?}"
+        );
+    }
+
+    /// A `run_agent` shows a `[ RUN ]` start line and a parsed `[ OK  ]` result,
+    /// never the raw JSON envelope.
+    #[test]
+    fn run_agent_emits_run_and_parsed_result() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(3),
+            cost: None,
+        });
+        let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
+        assert!(joined.contains("[ RUN ] run_agent: coder"), "{joined}");
+        assert!(joined.contains("[ OK  ] run_agent: coder ("), "{joined}");
+        assert!(
+            !joined.contains("{\"type\""),
+            "no raw envelope in the log: {joined}"
+        );
+    }
+
+    /// A `Finished` result renders `(<turns>, <dur>, <cost>)`, omitting whichever
+    /// of turns/cost the envelope did not confirm; duration always shows.
+    #[test]
+    fn run_agent_finished_renders_turns_dur_cost_omitting_absent() {
+        for (outcome, expect) in [
+            (
+                RunOutcome::Finished {
+                    turns: Some(3),
+                    cost: Some(0.05),
+                },
+                "(3 turns, 0ms, $0.05)",
+            ),
+            (
+                RunOutcome::Finished {
+                    turns: Some(3),
+                    cost: None,
+                },
+                "(3 turns, 0ms)",
+            ),
+            (
+                RunOutcome::Finished {
+                    turns: None,
+                    cost: None,
+                },
+                "(0ms)",
+            ),
+        ] {
+            let mut p = Parts::new();
+            p.agents.push(agent("coder"));
+            p.worker.push(outcome);
+            let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
+            assert!(
+                joined.contains(&format!("[ OK  ] run_agent: coder {expect}")),
+                "{joined}"
+            );
+        }
+    }
+
+    /// `Unfinished` → `[ ERR ] … (turn limit, <dur>)`.
+    #[test]
+    fn run_agent_unfinished_is_err_turn_limit() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Unfinished);
+        let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
+        assert!(
+            joined.contains("[ ERR ] run_agent: coder (turn limit, 0ms)"),
+            "{joined}"
+        );
+    }
+
+    /// `NoReply` → `[ ERR ] … (no reply, <dur>)`.
+    #[test]
+    fn run_agent_no_reply_is_err_no_reply() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::NoReply);
+        let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
+        assert!(
+            joined.contains("[ ERR ] run_agent: coder (no reply, 0ms)"),
+            "{joined}"
+        );
+    }
+
+    /// A file prompt's token rides the start and result lines (two-space
+    /// separator), so the call is identifiable.
+    #[test]
+    fn run_agent_renders_the_prompt_token() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.fs.put("/work/p.md", "hi");
+        p.worker.push(RunOutcome::finished());
+        let joined = p
+            .narrated(&[run_agent("coder", Prompt::File("p.md".into()))])
+            .join("\n");
+        assert!(
+            joined.contains("[ RUN ] run_agent: coder  prompt_file=p.md"),
+            "{joined}"
+        );
+    }
+
+    /// A deadline cut-short renders the SEPARATE prior `[ wf  ]` reason line
+    /// before the `[ SIG ]` exit line (which names only the signal it sent).
+    #[test]
+    fn run_agent_cutshort_is_sig_with_prior_wf_line() {
+        struct SlowWorker;
+        impl Worker for SlowWorker {
+            fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(RunOutcome::finished())
+            }
+        }
+        let worker = SlowWorker;
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![Agent {
+            name: "slow".into(),
+            line: 1,
+            worker_kind: "test-worker".into(),
+            timeout: Duration::from_millis(20),
+            skills: Vec::new(),
+            settings: Default::default(),
+        }];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let narration = crate::log::CapturedOutput {
+            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            prefix: std::sync::Arc::from(&b"[svc] "[..]),
+        };
+        // The `Prompt::File` must resolve (else the run faults before the deadline
+        // fires); give the mock fs the prompt file so the label carries its token.
+        fs.put("/work/docs/agents/fix.md", "fix it");
+        let c = ctx().with_narration(Some(narration));
+        let signal = interp.run(
+            &[run_agent("slow", Prompt::File("docs/agents/fix.md".into()))],
+            &c,
+        );
+        assert!(matches!(signal, Signal::Fault(_)));
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // The prior `[ wf  ]` reason line names the bare agent (no prompt token)…
+        let wf = lines
+            .iter()
+            .position(|l| {
+                l.contains("[ wf  ] run_agent: slow timed out after 20ms - sending SIGKILL")
+            })
+            .expect("the prior wf reason line");
+        // …while the `[ SIG ]` exit line carries the full label (name + prompt token),
+        // matching the card's `[ SIG ] run_agent: coder  prompt_file=… (killed by SIGKILL)`.
+        let sig = lines
+            .iter()
+            .position(|l| {
+                l.contains(
+                    "[ SIG ] run_agent: slow  prompt_file=docs/agents/fix.md (killed by SIGKILL)",
+                )
+            })
+            .expect("the SIG exit line");
+        assert!(wf < sig, "the wf reason precedes the SIG line: {lines:?}");
+    }
+
+    /// No afkd-narrated line is indented — after the `[svc] ` prefix every line
+    /// (even a nested one) starts with its `[ … ]` tag, never whitespace: nesting is
+    /// conveyed by tags alone.
+    #[test]
+    fn no_narrated_line_is_indented() {
+        let mut p = Parts::new();
+        p.fs.touch("/work/here");
+        p.sandboxes.push((
+            "b".into(),
+            SandboxPolicy::new(afkd_config::SettingsTree::default()),
+        ));
+        let lines = p.narrated(&[Step::InSandbox {
+            name: "b".into(),
+            body: vec![Step::FileExists {
+                path: "here".into(),
+            }],
+        }]);
+        assert!(!lines.is_empty());
+        for line in &lines {
+            let body = line.strip_prefix("[svc] ").expect("prefixed line");
+            assert!(
+                body.starts_with('['),
+                "narrated line must not be indented: {line:?}"
+            );
+        }
+    }
+
+    /// `file_exists` renders `(<dur>)` present / `(not found)` absent.
+    #[test]
+    fn file_exists_present_ok_dur_absent_err_not_found() {
+        let p = Parts::new();
+        p.fs.touch("/work/here");
+        let present = p
+            .narrated(&[Step::FileExists {
+                path: "here".into(),
+            }])
+            .join("\n");
+        assert!(
+            present.contains("[ OK  ] file_exists here (0ms)"),
+            "{present}"
+        );
+        let absent = p
+            .narrated(&[Step::FileExists {
+                path: "gone".into(),
+            }])
+            .join("\n");
+        assert!(
+            absent.contains("[ ERR ] file_exists gone (not found)"),
+            "{absent}"
+        );
+    }
+
+    /// After the flip, `delete_file` narrates `[ OK  ] (deleted, <dur>)`
+    /// when a file was removed, `[ ERR ] (absent)` for a bare delete of a missing
+    /// target, and `[ OK  ] (absent)` when `{ force true }` makes the miss a no-op.
+    #[test]
+    fn delete_file_deleted_then_absent_err_then_force_absent_ok() {
+        let p = Parts::new();
+        p.fs.touch("/work/here");
+        let deleted = p
+            .narrated(&[Step::DeleteFile {
+                path: "here".into(),
+                props: SettingsTree::default(),
+            }])
+            .join("\n");
+        assert!(
+            deleted.contains("[ OK  ] delete_file here (deleted, 0ms)"),
+            "{deleted}"
+        );
+        let absent_bare = p
+            .narrated(&[Step::DeleteFile {
+                path: "gone".into(),
+                props: SettingsTree::default(),
+            }])
+            .join("\n");
+        assert!(
+            absent_bare.contains("[ ERR ] delete_file gone (absent)"),
+            "{absent_bare}"
+        );
+        let absent_force = p
+            .narrated(&[Step::DeleteFile {
+                path: "gone".into(),
+                props: force_props(),
+            }])
+            .join("\n");
+        assert!(
+            absent_force.contains("[ OK  ] delete_file gone (absent)"),
+            "{absent_force}"
+        );
+    }
+
+    /// `in_worktree` emits `[ wt  ]` enter/leave around the body.
+    #[test]
+    fn in_worktree_emits_wt_enter_leave() {
+        let p = Parts::new();
+        p.fs.touch("/wt/run1/marker");
+        let lines = p.narrated(&[Step::InWorktree {
+            rev: "main".into(),
+            body: vec![Step::FileExists {
+                path: "marker".into(),
+            }],
+        }]);
+        let enter = lines
+            .iter()
+            .position(|l| l.contains("[ wt  ] enter in_worktree main"))
+            .expect("enter line");
+        let leave = lines
+            .iter()
+            .position(|l| l.contains("[ wt  ] leave in_worktree main"))
+            .expect("leave line");
+        assert!(enter < leave, "enter precedes leave: {lines:?}");
+    }
+
+    /// `in_sandbox` emits `[ sbox]` enter/leave.
+    #[test]
+    fn in_sandbox_emits_sbox_enter_leave() {
+        let mut p = Parts::new();
+        p.sandboxes.push((
+            "repo-only".into(),
+            SandboxPolicy::new(afkd_config::SettingsTree::default()),
+        ));
+        let lines = p.narrated(&[Step::InSandbox {
+            name: "repo-only".into(),
+            body: Vec::new(),
+        }]);
+        assert_eq!(
+            lines,
+            vec![
+                "[svc] [ sbox] enter repo-only".to_string(),
+                "[svc] [ sbox] leave repo-only".to_string(),
+            ],
+        );
+    }
+
+    /// A true `if`-guard emits the `-> true` decision arrow.
+    #[test]
+    fn if_true_emits_decision_arrow_true() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // guard true
+        let joined = p.narrated(&[if_cmd("test -f x", Vec::new())]).join("\n");
+        assert!(joined.contains("[ if  ] test -f x -> true"), "{joined}");
+    }
+}
