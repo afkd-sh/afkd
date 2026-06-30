@@ -251,10 +251,10 @@ impl BoardClient for TrelloClient {
 /// are the Unix-seconds creation time. This lets the claim lock reason about
 /// post times without parsing ISO-8601 dates. Returns `None` for a malformed id.
 pub fn object_id_timestamp(id: &str) -> Option<SystemTime> {
-    if id.len() < 8 {
-        return None;
-    }
-    let secs = u64::from_str_radix(&id[..8], 16).ok()?;
+    // `get(..8)` yields `None` both when the id is shorter than 8 bytes and when byte 8
+    // falls inside a multi-byte char — so a malformed forge id reads as `None` rather
+    // than panicking on a non-char-boundary slice.
+    let secs = u64::from_str_radix(id.get(..8)?, 16).ok()?;
     Some(UNIX_EPOCH + Duration::from_secs(secs))
 }
 
@@ -899,6 +899,10 @@ mod tests {
         );
         assert!(object_id_timestamp("short").is_none());
         assert!(object_id_timestamp("zzzzzzzz0000000000000000").is_none());
+        // A malformed id whose first 8 bytes straddle a multi-byte char must read as
+        // `None` (the documented "malformed id" outcome), not panic mid-codepoint —
+        // the function takes whatever the forge returns and must never crash on it.
+        assert!(object_id_timestamp("1234567\u{1f600}").is_none());
     }
 
     #[test]

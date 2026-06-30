@@ -186,11 +186,14 @@ pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
     let n: u64 = num.parse().ok()?;
     // `ms` is the only sub-second unit (the `watch` debounce, ADR-0016 §3 `500ms`);
     // `s`/`m`/`h` stay whole-second. Checked before `m` so `ms` is not read as `m`.
+    // `checked_mul` keeps an absurd-but-parseable count (e.g. `10000000000000000h`) from
+    // overflowing the second total — an un-representable duration reads as invalid
+    // (`None`), never a debug panic or a silently-wrapped tiny duration in release.
     Some(match unit {
         "ms" => Duration::from_millis(n),
         "s" => Duration::from_secs(n),
-        "m" => Duration::from_secs(n * 60),
-        "h" => Duration::from_secs(n * 3600),
+        "m" => Duration::from_secs(n.checked_mul(60)?),
+        "h" => Duration::from_secs(n.checked_mul(3600)?),
         _ => return None,
     })
 }
@@ -421,6 +424,21 @@ mod tests {
         // A malformed sub-second unit (not `ms`) is still rejected.
         assert_eq!(parse_duration("5mss"), None);
         assert_eq!(parse_duration("5us"), None);
+    }
+
+    #[test]
+    fn out_of_range_duration_is_rejected_not_overflowed() {
+        // A value that parses as a `u64` but whose `× 60` / `× 3600` would overflow must
+        // read as an invalid (out-of-range) duration — `None` — rather than panicking
+        // (debug) or silently wrapping to a tiny duration (release). `1e16 h × 3600`
+        // exceeds `u64::MAX`, as does `4e17 m × 60`.
+        assert_eq!(parse_duration("10000000000000000h"), None);
+        assert_eq!(parse_duration("400000000000000000m"), None);
+        // A representable large duration still parses (no false rejection).
+        assert_eq!(
+            parse_duration("1000000h"),
+            Some(Duration::from_secs(3_600_000_000))
+        );
     }
 
     proptest! {

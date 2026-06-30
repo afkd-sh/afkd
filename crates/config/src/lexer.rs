@@ -268,7 +268,12 @@ pub(crate) fn dedent(text: &str) -> String {
     lines
         .iter()
         .map(|l| {
-            if l.len() >= common {
+            // Strip the common indent only when the line actually has that many leading
+            // whitespace *chars* — those are all ` `/`\t` (ASCII, one byte each), so the
+            // byte index `common` is a valid char boundary. Testing `l.len()` (bytes)
+            // instead let a "blank" line of multi-byte Unicode whitespace into the slice
+            // branch and panicked mid-codepoint; such a line falls to `trim_start`.
+            if leading_ws(l) >= common {
                 &l[common..]
             } else {
                 l.trim_start()
@@ -467,6 +472,18 @@ mod tests {
                 s
             });
         prop::collection::vec(line, 0..6).prop_map(|lines| lines.join("\n"))
+    }
+
+    #[test]
+    fn dedent_handles_a_unicode_whitespace_blank_line() {
+        // A "blank" line whose only content is a *multi-byte* whitespace char (here a
+        // non-breaking space, U+00A0 = two UTF-8 bytes) — common when prompt text is
+        // pasted from a browser/doc. `leading_ws` counts only ` `/`\t`, so this line
+        // contributes nothing to the common indent; it must be trimmed away, never
+        // sliced mid-codepoint. Before the fix this panicked ("byte index 1 is not a
+        // char boundary") because the strip test used the byte length, not the leading
+        // whitespace-char count.
+        assert_eq!(dedent(" x\n\u{a0}\n y"), "x\n\ny");
     }
 
     proptest! {
