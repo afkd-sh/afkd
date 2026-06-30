@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use crate::layout::format_elapsed;
+use crate::layout::{fmt_tokens, format_elapsed};
 use crate::model::{Badge, CardModel, DashboardModel};
 
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
@@ -64,6 +64,10 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
             card.errors.to_string(),
         ),
         ("Total run time".to_string(), format_elapsed(total_run_time)),
+        // The per-service usage counter (session-only): tokens + cost summed from each
+        // `AgentFinished`. A never-fired (or non-agent) service reads a calm `0` / `$0.00`.
+        ("Tokens".to_string(), fmt_tokens(card.tokens_total)),
+        ("Cost".to_string(), format!("${:.2}", card.cost_total)),
         ("Last fire".to_string(), last_fire_phrase(card, model)),
         (
             "Last error".to_string(),
@@ -294,6 +298,8 @@ mod tests {
                 "Failures",
                 "Diagnostics (swallowed)",
                 "Total run time",
+                "Tokens",
+                "Cost",
                 "Last fire",
                 "Last error",
                 "Sandbox",
@@ -338,6 +344,41 @@ mod tests {
         let v = info_view(&m, t + Duration::from_secs(30)).unwrap();
         let total = v.rows.iter().find(|(l, _)| l == "Total run time").unwrap();
         assert_eq!(total.1, "15s", "completed 5s + live 10s tail");
+    }
+
+    #[test]
+    fn info_view_shows_per_service_token_and_cost_usage() {
+        let mut m = five();
+        let t = m.started;
+        // Two agent runs accumulate onto the service's per-card totals.
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "deploy_stage".into(),
+                turns: Some(2),
+                tokens: Some(1_200),
+                cost: Some(0.05),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "deploy_stage".into(),
+                turns: Some(1),
+                tokens: Some(300),
+                cost: Some(0.02),
+            },
+            t,
+        );
+        open_info(&mut m);
+        let v = info_view(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Tokens"), "1.5k");
+        assert_eq!(row_value(&v, "Cost"), "$0.07");
+        // A never-fired service reads a calm zero on both rows.
+        let mut clean = five();
+        open_info(&mut clean);
+        let v = info_view(&clean, clean.started).unwrap();
+        assert_eq!(row_value(&v, "Tokens"), "0");
+        assert_eq!(row_value(&v, "Cost"), "$0.00");
     }
 
     #[test]

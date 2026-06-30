@@ -375,6 +375,7 @@ mod tests {
             fn step_entered(&self, _: &str, _: &str) {}
             fn fire_ok(&self, _: &str, _: std::time::Duration) {}
             fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
+            fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
             fn service_error(&self, _: &str, _: &str) {}
             fn service_crashed(&self, _: &str, _: &str) {}
         }

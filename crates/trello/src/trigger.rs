@@ -1633,6 +1633,7 @@ mod tests {
         fn fire_failed(&self, s: &str, r: &str, _: std::time::Duration) {
             lock(&self.0).push(format!("fire_failed:{s}:{r}"));
         }
+        fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
         fn service_error(&self, s: &str, r: &str) {
             lock(&self.0).push(format!("service_error:{s}:{r}"));
         }

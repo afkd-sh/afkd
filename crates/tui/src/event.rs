@@ -31,7 +31,12 @@ use afkd_engine::report::Reporter;
 /// cross the engine channel; the engine `Reporter` trait is untouched and never learns
 /// the word "stale". Routing them through `apply` (rather than a second pure-model
 /// method) keeps the model's one-pathway boundary intact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` is **not** derived: [`ServiceEvent::AgentFinished`] carries a
+/// `cost: Option<f64>` (the run cost from the provider envelope), and `f64` is not
+/// `Eq`. Only `PartialEq` is used (the tests' `assert_eq!`); no `Eq`/`Hash` use of
+/// `ServiceEvent` exists.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ServiceEvent {
     /// [`Reporter::service_armed`].
     Armed {
@@ -74,6 +79,19 @@ pub enum ServiceEvent {
         /// The engine-measured fire duration (authoritative; the model folds it
         /// rather than subtracting arrival instants).
         elapsed: Duration,
+    },
+    /// [`Reporter::agent_finished`]: one `run_agent` step finished, carrying the
+    /// provider-confirmed per-run usage the model folds into the service's running
+    /// token/turn/cost totals (and, summed across services, the header total).
+    AgentFinished {
+        /// The service the agent run belongs to.
+        service: String,
+        /// The agent turn count, when the envelope reported it.
+        turns: Option<u32>,
+        /// The total tokens consumed (input + output + cache), when reported.
+        tokens: Option<u64>,
+        /// The run cost in USD, when the envelope reported it.
+        cost: Option<f64>,
     },
     /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
     /// visible error indicator without counting it as a failed fire.
@@ -211,6 +229,21 @@ impl Reporter for ChannelReporter {
         });
     }
 
+    fn agent_finished(
+        &self,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
+    ) {
+        self.emit(ServiceEvent::AgentFinished {
+            service: service.to_string(),
+            turns,
+            tokens,
+            cost,
+        });
+    }
+
     fn service_error(&self, service: &str, reason: &str) {
         self.emit(ServiceEvent::Errored {
             service: service.to_string(),
@@ -240,6 +273,7 @@ mod tests {
         reporter.step_entered("svc", "in_worktree");
         reporter.fire_ok("svc", Duration::from_millis(29));
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
+        reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
         reporter.service_paused("svc", true);
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
@@ -266,6 +300,13 @@ mod tests {
                     service: "svc".into(),
                     reason: "boom".into(),
                     elapsed: Duration::from_millis(7)
+                },
+                // The per-run usage lands on the event verbatim.
+                ServiceEvent::AgentFinished {
+                    service: "svc".into(),
+                    turns: Some(3),
+                    tokens: Some(20_078),
+                    cost: Some(0.05)
                 },
                 ServiceEvent::Paused {
                     service: "svc".into(),

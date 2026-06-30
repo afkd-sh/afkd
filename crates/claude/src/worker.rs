@@ -88,10 +88,11 @@ pub fn classify(stdout: &str) -> RunOutcome {
     let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
     match (is_error, subtype) {
         (Some(false), Some("success")) => {
-            // Parse the metadata the `[ OK  ]` narration line shows, each only when
-            // its envelope field is actually present (the envelope-verification
-            // rule): `num_turns` is confirmed present in the known envelope, while
-            // `total_cost_usd` is shown only when it appears. No duration field is
+            // Parse the metadata the `[ OK  ]` narration line and the dashboard's
+            // usage counter show, each only when its envelope field is actually
+            // present (the envelope-verification rule): `num_turns` is confirmed
+            // present in the known envelope, while `total_cost_usd` and the token
+            // `usage` block are read only when they appear. No duration field is
             // read — duration is measured at the narration site.
             let turns = value
                 .get("num_turns")
@@ -100,7 +101,12 @@ pub fn classify(stdout: &str) -> RunOutcome {
             let cost = value
                 .get("total_cost_usd")
                 .and_then(serde_json::Value::as_f64);
-            RunOutcome::Finished { turns, cost }
+            let tokens = total_tokens(value.get("usage"));
+            RunOutcome::Finished {
+                turns,
+                cost,
+                tokens,
+            }
         }
         (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
         // Any other error subtype, permission denials, or a missing/garbled
@@ -131,6 +137,28 @@ fn log_stderr(agent: &str, stderr: &str) {
             &trimmed[..end]
         );
     }
+}
+
+/// Sum a success envelope's token `usage` block into one total, or `None` when no
+/// `usage` object is present (the envelope-verification rule — absence is reported
+/// as "unknown", never a fabricated `0`). The total folds the four token counts the
+/// CLI reports — `input_tokens` + `output_tokens` + `cache_creation_input_tokens` +
+/// `cache_read_input_tokens` — each best-effort (a missing/garbled subfield counts as
+/// `0`), so a future field the CLI adds never breaks the sum, it just is not counted.
+fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
+    let usage = usage?;
+    let field = |name: &str| {
+        usage
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    Some(
+        field("input_tokens")
+            + field("output_tokens")
+            + field("cache_creation_input_tokens")
+            + field("cache_read_input_tokens"),
+    )
 }
 
 /// Whether a `claude` error subtype names a turn-limit stop.
@@ -550,11 +578,16 @@ mod tests {
         let envelope = r#"{"type":"result","subtype":"success","is_error":false,
             "result":"done","num_turns":3,"terminal_reason":"completed"}"#;
         // The success arm parses the present `num_turns` for the `[ OK  ]` line; the
-        // envelope carries no `total_cost_usd`, so cost is omitted (left `None`).
+        // envelope carries no `total_cost_usd` or `usage`, so both are omitted (`None`).
         match classify(envelope) {
-            RunOutcome::Finished { turns, cost } => {
+            RunOutcome::Finished {
+                turns,
+                cost,
+                tokens,
+            } => {
                 assert_eq!(turns, Some(3));
                 assert_eq!(cost, None);
+                assert_eq!(tokens, None);
             }
             other => panic!("expected Finished, got {other:?}"),
         }
@@ -566,10 +599,25 @@ mod tests {
         let envelope = r#"{"type":"result","subtype":"success","is_error":false,
             "result":"done","num_turns":2,"total_cost_usd":0.0123}"#;
         match classify(envelope) {
-            RunOutcome::Finished { turns, cost } => {
+            RunOutcome::Finished { turns, cost, .. } => {
                 assert_eq!(turns, Some(2));
                 assert_eq!(cost, Some(0.0123));
             }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_success_envelope_sums_the_usage_token_block() {
+        // The success arm folds the four token counts in the `usage` block into one
+        // total (3420 + 17 + 2479 + 14162 = 20078), matching the live CLI envelope
+        // shape; a missing subfield would count as 0 (none missing here).
+        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
+            "result":"done","num_turns":1,"total_cost_usd":0.05,
+            "usage":{"input_tokens":3420,"output_tokens":17,
+            "cache_creation_input_tokens":2479,"cache_read_input_tokens":14162}}"#;
+        match classify(envelope) {
+            RunOutcome::Finished { tokens, .. } => assert_eq!(tokens, Some(20_078)),
             other => panic!("expected Finished, got {other:?}"),
         }
     }

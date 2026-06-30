@@ -173,15 +173,19 @@ impl WorkerTask {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RunOutcome {
     /// The run completed under its own power (provider-signalled success). Carries
-    /// the metadata the `[ OK  ]` narration line shows — the turn count and the
-    /// run cost — each `Some` only when the provider's envelope confirmed the field
-    /// (the envelope-verification rule); duration is measured at the narration site,
-    /// not carried here.
+    /// the metadata the `[ OK  ]` narration line and the dashboard's usage counter
+    /// show — the turn count, the run cost, and the total tokens consumed — each
+    /// `Some` only when the provider's envelope confirmed the field (the
+    /// envelope-verification rule); duration is measured at the narration site, not
+    /// carried here.
     Finished {
         /// The number of agent turns, when the envelope reported it.
         turns: Option<u32>,
         /// The run cost in USD, when the envelope reported it.
         cost: Option<f64>,
+        /// The total tokens consumed (input + output + cache), when the envelope's
+        /// `usage` block reported it.
+        tokens: Option<u64>,
     },
     /// The run stopped short of completion under a provider-specific bound
     /// (e.g. a turn or budget limit) without faulting.
@@ -195,14 +199,15 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost) — the value
-    /// the many call sites that only care *that* a run finished (mocks, tests, the
-    /// classify-success arm before it reads the envelope) construct, so they need not
-    /// spell the two `None` fields.
+    /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost, no tokens) —
+    /// the value the many call sites that only care *that* a run finished (mocks,
+    /// tests, the classify-success arm before it reads the envelope) construct, so
+    /// they need not spell the three `None` fields.
     pub fn finished() -> Self {
         RunOutcome::Finished {
             turns: None,
             cost: None,
+            tokens: None,
         }
     }
 }
