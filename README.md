@@ -35,26 +35,27 @@ afkd                     # supervise the services in ~/.afkd/afkd.conf
 
 ## See it run
 
-Every step narrates itself into a per-service log — a fixed-width tag column so
-starts, results, and boundaries line up at a glance (`afkd -i` shows the same
-stream in a live TUI):
+Every step narrates itself into a per-service log with a compact `[tag]` — starts,
+results, and region boundaries, each on one line. Below is the plain `afkd run`
+console: a `yymmdd hh:mm:ss.sss` stamp, the aligned `[service]` prefix, then the
+event. `afkd -i` renders the *same* events in a live TUI, trimmed for the terminal
+(no service label, time-only stamps) — the same stream, not an identical layout:
 
 ```text
-[selfdev]  [ wf  ] run_workflow selfdev_task: start
-[selfdev]  [ sbox] enter selfdev_sandbox
-[selfdev]  [ wt  ] enter in_worktree origin/main
-[selfdev]  [ RUN ] run_cmd: cargo build
-[selfdev]  [ OK  ] run_cmd: cargo build (exit 0, 12.40s)
-[selfdev]  [ RUN ] run_agent: fixer
-[selfdev]  [ OK  ] run_agent: fixer (14 turns, 2m41s, $0.83)
-[selfdev]  [ RUN ] run_cmd: cargo test
-[selfdev]  [ ERR ] run_cmd: cargo test (exit 101, 8.71s)
-[selfdev]  [ if  ] run_cmd "cargo test" -> false (else)
-[selfdev]  [ BG  ] run_cmd: ./scripts/serve.sh --port 8080
-[selfdev]  [ SIG ] run_cmd: sleep 30 (killed by SIGTERM)
-[selfdev]  [ wt  ] leave in_worktree origin/main
-[selfdev]  [ sbox] leave selfdev_sandbox
-[selfdev]  [ wf  ] run_workflow selfdev_task: finished (3m28s, $0.83)
+260701 14:32:01.004 [selfdev] [wf] run_workflow selfdev_task: start
+260701 14:32:01.007 [selfdev] [sbox] enter selfdev_sandbox
+260701 14:32:01.051 [selfdev] [wt] enter in_worktree origin/main
+260701 14:32:01.102 [selfdev] [RUN] run_cmd: cargo build
+260701 14:32:13.502 [selfdev] [OK] run_cmd: cargo build (exit 0, 12.40s)
+260701 14:32:13.510 [selfdev] [RUN] run_agent: fixer  prompt_file=docs/agents/fixer.md
+260701 14:35:02.720 [selfdev] [OK] run_agent: fixer  prompt_file=docs/agents/fixer.md (14 turns, 2m49s, $0.83)
+260701 14:35:02.730 [selfdev] [RUN] run_cmd: cargo test
+260701 14:35:13.440 [selfdev] [ERR] run_cmd: cargo test (exit 101, 10.71s)
+260701 14:35:13.446 [selfdev] [if] cargo test -> false (else)
+260701 14:35:13.490 [selfdev] [BG] run_cmd: ./scripts/serve.sh --port 8080
+260701 14:35:13.540 [selfdev] [wt] leave in_worktree origin/main
+260701 14:35:13.550 [selfdev] [sbox] leave selfdev_sandbox
+260701 14:35:13.560 [selfdev] [wf] run_workflow selfdev_task: finished (3m12s, $0.83)
 ```
 
 Under the hood, one config file flows through four stages and becomes a running,
@@ -240,18 +241,20 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 ## Documentation
 
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
-  vocabulary: services, lifecycle hooks, every trigger kind (`interval`, `daily`,
-  `hourly`, `watch`, `trello`), agent/worker fields, workflow steps, sandboxes,
-  environment, and skills.
+  vocabulary: services, lifecycle hooks, every trigger kind — time-based
+  (`interval`, `daily`, `hourly`), filesystem (`watch`), and work-source
+  (`trello`, `gitea`, `gitlab`, `github`) — agent/worker fields, workflow steps,
+  sandboxes, environment, and skills.
 - **[`examples/gallery/`](examples/gallery/)** — 16 focused, single-feature
   configs (`01`–`16`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story in
-  41 records (`0000`–`0040`), from the config pipeline and vendor-blind core
+  43 records (`0000`–`0042`), from the config pipeline and vendor-blind core
   through confinement, worktrees, declared environment, the TUI, cold reload,
-  control flow, and detached commands.
+  control flow, detached commands, the GitLab/GitHub work-source triggers, and the
+  redesigned log-line format.
 
 ### CLI at a glance
 
