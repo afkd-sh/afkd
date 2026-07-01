@@ -331,6 +331,9 @@ Notes:
   policy block here is rejected.
 - `in_worktree` takes a revision directly: `in_worktree origin/main { … }`. There
   is no `from` keyword and no bare `worktree` step.
+- `run_cmd "<cmd>"` takes an optional same-line prop bag: `{ timeout <duration> }`
+  bounds an awaited command, and `{ detached <bool> }` (see below) launches it in
+  the background. The two are **mutually exclusive**.
 
 ```conf
 on_trigger {
@@ -342,6 +345,33 @@ on_trigger {
   }
 }
 ```
+
+### `run_cmd "<cmd>" { detached true }`
+
+A `detached` prop launches a long-running child (a dev server, a `*-watch`) and
+**returns immediately** instead of waiting for it. The value is an **unquoted
+bare-word boolean** (`true`, not `"true"`); it accepts the same vocabulary as
+every boolean prop (`yes | true | 1 | on` / `no | false | 0 | off`). A detached
+step narrates exactly one `[ BG ]` line and **no** completion line — you read
+"did it launch?", never "did it finish?". `detached` and `timeout` cannot both be
+set on one `run_cmd` (a detached step never waits, so a deadline could never
+fire); the contradiction is a load-time error.
+
+Teardown is **your** job — without an explicit kill the process keeps running past
+fire-end by design. Capture the process group's id in a **relative** pidfile at
+launch and tear the whole group down from `cleanup{}`:
+
+```conf
+init    { run_cmd "echo $$ > .vite.pid; exec vite --port 5173" { detached true } }
+cleanup { run_cmd "kill -- -$(cat .vite.pid)" }
+```
+
+`$$` is the `sh -c` leader's pid, and afkd puts every child in its own process
+group, so that pid **is** the group id; `exec vite …` replaces the shell in place,
+preserving both the pid and the group. `kill -- -<pgid>` — a **negative** pid —
+signals the whole group, so it reaps `vite` and any children it spawned. (A `&`
+background job would not work: with job control off, `$!` is a child pid, not the
+group id.)
 
 ---
 

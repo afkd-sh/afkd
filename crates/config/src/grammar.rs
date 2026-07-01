@@ -116,11 +116,12 @@ const AGENT_KEYS: &[&str] = &["timeout", "worker"];
 /// mean …?" hint, exactly as in the agent body.
 const AGENT_OVERRIDE_KEYS: &[&str] = &["prompt", "prompt_file", "timeout", "worker"];
 
-/// The props a `run_cmd "…" { … }` prop bag may carry (ADR-0037, the minimal
-/// ADR-0033 command-step prop-bag slice). Only `timeout` is declared today; any
+/// The props a `run_cmd "…" { … }` prop bag may carry (ADR-0037/ADR-0040, the
+/// minimal ADR-0033 command-step prop-bag slice). `timeout` bounds an awaited
+/// command; `detached` (ADR-0040) launches it in the background and returns. Any
 /// other key is an unknown-property fault with a "did you mean …?" hint, exactly
 /// as in the agent override.
-const RUN_CMD_KEYS: &[&str] = &["timeout"];
+const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 
 /// The boolean props each fallible command step declares (ADR-0033 §2). An
 /// undeclared key is recorded as an [`UnknownProperty`] (with a did-you-mean
@@ -131,6 +132,16 @@ const FILE_EXISTS_KEYS: &[&str] = &[];
 const DELETE_FILE_KEYS: &[&str] = &["force"];
 const DELETE_DIR_KEYS: &[&str] = &["recurse", "force"];
 const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
+
+/// The typed props parsed out of a `run_cmd` prop bag (ADR-0037/ADR-0040):
+/// `timeout` (default `None` ⇒ no deadline) and `detached` (default `false` ⇒
+/// today's awaited behaviour). The two are mutually exclusive, enforced in
+/// [`Productions::parse_run_cmd_props`].
+#[derive(Default)]
+struct RunCmdProps {
+    timeout: Option<Duration>,
+    detached: bool,
+}
 
 /// One file's parse result: its top-level items, in source order, plus any
 /// unrecognized block properties recorded for the validation pass.
@@ -1059,15 +1070,26 @@ impl Productions<'_> {
         }
     }
 
-    /// Parse a `run_cmd "…" { … }` prop bag (ADR-0037), given the line of its
-    /// already-consumed opening brace, and return the parsed `timeout` (if any).
+    /// Parse a `run_cmd "…" { … }` prop bag (ADR-0037/ADR-0040), given the line of
+    /// its already-consumed opening brace, and return the parsed props.
     ///
-    /// An undeclared key takes the same lenient-record-then-reject path
-    /// (`skip_unknown`) an unknown `run_agent` override key does, surfacing as
-    /// [`ConfigError::UnknownProperty`] with the did-you-mean hint at validate
-    /// time.
-    fn parse_run_cmd_props(&mut self, open: usize) -> Result<Option<Duration>, ConfigError> {
-        let mut timeout = None;
+    /// Modelled on [`Self::parse_run_agent_override`] but **strict** on each value:
+    /// where the agent/`sleep` paths silently fall back on a malformed duration,
+    /// `run_cmd`'s props are typed and command-bounding, so a missing or
+    /// unparseable value is a hard [`ConfigError::InvalidStepProp`] (ADR-0037 §1 /
+    /// ADR-0040 OQ1) rather than a silent default. `detached` (ADR-0040) is a
+    /// bare-word boolean read through the shared [`parse_bool`](crate::settings::parse_bool),
+    /// so a quoted value lexes as [`TokKind::Str`], `read_word` yields `None`, and the
+    /// prop is rejected the same way a bad bool value is. `detached` and `timeout`
+    /// are **mutually exclusive** (a detached step never waits, so a deadline could
+    /// never fire): setting the second of the two is a
+    /// [`ConfigError::MutuallyExclusiveProps`], reported at that prop's line so
+    /// order does not matter (OQ3). An undeclared key takes the same
+    /// lenient-record-then-reject path (`skip_unknown`) an unknown `run_agent`
+    /// override key does, surfacing as [`ConfigError::UnknownProperty`] with the
+    /// did-you-mean hint at validate time.
+    fn parse_run_cmd_props(&mut self, open: usize) -> Result<RunCmdProps, ConfigError> {
+        let mut props = RunCmdProps::default();
         loop {
             self.cur.skip_separators();
             let Some(tok) = self.cur.peek().cloned() else {
@@ -1076,19 +1098,61 @@ impl Productions<'_> {
             match &tok.kind {
                 TokKind::RBrace => {
                     self.cur.bump();
-                    return Ok(timeout);
+                    return Ok(props);
                 }
                 TokKind::Word(w) if w == "timeout" => {
                     self.cur.bump();
                     let raw = read_word(&mut self.cur);
                     match raw.as_deref().and_then(parse_duration) {
-                        Some(dur) => timeout = Some(dur),
+                        // A detached step never waits, so a deadline is dead config:
+                        // reject the pair at the second prop's line (OQ3).
+                        Some(_) if props.detached => {
+                            return Err(ConfigError::MutuallyExclusiveProps {
+                                step: "run_cmd",
+                                a: "detached",
+                                b: "timeout",
+                                line: tok.line,
+                            })
+                        }
+                        Some(dur) => props.timeout = Some(dur),
                         None => {
                             return Err(ConfigError::InvalidStepProp {
                                 step: "run_cmd",
                                 prop: "timeout".into(),
                                 value: raw.unwrap_or_default(),
                                 expected: "duration".into(),
+                                line: tok.line,
+                            })
+                        }
+                    }
+                }
+                TokKind::Word(w) if w == "detached" => {
+                    self.cur.bump();
+                    // A bare word only: a quoted value lexes as `Str`, so `read_word`
+                    // yields `None` and the prop is rejected as a bad boolean.
+                    let raw = read_word(&mut self.cur);
+                    match raw.as_deref().and_then(crate::settings::parse_bool) {
+                        // Only `detached true` contradicts a `timeout` (a detached
+                        // step never waits, so the deadline is dead config).
+                        // `detached false` is indistinguishable from omitting the
+                        // prop, so it coexists with `timeout` — mirroring the
+                        // `timeout` arm's `if props.detached` truthiness gate, which
+                        // keeps the rejection order-independent.
+                        Some(true) if props.timeout.is_some() => {
+                            return Err(ConfigError::MutuallyExclusiveProps {
+                                step: "run_cmd",
+                                a: "detached",
+                                b: "timeout",
+                                line: tok.line,
+                            })
+                        }
+                        Some(b) => props.detached = b,
+                        None => {
+                            return Err(ConfigError::InvalidStepProp {
+                                step: "run_cmd",
+                                prop: "detached".into(),
+                                value: raw.unwrap_or_default(),
+                                expected: "boolean".into(),
                                 line: tok.line,
                             })
                         }
@@ -1157,13 +1221,17 @@ impl Productions<'_> {
         match keyword {
             "run_cmd" => {
                 let cmd = read_value(&mut self.cur);
-                let timeout = if self.wants_bag(in_guard) {
+                let props = if self.wants_bag(in_guard) {
                     let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
                     self.parse_run_cmd_props(open)?
                 } else {
-                    None
+                    RunCmdProps::default()
                 };
-                Ok(Step::RunCmd { cmd, timeout })
+                Ok(Step::RunCmd {
+                    cmd,
+                    timeout: props.timeout,
+                    detached: props.detached,
+                })
             }
             "file_exists" => {
                 let path = read_value(&mut self.cur);
@@ -1376,7 +1444,8 @@ mod tests {
             cfg.workflows[0].steps,
             vec![Step::RunCmd {
                 cmd: "true".into(),
-                timeout: None
+                timeout: None,
+                detached: false
             }]
         );
     }
@@ -1396,6 +1465,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "foo".into(),
                 timeout: Some(Duration::from_secs(1800)),
+                detached: false,
             }
         );
     }
@@ -1409,6 +1479,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "foo".into(),
                 timeout: None,
+                detached: false,
             }
         );
     }
@@ -1422,6 +1493,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "foo".into(),
                 timeout: Some(Duration::from_millis(50)),
+                detached: false,
             }
         );
     }
@@ -1488,6 +1560,164 @@ mod tests {
         }
     }
 
+    /// ADR-0040: `run_cmd "…" { detached true }` parses to a detached step
+    /// carrying `detached: true` and no timeout — the launch-and-return bit.
+    #[test]
+    fn run_cmd_with_detached_true_parses_to_a_detached_step() {
+        assert_eq!(
+            only_step(r#"workflow w { run_cmd "vite dev" { detached true } }"#),
+            Step::RunCmd {
+                cmd: "vite dev".into(),
+                timeout: None,
+                detached: true,
+            }
+        );
+    }
+
+    /// ADR-0040: both a bare `run_cmd` and one with an empty bag default to
+    /// `detached: false` — the awaited path, unchanged.
+    #[test]
+    fn run_cmd_without_detached_defaults_to_false() {
+        assert_eq!(
+            only_step(r#"workflow w { run_cmd "vite dev" }"#),
+            Step::RunCmd {
+                cmd: "vite dev".into(),
+                timeout: None,
+                detached: false,
+            }
+        );
+        assert_eq!(
+            only_step(r#"workflow w { run_cmd "x" { } }"#),
+            Step::RunCmd {
+                cmd: "x".into(),
+                timeout: None,
+                detached: false,
+            }
+        );
+    }
+
+    /// ADR-0040: a `detached` value that is not a bare-word boolean is a
+    /// hard load error. A quoted `"true"` lexes as a `Str`, so `read_word` yields
+    /// `None`; a bare non-boolean word (`maybe`) fails `parse_bool`; a
+    /// key with no value at all is likewise rejected. All are `InvalidStepProp`
+    /// naming the `boolean` expectation.
+    #[test]
+    fn run_cmd_bad_detached_value_is_a_load_error() {
+        for (src, value) in [
+            (r#"workflow w { run_cmd "x" { detached "true" } }"#, ""),
+            (r#"workflow w { run_cmd "x" { detached maybe } }"#, "maybe"),
+            (r#"workflow w { run_cmd "x" { detached } }"#, ""),
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidStepProp {
+                    step,
+                    prop,
+                    value: got,
+                    expected,
+                    ..
+                } => {
+                    assert_eq!(step, "run_cmd");
+                    assert_eq!(prop, "detached");
+                    assert_eq!(expected, "boolean");
+                    assert_eq!(got, value, "for source {src:?}");
+                }
+                other => panic!("expected InvalidStepProp for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// ADR-0040: `detached` accepts the full shared `parse_bool` vocabulary —
+    /// `false | no | 0 | off` ⇒ `false`, `true | yes | 1 | on` ⇒ `true`.
+    #[test]
+    fn run_cmd_detached_accepts_the_full_bool_vocabulary() {
+        for word in ["false", "no", "0", "off"] {
+            let src = format!(r#"workflow w {{ run_cmd "x" {{ detached {word} }} }}"#);
+            assert_eq!(
+                only_step(&src),
+                Step::RunCmd {
+                    cmd: "x".into(),
+                    timeout: None,
+                    detached: false,
+                },
+                "`{word}` must parse as false",
+            );
+        }
+        for word in ["true", "yes", "1", "on"] {
+            let src = format!(r#"workflow w {{ run_cmd "x" {{ detached {word} }} }}"#);
+            assert_eq!(
+                only_step(&src),
+                Step::RunCmd {
+                    cmd: "x".into(),
+                    timeout: None,
+                    detached: true,
+                },
+                "`{word}` must parse as true",
+            );
+        }
+    }
+
+    /// ADR-0040: `detached` and `timeout` on one `run_cmd` are mutually
+    /// exclusive at load time, in **either** order — order-independence proven by
+    /// testing both. A detached step never waits, so a deadline is dead config.
+    #[test]
+    fn run_cmd_detached_and_timeout_are_mutually_exclusive() {
+        for src in [
+            r#"workflow w { run_cmd "x" { detached true timeout 300ms } }"#,
+            r#"workflow w { run_cmd "x" { timeout 300ms detached true } }"#,
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
+                    assert_eq!(step, "run_cmd");
+                    assert_eq!(a, "detached");
+                    assert_eq!(b, "timeout");
+                }
+                other => panic!("expected MutuallyExclusiveProps for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// The mutual exclusion is scoped to `detached
+    /// **true**`. `detached false` is indistinguishable from omitting the prop, so
+    /// it coexists with a `timeout` — in **either** order, proving the rejection is
+    /// order-independent and does not over-reject the falsy value.
+    #[test]
+    fn run_cmd_detached_false_coexists_with_timeout_in_either_order() {
+        for src in [
+            r#"workflow w { run_cmd "x" { detached false timeout 300ms } }"#,
+            r#"workflow w { run_cmd "x" { timeout 300ms detached false } }"#,
+        ] {
+            assert_eq!(
+                only_step(src),
+                Step::RunCmd {
+                    cmd: "x".into(),
+                    timeout: Some(Duration::from_millis(300)),
+                    detached: false,
+                },
+                "`{src}` must load as an awaited, deadline-bounded command",
+            );
+        }
+    }
+
+    /// ADR-0040: a typo'd `detached` (`detahced`) still surfaces as an
+    /// unknown property with a did-you-mean hint — a regression guard that adding
+    /// the new key left unknown-key handling untouched.
+    #[test]
+    fn run_cmd_typo_of_detached_is_an_unknown_property_with_a_hint() {
+        match load(r#"workflow w { run_cmd "x" { detahced true } }"#).unwrap_err() {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "detahced");
+                assert_eq!(context, "run_cmd");
+                assert_eq!(suggestion.as_deref(), Some("detached"));
+            }
+            other => panic!("expected unknown-property for `detahced`, got {other:?}"),
+        }
+    }
+
     /// A `{` on the line *after* the command is not the prop bag — `read_value`
     /// stops before the newline, so the brace opens the following construct (here
     /// it would be a stray brace), exactly as `run_agent`'s override does.
@@ -1499,6 +1729,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "foo".into(),
                 timeout: Some(Duration::from_secs(1)),
+                detached: false,
             }
         );
         // A brace on the next line is NOT this step's bag.
@@ -1507,6 +1738,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "foo".into(),
                 timeout: None,
+                detached: false,
             }
         );
     }
@@ -1873,7 +2105,8 @@ mod tests {
             steps[2],
             Step::RunCmd {
                 cmd: "echo hi".into(),
-                timeout: None
+                timeout: None,
+                detached: false
             }
         );
         assert_eq!(
@@ -1950,7 +2183,8 @@ mod tests {
                     body[0],
                     Step::RunCmd {
                         cmd: "build.sh".into(),
-                        timeout: None
+                        timeout: None,
+                        detached: false
                     }
                 );
             }
@@ -2043,7 +2277,8 @@ mod tests {
                     body[0],
                     Step::RunCmd {
                         cmd: "build-frontend.sh".into(),
-                        timeout: None
+                        timeout: None,
+                        detached: false
                     }
                 );
                 assert_eq!(
@@ -2120,7 +2355,8 @@ mod tests {
                     body,
                     &vec![Step::RunCmd {
                         cmd: "x".into(),
-                        timeout: None
+                        timeout: None,
+                        detached: false
                     }]
                 );
             }
@@ -2235,7 +2471,8 @@ mod tests {
             cfg.workflows[0].steps[1],
             Step::RunCmd {
                 cmd: "true".into(),
-                timeout: None
+                timeout: None,
+                detached: false
             }
         );
     }
@@ -2347,7 +2584,8 @@ mod tests {
             svc.init,
             vec![Step::RunCmd {
                 cmd: "mkdir -p .cache".into(),
-                timeout: None
+                timeout: None,
+                detached: false
             }]
         );
         assert_eq!(
@@ -3038,7 +3276,11 @@ mod tests {
             // Generated without a prop bag (`timeout: None`): the no-bag form is
             // the one the round-trip proves unchanged. Serializing a `{ timeout Ns }`
             // bag would add nothing the dedicated timeout unit tests don't cover.
-            safe_value().prop_map(|cmd| Step::RunCmd { cmd, timeout: None }),
+            safe_value().prop_map(|cmd| Step::RunCmd {
+                cmd,
+                timeout: None,
+                detached: false
+            }),
             safe_value().prop_map(|name| Step::RunWorkflow { name }),
             safe_value().prop_map(|path| Step::FileExists { path }),
             // The fallible filesystem verbs are generated **without** a prop bag
@@ -3082,7 +3324,11 @@ mod tests {
                 // timeout): the form the round-trip proves unchanged. The other
                 // typed-command guards have dedicated unit tests.
                 (safe_value(), body.clone()).prop_map(|(cmd, body)| Step::If {
-                    guard: Box::new(Step::RunCmd { cmd, timeout: None }),
+                    guard: Box::new(Step::RunCmd {
+                        cmd,
+                        timeout: None,
+                        detached: false
+                    }),
                     negate: false,
                     body,
                     else_body: vec![],

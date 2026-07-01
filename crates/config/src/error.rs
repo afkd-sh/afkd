@@ -318,6 +318,24 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// Two mutually-exclusive props were both set on one command step — currently
+    /// `run_cmd`'s `detached` together with `timeout` (ADR-0040 OQ3). A detached
+    /// step never waits, so a `timeout` deadline could never fire; rather than
+    /// silently honour one and drop the other, the contradiction is a load-time
+    /// fault. The line reports the second prop that completed the conflict, so the
+    /// diagnostic points at the token that made the config contradictory.
+    #[error("`{a}` and `{b}` cannot both be set on {step} (line {line})")]
+    MutuallyExclusiveProps {
+        /// The command step both props appeared on (e.g. `run_cmd`).
+        step: &'static str,
+        /// The first prop key (e.g. `detached`).
+        a: &'static str,
+        /// The second, conflicting prop key (e.g. `timeout`).
+        b: &'static str,
+        /// Line of the second prop that completed the contradiction.
+        line: usize,
+    },
+
     /// An `if` guard did not begin with a command keyword (ADR-0038). The
     /// bare-string guard form (`if "<cmd>" { … }`) was removed; a guard must name
     /// its operation like any command step. `suggestion`, when present, is the

@@ -533,14 +533,30 @@ impl<'a> Interpreter<'a> {
                 }
                 Flow { signal, cost }
             }
-            Step::RunCmd { cmd, timeout } => {
+            Step::RunCmd {
+                cmd,
+                timeout,
+                detached,
+            } => {
                 // The command line is run verbatim — no token rewriting, so a
                 // literal `.afkd` path the user wrote reaches the shell intact. No
                 // interpreter narration here: the command runner owns the spawn and
-                // narrates the `[ RUN ]`/result lines itself; this only passes cost.
-                // An opt-in `timeout` bounds the command through the same
-                // deadline → `kill_group` race an agent deadline drives (ADR-0037).
-                if self.run_cmd_within_deadline(cmd, ctx, *timeout).succeeded() {
+                // narrates the `[ RUN ]`/`[ BG ]`/result lines itself; this only
+                // passes cost.
+                if *detached {
+                    // ADR-0040: launch through the same chokepoint and proceed
+                    // without waiting — a spawn failure is the only observable
+                    // fault. `detached` and `timeout` are mutually exclusive at
+                    // load time, so a detached step always has `timeout == None`;
+                    // this path never touches the deadline race.
+                    if self.commands.spawn_detached(cmd, ctx) {
+                        Flow::proceed()
+                    } else {
+                        Flow::of(Signal::Fault(format!("command failed to launch: {cmd}")))
+                    }
+                } else if self.run_cmd_within_deadline(cmd, ctx, *timeout).succeeded() {
+                    // An opt-in `timeout` bounds the command through the same
+                    // deadline → `kill_group` race an agent deadline drives (ADR-0037).
                     Flow::proceed()
                 } else {
                     Flow::of(Signal::Fault(format!("command failed: {cmd}")))
@@ -1058,6 +1074,7 @@ mod tests {
             guard: Box::new(Step::RunCmd {
                 cmd: cmd.into(),
                 timeout: None,
+                detached: false,
             }),
             negate: false,
             body,
@@ -1473,6 +1490,7 @@ mod tests {
             steps: vec![Step::RunCmd {
                 cmd: "ok".into(),
                 timeout: None,
+                detached: false,
             }],
         });
         p.commands.push(CommandStatus::ok());
@@ -1502,6 +1520,7 @@ mod tests {
             steps: vec![Step::RunCmd {
                 cmd: "boom".into(),
                 timeout: None,
+                detached: false,
             }],
         });
         p.commands.push(CommandStatus::code(1));
@@ -1525,6 +1544,7 @@ mod tests {
             let signal = p.run(&[Step::RunCmd {
                 cmd: "go".into(),
                 timeout: None,
+                detached: false,
             }]);
             assert_eq!(signal == Signal::Proceed, proceed, "{status:?}");
         }
@@ -1539,6 +1559,7 @@ mod tests {
         p.run(&[Step::RunCmd {
             cmd: "cat .afkd/task.md".into(),
             timeout: None,
+            detached: false,
         }]);
         assert_eq!(p.commands.seen(), vec!["cat .afkd/task.md"]);
     }
@@ -1552,6 +1573,7 @@ mod tests {
         p.run(&[Step::RunCmd {
             cmd: "echo ~/.afkd/afkd.conf".into(),
             timeout: None,
+            detached: false,
         }]);
         assert_eq!(p.commands.seen(), vec!["echo ~/.afkd/afkd.conf"]);
     }
@@ -1566,6 +1588,7 @@ mod tests {
         let signal = p.run(&[Step::RunCmd {
             cmd: "go".into(),
             timeout: None,
+            detached: false,
         }]);
         assert!(matches!(signal, Signal::Fault(_)));
         assert_eq!(p.commands.seen(), vec!["go"]);
@@ -1583,6 +1606,7 @@ mod tests {
         let signal = p.run(&[Step::RunCmd {
             cmd: "fast".into(),
             timeout: Some(Duration::from_secs(3600)),
+            detached: false,
         }]);
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), vec!["fast"]);
@@ -1594,6 +1618,7 @@ mod tests {
         let signal = p.run(&[Step::RunCmd {
             cmd: "fails".into(),
             timeout: Some(Duration::from_secs(3600)),
+            detached: false,
         }]);
         assert!(matches!(signal, Signal::Fault(_)));
         assert!(p.process.killed_groups().is_empty());
@@ -1611,6 +1636,9 @@ mod tests {
             fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandStatus {
                 std::thread::sleep(Duration::from_millis(200));
                 CommandStatus::ok()
+            }
+            fn spawn_detached(&self, _cmd: &str, _ctx: &RunContext) -> bool {
+                true
             }
         }
 
@@ -1641,6 +1669,7 @@ mod tests {
                 cmd: "wedged".into(),
                 // Far shorter than the runner's block, so the deadline always fires.
                 timeout: Some(Duration::from_millis(20)),
+                detached: false,
             }],
             &ctx(),
         );
@@ -1649,6 +1678,57 @@ mod tests {
         // cut short, keyed by the run token.
         assert!(matches!(signal, Signal::Fault(_)));
         assert_eq!(process.killed_groups(), vec!["run1".to_string()]);
+    }
+
+    /// ADR-0040: a detached `run_cmd` routes to `spawn_detached` (recorded on
+    /// the mock's detached-only log), **not** `run` (the awaited `seen` log stays
+    /// empty for it), proceeds, and does not block the sequence — a following step
+    /// runs too, and its awaited command is the only one on `seen`.
+    #[test]
+    fn detached_run_cmd_routes_to_spawn_detached_and_does_not_block() {
+        let p = Parts::new();
+        let signal = p.run(&[
+            Step::RunCmd {
+                cmd: "vite dev".into(),
+                timeout: None,
+                detached: true,
+            },
+            Step::RunCmd {
+                cmd: "after".into(),
+                timeout: None,
+                detached: false,
+            },
+        ]);
+        assert_eq!(signal, Signal::Proceed);
+        // The detached step took the spawn path, not the awaited one.
+        assert_eq!(p.commands.detached_seen(), vec!["vite dev"]);
+        // The sequence did not block on it: the following awaited step ran, and it
+        // is the only command on the awaited `seen` log.
+        assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    /// A scripted spawn failure (`push_spawn(false)`)
+    /// makes the detached step fault, and a following step does not run.
+    #[test]
+    fn detached_run_cmd_faults_when_the_spawn_fails() {
+        let p = Parts::new();
+        p.commands.push_spawn(false);
+        let signal = p.run(&[
+            Step::RunCmd {
+                cmd: "vite dev".into(),
+                timeout: None,
+                detached: true,
+            },
+            Step::RunCmd {
+                cmd: "after".into(),
+                timeout: None,
+                detached: false,
+            },
+        ]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert_eq!(p.commands.detached_seen(), vec!["vite dev"]);
+        // The fault ended the sequence: the following awaited step never ran.
+        assert!(p.commands.seen().is_empty());
     }
 
     // ---- file_exists / delete_file -----------------------------------------
@@ -1894,11 +1974,13 @@ mod tests {
             Step::RunCmd {
                 cmd: "first".into(),
                 timeout: None,
+                detached: false,
             },
             Step::Break { line: 0 },
             Step::RunCmd {
                 cmd: "never".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert_eq!(signal, Signal::Break);
@@ -1913,10 +1995,12 @@ mod tests {
             Step::RunCmd {
                 cmd: "boom".into(),
                 timeout: None,
+                detached: false,
             },
             Step::RunCmd {
                 cmd: "never".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert!(matches!(signal, Signal::Fault(_)));
@@ -1967,11 +2051,13 @@ mod tests {
                 body: vec![Step::RunCmd {
                     cmd: "inside".into(),
                     timeout: None,
+                    detached: false,
                 }],
             },
             Step::RunCmd {
                 cmd: "outside".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert_eq!(signal, Signal::Proceed);
@@ -1994,6 +2080,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "boom".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert!(matches!(signal, Signal::Fault(_)));
@@ -2044,6 +2131,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "build".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert_eq!(signal, Signal::Proceed);
@@ -2069,6 +2157,7 @@ mod tests {
                 body: vec![Step::RunCmd {
                     cmd: "go".into(),
                     timeout: None,
+                    detached: false,
                 }],
             }],
         }]);
@@ -2091,11 +2180,13 @@ mod tests {
                 body: vec![Step::RunCmd {
                     cmd: "inside".into(),
                     timeout: None,
+                    detached: false,
                 }],
             },
             Step::RunCmd {
                 cmd: "outside".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert_eq!(signal, Signal::Proceed);
@@ -2113,6 +2204,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "x".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert!(matches!(signal, Signal::Fault(_)));
@@ -2130,6 +2222,7 @@ mod tests {
             vec![Step::RunCmd {
                 cmd: "do".into(),
                 timeout: None,
+                detached: false,
             }],
         )]);
         assert_eq!(signal, Signal::Proceed);
@@ -2145,6 +2238,7 @@ mod tests {
             vec![Step::RunCmd {
                 cmd: "do".into(),
                 timeout: None,
+                detached: false,
             }],
         )]);
         assert_eq!(signal, Signal::Proceed);
@@ -2162,6 +2256,7 @@ mod tests {
         let body = vec![Step::RunCmd {
             cmd: "ran".into(),
             timeout: None,
+            detached: false,
         }];
         let signal = p.run(&[Step::If {
             guard: Box::new(Step::FileExists { path: "p".into() }),
@@ -2193,6 +2288,7 @@ mod tests {
         Step::RunCmd {
             cmd: c.into(),
             timeout: None,
+            detached: false,
         }
     }
 
@@ -2420,6 +2516,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "tick".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert_eq!(signal, Signal::Proceed);
@@ -2436,6 +2533,7 @@ mod tests {
                 Step::RunCmd {
                     cmd: "once".into(),
                     timeout: None,
+                    detached: false,
                 },
                 Step::Break { line: 0 },
             ],
@@ -2453,6 +2551,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "boom".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert!(matches!(signal, Signal::Fault(_)));
@@ -2470,6 +2569,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "tick".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert_eq!(signal, Signal::Proceed);
@@ -2495,6 +2595,7 @@ mod tests {
             Step::RunCmd {
                 cmd: "after".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert_eq!(signal, Signal::Proceed);
@@ -2527,6 +2628,7 @@ mod tests {
                 Step::RunCmd {
                     cmd: "drain".into(),
                     timeout: None,
+                    detached: false,
                 },
             ],
             &c,
@@ -2552,6 +2654,7 @@ mod tests {
                 Step::RunCmd {
                     cmd: "try".into(),
                     timeout: None,
+                    detached: false,
                 },
                 Step::Sleep {
                     dur: Duration::from_secs(1),
@@ -2576,14 +2679,17 @@ mod tests {
                 Step::RunCmd {
                     cmd: "a".into(),
                     timeout: None,
+                    detached: false,
                 },
                 Step::RunCmd {
                     cmd: "b".into(),
                     timeout: None,
+                    detached: false,
                 },
                 Step::RunCmd {
                     cmd: "c".into(),
                     timeout: None,
+                    detached: false,
                 },
             ],
         }]);
@@ -2696,11 +2802,13 @@ mod tests {
                 body: vec![Step::RunCmd {
                     cmd: "inside".into(),
                     timeout: None,
+                    detached: false,
                 }],
             },
             Step::RunCmd {
                 cmd: "outside".into(),
                 timeout: None,
+                detached: false,
             },
         ]);
         assert_eq!(signal, Signal::Proceed);
@@ -2718,6 +2826,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "go".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert_eq!(
@@ -2743,11 +2852,13 @@ mod tests {
                     body: vec![Step::RunCmd {
                         cmd: "inner".into(),
                         timeout: None,
+                        detached: false,
                     }],
                 },
                 Step::RunCmd {
                     cmd: "sibling".into(),
                     timeout: None,
+                    detached: false,
                 },
             ],
         }]);
@@ -2800,6 +2911,7 @@ mod tests {
                     Step::RunCmd {
                         cmd: "cmd".into(),
                         timeout: None,
+                        detached: false,
                     },
                     run_agent("planner", Prompt::Empty),
                 ],
@@ -3000,6 +3112,7 @@ mod tests {
                 vec![Step::RunCmd {
                     cmd: "never".into(),
                     timeout: None,
+                    detached: false,
                 }],
             ),
             Step::FileExists {
@@ -3068,6 +3181,7 @@ mod tests {
             steps: vec![Step::RunCmd {
                 cmd: "ok".into(),
                 timeout: None,
+                detached: false,
             }],
         });
         let lines = p.narrated(&[Step::RunWorkflow {
@@ -3123,6 +3237,7 @@ mod tests {
             body: vec![Step::RunCmd {
                 cmd: "secret".into(),
                 timeout: None,
+                detached: false,
             }],
         }]);
         assert!(lines.is_empty(), "in_env emits no narration: {lines:?}");

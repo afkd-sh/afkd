@@ -65,6 +65,12 @@ pub enum Step {
         /// behaviour). On expiry the command's process group is torn down through
         /// the same escalation ladder an agent deadline drives (ADR-0037).
         timeout: Option<Duration>,
+        /// Launch-and-return bit (ADR-0040): `true` ⇒ spawn the command as a
+        /// detached background child and proceed without waiting for it; default
+        /// `false` ⇒ today's awaited behaviour. Mutually exclusive with `timeout`
+        /// (a detached step never waits, so a deadline could never fire), rejected
+        /// at load time. Follows the additive-field idiom of `timeout`.
+        detached: bool,
     },
     /// Succeed iff the named file exists.
     FileExists {

@@ -248,6 +248,42 @@ impl CommandRunner for ShellCommandRunner {
         }
         status
     }
+
+    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
+        // ADR-0040: launch `cmd` as a detached background child and return without
+        // waiting. Built exactly like `run`'s spec — same shell, cwd, granted dirs,
+        // read-only carve-outs, and env — but with inherited stdio: nobody drains a
+        // detached child's pipes, so `Inherit` avoids both a pipe-buffer deadlock
+        // and EPIPE-killing a well-behaved server, and matches the "background job
+        // shares the terminal" model (no forever-lived drain threads).
+        let spec = SpawnSpec::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(&ctx.working_dir)
+            .granted_dirs(ctx.backing_store.read_write.clone())
+            .read_only_carveouts(ctx.backing_store.read_only.clone())
+            .envs(ctx.extra_env.clone())
+            .stdio(SpawnStdio::Inherit);
+
+        // The identical chokepoint `run` uses (`setpgid` + `(run token, pgid)`
+        // registration): the child is tracked so `kill_all` can reap it on a forced
+        // shutdown. Unlike `run` we do **not** wait, drain, or deregister — the
+        // `Child` handle is dropped while still registered and un-reaped (OQ5), and
+        // there is no `[ RUN ]`/completion/reap line on either path.
+        match self
+            .process_groups
+            .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
+        {
+            Ok((_child, _pgid)) => {
+                self.narrate("BG", &format!("run_cmd: {cmd}"));
+                true
+            }
+            Err(_) => {
+                self.narrate("ERR", &format!("run_cmd: {cmd}"));
+                false
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -255,10 +291,16 @@ mod tests {
     use super::*;
     use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::context::RunToken;
+    use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
     use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
+    use nix::sys::signal::{killpg, Signal};
+    use nix::sys::wait::waitpid;
+    use nix::unistd::Pid;
     use std::collections::BTreeMap;
+    use std::path::Path;
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
     fn ctx_in(dir: &TempDir) -> RunContext {
@@ -652,6 +694,164 @@ mod tests {
                 .iter()
                 .all(|p| p.network == afkd_sandbox::NetworkMode::None),
             "every composed policy reaching the port is `network none`"
+        );
+    }
+
+    // ---- detached run_cmd (ADR-0040) ---------------------------------------
+
+    /// Whether `pgid`'s process group is gone (the signal-0 probe: `ESRCH` ⇒ no
+    /// process remains in the group). The local counterpart of `subprocess.rs`'s
+    /// private `group_present`, so these adapter tests can observe a detached
+    /// child's group without reaching into the chokepoint's internals.
+    fn group_gone(pgid: i32) -> bool {
+        matches!(
+            killpg(Pid::from_raw(pgid), None::<Signal>),
+            Err(nix::errno::Errno::ESRCH)
+        )
+    }
+
+    /// Poll `pidfile` until the detached child has written its `$$` (the group
+    /// leader's pid = the pgid, since afkd `setpgid`s every child into its own
+    /// group), then return that pgid. Bounded so a never-appearing file fails the
+    /// test rather than hanging it.
+    fn wait_for_pgid(pidfile: &Path) -> i32 {
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(pidfile) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    return pid;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "detached child never wrote its pidfile: {}",
+            pidfile.display()
+        );
+    }
+
+    /// A successful detached spawn narrates **exactly one** line — the
+    /// `[ BG  ]` spawn boundary with the verbatim command — and **none** of the
+    /// awaited-path tags (`[ RUN ]`/`[ OK  ]`/`[ ERR ]`/`[ SIG ]`) ever appears.
+    #[test]
+    fn detached_narrates_one_bg_line_and_no_awaited_tags() {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        assert!(runner.spawn_detached("true", &ctx_in(&dir)));
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(lines.len(), 1, "one BG line only: {lines:?}");
+        assert!(
+            lines[0].1.contains("[ BG  ]") && lines[0].1.contains("run_cmd: true"),
+            "the one line is the tagged BG boundary: {lines:?}",
+        );
+        for tag in ["[ RUN ]", "[ OK  ]", "[ ERR ]", "[ SIG ]"] {
+            assert!(
+                !lines.iter().any(|(_, l)| l.contains(tag)),
+                "no awaited-path {tag} on the detached path: {lines:?}",
+            );
+        }
+    }
+
+    /// A spawn that fails closed (a confinement-requiring
+    /// context on a runner with no backend installed) makes `spawn_detached` return
+    /// `false`, narrating **exactly one** `[ ERR ]` line and **no** `[ BG  ]`.
+    #[test]
+    fn detached_spawn_failure_narrates_one_err_and_returns_false() {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        // A non-empty stack with no confiner installed ⇒ the chokepoint fails closed.
+        let mut ctx = ctx_in(&dir);
+        ctx.sandbox = sandboxed_stack();
+        assert!(!runner.spawn_detached("true", &ctx));
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(lines.len(), 1, "one ERR line only: {lines:?}");
+        assert!(
+            lines[0].1.contains("[ ERR ]") && lines[0].1.contains("run_cmd: true"),
+            "the one line is the tagged ERR boundary: {lines:?}",
+        );
+        assert!(
+            !lines.iter().any(|(_, l)| l.contains("[ BG  ]")),
+            "a failed spawn narrates no BG line: {lines:?}",
+        );
+    }
+
+    /// A detached spawn of a long-lived child **returns promptly** (well under
+    /// the child's 30 s lifetime) and leaves the child running — proof the call did
+    /// not wait. The child's group answers a signal-0 probe until we tear it down.
+    #[test]
+    fn detached_returns_promptly_and_leaves_the_child_running() {
+        let dir = TempDir::new().unwrap();
+        let process_groups = ChildProcessGroups::new();
+        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
+
+        let started = Instant::now();
+        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "spawn_detached blocked on the 30s child: {elapsed:?}",
+        );
+
+        let pgid = wait_for_pgid(&dir.path().join("pid"));
+        assert!(
+            !group_gone(pgid),
+            "the detached child must still be running"
+        );
+
+        // Tear down: SIGKILL the group and reap the leftover leader.
+        process_groups.kill_all();
+        let _ = waitpid(Pid::from_raw(pgid), None);
+    }
+
+    /// No waiter runs for a detached child, so the test reaps the SIGKILLed leader
+    /// directly (mirroring the existing
+    /// `kill_all_kills_the_spawned_child_process_tree` reaper), after which the
+    /// group is seen to be gone.
+    #[test]
+    fn kill_all_backstops_a_registered_detached_group() {
+        let dir = TempDir::new().unwrap();
+        let process_groups = ChildProcessGroups::new();
+        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
+
+        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let pgid = wait_for_pgid(&dir.path().join("pid"));
+        assert!(
+            !group_gone(pgid),
+            "the detached group is alive before kill_all"
+        );
+
+        process_groups.kill_all();
+        let _ = waitpid(Pid::from_raw(pgid), None);
+        assert!(
+            group_gone(pgid),
+            "the registered detached group must be gone after kill_all",
+        );
+    }
+
+    /// After reaping the terminated leader, the group is gone.
+    #[test]
+    fn explicit_pidfile_teardown_kills_the_detached_group() {
+        let dir = TempDir::new().unwrap();
+        let process_groups = ChildProcessGroups::new();
+        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
+
+        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let pgid = wait_for_pgid(&dir.path().join("pid"));
+        assert!(
+            !group_gone(pgid),
+            "the detached group is alive before teardown"
+        );
+
+        // The negative-pgid kill via the pidfile, on the awaited path — the exact
+        // `cleanup{}` pattern the docs show.
+        assert!(runner.run("kill -- -$(cat pid)", &ctx_in(&dir)).succeeded());
+        let _ = waitpid(Pid::from_raw(pgid), None);
+        assert!(
+            group_gone(pgid),
+            "explicit pidfile teardown must reap the detached group",
         );
     }
 }

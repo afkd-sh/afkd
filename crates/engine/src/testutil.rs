@@ -238,6 +238,13 @@ pub struct MockCommands {
     /// order — so a test can prove an `in_env` scope merged its bindings onto the
     /// `run_cmd` spawn's context (ADR-0023) and dropped them after.
     extra_envs: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
+    /// The command lines a detached spawn ([`CommandRunner::spawn_detached`],
+    /// ADR-0040) was asked to launch, in order — kept **separate** from `seen` so a
+    /// test can prove the detached path (not `run`) was taken.
+    detached_seen: Mutex<Vec<String>>,
+    /// Scripted launch outcomes a later `spawn_detached` returns; defaults to
+    /// `true` (launched) once exhausted, so a test only scripts a forced failure.
+    detached_scripted: Mutex<VecDeque<bool>>,
 }
 
 impl MockCommands {
@@ -276,6 +283,20 @@ impl MockCommands {
     pub fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
         lock(&self.extra_envs).clone()
     }
+
+    /// Queue the launch outcome a later [`CommandRunner::spawn_detached`] call
+    /// returns (ADR-0040): `false` scripts a forced spawn failure. Mirrors
+    /// [`Self::push`] for the awaited path.
+    pub fn push_spawn(&self, launched: bool) {
+        lock(&self.detached_scripted).push_back(launched);
+    }
+
+    /// The command lines a detached spawn was asked to launch, in order (verbatim)
+    /// — separate from [`Self::seen`] so a test can prove the detached path was
+    /// taken (ADR-0040).
+    pub fn detached_seen(&self) -> Vec<String> {
+        lock(&self.detached_seen).clone()
+    }
 }
 
 impl CommandRunner for MockCommands {
@@ -287,6 +308,18 @@ impl CommandRunner for MockCommands {
         lock(&self.scripted)
             .pop_front()
             .unwrap_or_else(CommandStatus::ok)
+    }
+
+    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
+        // Record the verbatim command on the detached-only log (proving the
+        // detached path, not `run`, was taken) plus the carried confinement/env
+        // exactly as `run` does, then return the scripted outcome (default
+        // `true` = launched).
+        lock(&self.detached_seen).push(cmd.to_string());
+        lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
+        lock(&self.backing_stores).push(ctx.backing_store.clone());
+        lock(&self.extra_envs).push(ctx.extra_env.clone());
+        lock(&self.detached_scripted).pop_front().unwrap_or(true)
     }
 }
 
@@ -774,6 +807,7 @@ impl RecordingRunner {
         vec![Step::RunCmd {
             cmd: tag.to_string(),
             timeout: None,
+            detached: false,
         }]
     }
 
@@ -1076,6 +1110,7 @@ mod tests {
         let body = [Step::RunCmd {
             cmd: "x".to_string(),
             timeout: None,
+            detached: false,
         }];
         assert!(matches!(runner.run_body(&ctx, &body), Signal::Proceed));
         assert_eq!(runner.runs(), 2);

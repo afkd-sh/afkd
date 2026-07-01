@@ -434,6 +434,7 @@ mod tests {
                 on_trigger: vec![Step::RunCmd {
                     cmd: "true".into(),
                     timeout: None,
+                    detached: false,
                 }],
                 workflows: Vec::new(),
                 agents: Vec::new(),
@@ -698,6 +699,7 @@ mod tests {
                     on_trigger: vec![Step::RunCmd {
                         cmd: "true".into(),
                         timeout: None,
+                        detached: false,
                     }],
                     workflows: Vec::new(),
                     agents: Vec::new(),
@@ -803,11 +805,13 @@ mod tests {
                     guard: Box::new(Step::RunCmd {
                         cmd: "test -f /no/such/afkd/file".into(),
                         timeout: None,
+                        detached: false,
                     }),
                     negate: false,
                     body: vec![Step::RunCmd {
                         cmd: "echo ran".into(),
                         timeout: None,
+                        detached: false,
                     }],
                     else_body: vec![],
                 }],
@@ -859,6 +863,7 @@ mod tests {
                 on_trigger: vec![Step::RunCmd {
                     cmd: "true".into(),
                     timeout: None,
+                    detached: false,
                 }],
                 workflows: Vec::new(),
                 agents: Vec::new(),
