@@ -553,12 +553,12 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
     match build {
         // A malformed reload: keep last-good, surface the structured fault as a flash.
         Err(err) => model.flash(
-            format!("reload failed: {err} — previous config still active"),
+            format!("reload failed: {err} - previous config still active"),
             now,
         ),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good + flash.
         Ok(ReloadBuild::Refused(why)) => {
-            model.flash(format!("{why} — previous config still active"), now)
+            model.flash(format!("{why} - previous config still active"), now)
         }
         Ok(ReloadBuild::Ready {
             config: new,
@@ -2036,6 +2036,10 @@ mod tests {
             flash.contains("previous config still active"),
             "a failed reload states the old config stands: {flash:?}"
         );
+        assert!(
+            !flash.contains('—'),
+            "the reload-failure flash uses a plain hyphen, not an em dash: {flash:?}"
+        );
         let after: Vec<String> = rs
             .cor
             .config
@@ -2091,6 +2095,10 @@ mod tests {
         assert!(
             flash.contains("previous config still active"),
             "a refused reload states the old config stands: {flash:?}"
+        );
+        assert!(
+            !flash.contains('—'),
+            "the reload-refusal flash uses a plain hyphen, not an em dash: {flash:?}"
         );
         // The cor still has the original unconfined service body (no swap).
         assert_eq!(classify(&rx), (0, 0, 0), "nothing running is touched");

@@ -62,7 +62,7 @@ impl ConfinementUnavailable {
             "sandbox isolation required but unavailable on this platform: \
              service `{}` declares a sandbox but {}. \
              Refusing to run unconfined (ADR-0011 §5: a sandbox is enforced or the \
-             run does not start — there is no unconfined fallback).",
+             run does not start - there is no unconfined fallback).",
             self.service, self.reason
         )
     }
@@ -298,6 +298,8 @@ mod tests {
         assert!(msg.contains("required but unavailable"), "{msg}");
         assert!(msg.contains("service `build`"), "{msg}");
         assert!(msg.contains("Refusing to run"), "{msg}");
+        // The prose uses a plain hyphen, not an em dash (UI-string sweep).
+        assert!(!msg.contains('—'), "no em dash in the message: {msg}");
         // `Display` renders the same fail-closed message (the binary prints it via
         // the `Error`/`Display` surface, not only `message()`).
         assert_eq!(refusal.to_string(), msg);

@@ -326,7 +326,7 @@ fn log_flatten_collision(ctx: &RunContext, kept: &str, dropped: &str, segment: &
     ctx.log_diagnostic(&format!(
         "skill '{dropped}' flattens to the same staged name '{segment}' as skill '{kept}' \
          (already staged): '{dropped}' is not staged as a plugin skill, though it stays \
-         reachable — rename one to avoid the collision (skipped)",
+         reachable - rename one to avoid the collision (skipped)",
     ));
 }
 
@@ -639,6 +639,12 @@ mod tests {
         assert!(
             seen[0].contains("flattens to the same staged name"),
             "{:?}",
+            seen[0]
+        );
+        // The diagnostic prose uses a plain hyphen, not an em dash (UI-string sweep).
+        assert!(
+            !seen[0].contains('—'),
+            "no em dash in the collision diagnostic: {:?}",
             seen[0]
         );
         assert!(seen[0].ends_with('\n'), "{:?}", seen[0]);

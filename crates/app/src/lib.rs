@@ -804,7 +804,7 @@ pub(crate) enum ReloadBuild {
 fn reload_needs_confiner_message() -> String {
     "this reload now requires sandbox confinement, but afkd was started without a \
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
-     onto a running supervisor — keeping the previous configuration)"
+     onto a running supervisor - keeping the previous configuration)"
         .to_string()
 }
 
@@ -2613,6 +2613,17 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn default_config_template_has_no_em_dash() {
+        // The scaffolded template is written to the user's disk at bootstrap, so its
+        // prose (comments + the active `welcome` echo) is text afkd emits. Lock in the
+        // UI-string sweep: no U+2014 anywhere in the embedded template.
+        assert!(
+            !CONFIG_TEMPLATE.contains('\u{2014}'),
+            "the scaffolded config template must use plain hyphens, not em dashes"
+        );
     }
 
     #[test]

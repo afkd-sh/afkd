@@ -138,10 +138,14 @@ pub fn refusal(words: &[String]) {
 /// It is the *sole* intentional difference from a bare invocation — stdout and the
 /// exit code stay byte-for-byte identical — steering the operator to bare `afkd`.
 pub fn run_alias_deprecation() {
-    eprintln!(
-        "afkd: `run` is deprecated — invoke afkd directly \
-         (the `run` alias will be removed in a future release)."
-    );
+    eprintln!("{}", run_alias_deprecation_notice());
+}
+
+/// The exact deprecation-notice text, split out so a unit test can pin it without
+/// capturing process stderr (mirrors the `service_plan_line` seam).
+pub(crate) fn run_alias_deprecation_notice() -> &'static str {
+    "afkd: `run` is deprecated - invoke afkd directly \
+     (the `run` alias will be removed in a future release)."
 }
 
 /// The run-mode refusal when no runnable service is configured.
@@ -248,13 +252,20 @@ fn write_probe_row(out: &mut dyn Write, finding: &ProbeFinding) -> io::Result<()
 /// location), written to stdout.
 pub fn service_plan(services: &[ServiceDescription]) {
     for svc in services {
-        println!(
-            "{} — {} trigger, in {}",
-            svc.name,
-            svc.trigger_kind,
-            svc.working_location.display()
-        );
+        println!("{}", service_plan_line(svc));
     }
+}
+
+/// The descriptive line for a single service (name, trigger kind, working
+/// location). Split from `service_plan` so its exact text is assertable without
+/// capturing process stdout.
+pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
+    format!(
+        "{} - {} trigger, in {}",
+        svc.name,
+        svc.trigger_kind,
+        svc.working_location.display()
+    )
 }
 
 /// Render an error escaping to the top boundary: the structured `ConfigError`
@@ -542,5 +553,34 @@ mod tests {
         write_usage(&mut buf, "0.1.0").expect("write to in-memory buffer");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         assert!(text.contains("\u{1b}[1m"), "expected a bold SGR escape");
+    }
+
+    #[test]
+    fn service_plan_line_uses_a_plain_hyphen() {
+        // The per-service stdout line separates name from trigger with a plain
+        // hyphen, not an em dash (the UI-string sweep).
+        let svc = ServiceDescription {
+            name: "welcome".to_string(),
+            trigger_kind: "interval".to_string(),
+            working_location: std::path::PathBuf::from("/repo"),
+        };
+        let line = service_plan_line(&svc);
+        assert_eq!(line, "welcome - interval trigger, in /repo");
+        assert!(
+            !line.contains('—'),
+            "no em dash in the service line: {line:?}"
+        );
+    }
+
+    #[test]
+    fn run_alias_deprecation_notice_uses_a_plain_hyphen() {
+        // The stderr deprecation notice reads with a plain hyphen, not an em dash
+        // (the UI-string sweep), while still steering the operator to bare `afkd`.
+        let notice = run_alias_deprecation_notice();
+        assert!(notice.contains("is deprecated"), "{notice:?}");
+        assert!(
+            !notice.contains('—'),
+            "no em dash in the deprecation notice: {notice:?}"
+        );
     }
 }

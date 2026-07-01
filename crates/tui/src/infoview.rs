@@ -87,12 +87,12 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     if card.stale {
         rows.push((
             "Config".to_string(),
-            "stale — restart to use latest config".to_string(),
+            "stale - restart to use latest config".to_string(),
         ));
     } else if card.orphan {
         rows.push((
             "Config".to_string(),
-            "orphan — removed from config; restart to stop, or re-add it".to_string(),
+            "orphan - removed from config; restart to stop, or re-add it".to_string(),
         ));
     }
 
@@ -602,7 +602,7 @@ mod tests {
         let v = info_view(&stale, stale.started).unwrap();
         assert_eq!(
             row_value(&v, "Config"),
-            "stale — restart to use latest config"
+            "stale - restart to use latest config"
         );
 
         let mut orphan = five();
@@ -616,7 +616,7 @@ mod tests {
         let v = info_view(&orphan, orphan.started).unwrap();
         assert_eq!(
             row_value(&v, "Config"),
-            "orphan — removed from config; restart to stop, or re-add it"
+            "orphan - removed from config; restart to stop, or re-add it"
         );
 
         // A healthy service has no Config row at all.
