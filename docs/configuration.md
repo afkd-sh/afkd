@@ -42,6 +42,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `on_trigger`   | `{ <steps> }`                  | runs on every trigger fire                     |
 | `cleanup`      | `{ <steps> }`                  | runs once at service stop                      |
 | `env`          | `{ <bindings> }`               | service-level environment baseline             |
+| `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
 
 The lifecycle trio `init` / `on_trigger` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.

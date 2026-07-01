@@ -378,6 +378,18 @@ pub struct Service {
     pub root: PathBuf,
     /// The single trigger that fires this service.
     pub trigger: Trigger,
+    /// Whether this service is **armed and running at process boot** (ADR-0043).
+    /// **Initial-state-only**: it governs boot arming, not a runtime toggle — `true`
+    /// (the default, and the value of an absent key) arms the service Running exactly
+    /// as today, while `false` seeds it in the parked `Stopped` state with its trigger
+    /// un-armed (so `init` does not run at boot). A manual `Start` (ADR-0026) always
+    /// arms regardless, so the flag is consulted only once, at boot.
+    ///
+    /// Note: `autostart` is a newly added public `Service` field
+    /// (ADR-0043). It defaults to `true` — a service with no `autostart` key is
+    /// byte-for-byte today's service — following the per-field additive idiom of
+    /// `init`/`cleanup`.
+    pub autostart: bool,
     /// The service-level environment baseline (ADR-0023): bindings merged onto
     /// every spawn this service makes, beneath any enclosing `in_env` scope. Empty
     /// by default — a service with no `env` block is byte-for-byte today's service.

@@ -105,7 +105,15 @@ const COMMAND_KEYWORDS: &[&str] = &[
 /// property is **removed** (ADR-0015 §3): confinement is applied only by wrapping
 /// a region in `in_sandbox`, so a `sandbox` line here now faults as an unknown
 /// service key.
-const SERVICE_KEYS: &[&str] = &["root", "trigger", "on_trigger", "init", "cleanup", "env"];
+const SERVICE_KEYS: &[&str] = &[
+    "root",
+    "trigger",
+    "on_trigger",
+    "init",
+    "cleanup",
+    "env",
+    "autostart",
+];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
 const AGENT_KEYS: &[&str] = &["timeout", "worker"];
@@ -227,6 +235,9 @@ pub(crate) struct RawService {
     pub root: PathBuf,
     /// The trigger shell, if one was declared.
     pub trigger: Option<Trigger>,
+    /// Whether the service is armed and running at process boot (`autostart`,
+    /// ADR-0043); defaults to `true` (an absent key ⇒ today's always-armed service).
+    pub autostart: bool,
     /// The service-level environment baseline (`env { … }`, ADR-0023); empty by
     /// default.
     pub env: Vec<EnvBinding>,
@@ -393,6 +404,8 @@ impl Productions<'_> {
         let mut init: Vec<Step> = Vec::new();
         let mut on_trigger: Vec<Step> = Vec::new();
         let mut cleanup: Vec<Step> = Vec::new();
+        // ADR-0043: absent ⇒ `true`, byte-for-byte today's always-armed service.
+        let mut autostart = true;
 
         loop {
             self.cur.skip_separators();
@@ -457,6 +470,25 @@ impl Productions<'_> {
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
                         env = self.parse_env_bindings(open)?;
                     }
+                    // ADR-0043: the boot-arming flag, a bare-word boolean read through
+                    // the shared `parse_bool`. A quoted value lexes as `Str` (so
+                    // `read_word` yields `None`) and a missing value are both rejected
+                    // the same way — a hard `InvalidServiceProp`, matching the
+                    // step-level bool idiom (`detached`/`force`).
+                    "autostart" => {
+                        self.cur.bump();
+                        let raw = read_word(&mut self.cur);
+                        match raw.as_deref().and_then(crate::settings::parse_bool) {
+                            Some(b) => autostart = b,
+                            None => {
+                                return Err(ConfigError::InvalidServiceProp {
+                                    prop: "autostart",
+                                    value: raw.unwrap_or_default(),
+                                    line: tok.line,
+                                })
+                            }
+                        }
+                    }
                     other => {
                         let key = other.to_string();
                         self.cur.bump();
@@ -472,6 +504,7 @@ impl Productions<'_> {
             line,
             root,
             trigger,
+            autostart,
             env,
             init,
             on_trigger,
@@ -2613,6 +2646,71 @@ mod tests {
         assert!(svc.init.is_empty());
         assert!(svc.cleanup.is_empty());
         assert_eq!(svc.on_trigger.len(), 1);
+    }
+
+    // ---- ADR-0043 service `autostart` property ---------------------------------
+
+    /// A service with no `autostart` key defaults to `true` — byte-for-byte
+    /// today's always-armed service.
+    #[test]
+    fn service_without_autostart_defaults_true() {
+        let cfg =
+            load(r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#).unwrap();
+        assert!(cfg.services[0].autostart);
+    }
+
+    /// An explicit `autostart true` (and every other accepted-true token of the
+    /// shared `parse_bool` vocabulary) parses to `true`.
+    #[test]
+    fn autostart_true_parses_true() {
+        for token in ["true", "yes", "1", "on"] {
+            let src = format!(
+                r#"service s {{ autostart {token} trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+            );
+            assert!(load(&src).unwrap().services[0].autostart, "for {token}");
+        }
+    }
+
+    /// Every accepted-false token parses to `false`.
+    #[test]
+    fn autostart_false_parses_false() {
+        for token in ["false", "no", "0", "off"] {
+            let src = format!(
+                r#"service s {{ autostart {token} trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+            );
+            assert!(!load(&src).unwrap().services[0].autostart, "for {token}");
+        }
+    }
+
+    /// A non-boolean, a quoted value (a `Str` token ⇒ `read_word`
+    /// yields `None`), and a bare `autostart` with no value are each a hard load error
+    /// (`InvalidServiceProp` naming the `autostart` prop), never a silent default.
+    #[test]
+    fn autostart_bad_value_is_a_load_error() {
+        for (src, value) in [
+            (
+                r#"service s { autostart maybe trigger interval { } on_trigger { run_cmd "true" } }"#,
+                "maybe",
+            ),
+            (
+                r#"service s { autostart "true" trigger interval { } on_trigger { run_cmd "true" } }"#,
+                "",
+            ),
+            (
+                "service s { autostart\n trigger interval { } on_trigger { run_cmd \"true\" } }",
+                "",
+            ),
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidServiceProp {
+                    prop, value: got, ..
+                } => {
+                    assert_eq!(prop, "autostart");
+                    assert_eq!(got, value, "for source {src:?}");
+                }
+                other => panic!("expected InvalidServiceProp for {src:?}, got {other:?}"),
+            }
+        }
     }
 
     #[test]

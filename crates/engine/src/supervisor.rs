@@ -48,6 +48,13 @@ use crate::trigger::Trigger;
 pub struct SupervisedService {
     /// A label for the service (used to name its thread).
     pub name: String,
+    /// Whether the service is armed and running **at process boot** (ADR-0043). This
+    /// is the boot-only arming decision, consumed once in [`arm_all`]: `true` (today's
+    /// behaviour) arms the service Running; `false` seeds it in the parked `Stopped`
+    /// state with its trigger un-armed, so `init` does **not** run at boot. It is
+    /// deliberately **not** carried onto [`RetainedSpec`] — a control `Start` always
+    /// arms regardless (ADR-0026), so the spec needs no memory of it.
+    pub autostart: bool,
     /// The trigger owning when this service fires. Held behind an `Arc` so the
     /// supervisor can **retain** it and re-arm the service on a fresh thread after
     /// a control `Stop`/`Start` (ADR-0026): a re-arm reuses the same recipe rather
@@ -400,9 +407,11 @@ impl Supervisor {
     }
 }
 
-/// Build the run's single service table and arm each service on its own thread.
-/// Each [`SupervisedService`] becomes a [`Service`] — its retained recipe
-/// paired with its live `Running` state — so the run loop owns one source of truth.
+/// Build the run's single service table. Each [`SupervisedService`] becomes
+/// a [`Service`] — its retained recipe paired with its live [`ServiceState`] — so the
+/// run loop owns one source of truth. An `autostart` service is armed Running on its
+/// own thread (today's path); an `autostart false` service is seeded parked `Stopped`,
+/// un-armed, its trigger never firing until a manual `Start` (ADR-0043).
 fn arm_all(
     services: Vec<SupervisedService>,
     reporter: &Arc<dyn Reporter>,
@@ -410,17 +419,27 @@ fn arm_all(
     let mut table: HashMap<String, Service> = HashMap::new();
     for service in services {
         let name = service.name.clone();
+        // Read the boot-only arming decision before `build_retained` consumes the
+        // recipe (ADR-0043); the retained spec does not carry it.
+        let autostart = service.autostart;
         // Build the retained spec identically to a control `Insert`/`Start{recipe}`
-        // (the one `build_retained` home, ADR-0028), then arm it on its own thread.
+        // (the one `build_retained` home, ADR-0028).
         let spec = build_retained(service, reporter);
-        let (handle, stop) = spec.arm();
-        table.insert(
-            name,
-            Service {
-                spec,
-                state: ServiceState::Running { stop, handle },
-            },
-        );
+        let state = if autostart {
+            // Today's path: arm the trigger on its own thread (runs `init`, drives, then
+            // `cleanup`).
+            let (handle, stop) = spec.arm();
+            ServiceState::Running { stop, handle }
+        } else {
+            // ADR-0043: seed the service parked `Stopped`, un-armed — structurally
+            // identical to a reload-added `Insert`, so the trigger never arms and `init`
+            // never runs at boot. Announce the parked state so an interactive
+            // front-end settles the card `Starting → Stopped`; a no-op under the
+            // headless `NoopReporter`.
+            spec.report.service_paused(true);
+            ServiceState::Stopped
+        };
+        table.insert(name, Service { spec, state });
     }
     table
 }
@@ -434,6 +453,9 @@ fn arm_all(
 fn build_retained(service: SupervisedService, reporter: &Arc<dyn Reporter>) -> Arc<RetainedSpec> {
     let SupervisedService {
         name,
+        // The boot-only arming decision is read in `arm_all` before this build; the
+        // retained spec deliberately does not carry it (a `Start` always arms).
+        autostart: _,
         trigger,
         runner,
         clock,
@@ -916,6 +938,8 @@ mod tests {
     fn service(name: &str, ticks: Vec<Tick>) -> SupervisedService {
         SupervisedService {
             name: name.to_string(),
+            // Boot-arm as today by default; the autostart tests set this explicitly.
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -996,6 +1020,7 @@ mod tests {
         let lifecycle_base = base().with_sandbox(sandbox);
         SupervisedService {
             name: name.to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -1039,6 +1064,160 @@ mod tests {
                 "cleanup".to_string()
             ],
         );
+    }
+
+    // ---- ADR-0043 service `autostart` property ---------------------------------
+
+    /// An explicit `autostart: true` behaves exactly as today — the service
+    /// arms at boot, runs `init` before the trigger, fires, and cleans up. One Elapsed
+    /// tick yields the recorded order init → fire → cleanup.
+    #[test]
+    fn autostart_true_arms_and_runs_init() {
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let mut svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        svc.autostart = true;
+        let supervisor = Supervisor::new(vec![svc]);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+        let notify = |_: &str| {};
+
+        let outcome = supervisor.run(signals, &groups, &notify);
+
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string()
+            ],
+        );
+    }
+
+    /// An `autostart: false` service is seeded `Stopped` un-armed at boot —
+    /// its thread is never spawned, so `init` does not run and no fire ever happens,
+    /// **even though an Elapsed tick is available** (a fire would run if armed). The run
+    /// still drains gracefully and does not kill (the headless no-hang guard).
+    #[test]
+    fn autostart_false_seeds_stopped_and_never_runs_init() {
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let mut svc = recording_service(
+            "svc",
+            runner,
+            // An Elapsed tick is available: if the service were armed a fire WOULD run,
+            // so an empty log proves it was never armed (not just an empty schedule).
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        svc.autostart = false;
+        let supervisor = Supervisor::new(vec![svc]);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+        let notify = |_: &str| {};
+
+        let outcome = supervisor.run(signals, &groups, &notify);
+
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed(), "a parked service must not hang the drain");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "autostart false never arms: no init, no fire, no cleanup — got {:?}",
+            *log.lock().unwrap(),
+        );
+    }
+
+    /// An `autostart: false` service announces its parked state at
+    /// boot with `service_paused(true)` and is **never** `service_armed` — the event a
+    /// front-end folds to settle the card `Stopped` (its `true` counterpart arms).
+    #[test]
+    fn autostart_false_emits_service_paused_at_boot() {
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let mut svc = service("svc", vec![Tick::Elapsed, Tick::UntilStop]);
+        svc.autostart = false;
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+        let notify = |_: &str| {};
+
+        supervisor.run(signals, &groups, &notify);
+
+        let seen = events.lock().unwrap();
+        assert!(
+            seen.contains(&"paused:svc:true".to_string()),
+            "boot must announce the parked state, got {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| e == "armed:svc"),
+            "a parked service is never armed at boot, got {seen:?}"
+        );
+    }
+
+    /// A manual `Start` of a boot-stopped (`autostart: false`) service arms its
+    /// trigger and runs `init` at that point — symmetric with a first boot. The service
+    /// is seeded `Stopped` (announced `paused:svc:true`), then `Start` re-arms it and
+    /// the recorded body log shows `init`.
+    #[test]
+    fn manual_start_of_a_boot_stopped_service_arms_and_runs_init() {
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let mut svc = recording_service(
+            "svc",
+            runner,
+            // The drive parks until the global stop, so the service stays armed after
+            // Start until the interrupt drains it into cleanup.
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        svc.autostart = false;
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Seeded Stopped at boot (announced), then started manually.
+        wait_for(&events, "paused:svc:true");
+        // Nothing ran while parked — init is deferred to the manual start.
+        assert!(log.lock().unwrap().is_empty(), "init deferred until Start");
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        // Start arms the trigger, which runs init and emits armed on a successful init.
+        wait_for(&events, "armed:svc");
+        wait_for_count(&log, "init", 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["init".to_string()],
+            "manual Start runs init, symmetric with first boot",
+        );
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
     }
 
     #[test]
@@ -1360,6 +1539,7 @@ mod tests {
     ) -> SupervisedService {
         SupervisedService {
             name: name.to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -1507,6 +1687,7 @@ mod tests {
         let runner = RecordingRunner::faulting_on("fire");
         let svc = SupervisedService {
             name: "svc".to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -2240,6 +2421,7 @@ mod tests {
         let _gate = runner.gate(); // kept closed: the fire (and thus the Stop join) hangs
         let svc = SupervisedService {
             name: "svc".to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // One Elapsed → exactly one fire (which then hangs on the gate); the loop
             // never reaches a second tick.
@@ -2314,6 +2496,7 @@ mod tests {
         let gate = runner.gate();
         let svc = SupervisedService {
             name: "svc".to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -2483,6 +2666,7 @@ mod tests {
         let gate = runner.gate();
         let svc = SupervisedService {
             name: "svc".to_string(),
+            autostart: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),

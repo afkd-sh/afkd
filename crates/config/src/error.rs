@@ -318,6 +318,20 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A service-level property carried a value that failed to parse — currently the
+    /// `autostart` boolean given a non-boolean (`maybe`), a quoted value, or none at
+    /// all (ADR-0043). A load-time error rather than a silent default, matching the
+    /// strictness of the step-level bool props (`detached`/`force`).
+    #[error("invalid {prop} value on service: `{value}` is not a boolean (line {line})")]
+    InvalidServiceProp {
+        /// The service prop whose value failed to parse (e.g. `autostart`).
+        prop: &'static str,
+        /// The offending value as written (empty when none was given).
+        value: String,
+        /// Line on which the prop appears.
+        line: usize,
+    },
+
     /// Two mutually-exclusive props were both set on one command step — currently
     /// `run_cmd`'s `detached` together with `timeout` (ADR-0040 OQ3). A detached
     /// step never waits, so a `timeout` deadline could never fire; rather than

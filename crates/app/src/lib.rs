@@ -1986,6 +1986,10 @@ fn build_service(
 
     Ok(SupervisedService {
         name: service.name.clone(),
+        // ADR-0043: carry the validated boot-arming flag onto the recipe. Read only at
+        // boot (`arm_all`); the reload recipe carries it too but it is not consulted on
+        // reload.
+        autostart: service.autostart,
         trigger: built.trigger,
         runner: Arc::new(runner),
         clock: Arc::new(SystemClock::new()),
@@ -4436,6 +4440,31 @@ mod tests {
             stale,
             vec!["a", "b"],
             "both referencing services drift via the shared agent"
+        );
+    }
+
+    #[test]
+    fn reload_flipping_autostart_on_a_running_service_does_not_stop_it() {
+        // ADR-0043: `autostart` is initial-state-only. A reload that flips a RUNNING
+        // service's `autostart` to `false` puts it in `replaced` — never
+        // `added`/`orphaned` — so the reload issues no stop and no start (it never stops
+        // a running service).
+        let old = cor(
+            r#"service svc { autostart true trigger interval { } on_trigger { run_cmd "x" } }"#,
+        );
+        let new = load_src(
+            r#"service svc { autostart false trigger interval { } on_trigger { run_cmd "x" } }"#,
+        );
+        let r = reconcile(&old, &new, &running(&["svc"]));
+        assert_eq!(r.replaced, vec!["svc"]);
+        assert!(
+            r.added.is_empty() && r.orphaned.is_empty(),
+            "an autostart edit is neither an add nor an orphan"
+        );
+        assert_eq!(
+            r.stale,
+            vec!["svc"],
+            "flipping autostart drifts the effective def → stale (but not stopped)"
         );
     }
 

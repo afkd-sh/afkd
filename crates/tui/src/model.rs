@@ -1871,6 +1871,30 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_true_seed_renders_stopped_and_startable() {
+        // ADR-0043 (view half): a freshly seeded card is `Starting`; an
+        // `autostart false` service announces `service_paused(true)` at boot, which the
+        // existing fold settles to `Stopped` — and `s` (can_start) is enabled — with no
+        // TUI change. This is the boot-time counterpart of the control-Stop confirmation.
+        let mut m = model();
+        assert_eq!(card(&m, "svc").badge, Badge::Starting);
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(
+            c.badge,
+            Badge::Stopped,
+            "a boot-parked seed renders Stopped"
+        );
+        assert!(c.badge.can_start(), "a parked card is startable via `s`");
+    }
+
+    #[test]
     fn an_in_flight_fire_completing_does_not_unstick_a_stopping_card() {
         // If a `Stop` lands while a fire is in flight, the fire's own ok/fail completion
         // must NOT flip the draining card back to idle — it stays `stopping` until the
