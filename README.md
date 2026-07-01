@@ -1,4 +1,6 @@
-<img src="docs/images/afkd-gaming.png" alt="afkd" width="150" align="right" />
+<table>
+<tr>
+<td>
 
 # afkd
 
@@ -16,6 +18,13 @@ workflows, agents, sandboxes. afkd supervises the rest: scheduling, retries, and
 the single **fail-closed confinement chokepoint** that keeps every agent inside
 the box you drew.
 
+</td>
+<td width="150" valign="top">
+<img src="docs/images/afkd-gaming.png" alt="afkd" width="150" />
+</td>
+</tr>
+</table>
+
 ```conf
 service welcome {
   root "/tmp"
@@ -28,8 +37,6 @@ service welcome {
 ```sh
 afkd                     # supervise the services in ~/.afkd/afkd.conf
 ```
-
-<br clear="right" />
 
 ---
 
