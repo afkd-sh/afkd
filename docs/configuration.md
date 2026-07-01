@@ -313,6 +313,9 @@ sequence of steps. The complete set of step keywords:
 | `run_workflow NAME`           | call another workflow                                      |
 | `run_cmd "<cmd>"`             | run a shell command                                        |
 | `if run_cmd "<cmd>" { … }`     | run the body if the command succeeds                       |
+| `if not <guard> { … }`        | invert the guard: run the body when it *fails*             |
+| `… } else { … }`              | branch run when the preceding `if` / `if not` body is skipped |
+| `fail` / `fail "reason"`      | abort the sequence with an explicit fault (optional reason) |
 | `times <n> { … }`             | repeat the body `n` times                                  |
 | `break`                       | break the enclosing `times`                                |
 | `sleep <duration>`            | wait                                                       |
@@ -334,6 +337,10 @@ Notes:
 - `run_cmd "<cmd>"` takes an optional same-line prop bag: `{ timeout <duration> }`
   bounds an awaited command, and `{ detached <bool> }` (see below) launches it in
   the background. The two are **mutually exclusive**.
+- A guard's leading `not` inverts its test, so `if not <guard> { … }` runs the body
+  when the guard *fails*. A trailing `else { … }` — placed directly after the body's
+  `}` — runs when that body was skipped. `fail` aborts the sequence outright, with an
+  optional `"reason"` string for the fault message.
 
 ```conf
 on_trigger {
@@ -342,6 +349,22 @@ on_trigger {
       run_agent fixer { prompt """Make `cargo test` pass.""" }
       if run_cmd "cargo test" { break }
     }
+  }
+}
+```
+
+Guards, negation, and `fail` compose into a gate — refuse to proceed unless the
+preconditions hold, and branch on the outcome:
+
+```conf
+on_trigger {
+  if not run_cmd "git diff --quiet" {
+    fail "working tree is dirty; commit or stash before releasing"
+  }
+  if run_cmd "cargo test" {
+    run_cmd "./scripts/release.sh"
+  } else {
+    fail
   }
 }
 ```
@@ -541,6 +564,7 @@ for the full issue → PR workflow.
 
 - [`examples/afkd.conf`](../examples/afkd.conf) — a full multi-service config.
 - [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
-- [`examples/gallery/`](../examples/gallery/) — eleven focused, single-feature configs.
+- [`examples/gallery/`](../examples/gallery/) — sixteen focused, single-feature
+  configs, plus the `shared-agents.conf` include fragment.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.

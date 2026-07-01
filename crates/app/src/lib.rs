@@ -2197,7 +2197,33 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/11-gitea-workflow.conf",
-            disposition: Disposition::Standalone(&["gitea"]),
+            disposition: Disposition::Standalone(&["gitea", "gitea_pr_review"]),
+        },
+        ExpectedConfig {
+            file: "gallery/12-include.conf",
+            disposition: Disposition::Standalone(&["daily"]),
+        },
+        ExpectedConfig {
+            file: "gallery/shared-agents.conf",
+            disposition: Disposition::Fragment {
+                included_by: "gallery/12-include.conf",
+            },
+        },
+        ExpectedConfig {
+            file: "gallery/13-environment.conf",
+            disposition: Disposition::Standalone(&["interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/14-parallel.conf",
+            disposition: Disposition::Standalone(&["interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/15-background-service.conf",
+            disposition: Disposition::Standalone(&["interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/16-control-flow.conf",
+            disposition: Disposition::Standalone(&["interval"]),
         },
     ];
 
