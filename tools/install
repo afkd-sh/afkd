@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+# Install the release afkd binary via the canonical `cargo xtask install`.
+exec cargo xtask install "$@"
