@@ -25,7 +25,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Paragraph, Row as TableRow, Table, TableState,
+    Block, Borders, Cell, Clear, HighlightSpacing, Paragraph, Row as TableRow, Table, TableState,
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 
@@ -646,10 +646,16 @@ fn render_list(
     // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
     // mistaken for the busy state glyph `▶`, so the selection and a service's state never
     // read as the same role (see the const's doc for the ASCII-override rationale).
+    // `HighlightSpacing::Always` reserves the marker gutter on every frame, even when the
+    // model resolves no selection (an empty filter match set) — so the `#` column never
+    // shifts left as the filter changes, honoring the invariant `SELECTION_MARKER_WIDTH`
+    // promises. Without it ratatui's default (`WhenSelected`) drops the gutter when
+    // `selected()` is `None`.
     let table = Table::new(body, widths)
         .header(header)
         .column_spacing(COLUMN_SPACING)
-        .highlight_symbol(SELECTION_MARKER);
+        .highlight_symbol(SELECTION_MARKER)
+        .highlight_spacing(HighlightSpacing::Always);
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
@@ -2909,6 +2915,59 @@ mod tests {
         assert!(
             (0..h).any(|y| glyph(buf, 0, y) == ">"),
             "the selection marker reaches column 0"
+        );
+    }
+
+    #[test]
+    fn gutter_and_index_column_hold_x_position_across_filter_states() {
+        // Regression lock for the left-gutter collapse: filtering to a needle that matches
+        // nothing drops the model's resolved selection to `None`, and ratatui's default
+        // `HighlightSpacing::WhenSelected` would then reclaim the marker gutter and slide the
+        // `#` column left. `HighlightSpacing::Always` keeps the gutter reserved on every
+        // frame, so the `#` x-position is invariant across all filter states.
+        use crate::model::UiIntent;
+        let (w, h) = (100u16, 24u16);
+
+        // The table header renders on row 1 (row 0 is the pinned title). Find the column of
+        // the first `#` glyph there — the index-column header, which sits just right of the
+        // reserved gutter.
+        let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
+            let terminal = render_list_buf(m, w, h, false);
+            let buf = terminal.backend().buffer();
+            (0..w)
+                .find(|&x| glyph(buf, x, 1) == "#")
+                .expect("the table header always renders the `#` index column")
+        };
+
+        // (a) no filter — the seeded model, `selected == Some(0)`.
+        let a = multi_service_model();
+
+        // (b) filter with a match still selected — `"alph"` matches only `alpha`, so the row
+        // set is non-empty and `selected` re-clamps to `Some(0)`.
+        let mut b = multi_service_model();
+        b.apply_intent(UiIntent::FilterBegin);
+        for c in "alph".chars() {
+            b.apply_intent(UiIntent::FilterPush(c));
+        }
+
+        // (c) filter matching nothing — `"zzz"` matches no service, so the row set is empty
+        // and `selected` resolves to `None`. This is the state that collapses the gutter
+        // today.
+        let mut c = multi_service_model();
+        c.apply_intent(UiIntent::FilterBegin);
+        for ch in "zzz".chars() {
+            c.apply_intent(UiIntent::FilterPush(ch));
+        }
+
+        let (ax, bx, cx) = (hdr_x(&a), hdr_x(&b), hdr_x(&c));
+        assert_eq!(ax, bx, "a matching-selection filter never shifts `#`");
+        assert_eq!(ax, cx, "an empty-match filter never shifts `#`");
+        // Pin the absolute reserved width, not merely mutual equality: the gutter is genuinely
+        // present (2 cells), not consistently absent. Holds even in state (c) where the model
+        // resolves no selection.
+        assert_eq!(
+            ax, SELECTION_MARKER_WIDTH,
+            "the `#` column sits right of the 2-cell reserved gutter"
         );
     }
 
