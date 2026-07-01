@@ -463,7 +463,10 @@ mod tests {
             .with_run_token("run-w")
             .with_granted_dirs(vec![granted.clone()])
             .with_sandbox(sandboxed_stack());
-        let _ = worker.run(&task);
+        // Retry past the transient ETXTBSY launch race (see `run_until_launched`):
+        // this test execs a freshly-`chmod`'d launcher stub, so a parallel fork can
+        // hold its write fd open and make the exec see the file busy.
+        let _ = run_until_launched(&worker, &task);
 
         // The launcher prefix was applied to the worker spawn.
         assert!(
@@ -472,10 +475,13 @@ mod tests {
         );
         // ...and the port saw the COMPOSED policy: `network none`, with the
         // structural working dir + granted dir folded into `fs` as read-write
-        // (§4.3) — proof `compose` ran before `confine`.
+        // (§4.3) — proof `compose` ran before `confine`. A retried launch (above)
+        // composes once per attempt, so inspect the LAST recorded policy rather
+        // than requiring exactly one.
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(recorded.len(), 1);
-        let rp = &recorded[0];
+        let rp = recorded
+            .last()
+            .expect("the confiner composed at least one policy");
         assert_eq!(rp.network, afkd_sandbox::NetworkMode::None);
         assert!(rp
             .fs
