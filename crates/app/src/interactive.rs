@@ -239,13 +239,21 @@ fn drive_shell(
     handle: Option<&thread::JoinHandle<Shutdown>>,
     mut reload: Option<&mut ReloadState>,
 ) {
+    // Carries a keypress mutation to the next iteration's paint (mirroring today's
+    // draw-then-poll-then-dispatch ordering). Initialised `true` so the first frame paints
+    // promptly at startup — including a refused-config `pin_flash` — without waiting for
+    // the first heartbeat.
+    let mut pending_redraw = true;
     loop {
         // Fold every pending observer event into the model, each stamped with its
         // arrival instant (the shell owns the clock; the engine seam is clock-free).
         // The stop edge (`Paused{paused:true}`) is intercepted while folding so a
         // deferred restart/drop fires once the service has actually drained (ADR-0028):
         // the pure `on_stop_edge` decides; the effectful send/card-removal stays here.
+        // A folded event is visible model change, so it paints this iteration.
+        let mut folded_event = false;
         while let Ok(event) = events.try_recv() {
+            folded_event = true;
             let edge = match (&event, reload.as_deref_mut()) {
                 (
                     ServiceEvent::Paused {
@@ -271,10 +279,14 @@ fn drive_shell(
         }
         // Drain every captured log line into its service's scrollback ring (ADR-0027).
         // A separate channel from the observer events, so neither back-pressures the
-        // other.
+        // other. The rings are fed every iteration; only the *draw trigger* is gated on
+        // the log view being open (AC #4).
+        let mut got_line = false;
         while let Ok(line) = log_lines.try_recv() {
+            got_line = true;
             model.apply_log(line);
         }
+        let log_visible = log_redraw(got_line, model.is_log_view());
         // While quitting, the drain runs on the supervisor thread: once it has joined
         // every service, finish so the caller can map the outcome and restore the TTY.
         if model.is_quitting() {
@@ -285,9 +297,18 @@ fn drive_shell(
                 Some(_) => {}
             }
         }
-        // Redraw; a transient I/O error on a frame is non-fatal (try again next
-        // tick) so a flaky write never tears the dashboard down.
-        let _ = shell.draw(model, Instant::now());
+        // Paint only when something changed — a carried keypress mutation, a folded
+        // event, a log line while the log view is open — or the 1 Hz idle heartbeat is
+        // due. Idle iterations (poll → Continue, no events, no logs) skip the paint, so
+        // idle costs one frame per wall-second, not ~10. The heartbeat reads the same
+        // clock `draw` samples on, so a due heartbeat forces the paint that then takes
+        // the on-schedule sample. A transient I/O error on a frame is non-fatal (try
+        // again next tick) so a flaky write never tears the dashboard down.
+        let now = Instant::now();
+        let heartbeat = shell.heartbeat_due(now);
+        if should_draw(pending_redraw, folded_event, log_visible, heartbeat) {
+            let _ = shell.draw(model, now);
+        }
         // Poll one control and act on it. The decision logic lives in the pure
         // `dispatch_control` (a testability seam); the scaffold above (drains,
         // drain-check, draw) and the poll itself stay here, effectful. A terminal
@@ -303,9 +324,13 @@ fn drive_shell(
                 model.is_info_view(),
             )
             .map_err(|_| ());
-        if dispatch_control(polled, model, control, inbox, reload.as_deref_mut()) == Step::Stop {
+        let d = dispatch_control(polled, model, control, inbox, reload.as_deref_mut());
+        if d.step == Step::Stop {
             return;
         }
+        // Carry this control's mutation to the next iteration's paint (mirroring today's
+        // draw-next-iteration ordering, so key-to-visible latency is unchanged).
+        pending_redraw = d.redraw;
     }
 }
 
@@ -319,38 +344,83 @@ enum Step {
     Stop,
 }
 
-/// Map one polled control to its model/inbox/control effect, returning whether the
-/// drive loop should continue or stop. This is the **decision** half of the loop —
-/// pure routing of a keypress to `begin_quit`/`send_control`/`apply_intent_gated`,
-/// extracted from the effectful [`drive_shell`] scaffold as a behavior-preserving
-/// testability seam (the loop calls it; it touches no TTY and no supervisor thread).
+/// The result of dispatching one polled control: the loop control-flow [`Step`] and
+/// whether the control mutated visible model state (`redraw`). The loop carries `redraw`
+/// to the next iteration's paint decision — a keypress mutation paints the next frame,
+/// exactly mirroring today's draw-then-poll-then-dispatch ordering (so key-to-visible
+/// latency is unchanged), while a gated-out / no-op control paints nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dispatched {
+    step: Step,
+    redraw: bool,
+}
+
+/// Whether the drive loop should paint this iteration: something visible changed — a
+/// keypress mutation carried from last iteration (`pending`), an observer event folded
+/// this iteration (`folded_event`), a log line while the log view is open
+/// (`log_visible`) — **or** the 1 Hz idle `heartbeat` is due. An idle, non-heartbeat
+/// iteration is all-`false` and paints nothing, so idle costs one paint per wall-second,
+/// not one per `TICK`. A **pure** decision, unit-tested without a TTY.
+fn should_draw(pending: bool, folded_event: bool, log_visible: bool, heartbeat: bool) -> bool {
+    pending || folded_event || log_visible || heartbeat
+}
+
+/// Whether a drained log line should trigger a repaint: only when at least one line
+/// landed (`got_line`) **and** the log view is open (`log_view_open`). Log lines are
+/// still drained into the rings every iteration regardless; this gates only the *draw
+/// trigger* on the view being visible (AC #4). **Pure**.
+fn log_redraw(got_line: bool, log_view_open: bool) -> bool {
+    got_line && log_view_open
+}
+
+/// Map one polled control to its model/inbox/control effect, returning a [`Dispatched`]:
+/// whether the drive loop should continue or stop, and whether the control mutated
+/// visible model state (`redraw`). This is the **decision** half of the loop — pure
+/// routing of a keypress to `begin_quit`/`send_control`/`apply_intent_gated`, extracted
+/// from the effectful [`drive_shell`] scaffold as a behavior-preserving testability seam
+/// (the loop calls it; it touches no TTY and no supervisor thread).
 fn dispatch_control(
     ctl: Result<Control, ()>,
     model: &mut DashboardModel,
     control: Option<&ControlSender>,
     inbox: &Arc<InterruptInbox>,
     reload: Option<&mut ReloadState>,
-) -> Step {
-    match ctl {
+) -> Dispatched {
+    // `redraw` = "this control mutated visible model state", so the loop paints it. A
+    // deliberate keypress that flips a flag / mutates a card / flashes is `true`; a
+    // gated-out or no-op control is `false`.
+    let redraw = match ctl {
         // `q`/Ctrl-C: first press begins the graceful drain (first interrupt + quitting
         // mode); a second press while already draining raises the force-confirm modal
         // (raising NOTHING — only `y` forces). Do NOT stop: the loop keeps drawing until
         // the supervisor finishes. A refused config (no handle) ends on the next
         // top-of-loop check.
-        Ok(Control::Quit) => quit_pressed(model, inbox),
+        Ok(Control::Quit) => {
+            quit_pressed(model, inbox);
+            true
+        }
         // The modal's `y`: the user confirmed the forced kill → raise the SECOND
-        // interrupt onto the same machine, the supervisor's `kill_all` path.
-        Ok(Control::ForceConfirmed) => inbox.raise(),
+        // interrupt onto the same machine, the supervisor's `kill_all` path. (A rare
+        // non-mutating deliberate keypress — an accepted safe over-count.)
+        Ok(Control::ForceConfirmed) => {
+            inbox.raise();
+            true
+        }
         // The modal's `n`/`Esc`: dismiss it back to plain draining; raise nothing.
-        Ok(Control::ForceCancelled) => model.cancel_force(),
+        Ok(Control::ForceCancelled) => {
+            model.cancel_force();
+            true
+        }
         // `s`/`x`: translate the neutral start/stop intent + the selected service
         // name into an engine `ServiceControl`, gated by the selected badge's
         // state (ADR-0026). The pure model holds no engine type; the app maps it.
         // Inert once quitting (the run is winding down). `s` carries the current cor
         // recipe so a reloaded-but-stopped service starts onto the new config (ADR-0028).
+        // `redraw` is the boolean `send_control` returns — `true` only on a real
+        // transition, so a gated `s` on an already-idle service does not redraw.
         Ok(Control::StartSelected) if !model.is_quitting() => {
             let recipes = reload.as_deref().map(|rs| &rs.cor.recipes);
-            send_control(control, model, true, recipes);
+            send_control(control, model, true, recipes)
         }
         Ok(Control::StopSelected) if !model.is_quitting() => {
             send_control(control, model, false, None)
@@ -361,6 +431,7 @@ fn dispatch_control(
             if let Some(rs) = reload {
                 reload_now(rs, model, control);
             }
+            true
         }
         // `r`: restart the selected service (ADR-0028) — stop-and-restart a running one,
         // stop-and-drop an orphan, or start a stopped one onto the current cor recipe.
@@ -368,25 +439,36 @@ fn dispatch_control(
             if let Some(rs) = reload {
                 restart_selected(rs, model, control);
             }
+            true
         }
         // A pure selection/filter/log intent: apply it to the model (the source of
         // truth); the next redraw reflects the new selection/filter. GATED while
         // quitting (P0-B) inside `apply_intent_gated`: once the drain has begun the
         // dashboard must stay on the ADR-0026 drain-progress frame — a stray
         // `l`/navigation/filter key must not re-open the log view or move off it.
-        // Only `q`/`Ctrl-C` stay live while quitting.
+        // Only `q`/`Ctrl-C` stay live while quitting. `redraw` is the boolean
+        // `apply_intent_gated` returns — `false` when gated out while quitting.
         Ok(Control::Intent(intent)) => apply_intent_gated(model, intent),
-        // The gated start/stop/reload/restart controls while quitting, and a no-op tick.
+        // The gated start/stop/reload/restart controls while quitting, and a no-op tick:
+        // nothing changed, so nothing to paint.
         Ok(Control::StartSelected)
         | Ok(Control::StopSelected)
         | Ok(Control::Reload)
         | Ok(Control::RestartSelected)
-        | Ok(Control::Continue) => {}
+        | Ok(Control::Continue) => false,
         // A terminal read error: stop driving so the RAII guard restores the
         // terminal rather than spinning on a broken input.
-        Err(()) => return Step::Stop,
+        Err(()) => {
+            return Dispatched {
+                step: Step::Stop,
+                redraw: false,
+            }
+        }
+    };
+    Dispatched {
+        step: Step::Continue,
+        redraw,
     }
-    Step::Continue
 }
 
 /// Not `Debug` (the carried recipe holds trait objects); tests match on the variant.
@@ -739,11 +821,17 @@ fn begin_quit(model: &mut DashboardModel, inbox: &Arc<InterruptInbox>) {
 /// model-mutating intent — `LogToggle`, navigation, filter — is ignored so the drain
 /// frame (ADR-0026) cannot be navigated away or have the log re-opened over it. Quit
 /// (`q`/`Ctrl-C`) is a separate control, not an intent, so it stays live.
-fn apply_intent_gated(model: &mut DashboardModel, intent: afkd_tui::UiIntent) {
+///
+/// Returns `false` when the intent was gated out (quitting no-op) and `true` when it was
+/// applied — the caller's redraw trigger. A within-model no-op intent (`SelectDown` at
+/// the last row) still reports `true`: an accepted safe over-count on a real keypress,
+/// never idle churn.
+fn apply_intent_gated(model: &mut DashboardModel, intent: afkd_tui::UiIntent) -> bool {
     if model.is_quitting() {
-        return;
+        return false;
     }
     model.apply_intent(intent);
+    true
 }
 
 /// Translate a neutral start/stop request (`s`/`x`) into an engine
@@ -754,15 +842,19 @@ fn apply_intent_gated(model: &mut DashboardModel, intent: afkd_tui::UiIntent) {
 /// badge: `start` only when it can start (stopped/ERR), `stop` only when it can stop
 /// (idle/busy), so a mis-fired key is a silent no-op rather than a bad command. With
 /// no control sender (a refused, never-running config) it is a no-op.
+///
+/// Returns `true` only on the path that actually sends a command (a real transition);
+/// the no-sender / no-card / gated-out early-returns yield `false`, so a mis-fired `s`
+/// on an already-idle service does not trigger a redraw.
 fn send_control(
     control: Option<&ControlSender>,
     model: &mut DashboardModel,
     start: bool,
     recipes: Option<&HashMap<String, SupervisedService>>,
-) {
-    let Some(control) = control else { return };
+) -> bool {
+    let Some(control) = control else { return false };
     let Some(card) = model.selected_card() else {
-        return;
+        return false;
     };
     let gated = if start {
         card.badge.can_start()
@@ -770,7 +862,7 @@ fn send_control(
         card.badge.can_stop()
     };
     if !gated {
-        return;
+        return false;
     }
     let name = card.name.clone();
     let command = if start {
@@ -797,6 +889,7 @@ fn send_control(
         ServiceEvent::Stopping { service: name }
     };
     model.apply(edge, Instant::now());
+    true
 }
 
 /// Seed the dashboard model from config: the config path, the attach instant, and
@@ -1190,14 +1283,15 @@ mod tests {
         let inbox = Arc::new(InterruptInbox::new());
         let mut model = control_model();
         assert!(!model.is_info_view());
-        let step = dispatch_control(
+        let d = dispatch_control(
             Ok(Control::Intent(UiIntent::InfoToggle)),
             &mut model,
             None,
             &inbox,
             None,
         );
-        assert_eq!(step, Step::Continue);
+        assert_eq!(d.step, Step::Continue);
+        assert!(d.redraw, "an applied intent redraws");
         assert!(model.is_info_view(), "i opens the info view");
         // Toggling again returns to the list.
         dispatch_control(
@@ -1214,12 +1308,13 @@ mod tests {
     fn dispatch_quit_enters_quitting_and_raises_one_interrupt() {
         let inbox = Arc::new(InterruptInbox::new());
         let mut model = control_model();
-        let step = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        let d = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
         assert_eq!(
-            step,
+            d.step,
             Step::Continue,
             "quit keeps the loop draining the drain"
         );
+        assert!(d.redraw, "entering quitting redraws (the drain frame)");
         assert!(model.is_quitting());
         // Exactly one interrupt is consumable.
         assert!(matches!(inbox.next_interrupt(), Interrupt));
@@ -1232,8 +1327,8 @@ mod tests {
         // modal's `y` forces).
         let inbox = Arc::new(InterruptInbox::new());
         let mut model = control_model();
-        let step = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
-        assert_eq!(step, Step::Continue);
+        let d = dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None);
+        assert_eq!(d.step, Step::Continue);
         assert!(model.is_quitting());
         assert!(
             !model.is_confirming_force(),
@@ -1260,8 +1355,8 @@ mod tests {
         let mut model = control_model();
         dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // first interrupt
         dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // modal up
-        let step = dispatch_control(Ok(Control::ForceConfirmed), &mut model, None, &inbox, None);
-        assert_eq!(step, Step::Continue);
+        let d = dispatch_control(Ok(Control::ForceConfirmed), &mut model, None, &inbox, None);
+        assert_eq!(d.step, Step::Continue);
         // Two interrupts are now consumable (first graceful, second forced).
         assert!(matches!(inbox.next_interrupt(), Interrupt));
         assert!(matches!(inbox.next_interrupt(), Interrupt));
@@ -1276,8 +1371,9 @@ mod tests {
         dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // first interrupt
         dispatch_control(Ok(Control::Quit), &mut model, None, &inbox, None); // modal up
         assert!(model.is_confirming_force());
-        let step = dispatch_control(Ok(Control::ForceCancelled), &mut model, None, &inbox, None);
-        assert_eq!(step, Step::Continue);
+        let d = dispatch_control(Ok(Control::ForceCancelled), &mut model, None, &inbox, None);
+        assert_eq!(d.step, Step::Continue);
+        assert!(d.redraw, "dismissing the modal redraws");
         assert!(!model.is_confirming_force(), "cancel dismisses the modal");
         assert!(model.is_quitting(), "still draining after cancel");
         // Only the first interrupt was ever raised.
@@ -1334,14 +1430,15 @@ mod tests {
             },
             Instant::now(),
         );
-        let step = dispatch_control(
+        let d = dispatch_control(
             Ok(Control::StopSelected),
             &mut model,
             Some(&sender),
             &inbox,
             None,
         );
-        assert_eq!(step, Step::Continue);
+        assert_eq!(d.step, Step::Continue);
+        assert!(d.redraw, "a real stop transition redraws");
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServiceControl::Stop(name) if name == "deploy_stage"
@@ -1362,34 +1459,40 @@ mod tests {
 
         // `x` (stop) on the idle selected service → Stop(deploy_stage). Matched via
         // `matches!` since `ServiceControl` is no longer `PartialEq` (ADR-0028).
-        let step = dispatch_control(
+        let d = dispatch_control(
             Ok(Control::StopSelected),
             &mut model,
             Some(&sender),
             &inbox,
             None,
         );
-        assert_eq!(step, Step::Continue);
+        assert_eq!(d.step, Step::Continue);
+        assert!(d.redraw, "a real stop transition redraws");
         assert!(matches!(
             rx.try_recv().unwrap(),
             ServiceControl::Stop(name) if name == "deploy_stage"
         ));
 
-        // Once quitting, start/stop are inert (fall through the gated arms).
+        // Once quitting, start/stop are inert (fall through the gated arms) — and inert
+        // means no redraw.
         begin_quit(&mut model, &inbox);
-        dispatch_control(
+        let stop = dispatch_control(
             Ok(Control::StopSelected),
             &mut model,
             Some(&sender),
             &inbox,
             None,
         );
-        dispatch_control(
+        let start = dispatch_control(
             Ok(Control::StartSelected),
             &mut model,
             Some(&sender),
             &inbox,
             None,
+        );
+        assert!(
+            !stop.redraw && !start.redraw,
+            "gated-while-quitting start/stop do not redraw"
         );
         assert!(
             rx.try_recv().is_err(),
@@ -1402,14 +1505,15 @@ mod tests {
         use afkd_tui::UiIntent;
         let inbox = Arc::new(InterruptInbox::new());
         let mut model = control_model();
-        // Before quitting: `l` opens the log view.
-        dispatch_control(
+        // Before quitting: `l` opens the log view — an applied intent redraws.
+        let d = dispatch_control(
             Ok(Control::Intent(UiIntent::LogToggle)),
             &mut model,
             None,
             &inbox,
             None,
         );
+        assert!(d.redraw, "an applied intent redraws");
         assert!(model.is_log_view());
         // Back to the list, begin quitting, then `l` is gated.
         dispatch_control(
@@ -1420,12 +1524,16 @@ mod tests {
             None,
         );
         begin_quit(&mut model, &inbox);
-        dispatch_control(
+        let gated = dispatch_control(
             Ok(Control::Intent(UiIntent::LogToggle)),
             &mut model,
             None,
             &inbox,
             None,
+        );
+        assert!(
+            !gated.redraw,
+            "an intent gated while quitting does not redraw"
         );
         assert!(
             !model.is_log_view(),
@@ -1437,16 +1545,120 @@ mod tests {
     fn dispatch_continue_is_a_noop_and_err_stops_the_loop() {
         let inbox = Arc::new(InterruptInbox::new());
         let mut model = control_model();
-        // A no-actionable poll keeps the loop going without touching the model.
+        // A no-actionable poll keeps the loop going without touching the model — and
+        // without a redraw (an idle tick paints nothing).
         assert_eq!(
             dispatch_control(Ok(Control::Continue), &mut model, None, &inbox, None),
-            Step::Continue,
+            Dispatched {
+                step: Step::Continue,
+                redraw: false,
+            },
         );
         assert!(!model.is_quitting());
         // A terminal read error stops the loop so the RAII guard restores the TTY.
         assert_eq!(
             dispatch_control(Err(()), &mut model, None, &inbox, None),
-            Step::Stop,
+            Dispatched {
+                step: Step::Stop,
+                redraw: false,
+            },
+        );
+    }
+
+    #[test]
+    fn should_draw_gates_idle_but_paints_on_change_or_heartbeat() {
+        // AC #1/#2: an idle, non-heartbeat iteration paints nothing; any change term or
+        // the heartbeat paints. Together, ~9 idle iterations/sec skip the paint and the
+        // 1 heartbeat/sec paints.
+        assert!(
+            !should_draw(false, false, false, false),
+            "idle paints nothing"
+        );
+        assert!(should_draw(false, false, false, true), "heartbeat paints");
+        assert!(
+            should_draw(true, false, false, false),
+            "carried keypress paints"
+        );
+        assert!(
+            should_draw(false, true, false, false),
+            "a folded event paints"
+        );
+        assert!(
+            should_draw(false, false, true, false),
+            "a visible log line paints"
+        );
+    }
+
+    #[test]
+    fn log_redraw_only_when_the_log_view_is_open() {
+        // AC #4: a log line paints only where visible — line + log view open. A line while
+        // on the main/info view, or no line at all, does not.
+        assert!(log_redraw(true, true), "line + log view open → paint");
+        assert!(
+            !log_redraw(true, false),
+            "line while list/info view → no paint"
+        );
+        assert!(!log_redraw(false, true), "no line → no paint");
+    }
+
+    #[test]
+    fn dispatch_redraw_tracks_whether_the_control_mutated() {
+        // AC #3: a control that mutates visible state redraws; a gated-out one does not.
+        let inbox = Arc::new(InterruptInbox::new());
+        let (sender, _rx) = control_channel();
+        let mut model = control_model();
+        // Arm then stop the selected service so `s` is a real start transition.
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::Paused {
+                service: "deploy_stage".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        // `s` on a stopped selected service → a real transition → redraw.
+        let start = dispatch_control(
+            Ok(Control::StartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(start.redraw, "a real start transition redraws");
+
+        // A navigation intent is a real keypress → redraw (even at a boundary: a safe
+        // over-count).
+        let nav = dispatch_control(
+            Ok(Control::Intent(afkd_tui::UiIntent::SelectDown)),
+            &mut model,
+            None,
+            &inbox,
+            None,
+        );
+        assert!(nav.redraw, "a navigation keypress redraws");
+
+        // `s` gated out on an idle service (start needs stopped/ERR) → no send, no redraw.
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        let gated = dispatch_control(
+            Ok(Control::StartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(
+            !gated.redraw,
+            "a gated `s` on an already-idle service does not redraw"
         );
     }
 

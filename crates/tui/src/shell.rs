@@ -214,13 +214,19 @@ pub struct Shell {
     /// selection (via the layout's `selected`) — the model is the source of truth;
     /// this is ratatui's mirror so the `> ` cursor highlight and scrolling follow it.
     table_state: TableState,
-    /// When the last activity sample was taken. The shell owns this clock; on each
-    /// [`draw`](Shell::draw) it gates [`DashboardModel::sample_activity`] to the
-    /// [`SAMPLE_CADENCE`] so every card's sparkline advances on one steady interval,
-    /// not per-fire. Initialised at [`enter`](Shell::enter). The model stays clock-free
-    /// (it receives `now` as data); the cadence decision lives here, in the lone
-    /// effectful module.
-    last_sample: Instant,
+    /// Session start, set once at [`enter`](Shell::enter). The sample clock is anchored
+    /// here so its floored-second buckets ([`sample_bucket`]) have a fixed phase — a
+    /// change-driven paint in between never shifts the phase the way an advance-to-`now`
+    /// cursor would under tick jitter.
+    anchor: Instant,
+    /// The last floored-second bucket a sample was taken in. On each
+    /// [`draw`](Shell::draw) the shell gates [`DashboardModel::sample_activity`] on a new
+    /// bucket ([`bucket_due`]) so every card's sparkline advances on one steady
+    /// [`SAMPLE_CADENCE`] interval, not per-fire. The drive loop reads the **same** clock
+    /// through [`heartbeat_due`](Shell::heartbeat_due), so the idle repaint and the sample
+    /// can never fall out of phase. The model stays clock-free (it receives `now` as
+    /// data); the cadence decision lives here, in the lone effectful module.
+    sampled_bucket: u64,
 }
 
 /// How often the shell samples activity onto every card's sparkline ring (point 4): a
@@ -318,7 +324,8 @@ impl Shell {
             style: DEFAULT_SPARK_STYLE,
             color: color_enabled(),
             table_state: TableState::default(),
-            last_sample: Instant::now(),
+            anchor: Instant::now(),
+            sampled_bucket: 0,
         })
     }
 
@@ -332,9 +339,9 @@ impl Shell {
         // Drive the steady-cadence activity sampling before either view branch, so the
         // sparklines keep advancing even while the log view is open. The model gets
         // `now` as data; the cadence gate (a pure decision) lives here in the shell.
-        if sample_due(now, self.last_sample, SAMPLE_CADENCE) {
+        if bucket_due(self.anchor, now, self.sampled_bucket, SAMPLE_CADENCE) {
             model.sample_activity(now);
-            self.last_sample = now;
+            self.sampled_bucket = sample_bucket(self.anchor, now, SAMPLE_CADENCE);
         }
         // Deepen every card's sparkline ring to the live Activity width (a high-water grow,
         // ADR-0036). Symmetric with the sampling above: the shell owns the terminal and hands
@@ -351,6 +358,18 @@ impl Shell {
             return self.draw_log(model, now);
         }
         self.draw_list(model, now)
+    }
+
+    /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has
+    /// begun since the last sample. The drive loop reads this to paint at most once per
+    /// wall-second when nothing else changed. It reads the **same** clock
+    /// (`anchor`/`sampled_bucket`/[`SAMPLE_CADENCE`]) that [`draw`](Shell::draw) samples
+    /// on, so a due heartbeat forces the paint that then takes the on-schedule sample —
+    /// the repaint and the sample are one clock, never two out-of-phase ones. Trivial
+    /// effect-free glue over the tested [`bucket_due`]; touches no terminal (the shell
+    /// stays the lone effectful module).
+    pub fn heartbeat_due(&self, now: Instant) -> bool {
+        bucket_due(self.anchor, now, self.sampled_bucket, SAMPLE_CADENCE)
     }
 
     /// Render the **list** view (the default, and the log/info fallback). Resolves the
@@ -1020,12 +1039,23 @@ fn fails_style(fail_count: u64, color: bool) -> Style {
     }
 }
 
-/// Whether an activity sample is due: at least `cadence` has elapsed since `last`.
-/// Pulled out as a pure decision so the cadence gate in [`Shell::draw`] is unit-tested
-/// rather than buried in the effectful draw (the clock — `now` — is still supplied by
-/// the shell).
-fn sample_due(now: Instant, last: Instant, cadence: Duration) -> bool {
-    now.saturating_duration_since(last) >= cadence
+/// The floored-second bucket `now` falls in, measured from the session `anchor`: how
+/// many whole `cadence` intervals have elapsed since enter. A **pure** function of `now`
+/// (never of the last sample instant), so interleaved change-driven paints never shift a
+/// later bucket's phase. Expressed against `cadence` (not a bare `.as_secs()`) so the
+/// `cadence_matches_busy_ceiling` drift guard (`SAMPLE_CADENCE` ↔ `BUSY_CEILING_MS`,
+/// ADR-0036) keeps holding.
+fn sample_bucket(anchor: Instant, now: Instant, cadence: Duration) -> u64 {
+    (now.saturating_duration_since(anchor).as_millis() / cadence.as_millis().max(1)) as u64
+}
+
+/// Whether a new sample/heartbeat bucket has begun: the current [`sample_bucket`] is past
+/// the last one `sampled`. Pulled out as a pure decision so the cadence gate in
+/// [`Shell::draw`] and the loop's [`heartbeat_due`](Shell::heartbeat_due) read one tested
+/// clock rather than burying it in the effectful draw (the clock — `now` — is still
+/// supplied by the shell).
+fn bucket_due(anchor: Instant, now: Instant, sampled: u64, cadence: Duration) -> bool {
+    sample_bucket(anchor, now, cadence) > sampled
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
@@ -1957,15 +1987,87 @@ mod tests {
     }
 
     #[test]
-    fn sample_due_fires_only_after_the_cadence_elapses() {
-        let t0 = Instant::now();
-        let cadence = Duration::from_secs(1);
-        // Just short of the cadence → not due; at/after it → due.
-        assert!(!sample_due(t0 + Duration::from_millis(999), t0, cadence));
-        assert!(sample_due(t0 + Duration::from_millis(1000), t0, cadence));
-        assert!(sample_due(t0 + Duration::from_secs(5), t0, cadence));
-        // A `now` before `last` (clock jitter) is never due (saturating).
-        assert!(!sample_due(t0, t0 + Duration::from_secs(1), cadence));
+    fn sample_bucket_is_anchored_and_monotonic() {
+        // AC #6: the sample clock is a pure, anchored function of `now` — no phase drift
+        // from change-driven paints in between.
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        assert_eq!(sample_bucket(anchor, anchor, cad), 0, "at the anchor → 0");
+        assert_eq!(
+            sample_bucket(anchor, anchor + Duration::from_millis(999), cad),
+            0,
+            "just under one cadence → still 0"
+        );
+        assert_eq!(
+            sample_bucket(anchor, anchor + Duration::from_secs(1), cad),
+            1,
+            "one cadence → 1"
+        );
+        assert_eq!(
+            sample_bucket(anchor, anchor + Duration::from_secs(5), cad),
+            5,
+            "five cadences → 5"
+        );
+        // Purely a function of `now`: querying an intermediate instant never shifts a
+        // later bucket (calling it at 2.5 s does not perturb the 5 s answer).
+        let _ = sample_bucket(anchor, anchor + Duration::from_millis(2500), cad);
+        assert_eq!(
+            sample_bucket(anchor, anchor + Duration::from_secs(5), cad),
+            5
+        );
+        // A `now` before the anchor (clock jitter) saturates to bucket 0.
+        assert_eq!(
+            sample_bucket(anchor + Duration::from_secs(1), anchor, cad),
+            0
+        );
+    }
+
+    #[test]
+    fn heartbeat_fires_once_per_wall_second() {
+        // AC #1: stepping `now` in 100 ms increments across 3 s, taking a sample (advancing
+        // the bucket) on each due tick, fires exactly one heartbeat/paint per wall-second.
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        let mut sampled = 0u64;
+        let mut fires = 0;
+        for step in 1..=30 {
+            let now = anchor + Duration::from_millis(100 * step);
+            if bucket_due(anchor, now, sampled, cad) {
+                fires += 1;
+                sampled = sample_bucket(anchor, now, cad);
+            }
+        }
+        assert_eq!(fires, 3, "one heartbeat/paint per wall-second over 3 s");
+    }
+
+    #[test]
+    fn heartbeat_and_sample_share_one_bucket() {
+        // AC #5: once a bucket fires and `sampled` is advanced, the predicate is false for
+        // every `now` within that same bucket and true again only at the next boundary —
+        // the loop's read and the draw's gate are one clock, never double-firing in a
+        // second.
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        // First bucket (1 s) fires; advance `sampled` as `draw` would.
+        let at_one = anchor + Duration::from_secs(1);
+        assert!(bucket_due(anchor, at_one, 0, cad));
+        let sampled = sample_bucket(anchor, at_one, cad);
+        assert_eq!(sampled, 1);
+        // Within the same bucket: not due at any sub-cadence instant.
+        assert!(!bucket_due(anchor, at_one, sampled, cad));
+        assert!(!bucket_due(
+            anchor,
+            at_one + Duration::from_millis(500),
+            sampled,
+            cad
+        ));
+        // Only the next boundary is due again.
+        assert!(bucket_due(
+            anchor,
+            anchor + Duration::from_secs(2),
+            sampled,
+            cad
+        ));
     }
 
     #[test]
