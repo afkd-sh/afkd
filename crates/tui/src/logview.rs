@@ -10,8 +10,8 @@
 //!
 //! Each stored line renders as a **time-only** `HH:MM:SS.mmm` stamp, its `[label]`
 //! tag, and the message (ADR-0042); long lines are **wrapped by display width** (never
-//! truncated), continuation rows hanging `|>` at a fixed 13-column indent; and a
-//! synthesized `-- YYYY-MM-DD --` day marker heads the log and marks every civil-day
+//! truncated), continuation rows aligned-hang (no marker) at a fixed 13-column indent;
+//! and a synthesized `-- YYYY-MM-DD --` day marker heads the log and marks every civil-day
 //! rollover. All scroll math counts **physical rows** — a wrapped line spans several,
 //! a marker is one — so `total` is the whole-ring physical count and is width-coupled.
 
@@ -159,15 +159,15 @@ fn footer(following: bool) -> String {
     )
 }
 
-/// The fixed continuation hang (ADR-0042): 13 spaces, then the literal two-char ASCII
-/// `|>`, then one space — 16 display columns total. So a wrapped line's `|>` sits in
-/// the label column (0-based 13, where the timestamp+space ends) and its continued text
-/// resumes at 0-based 16.
-const CONT_HANG: &str = "             |> ";
+/// The fixed continuation hang (ADR-0042): 13 spaces, no marker — an aligned hang. So a
+/// wrapped line's continued text resumes at 0-based column 13 (under the first row's
+/// `[label]`, where the timestamp+space ends), the aligned indent alone signalling the
+/// continuation.
+const CONT_HANG: &str = "             ";
 
-/// The display width the [`CONT_HANG`] occupies (16 columns), subtracted from a
+/// The display width the [`CONT_HANG`] occupies (13 columns), subtracted from a
 /// continuation row's content budget.
-const CONT_INDENT: usize = 16;
+const CONT_INDENT: usize = 13;
 
 /// The time-only stamp `HH:MM:SS.mmm` — exactly 12 display columns, milliseconds kept
 /// (ADR-0042). The date is deliberately absent; the day marker carries it.
@@ -191,7 +191,7 @@ pub(crate) fn civil_date(t: &StampTime) -> (i32, u8, u8) {
 
 /// Wrap `logical` to physical rows of at most `width` **display columns** each
 /// (ADR-0042): the first row budgets the full `width`; each continuation row hangs the
-/// fixed [`CONT_HANG`] (`|>` at col 13, text at col 16) and budgets `width - 16`. Both
+/// fixed 13-space [`CONT_HANG`] (text resumes at col 13) and budgets `width - 13`. Both
 /// budgets floor to one column, so a degenerate width (narrower than the indent, or a
 /// single glyph wider than the budget) does a best-effort minimum-one-column hard split
 /// that **never panics and never drops a glyph**. Always returns ≥ 1 row.
@@ -455,11 +455,11 @@ mod tests {
     }
 
     /// A line mixing narrow + EAW-wide glyphs longer than the width wraps into rows
-    /// each ≤ the budget *by display width*, each continuation hangs `|>` at the fixed
-    /// 13-column indent (text at 16), and concatenating the stripped rows recovers the
-    /// full text (nothing truncated).
+    /// each ≤ the budget *by display width*, each continuation aligned-hangs (no marker) at
+    /// the fixed 13-column indent (text resumes at col 13, budget `width - 13`), and
+    /// concatenating the stripped rows recovers the full text (nothing truncated).
     #[test]
-    fn wraps_by_display_width_with_the_pipe_hang() {
+    fn wraps_by_display_width_with_the_aligned_hang() {
         let width = 20;
         let logical = "narrow 世界 and more text that surely exceeds twenty display columns";
         let rows = wrap(logical, width);
@@ -468,13 +468,26 @@ mod tests {
         for cont in &rows[1..] {
             assert!(
                 cont.starts_with(CONT_HANG),
-                "continuation hangs `|>`: {cont:?}"
+                "continuation aligned-hangs: {cont:?}"
             );
-            // `|>` sits at 0-based col 13, continued text at col 16.
-            assert_eq!(&cont[..CONT_HANG.len()], "             |> ");
+            // The hang is 13 spaces — no marker — and text resumes at 0-based col 13.
+            assert_eq!(&cont[..CONT_INDENT], "             ");
+            // No continuation marker of any kind, and the char at col 13 is not `|`.
+            assert!(!cont.contains("|>"), "no `|>` marker: {cont:?}");
+            assert!(
+                !cont.contains('↳') && !cont.contains('⋮'),
+                "no unicode marker: {cont:?}"
+            );
+            assert_ne!(&cont[CONT_INDENT..CONT_INDENT + 1], "|", "no `|` at col 13");
             assert!(
                 UnicodeWidthStr::width(cont.as_str()) <= width,
                 "row ≤ width: {cont:?}"
+            );
+            // The continuation content honours the `width - 13` budget.
+            let remainder = cont.strip_prefix(CONT_HANG).unwrap();
+            assert!(
+                UnicodeWidthStr::width(remainder) <= width - CONT_INDENT,
+                "content ≤ width - 13: {cont:?}"
             );
         }
         let mut recovered = rows[0].clone();
@@ -513,6 +526,40 @@ mod tests {
             recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap());
         }
         assert_eq!(recovered, long);
+    }
+
+    /// With the marker gone, a continuation row is still unambiguously identifiable —
+    /// the format is timestamp-led, so a first row leads with an `HH:MM:SS` digit, a day
+    /// marker with `-- `, and a continuation with the 13-space aligned hang. The leading
+    /// whitespace alone tells the three row kinds apart.
+    #[test]
+    fn continuation_is_distinguishable_by_leading_whitespace() {
+        let mut ring = LogRing::new(10);
+        ring.push(LogEntry {
+            stamp: stamp_at(26),
+            text: "a long same-day line that surely wraps past twenty display columns".into(),
+        });
+        let rows = expand(&ring, 20);
+        assert!(rows.len() > 2, "the long line wraps: {rows:?}");
+        // Row 0 is the day marker, row 1 the timestamp-led first row of the wrapped line.
+        assert!(rows[0].starts_with("-- "), "day marker: {:?}", rows[0]);
+        assert!(
+            rows[1].starts_with(|c: char| c.is_ascii_digit()),
+            "first row is timestamp-led: {:?}",
+            rows[1]
+        );
+        // Every continuation row leads with a space, and never a digit or `-`, so the
+        // leading whitespace distinguishes it from a first row or a day marker.
+        for cont in &rows[2..] {
+            assert!(
+                cont.starts_with(' '),
+                "continuation leads with space: {cont:?}"
+            );
+            assert!(
+                !cont.starts_with(|c: char| c.is_ascii_digit() || c == '-'),
+                "not a first row or marker: {cont:?}"
+            );
+        }
     }
 
     // ---- ADR-0027/0042 layout + physical-row scroll -------------------------
