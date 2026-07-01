@@ -41,12 +41,11 @@ pub(crate) const RING_CAPACITY_FLOOR: usize = 256;
 /// A **transient** fire fault no longer changes state (it bumps the Errors column and
 /// the service stays `Idle`); only an unrecoverable exit reaches `Crashed`.
 ///
-/// [`Exiting`](Badge::Exiting) is retained as a valid badge/glyph but is **no longer
-/// produced by the quit overlay**: the quit frame now shows **per-card** drain progress
-/// (ADR-0026). As each service's thread joins, the engine emits `service_paused(true)`,
-/// which settles that card to [`Stopped`](Badge::Stopped) through the normal fold; the
-/// layout renders every not-yet-settled card as [`stopping`](Badge::Stopping) while
-/// quitting. The stored badge is still untouched by the overlay (it only reads it).
+/// The quit overlay shows **per-card** drain progress (ADR-0026). As each service's
+/// thread joins, the engine emits `service_paused(true)`, which settles that card to
+/// [`Stopped`](Badge::Stopped) through the normal fold; the layout renders every
+/// not-yet-settled card as [`stopping`](Badge::Stopping) while quitting. The stored
+/// badge is untouched by the overlay (it only reads it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
     /// Arming: the thread is spawning / `init` is running, before it goes `Idle`. A
@@ -66,17 +65,11 @@ pub enum Badge {
     /// terminal alarm state; a `Start` recovers it. Distinct from a transient fire
     /// fault, which leaves the service `Idle`.
     Crashed,
-    /// Draining toward a graceful quit (displayed as `exit`, ADR-0025/ADR-0026). Not a
-    /// stored state a fold ever sets. Retained as a valid badge/glyph, but **no longer
-    /// produced by the quit overlay**: the quit frame now renders each card by its real
-    /// per-service drain state (`stopping`/`stopped`), so nothing substitutes `Exiting`
-    /// any more (see [`DashboardModel::is_quitting`] and the type-level note above).
-    Exiting,
 }
 
 impl Badge {
     /// The label rendered in the list's `state` cell: the full state word
-    /// (`Starting` / `Idle` / `Busy` / `Stopping` / `Stopped` / `Crashed` / `Exiting`).
+    /// (`Starting` / `Idle` / `Busy` / `Stopping` / `Stopped` / `Crashed`).
     ///
     /// **Casing system (ADR-0032).** A status *state word* is a named status **value**,
     /// exactly like the Title-Case column labels ([`COLUMN_HEADERS`]), so it leads with a
@@ -97,7 +90,6 @@ impl Badge {
             Badge::Stopping => "Stopping",
             Badge::Stopped => "Stopped",
             Badge::Crashed => "Crashed",
-            Badge::Exiting => "Exiting",
         }
     }
 
@@ -118,7 +110,7 @@ impl Badge {
     /// Whether the service is **alive** for the sparkline baseline gate (ADR-0036): the
     /// four live/transitional states (`Starting`/`Idle`/`Busy`/`Stopping`) render a
     /// baseline low line under the Activity column, while the terminal / not-running
-    /// states (`Stopped`/`Crashed`/`Exiting`) may render blank. The single source of the
+    /// states (`Stopped`/`Crashed`) may render blank. The single source of the
     /// alive ⟹ baseline gate `layout.rs` feeds to [`sparkline`](crate::sparkline::sparkline).
     pub fn is_alive(self) -> bool {
         matches!(
@@ -127,35 +119,27 @@ impl Badge {
         )
     }
 
-    /// The leading status glyph for the `state` cell. Alignment is load-bearing, so
-    /// the set is the geometric narrow family: `●` idle, `►` busy, `✗` crashed, `◓`
-    /// stopping/exiting (half-filled = draining/in-transition), `◒` stopped, `◌`
-    /// starting (dotted circle = forming/not-yet-armed). `►` (U+25BA, EAW *Narrow*,
-    /// range `25B8..25BB`), the half-circles
-    /// `◓`/`◒` (U+25D3/U+25D2), and `◌` (U+25CC) are East Asian Width *Narrow* and carry
-    /// **no** emoji-variation sequence, unlike the old `▶`/`◐` (U+25B6/U+25D0, EAW
-    /// *Ambiguous* with emoji-presentation), which an emoji-first terminal could render
-    /// wide and shift every column to their right.
+    /// The leading status glyph for the `state` cell: `●` idle, `▶` busy, `✕` crashed,
+    /// `◐` stopping (half-filled = draining/in-transition), `○` stopped, `◌` starting
+    /// (dotted circle = forming/not-yet-armed).
     ///
-    /// `stopping` and `exiting` share `◓` (both are drains): a per-service control stop
-    /// and the whole-dashboard quit overlay never apply to the same cell at once, so the
-    /// glyph never has to tell them apart.
-    ///
-    /// One caveat, honestly recorded: `●` (U+25CF, BLACK CIRCLE) is itself EAW
-    /// *Ambiguous* — a CJK-wide terminal may render it double-width. The single-width
-    /// guarantee is therefore **best-effort**: it holds on non-CJK terminals and on any
-    /// terminal configured ambiguous=narrow (the common default). `●` is kept because it
-    /// is the conventional idle dot the ADR-0025 frame uses; the other glyphs are all
-    /// unambiguously Narrow.
+    /// Alignment matters, but this set is **not** uniformly East Asian Width *Narrow*:
+    /// `▶` (U+25B6) and `◐` (U+25D0) are EAW *Ambiguous* with emoji-presentation, and
+    /// `○` (U+25CB) and the pre-existing `●` (U+25CF) are EAW *Ambiguous* too — an
+    /// emoji-first or CJK-wide terminal may render any of them double-width and shift the
+    /// columns to their right. The single-width guarantee is therefore **best-effort**:
+    /// it holds on non-CJK terminals and on any terminal configured ambiguous=narrow (the
+    /// common default), matching how `●` was already caveated. These glyphs are the
+    /// deliberate authored choice for the state vocabulary; `✕` (U+2715) and `◌`
+    /// (U+25CC) are unambiguously Narrow.
     pub fn glyph(self) -> char {
         match self {
             Badge::Starting => '◌',
             Badge::Idle => '●',
-            Badge::Busy => '►',
-            Badge::Stopping => '◓',
-            Badge::Stopped => '◒',
-            Badge::Crashed => '✗',
-            Badge::Exiting => '◓',
+            Badge::Busy => '▶',
+            Badge::Stopping => '◐',
+            Badge::Stopped => '○',
+            Badge::Crashed => '✕',
         }
     }
 }
@@ -2423,7 +2407,7 @@ mod tests {
         for badge in [Badge::Starting, Badge::Idle, Badge::Busy, Badge::Stopping] {
             assert!(badge.is_alive(), "{badge:?} is alive");
         }
-        for badge in [Badge::Stopped, Badge::Crashed, Badge::Exiting] {
+        for badge in [Badge::Stopped, Badge::Crashed] {
             assert!(!badge.is_alive(), "{badge:?} is not alive");
         }
     }
@@ -2866,7 +2850,8 @@ mod tests {
     fn begin_quitting_sets_the_flag_and_is_idempotent() {
         // `q` enters quitting mode (ADR-0026); a second `q` is a no-op here — the force
         // path is the confirm modal's `y`, not a distinct key. The stored badges are
-        // untouched — the quit frame reads them, it never folds `Exiting` into a card.
+        // untouched — the quit frame reads them, it never folds a distinct quit state
+        // into a card.
         let mut m = five();
         m.apply(
             ServiceEvent::FireStarted {
@@ -2883,8 +2868,17 @@ mod tests {
         assert!(m.is_quitting());
         // The fold is unchanged: deploy_stage is still busy under the overlay.
         assert_eq!(card(&m, "deploy_stage").badge, Badge::Busy);
-        // No card ever stores Exiting (no fold sets it; the quit frame only reads badges).
-        assert!(m.cards.iter().all(|c| c.badge != Badge::Exiting));
+        // Every stored badge is one the normal fold can actually set — the quit frame only
+        // reads badges, it never substitutes a distinct quit state into a card.
+        assert!(m.cards.iter().all(|c| matches!(
+            c.badge,
+            Badge::Starting
+                | Badge::Idle
+                | Badge::Busy
+                | Badge::Stopping
+                | Badge::Stopped
+                | Badge::Crashed
+        )));
     }
 
     #[test]

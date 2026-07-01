@@ -117,10 +117,11 @@ pub fn list_view(
     let uptime = now.saturating_duration_since(model.started);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the
     // drain + its in-flight count (ADR-0026 frame); running/stopped lead with the dot +
-    // service count. `◓`/`●` are the same width-1 glyphs the rows show. The run-state
-    // word is a named status *value*, so it is **capitalized** (`Running`/`Stopped`/
-    // `Quitting`) — ADR-0032, the same rule as [`Badge::label`]. The descriptive clause
-    // around it stays lowercase prose (`draining N in-flight`, `up`, `service(s)`).
+    // service count. `●` is the same width-1 idle glyph the rows show; the quit dot is
+    // `◓`. The run-state word is a named status *value*, so it is **capitalized**
+    // (`Running`/`Stopped`/`Quitting`) — ADR-0032, the same rule as [`Badge::label`]. The
+    // descriptive clause around it stays lowercase prose (`draining N in-flight`, `up`,
+    // `service(s)`).
     let up = format_uptime(uptime);
     let svc = model.cards.len();
     // The session usage counter (ADR usage feature): total tokens + cost across all
@@ -560,8 +561,7 @@ mod tests {
         assert_eq!(Badge::Stopping.label(), "Stopping");
         assert_eq!(Badge::Stopped.label(), "Stopped");
         assert_eq!(Badge::Crashed.label(), "Crashed");
-        assert_eq!(Badge::Exiting.label(), "Exiting");
-        // All glyphs are the single-width geometric set the table alignment depends on.
+        // All glyphs are the authored state-vocabulary set the table renders.
         for b in [
             Badge::Starting,
             Badge::Idle,
@@ -569,33 +569,39 @@ mod tests {
             Badge::Stopping,
             Badge::Stopped,
             Badge::Crashed,
-            Badge::Exiting,
         ] {
-            assert!(['●', '►', '✗', '◓', '◒', '◌'].contains(&b.glyph()));
+            assert!(['●', '▶', '✕', '◐', '○', '◌'].contains(&b.glyph()));
         }
     }
 
     #[test]
-    fn state_glyphs_are_pinned_to_narrow_codepoints() {
-        // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN, not a true
-        // width proof — it pins each state-cell glyph to a known codepoint so a careless
-        // swap to a wide/emoji form is caught. The geometric family chosen in slice 5 is
-        // East Asian Width Narrow and carries no emoji-variation sequence, so on a normal
-        // terminal it renders width-1. ONE honest caveat: `●` (U+25CF) is EAW=Ambiguous,
-        // so a CJK-wide terminal *may* render it double-width; the single-width guarantee
-        // is best-effort (holds on non-CJK / ambiguous=narrow terminals, the common
-        // default). `●` is kept because it is the ADR-0025 idle dot; the rest are
-        // unambiguously Narrow. The old `▶`(U+25B6) / `◐`(U+25D0) were EAW=Ambiguous +
-        // emoji-presentation and are gone (the forbidden check below pins that).
+    fn state_glyphs_are_pinned_to_codepoints() {
+        // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN — it ties each
+        // state-cell glyph to a known codepoint so a careless swap is caught. This set is
+        // the deliberate authored vocabulary and is NOT uniformly East Asian Width Narrow:
+        // `▶`(U+25B6), `◐`(U+25D0), `○`(U+25CB) and the pre-existing `●`(U+25CF) are
+        // EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
+        // double-width. The single-width guarantee is therefore best-effort (holds on
+        // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
+        // `◌`(U+25CC) are unambiguously Narrow. The old `►`(U+25BA) / `◓`(U+25D3) /
+        // `◒`(U+25D2) / `✗`(U+2717) forms are gone (the forbidden check below pins that).
+        // Keyed by the actual variant, so every arm of `Badge::glyph()` — Crashed
+        // included — is tied to its exact codepoint here (the pin bites the fn, not a
+        // literal repeated back to itself).
         let pinned = [
-            ('●', 0x25CF), // idle     — BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
-            ('►', 0x25BA), // busy     — BLACK RIGHT-POINTING POINTER (EAW=N, range 25B8..25BB)
-            ('✗', 0x2717), // crashed  — BALLOT X (EAW=N)
-            ('◓', 0x25D3), // stopping/exiting — CIRCLE WITH UPPER HALF BLACK (EAW=N)
-            ('◒', 0x25D2), // stopped  — CIRCLE WITH LOWER HALF BLACK (EAW=N)
-            ('◌', 0x25CC), // starting — DOTTED CIRCLE (EAW=N)
+            (Badge::Idle, '●', 0x25CF), // BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
+            (Badge::Busy, '▶', 0x25B6), // BLACK RIGHT-POINTING TRIANGLE (EAW=Ambiguous)
+            (Badge::Crashed, '✕', 0x2715), // MULTIPLICATION X (EAW=N)
+            (Badge::Stopping, '◐', 0x25D0), // CIRCLE WITH LEFT HALF BLACK (EAW=Ambiguous)
+            (Badge::Stopped, '○', 0x25CB), // WHITE CIRCLE (EAW=Ambiguous)
+            (Badge::Starting, '◌', 0x25CC), // DOTTED CIRCLE (EAW=N)
         ];
-        for (glyph, codepoint) in pinned {
+        for (badge, glyph, codepoint) in pinned {
+            assert_eq!(
+                badge.glyph(),
+                glyph,
+                "{badge:?} drifted from its pinned glyph"
+            );
             assert_eq!(
                 glyph as u32, codepoint,
                 "glyph {glyph:?} drifted from its pinned codepoint"
@@ -604,14 +610,20 @@ mod tests {
             // regression guard. All chosen glyphs are in the BMP (≤ 3 UTF-8 bytes).
             assert!(glyph.len_utf8() <= 3, "BMP glyph, one cell");
         }
-        // The chosen busy/exiting/stop glyphs are NOT the banned emoji-presentation
-        // ambiguous forms.
-        for forbidden in ['▶', '◐'] {
+        // The superseded forms no longer appear in any state cell.
+        for old in ['►', '◓', '◒', '✗'] {
             assert!(
-                ![Badge::Busy, Badge::Exiting, Badge::Starting, Badge::Stopped]
-                    .iter()
-                    .any(|b| b.glyph() == forbidden),
-                "the emoji-presentation glyph {forbidden:?} must not appear in a state cell",
+                ![
+                    Badge::Starting,
+                    Badge::Idle,
+                    Badge::Busy,
+                    Badge::Stopping,
+                    Badge::Stopped,
+                    Badge::Crashed,
+                ]
+                .iter()
+                .any(|b| b.glyph() == old),
+                "the superseded glyph {old:?} must not appear in a state cell",
             );
         }
     }
@@ -762,7 +774,7 @@ mod tests {
 
     #[test]
     fn quitting_suppresses_the_stale_and_orphan_tags() {
-        // While quitting every row is the `exiting` overlay; the reconcile tags are
+        // While quitting every row is the `stopping` overlay; the reconcile tags are
         // suppressed so the drain frame is not cluttered with config-state hints.
         let mut m = model();
         m.apply(
@@ -1088,8 +1100,8 @@ mod tests {
     #[test]
     fn quitting_renders_draining_cards_stopping_and_settled_cards_stopped() {
         // ADR-0026 quit frame: while quitting, each row renders its REAL drain state, not
-        // a uniform `exiting`. A still-draining busy card reads `stopping` and keeps its
-        // elapsed time; a card the engine has settled (`Paused(true)` → `Stopped`) reads
+        // a uniform quit-drain frame. A still-draining busy card reads `stopping` and keeps
+        // its elapsed time; a card the engine has settled (`Paused(true)` → `Stopped`) reads
         // `stopped` and shows `—`. The header still announces the drain with the in-flight
         // count.
         let mut m = model();
@@ -1171,10 +1183,78 @@ mod tests {
         let row = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
         assert_eq!(row.badge, Badge::Stopping);
         assert_eq!(row.badge.label(), "Stopping");
-        assert_eq!(row.badge.glyph(), '◓');
+        assert_eq!(row.badge.glyph(), '◐');
         // The stored badge under the overlay is untouched (the fold is unchanged).
         let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
         assert_eq!(card.badge, Badge::Idle);
+    }
+
+    #[test]
+    fn global_quit_drives_every_unsettled_card_to_stopping() {
+        // No card ever renders as a distinct quit-drain state. Under the quit overlay
+        // every not-yet-settled card — busy or idle — displays `stopping` (glyph `◐`),
+        // and only a card the engine has settled (`Paused(true)` → `Stopped`) shows
+        // `stopped` (glyph `○`). A whole-view property, complementing the per-card render.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("nightly_docs", "interval·1h", true),
+                CardModel::seed("weekly_report", "interval·1w", true),
+            ],
+        );
+        // deploy_stage busy (in-flight), nightly_docs idle, weekly_report settled.
+        for svc in ["deploy_stage", "nightly_docs", "weekly_report"] {
+            m.apply(
+                ServiceEvent::Armed {
+                    service: svc.into(),
+                },
+                m.started,
+            );
+        }
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        // The engine settles weekly_report as its drain thread joins.
+        m.apply(
+            ServiceEvent::Paused {
+                service: "weekly_report".into(),
+                paused: true,
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+
+        for row in &v.rows {
+            if row.service == "weekly_report" {
+                assert_eq!(row.badge, Badge::Stopped, "the settled card is stopped");
+                assert_eq!(row.badge.glyph(), '○');
+            } else {
+                assert_eq!(
+                    row.badge,
+                    Badge::Stopping,
+                    "the unsettled {} card is stopping",
+                    row.service
+                );
+                assert_eq!(row.badge.glyph(), '◐');
+            }
+            // No row ever renders the superseded stopping/stopped glyphs.
+            assert_ne!(
+                row.badge.glyph(),
+                '◓',
+                "no card renders the old stopping glyph"
+            );
+            assert_ne!(
+                row.badge.glyph(),
+                '◒',
+                "no card renders the old stopped glyph"
+            );
+        }
     }
 
     #[test]

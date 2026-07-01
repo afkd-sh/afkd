@@ -116,7 +116,7 @@ fn sandbox_label(confined: bool) -> &'static str {
 
 /// The `State` row phrase for `card`'s current badge (ADR-0034 §4), one of three
 /// families keyed off the badge:
-/// - **active/transitional** (`Starting`/`Idle`/`Stopping`/`Exiting`) →
+/// - **active/transitional** (`Starting`/`Idle`/`Stopping`) →
 ///   `<Word> for <elapsed>`;
 /// - **in flight** (`Busy`) → `Busy <elapsed> (fire in flight)`;
 /// - **terminal** (`Stopped`/`Crashed`) → `<Word> since <HH:MM> (<elapsed> ago)`, the
@@ -134,7 +134,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
             let at = fmt_hm(time_of_day_secs(model, entered));
             format!("{word} since {at} ({elapsed} ago)")
         }
-        Badge::Starting | Badge::Idle | Badge::Stopping | Badge::Exiting => {
+        Badge::Starting | Badge::Idle | Badge::Stopping => {
             format!("{word} for {elapsed}")
         }
     }

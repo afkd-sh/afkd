@@ -240,9 +240,9 @@ const SAMPLE_CADENCE: Duration = Duration::from_secs(1);
 
 /// The selection cursor marker drawn left of the highlighted row. Deliberately the
 /// **ASCII** `>` (U+003E): it is unambiguously East-Asian-Width 1 and never renders
-/// wide / emoji-styled, and it can never be mistaken for the busy state glyph `►`
-/// (U+25BA). A fancier `❯` (U+276F) is EAW=Ambiguous and may render wide or collide
-/// visually with `►`, so the robust marker is ASCII even under the otherwise-Unicode
+/// wide / emoji-styled, and it can never be mistaken for the busy state glyph `▶`
+/// (U+25B6). A fancier `❯` (U+276F) is EAW=Ambiguous and may render wide or collide
+/// visually with `▶`, so the robust marker is ASCII even under the otherwise-Unicode
 /// visual language (an intentional, documented override, not a regression).
 const SELECTION_MARKER: &str = "> ";
 
@@ -487,17 +487,17 @@ fn color_enabled() -> bool {
 }
 
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
-/// unconditionally (`crashed` bolds; `stopped`/`exiting` dim) so the no-color render
-/// still carries the signal. When `color`, the palette fg is layered on **additively**
-/// (the modifier stays): the live/transitional states (`starting`/`busy`/`stopping`)
-/// are bright white, `crashed` is red, `stopped`/`exiting` are dark-gray, and `idle`
-/// stays neutral. All `Color` decisions live here, never on the neutral `Row`.
+/// unconditionally (`crashed` bolds; `stopped` dims) so the no-color render still carries
+/// the signal. When `color`, the palette fg is layered on **additively** (the modifier
+/// stays): the live/transitional states (`starting`/`busy`/`stopping`) are bright white,
+/// `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral. All `Color`
+/// decisions live here, never on the neutral `Row`.
 fn badge_style(badge: Badge, color: bool) -> Style {
     let base = match badge {
         // `crashed` is the alarm — bold so it reads even with color off.
         Badge::Crashed => Style::default().add_modifier(Modifier::BOLD),
-        // A voluntarily `stopped` or `exiting` (draining at quit) service reads dimmed.
-        Badge::Stopped | Badge::Exiting => Style::default().add_modifier(Modifier::DIM),
+        // A voluntarily `stopped` service reads dimmed.
+        Badge::Stopped => Style::default().add_modifier(Modifier::DIM),
         _ => Style::default(),
     };
     if !color {
@@ -507,7 +507,7 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         // The active/transitional states pop in bright white against the dimmed table.
         Badge::Starting | Badge::Busy | Badge::Stopping => base.fg(Color::White),
         Badge::Crashed => base.fg(Color::Red),
-        Badge::Stopped | Badge::Exiting => base.fg(Color::DarkGray),
+        Badge::Stopped => base.fg(Color::DarkGray),
         Badge::Idle => base,
     }
 }
@@ -640,7 +640,7 @@ fn render_list(
         .collect();
 
     // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
-    // mistaken for the busy state glyph `►`, so the selection and a service's state never
+    // mistaken for the busy state glyph `▶`, so the selection and a service's state never
     // read as the same role (see the const's doc for the ASCII-override rationale).
     let table = Table::new(body, widths)
         .header(header)
@@ -857,7 +857,7 @@ fn row_style(selected: bool, color: bool) -> Style {
 /// selection's White so the tint reads on every cell that sets no fg of its own (the
 /// per-cell `badge_style`/`fails_style`/`tag_style` still patch their own hue over it):
 ///   - `crashed` → [`Color::Red`] (the alarm),
-///   - `stopped`/`exiting` → [`Color::DarkGray`] (drained/quiet),
+///   - `stopped` → [`Color::DarkGray`] (drained/quiet),
 ///   - `idle`/`starting`/`busy`/`stopping` → **no tint** (idle and the live/transitional
 ///     states stay neutral — the table is not painted everywhere).
 ///
@@ -871,7 +871,7 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
     }
     match badge {
         Badge::Crashed => base.fg(Color::Red),
-        Badge::Stopped | Badge::Exiting => base.fg(Color::DarkGray),
+        Badge::Stopped => base.fg(Color::DarkGray),
         // idle and the live/transitional states stay neutral — don't paint everything.
         Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping => base,
     }
@@ -879,7 +879,7 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 
 /// One neutral [`Row`] → a `ratatui` table row, styled by whether it is `selected`
 /// (point 1) and tinted by its service state. The line carries [`row_line_style`]: the
-/// selection emphasis plus a color-only whole-row state hue (crashed red, stopped/exiting
+/// selection emphasis plus a color-only whole-row state hue (crashed red, stopped
 /// dark-gray, idle/live neutral), so a signal state reads across the whole line. The
 /// per-cell styles still **cascade over** it — the badge is the single source for the
 /// `state` cell (its `badge_style` fg patches over the row tint), and `fails_style`/
@@ -1704,12 +1704,11 @@ mod tests {
             stopped.add_modifier.contains(Modifier::DIM),
             "stopped keeps dim under color"
         );
-        // The live/transitional states pop bright white; stopped/exiting dark-gray; idle
-        // stays neutral.
+        // The live/transitional states pop bright white; stopped dark-gray; idle stays
+        // neutral.
         assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::White));
         assert_eq!(badge_style(Badge::Busy, true).fg, Some(Color::White));
         assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::White));
-        assert_eq!(badge_style(Badge::Exiting, true).fg, Some(Color::DarkGray));
         assert_eq!(badge_style(Badge::Idle, true).fg, None);
     }
 
@@ -1818,18 +1817,14 @@ mod tests {
     #[test]
     fn row_line_style_tints_signal_states_and_preserves_selection() {
         // The whole-row tint composes over `row_style`: under color a signal state sets the
-        // row fg (crashed red, stopped/exiting dark-gray), while idle and the live/
-        // transitional states stay neutral — the "don't paint everything" assumption.
+        // row fg (crashed red, stopped dark-gray), while idle and the live/transitional
+        // states stay neutral — the "don't paint everything" assumption.
         assert_eq!(
             row_line_style(Badge::Crashed, false, true).fg,
             Some(Color::Red)
         );
         assert_eq!(
             row_line_style(Badge::Stopped, false, true).fg,
-            Some(Color::DarkGray)
-        );
-        assert_eq!(
-            row_line_style(Badge::Exiting, false, true).fg,
             Some(Color::DarkGray)
         );
         for neutral in [Badge::Starting, Badge::Busy, Badge::Stopping] {
@@ -1865,7 +1860,6 @@ mod tests {
             Badge::Stopping,
             Badge::Stopped,
             Badge::Crashed,
-            Badge::Exiting,
         ] {
             for selected in [false, true] {
                 assert_eq!(
@@ -1979,11 +1973,11 @@ mod tests {
     #[test]
     fn selection_marker_is_ascii_width_one() {
         // The marker glyph (without its trailing space) is a single ASCII byte and is
-        // NOT the busy state glyph `►` — the marker-side analogue of the glyph pin.
+        // NOT the busy state glyph `▶` — the marker-side analogue of the glyph pin.
         let glyph = SELECTION_MARKER.trim();
         assert_eq!(glyph.len(), 1, "marker glyph is one byte");
         assert!(glyph.is_ascii(), "marker glyph is ASCII");
-        assert_ne!(glyph, "►", "marker is distinct from the busy state glyph");
+        assert_ne!(glyph, "▶", "marker is distinct from the busy state glyph");
     }
 
     #[test]
