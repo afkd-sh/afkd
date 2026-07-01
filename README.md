@@ -197,12 +197,16 @@ service fix_flaky {
 ```
 
 **Supervise a background dev server** — launch it detached, probe it each fire,
-reap it on shutdown
+reap it on shutdown, and hold it parked until you sit down to work. `autostart`
+defaults to `true`; `autostart false` boots the service `Stopped` with its
+trigger un-armed, to be started by hand with the interactive `s` control
+(the TUI / `afkd -i`) rather than by a headless `run`
 ([`15-background-service.conf`](examples/gallery/15-background-service.conf)):
 
 ```conf
 service dev_server {
   root "/path/to/repo"
+  autostart false
   init {
     run_cmd "echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080" { detached true }
     sleep 2s
@@ -251,10 +255,10 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story in
-  43 records (`0000`–`0042`), from the config pipeline and vendor-blind core
+  44 records (`0000`–`0043`), from the config pipeline and vendor-blind core
   through confinement, worktrees, declared environment, the TUI, cold reload,
-  control flow, detached commands, the GitLab/GitHub work-source triggers, and the
-  redesigned log-line format.
+  control flow, detached commands, the GitLab/GitHub work-source triggers, the
+  redesigned log-line format, and the boot-time `autostart` control.
 
 ### CLI at a glance
 
