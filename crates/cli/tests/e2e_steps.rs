@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 
 /// `on_trigger { run_workflow NAME }` dispatches to the named top-level workflow
@@ -140,6 +142,133 @@ fn run_cmd_timeout_cuts_short_a_wedged_command() {
     assert!(
         !dir.path().join("after.marker").exists(),
         "the step after the timed-out run_cmd must not have run (the run faulted)"
+    );
+}
+
+/// An `if file_exists "p" { … }` guard whose path **is present** runs its body:
+/// `init` seeds `present.txt`, so the guarded branch writes `out.txt`. Proves the
+/// `file_exists` command step acts as a satisfied guard through the whole binary
+/// (the engine seam pins the pure gate; this proves it against a real filesystem).
+#[test]
+fn if_file_exists_true_branch_runs_when_the_path_is_present() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          init { run_cmd "echo seed > present.txt" }
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if file_exists "present.txt" {
+                run_cmd "echo yes > out.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "out.txt"),
+        "yes",
+        "the file_exists guard held, so its body ran"
+    );
+}
+
+/// An `if file_exists "p" { … }` guard whose path is **absent** skips its body:
+/// nothing seeds `absent.txt`, so `out.txt` is never written, while the fire still
+/// proceeds past the guard to touch the marker.
+#[test]
+fn if_file_exists_false_branch_skips_when_the_path_is_absent() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if file_exists "absent.txt" {
+                run_cmd "echo should_not_run > out.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        !dir.path().join("out.txt").exists(),
+        "the file_exists guard failed, so its body was skipped"
+    );
+}
+
+/// A bare `create_dir "p"` command step (ADR-0033 §6) creates the directory as an
+/// observable side effect, then the fire proceeds to the marker.
+#[test]
+fn create_dir_makes_the_directory() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              create_dir "made"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("made").is_dir(),
+        "create_dir made the directory"
+    );
+}
+
+/// A `delete_dir "p" { recurse true }` command step (ADR-0033 §6) removes a
+/// **non-empty** tree that `init` seeded — the recursive reading, distinct from
+/// the bare `rmdir` that would fault on a non-empty dir.
+#[test]
+fn delete_dir_recurse_removes_a_non_empty_tree() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          init {
+            run_cmd "mkdir -p tree/sub"
+            run_cmd "touch tree/sub/leaf"
+          }
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              delete_dir "tree" { recurse true }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    // `done.marker` is only reached after the recursive delete returned cleanly.
+    assert!(
+        wait_for(&dir.path().join(DONE), Duration::from_secs(0)),
+        "the fire reached the marker after the recursive delete"
+    );
+    assert!(
+        !dir.path().join("tree").exists(),
+        "delete_dir recurse removed the whole non-empty tree"
     );
 }
 

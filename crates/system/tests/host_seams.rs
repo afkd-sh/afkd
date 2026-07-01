@@ -139,3 +139,165 @@ fn git_worktree_create_and_teardown() {
     wts.teardown(wt);
     assert!(!path.exists(), "teardown removed the copy dir");
 }
+
+/// The real shell runner executes its command **in the context's working dir**: a
+/// relative-path write lands in that directory on the host, not the process CWD.
+#[test]
+fn shell_runner_runs_in_the_context_working_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
+
+    let status = runner.run("echo hi > relative.txt", &ctx_in(&dir));
+    assert!(status.succeeded());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("relative.txt")).unwrap(),
+        "hi\n",
+        "the relative write landed in the context's working dir"
+    );
+}
+
+/// The real shell runner threads the context's `extra_env` into the spawned
+/// child's environment: a `$VAR` expansion in the command sees the bound value.
+#[test]
+fn shell_runner_threads_extra_env_to_the_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
+    let mut ctx = ctx_in(&dir);
+    ctx.extra_env
+        .insert("AFKD_GREETING".to_string(), "hello".to_string());
+
+    let status = runner.run(r#"printf '%s' "$AFKD_GREETING" > env.txt"#, &ctx);
+    assert!(status.succeeded());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("env.txt")).unwrap(),
+        "hello",
+        "the extra_env binding reached the spawned child"
+    );
+}
+
+/// A command that terminates by **signal** (it kills its own process) maps to a
+/// non-success `CommandStatus` — the signalled-exit path of the real runner.
+#[test]
+fn shell_runner_maps_a_signalled_exit_to_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
+
+    // The shell sends itself SIGTERM: the child dies by signal, not a clean code.
+    let status = runner.run("kill -TERM $$", &ctx_in(&dir));
+    assert!(
+        !status.succeeded(),
+        "a signalled exit is a non-success status"
+    );
+}
+
+/// The real fs watcher surfaces a **modify** of a pre-existing file: the file is
+/// seeded before the watcher arms, then rewritten, and the change is observed
+/// within a bounded window.
+#[test]
+fn system_fswatch_observes_a_real_modify_within_a_bounded_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tracked.txt");
+    std::fs::write(&file, b"initial").unwrap();
+
+    let source = SystemFsWatch::new(&[dir.path().to_path_buf()]).unwrap();
+    let stop = StopToken::new();
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&file, b"rewritten").unwrap();
+
+    let mut saw = false;
+    for _ in 0..40 {
+        match source.next_events(&stop) {
+            WatchOutcome::Events(batch) => {
+                if batch.iter().any(|e| e.path.ends_with("tracked.txt")) {
+                    saw = true;
+                    break;
+                }
+            }
+            WatchOutcome::Interrupted => break,
+        }
+    }
+    stop.stop();
+    assert!(
+        saw,
+        "the real watcher surfaces a modify under a watched root"
+    );
+}
+
+/// The real fs watcher surfaces a **delete** of a watched file: the file is seeded
+/// before the watcher arms, then removed, and an event for it is observed.
+#[test]
+fn system_fswatch_observes_a_real_delete_within_a_bounded_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("doomed.txt");
+    std::fs::write(&file, b"here").unwrap();
+
+    let source = SystemFsWatch::new(&[dir.path().to_path_buf()]).unwrap();
+    let stop = StopToken::new();
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::remove_file(&file).unwrap();
+
+    let mut saw = false;
+    for _ in 0..40 {
+        match source.next_events(&stop) {
+            WatchOutcome::Events(batch) => {
+                if batch.iter().any(|e| e.path.ends_with("doomed.txt")) {
+                    saw = true;
+                    break;
+                }
+            }
+            WatchOutcome::Interrupted => break,
+        }
+    }
+    stop.stop();
+    assert!(
+        saw,
+        "the real watcher surfaces a delete under a watched root"
+    );
+}
+
+/// A write inside a created git worktree does **not** leak into the main checkout:
+/// the copy is a separate working tree, so a new file in it is invisible to the
+/// original repo path (the isolation the `in_worktree` step relies on).
+#[test]
+fn git_worktree_write_does_not_leak_into_the_main_checkout() {
+    if !git_available() {
+        eprintln!("skipping git_worktree_write_does_not_leak_into_the_main_checkout: no `git`");
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "git {args:?}"
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "it@it"]);
+    git(&["config", "user.name", "it"]);
+    std::fs::write(repo.path().join("seed.txt"), "seed").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "seed"]);
+
+    let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+    let token = RunToken::new("iso123");
+    let wt = wts.create("main", &token).expect("create worktree");
+
+    // A file created inside the copy must not appear in the main checkout.
+    std::fs::write(wt.path().join("only-in-copy.txt"), "copy").unwrap();
+    assert!(
+        wt.path().join("only-in-copy.txt").exists(),
+        "the write lands in the copy"
+    );
+    assert!(
+        !repo.path().join("only-in-copy.txt").exists(),
+        "the copy write did not leak into the main checkout"
+    );
+
+    wts.teardown(wt);
+}

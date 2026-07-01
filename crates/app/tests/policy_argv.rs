@@ -1,0 +1,209 @@
+//! Deterministic, **always-on** integration coverage of the cross-crate
+//! confinement path: a `sandbox` body's settings tree →
+//! `afkd_sandbox::compose` (validate + per-axis meet + structural-dir forcing) →
+//! `afkd_bwrap::BwrapConfiner` **argv** — asserted **without executing `bwrap`**.
+//!
+//! This complements two existing suites without duplicating either: the in-src
+//! `afkd-bwrap` argv tests build a `ResolvedPolicy` *directly* (bypassing
+//! `compose`), and `live_bwrap_confinement.rs` actually exec's under `bwrap`
+//! (gated on the host). Here the whole **compose → translate** seam runs for real,
+//! hermetically — so a drift in either the algebra or the argv mapping is caught by
+//! default `cargo test`.
+
+use afkd_bwrap::BwrapConfiner;
+use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
+use afkd_sandbox::{compose, validate, Confiner};
+
+/// A scalar settings value.
+fn scalar(v: &str) -> SettingsValue {
+    SettingsValue::Scalar(v.into())
+}
+
+/// A `sandbox`-body settings tree from `(key, value)` entries.
+fn tree(entries: &[(&str, SettingsValue)]) -> SettingsTree {
+    SettingsTree::from_entries(
+        entries
+            .iter()
+            .map(|(key, value)| SettingsEntry {
+                key: key.to_string(),
+                line: 0,
+                value: Some(value.clone()),
+                block: None,
+            })
+            .collect(),
+    )
+}
+
+/// A single-level stack from a `sandbox` body's entries.
+fn stack(entries: &[(&str, SettingsValue)]) -> SandboxStack {
+    SandboxStack(vec![SandboxPolicy::new(tree(entries))])
+}
+
+/// The full `bwrap` argv the backend produces for `stack` composed with `dirs`.
+/// Panics if the stack is empty (composes to unsandboxed) — the callers that want
+/// that case check `compose` directly.
+fn argv(stack: &SandboxStack, dirs: &SpawnDirs) -> Vec<String> {
+    let resolved = compose(stack, dirs)
+        .expect("well-formed policy")
+        .expect("a non-empty stack composes to a policy");
+    BwrapConfiner
+        .confine(&resolved)
+        .expect("bwrap translates a composed policy")
+        .launcher
+}
+
+/// Whether `argv` contains `flag` immediately followed by `value` (the shape the
+/// backend emits for `--bind <p> <p>` / `--ro-bind <p> <p>` / `--unshare-net`).
+fn has_flag_arg(argv: &[String], flag: &str, value: &str) -> bool {
+    argv.windows(2).any(|w| w[0] == flag && w[1] == value)
+}
+
+/// No `dirs`: a bare policy with no structural working dir.
+fn no_dirs() -> SpawnDirs {
+    SpawnDirs::new(None, Vec::new())
+}
+
+#[test]
+fn an_empty_stack_composes_to_unsandboxed_none() {
+    // No sandbox anywhere ⇒ compose yields None (the spawn is unconfined).
+    let composed = compose(&SandboxStack(vec![]), &no_dirs()).expect("empty is well-formed");
+    assert!(composed.is_none(), "an empty stack is unsandboxed");
+}
+
+#[test]
+fn the_always_present_prefix_leads_every_argv() {
+    let argv = argv(&stack(&[("network", scalar("none"))]), &no_dirs());
+    assert_eq!(argv[0], "bwrap");
+    assert!(
+        argv.contains(&"--die-with-parent".to_string()),
+        "the sandbox ties its lifetime to the parent"
+    );
+    assert!(
+        has_flag_arg(&argv, "--proc", "/proc") && has_flag_arg(&argv, "--dev", "/dev"),
+        "a private /proc + /dev are always mounted; argv={argv:?}"
+    );
+    assert_eq!(
+        argv.last().map(String::as_str),
+        Some("--"),
+        "argv ends with --"
+    );
+}
+
+#[test]
+fn network_none_unshares_the_net_namespace() {
+    let argv = argv(&stack(&[("network", scalar("none"))]), &no_dirs());
+    assert!(
+        argv.contains(&"--unshare-net".to_string()),
+        "network none unshares the net namespace; argv={argv:?}"
+    );
+}
+
+#[test]
+fn network_loopback_also_unshares_for_v1() {
+    // Loopback's relay plumbing is deferred, so for v1 it is namespace isolation —
+    // the same flag as none (ADR-0011 §4.1).
+    let argv = argv(&stack(&[("network", scalar("loopback"))]), &no_dirs());
+    assert!(
+        argv.contains(&"--unshare-net".to_string()),
+        "network loopback also unshares for v1; argv={argv:?}"
+    );
+}
+
+#[test]
+fn network_host_leaves_the_net_namespace_shared() {
+    let argv = argv(&stack(&[("network", scalar("host"))]), &no_dirs());
+    assert!(
+        !argv.contains(&"--unshare-net".to_string()),
+        "network host leaves the host network in place; argv={argv:?}"
+    );
+}
+
+#[test]
+fn a_read_write_grant_binds_read_write() {
+    let argv = argv(
+        &stack(&[("network", scalar("host")), ("read_write", scalar("/repo"))]),
+        &no_dirs(),
+    );
+    assert!(
+        has_flag_arg(&argv, "--bind", "/repo"),
+        "a read_write grant is bound read-write; argv={argv:?}"
+    );
+}
+
+#[test]
+fn a_read_only_grant_binds_read_only() {
+    let argv = argv(
+        &stack(&[
+            ("network", scalar("host")),
+            ("read_only", scalar("/etc/ssl")),
+        ]),
+        &no_dirs(),
+    );
+    assert!(
+        has_flag_arg(&argv, "--ro-bind", "/etc/ssl"),
+        "a read_only grant is bound read-only; argv={argv:?}"
+    );
+}
+
+#[test]
+fn the_structural_working_dir_is_forced_read_write() {
+    // §4.3: the working dir is bound read-write regardless of the policy — even a
+    // policy that names it read_only cannot narrow the structural grant.
+    let dirs = SpawnDirs::new(Some("/work".into()), Vec::new());
+    let argv = argv(
+        &stack(&[("network", scalar("host")), ("read_only", scalar("/work"))]),
+        &dirs,
+    );
+    assert!(
+        has_flag_arg(&argv, "--bind", "/work"),
+        "the structural working dir is forced read-write; argv={argv:?}"
+    );
+    assert!(
+        !has_flag_arg(&argv, "--ro-bind", "/work"),
+        "the working dir must not be left read-only; argv={argv:?}"
+    );
+}
+
+#[test]
+fn a_read_only_carveout_survives_over_its_read_write_parent() {
+    // A read-only island inside a read-write structural grant: the parent binds
+    // read-write, the carve-out binds read-only after it (ADR-0015 §6).
+    let dirs = SpawnDirs::new(Some("/work".into()), Vec::new())
+        .with_carveouts(vec!["/work/.git/hooks".into()]);
+    let argv = argv(&stack(&[("network", scalar("host"))]), &dirs);
+    assert!(
+        has_flag_arg(&argv, "--bind", "/work"),
+        "the parent is bound read-write; argv={argv:?}"
+    );
+    assert!(
+        has_flag_arg(&argv, "--ro-bind", "/work/.git/hooks"),
+        "the carve-out is bound read-only over its read-write parent; argv={argv:?}"
+    );
+}
+
+#[test]
+fn validate_rejects_an_unknown_network_mode() {
+    let err = validate(&stack(&[("network", scalar("bogus"))]))
+        .expect_err("an unknown network mode is not well-formed");
+    assert!(
+        err.message().contains("network"),
+        "the error names the offending network setting: {}",
+        err.message()
+    );
+}
+
+#[test]
+fn validate_rejects_the_removed_enforcement_key() {
+    // `enforcement` was removed from the DSL (ADR-0011 §5): it is now an unknown key.
+    let err = validate(&stack(&[
+        ("network", scalar("none")),
+        ("enforcement", scalar("required")),
+    ]))
+    .expect_err("the removed enforcement key is rejected");
+    assert!(
+        err.message().contains("enforcement"),
+        "the error names the unknown enforcement key: {}",
+        err.message()
+    );
+}

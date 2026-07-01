@@ -25,6 +25,8 @@
 //! and the test fails loudly rather than hanging the whole test binary.
 #![allow(dead_code)]
 
+pub mod loopback;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};

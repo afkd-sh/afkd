@@ -912,6 +912,30 @@ mod tests {
         assert_eq!(ops.graces(), vec![Duration::from_secs(5)]);
     }
 
+    /// A group that survives both SIGINTs but exits during the SIGTERM grace stops
+    /// at the **middle** rung: signals `[SIGINT, SIGINT, SIGTERM]` are sent, all
+    /// three graces `[5s, 1s, 1s]` are waited (the group only goes on the third),
+    /// and the final SIGKILL is never reached. This exercises the early-exit at a
+    /// non-boundary rung, between the "gone on first" and "never goes" cases.
+    #[test]
+    fn escalation_stops_at_the_sigterm_rung_when_the_group_exits_then() {
+        let ops = FakeOps::new(Some(3));
+        run_escalation(&ops);
+        assert_eq!(
+            ops.signals(),
+            vec![Signal::SIGINT, Signal::SIGINT, Signal::SIGTERM],
+            "escalation stops at SIGTERM, never reaching SIGKILL"
+        );
+        assert_eq!(
+            ops.graces(),
+            vec![
+                Duration::from_secs(5),
+                Duration::from_secs(1),
+                Duration::from_secs(1)
+            ]
+        );
+    }
+
     /// Spawn a long `sleep` in its own group and verify [`ProcessGroups::kill_group`]
     /// escalation actually terminates the whole tree (bounded, fast: the first
     /// SIGINT ends `sleep`, and a reaper thread reaps it so the group is seen
