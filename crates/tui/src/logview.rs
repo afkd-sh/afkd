@@ -185,6 +185,7 @@ fn format_elapsed(d: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logring::LogRing;
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
     use afkd_engine::log::LogStream;
@@ -203,6 +204,27 @@ mod tests {
             });
         }
         m
+    }
+
+    /// A model whose single service has a **small-capacity** log ring, so eviction is
+    /// cheap to trigger in the frozen-anchor tests.
+    fn model_with_small_ring(name: &str, cap: usize) -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(name, "manual", false)],
+        );
+        m.cards[0].log = LogRing::new(cap);
+        m
+    }
+
+    /// Fold one `line` into `name`'s ring via the append seam (the sole `card.log` writer).
+    fn push(m: &mut DashboardModel, name: &str, line: &str) {
+        m.apply_log(LogLine {
+            service: name.into(),
+            stream: LogStream::Stdout,
+            line: line.into(),
+        });
     }
 
     /// Open the log for the selected service and stamp a viewport.
@@ -317,6 +339,100 @@ mod tests {
         // landed on a char boundary — proven by the char count above).
         assert_eq!(truncate_chars("abc", 10), "abc"); // fits whole, untouched
         assert_eq!(truncate_chars("abc", 0), "");
+    }
+
+    #[test]
+    fn frozen_top_stable_below_capacity() {
+        // Below capacity a push does not evict, so a frozen window is untouched.
+        let (cap, viewport) = (10, 4);
+        let mut m = model_with_small_ring("svc", cap);
+        for i in 0..6 {
+            push(&mut m, "svc", &format!("line {i}"));
+        }
+        open_log(&mut m, viewport);
+        m.apply_intent(UiIntent::LogScrollUp); // freeze mid-buffer (top 2 → 1)
+        let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
+        assert_eq!(frozen, vec!["line 1", "line 2", "line 3", "line 4"]);
+        // A push while below capacity evicts nothing → the frozen window is unchanged.
+        push(&mut m, "svc", "line 6");
+        let v = log_view(&m, m.started, viewport, 80).unwrap();
+        assert_eq!(v.lines, frozen);
+    }
+
+    #[test]
+    fn frozen_view_holds_content_across_eviction() {
+        // The headline bug: at capacity, a frozen view must keep the *same* lines under
+        // the user's eyes as the ring drops its oldest line on each push (ADR-0027).
+        let (cap, viewport) = (10, 4);
+        let mut m = model_with_small_ring("svc", cap);
+        for i in 0..cap {
+            push(&mut m, "svc", &format!("line {i}"));
+        }
+        open_log(&mut m, viewport);
+        // Freeze mid-buffer: step up off the following bottom (top 6) to top 3.
+        for _ in 0..3 {
+            m.apply_intent(UiIntent::LogScrollUp);
+        }
+        let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
+        assert_eq!(frozen, vec!["line 3", "line 4", "line 5", "line 6"]);
+        // Each evicting push must keep the exact same content visible under the anchor —
+        // for as many pushes as the anchor line survives (top 3 → three evictions).
+        for i in cap..cap + 3 {
+            push(&mut m, "svc", &format!("line {i}"));
+            let v = log_view(&m, m.started, viewport, 80).unwrap();
+            assert_eq!(v.lines, frozen, "content held after pushing line {i}");
+        }
+    }
+
+    #[test]
+    fn frozen_clamps_to_oldest_when_anchor_evicted() {
+        // Once the anchored content itself ages out, the view clamps to the oldest
+        // surviving line and stays frozen — it never jumps to the bottom / Following.
+        let (cap, viewport) = (10, 4);
+        let mut m = model_with_small_ring("svc", cap);
+        for i in 0..cap {
+            push(&mut m, "svc", &format!("line {i}"));
+        }
+        open_log(&mut m, viewport);
+        for _ in 0..3 {
+            m.apply_intent(UiIntent::LogScrollUp); // freeze anchored on "line 3"
+        }
+        // Push until the anchored line (and several more) has aged out of the ring.
+        for i in cap..cap + 6 {
+            push(&mut m, "svc", &format!("line {i}"));
+        }
+        assert!(
+            !m.ui.log_scroll().is_following(),
+            "never jumps to Following"
+        );
+        let total = m.log_card().unwrap().log.len();
+        assert_eq!(m.ui.log_scroll().top_line(total, viewport), 0);
+        let v = log_view(&m, m.started, viewport, 80).unwrap();
+        assert_eq!(
+            v.lines.first().unwrap(),
+            "line 6",
+            "clamped to the oldest surviving line"
+        );
+    }
+
+    #[test]
+    fn following_tails_across_eviction() {
+        // A following view keeps tailing the bottom across eviction — `on_evict` is a
+        // no-op for Following, so its top stays derived from the live count.
+        let (cap, viewport) = (10, 4);
+        let mut m = model_with_small_ring("svc", cap);
+        for i in 0..cap {
+            push(&mut m, "svc", &format!("line {i}"));
+        }
+        open_log(&mut m, viewport); // fresh log follows
+        assert!(m.ui.log_scroll().is_following());
+        for i in cap..cap + 5 {
+            push(&mut m, "svc", &format!("line {i}"));
+            let v = log_view(&m, m.started, viewport, 80).unwrap();
+            // Always the last page: the four newest lines.
+            let newest: Vec<String> = ((i - 3)..=i).map(|j| format!("line {j}")).collect();
+            assert_eq!(v.lines, newest, "following tails after pushing line {i}");
+        }
     }
 
     #[test]

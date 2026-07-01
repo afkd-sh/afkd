@@ -656,6 +656,20 @@ impl LogScroll {
         };
     }
 
+    /// Follow the ring down by `n` front-evictions so a **frozen** view keeps naming the
+    /// same content (ADR-0027). The stored `top` is an absolute 0-based index into the
+    /// ring, and each drop-oldest push shifts every surviving line down by one; decrement
+    /// the anchor in lockstep so it stays over the same line, saturating at 0 — once the
+    /// anchored content has itself aged out, the view clamps to the oldest surviving line.
+    /// A no-op while **following** (its top is derived from `max_top`, so eviction must
+    /// not touch it).
+    fn on_evict(&mut self, n: usize) {
+        match self {
+            LogScroll::Frozen { top } => *top = top.saturating_sub(n),
+            LogScroll::Following => {}
+        }
+    }
+
     /// Jump to the top (`g`): the first line, follow disengaged.
     fn jump_top(&mut self) {
         *self = LogScroll::Frozen { top: 0 };
@@ -1225,12 +1239,29 @@ impl DashboardModel {
     }
 
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
-    /// Unknown service names (a card we were not seeded with) are ignored. A following
+    /// Unknown service names (a card we were not seeded with) are ignored. A **following**
     /// log view auto-scrolls to the new bottom on the next render (the scroll state is
-    /// derived from the live line count), so no scroll bookkeeping is needed here.
+    /// derived from the live line count), so no scroll bookkeeping is needed for it. A
+    /// **frozen** view of *this* service, however, must have its anchor followed down by
+    /// one per front-eviction so its content stays fixed under the ring's drop-oldest push
+    /// (via [`LogScroll::on_evict`]).
     pub fn apply_log(&mut self, line: LogLine) {
-        if let Some(card) = self.card_mut(&line.service) {
+        // Resolve whether the pushed ring is the currently-viewed one before taking the
+        // mutable card borrow — `log_service` is `None` outside the log view, so a
+        // background service (or the list/info views) never moves the anchor.
+        let viewed = self.ui.view.log_service() == Some(line.service.as_str());
+        // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
+        // A drop-oldest ring evicts exactly when it is already full, so `len == capacity`
+        // *before* the push tells us this push dropped the front line.
+        let evicted = if let Some(card) = self.card_mut(&line.service) {
+            let at_cap = card.log.len() == card.log.capacity();
             card.log.push(line.line);
+            at_cap
+        } else {
+            false
+        };
+        if viewed && evicted {
+            self.ui.log_scroll.on_evict(1);
         }
     }
 
@@ -2715,6 +2746,62 @@ mod tests {
         // Reaching the bottom re-engages tailing and clamps at max_top (40).
         assert!(m.ui.log_scroll().is_following());
         assert_eq!(m.ui.log_scroll().top_line(50, 10), 40);
+    }
+
+    #[test]
+    fn on_evict_decrements_frozen_saturating_and_ignores_following() {
+        // The frozen anchor follows the ring down one line per front-eviction so it keeps
+        // naming the same content (ADR-0027).
+        let mut s = LogScroll::Frozen { top: 5 };
+        s.on_evict(2);
+        assert_eq!(s, LogScroll::Frozen { top: 3 });
+        // Past the front the anchor content is gone: saturate at 0 (the oldest surviving
+        // line), never wrap.
+        s.on_evict(10);
+        assert_eq!(s, LogScroll::Frozen { top: 0 });
+        // Following derives its top from the live count, so eviction must not touch it.
+        let mut f = LogScroll::Following;
+        f.on_evict(3);
+        assert_eq!(f, LogScroll::Following);
+    }
+
+    #[test]
+    fn eviction_on_a_background_service_leaves_the_anchor() {
+        // The anchor is a single UI-level state fed by the *viewed* ring; a background
+        // service evicting its own ring must never move it.
+        let mut m = five(); // selection = deploy_stage (row 0)
+                            // Small rings so a push evicts cheaply; fill both to capacity.
+        m.cards[0].log = LogRing::new(8); // deploy_stage — the viewed service
+        m.cards[1].log = LogRing::new(8); // nightly_docs — a background service
+        for i in 0..8 {
+            m.apply_log(LogLine {
+                service: "deploy_stage".into(),
+                stream: LogStream::Stdout,
+                line: format!("a{i}"),
+            });
+            m.apply_log(LogLine {
+                service: "nightly_docs".into(),
+                stream: LogStream::Stdout,
+                line: format!("b{i}"),
+            });
+        }
+        m.set_log_viewport(4);
+        m.apply_intent(UiIntent::LogToggle); // view deploy_stage
+        m.ui.log_scroll = LogScroll::Frozen { top: 3 };
+        // An evicting push on a *different* service must not move the anchor.
+        m.apply_log(LogLine {
+            service: "nightly_docs".into(),
+            stream: LogStream::Stdout,
+            line: "b8".into(),
+        });
+        assert_eq!(m.ui.log_scroll, LogScroll::Frozen { top: 3 });
+        // Control: an evicting push on the *viewed* service does follow it down by one.
+        m.apply_log(LogLine {
+            service: "deploy_stage".into(),
+            stream: LogStream::Stdout,
+            line: "a8".into(),
+        });
+        assert_eq!(m.ui.log_scroll, LogScroll::Frozen { top: 2 });
     }
 
     #[test]
