@@ -411,6 +411,10 @@ impl Shell {
         let body_h = log_body_height(size.height);
         let content_w = log_content_width(size.width);
         model.set_log_viewport(body_h);
+        // Stamp the render width too (ADR-0042): the physical-row eviction math in
+        // `apply_log` needs it to count how many rows a dropped line occupied. The
+        // physical-row geometry itself is produced by `log_view` from this same width.
+        model.set_log_content_width(content_w);
         // If the logged service vanished (cannot happen with a stable seed) fall back
         // to the list rather than drawing nothing.
         let Some(view) = log_view(model, now, body_h, content_w) else {
@@ -2986,14 +2990,15 @@ mod tests {
 
     #[test]
     fn control_chars_never_reach_the_rendered_log_buffer() {
-        // Push control-char input through the real capture boundary
-        // (`StampingSink` → `ChannelLogSink`), drain it into the model's log, open the
-        // view, and render it — then assert every cell glyph in the buffer is printable.
-        // No `\x1b`, `\r`, or `\t` survives to the cell model, so `ratatui`'s buffer can
-        // never desync from the terminal. *Red at HEAD* (raw `\r`/ESC reach the buffer).
+        // Push control-char input through the real interactive capture
+        // boundary (`ChannelLogSink`, which now owns the split + stamp on the TUI path,
+        // ADR-0042), drain it into the model's log, open the view, and render it — then
+        // assert every cell glyph in the buffer is printable. No `\x1b`, `\r`, or `\t`
+        // survives to the cell model, so `ratatui`'s buffer can never desync from the
+        // terminal. *Red at HEAD* (raw `\r`/ESC reach the buffer).
         use crate::logsink::ChannelLogSink;
         use crate::model::{CardModel, DashboardModel, UiIntent};
-        use afkd_engine::log::{LogSink, LogStream, StampingSink};
+        use afkd_engine::log::{LogSink, LogStream};
         use afkd_engine::logclock::{LogClock, StampTime};
         use ratatui::backend::TestBackend;
         use std::sync::{mpsc, Arc};
@@ -3013,15 +3018,12 @@ mod tests {
             }
         }
 
-        // Stream control-char-laden lines through the production sink stack.
+        // Stream control-char-laden lines through the production interactive sink.
         let (tx, rx) = mpsc::sync_channel(64);
-        let stamping = StampingSink::new(
-            Arc::new(FixedClock),
-            Arc::new(ChannelLogSink::new("svc", tx)),
-        );
-        stamping.write_line(LogStream::Stdout, b"foo\rbar\n");
-        stamping.write_line(LogStream::Stdout, b"\x1b[31mred\x1b[0m\n");
-        stamping.write_line(LogStream::Stdout, b"a\tb\n");
+        let sink = ChannelLogSink::new("svc", tx, Arc::new(FixedClock));
+        sink.write_line(LogStream::Stdout, b"foo\rbar\n");
+        sink.write_line(LogStream::Stdout, b"\x1b[31mred\x1b[0m\n");
+        sink.write_line(LogStream::Stdout, b"a\tb\n");
 
         // Fold the drained lines into the model's log, then open and render the view.
         let mut m = DashboardModel::seed(

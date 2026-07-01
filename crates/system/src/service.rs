@@ -740,7 +740,7 @@ mod tests {
         // stamped by `with_narration`, so it covers EVERY trigger — driven here over
         // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
         // watch path that rebuilds a fresh context). A real `file_exists` step lands
-        // its `[ RUN ]`/`[ OK  ]` lines on the sink; headless uses the same `Arc` sink,
+        // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
         // so the same lines flow to the console — the parity proof.
         for scratch in [
             ScratchPolicy::PerRunSubdir {
@@ -776,15 +776,11 @@ mod tests {
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
             assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains("[ RUN ] file_exists marker")),
+                lines.iter().any(|l| l.contains("[RUN] file_exists marker")),
                 "interpreter start line reached the sink: {lines:?}",
             );
             assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains("[ OK  ] file_exists marker")),
+                lines.iter().any(|l| l.contains("[OK] file_exists marker")),
                 "interpreter result line reached the sink: {lines:?}",
             );
         }
@@ -832,18 +828,19 @@ mod tests {
         // The run proceeds: a false guard is not a fault.
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
-        // The guard's own run_cmd is `[ ERR ]` (exit non-zero) — from the runner.
+        // The guard's own run_cmd is `[ERR]` (exit non-zero) — from the runner.
         assert!(
-            lines.iter().any(|l| l.contains("[ ERR ]")
-                && l.contains("run_cmd: test -f /no/such/afkd/file")),
-            "the false guard's run_cmd logs `[ ERR ]`: {lines:?}",
+            lines
+                .iter()
+                .any(|l| l.contains("[ERR]") && l.contains("run_cmd: test -f /no/such/afkd/file")),
+            "the false guard's run_cmd logs `[ERR]`: {lines:?}",
         );
         // The interpreter's decision line, distinct from the guard's own line.
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("[ if  ] test -f /no/such/afkd/file -> false (skipped)")),
-            "the `[ if  ]` decision line is present: {lines:?}",
+                .any(|l| l.contains("[if] test -f /no/such/afkd/file -> false (skipped)")),
+            "the `[if]` decision line is present: {lines:?}",
         );
         // The body never ran (skipped): no narration for `echo ran`.
         assert!(

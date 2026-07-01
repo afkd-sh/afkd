@@ -13,3 +13,6 @@ crossterm.workspace = true
 # ratatui 0.29.x rides crossterm 0.28 (the workspace pin) — its re-exported
 # crossterm is the same crate version, so there is no backend version clash.
 ratatui = "0.29"
+# Display-width measurement for the log view's wrapping (ADR-0042): EAW-wide = 2,
+# zero-width = 0. Already resolved transitively via ratatui, so the version is pinned.
+unicode-width = "0.2"

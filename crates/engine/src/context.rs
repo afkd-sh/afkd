@@ -110,7 +110,7 @@ pub struct RunContext {
     /// unaffected.
     pub captured_output: Option<CapturedOutput>,
     /// The run's per-service **narration** channel (the service-log overhaul): the
-    /// `{sink, prefix}` pair the interpreter frames its tagged `[ RUN ]`/`[ OK  ]`/…
+    /// `{sink, prefix}` pair the interpreter frames its tagged `[RUN]`/`[OK]`/…
     /// start/result lines through ([`CapturedOutput::emit`]). Distinct from
     /// `captured_output` only in role — both are the same per-service stamped sink —
     /// but carried in **both** modes (headless and interactive), so narration reaches

@@ -1,6 +1,6 @@
 //! The single source of truth for the **format** of a service log's tagged
 //! narration lines (the overhaul of `crates/.../command.rs:109,187` into a column
-//! of `[ RUN ]`/`[ OK  ]`/`[ ERR ]`/`[ SIG ]` start/result lines).
+//! of `[RUN]`/`[OK]`/`[ERR]`/`[SIG]` start/result lines).
 //!
 //! Three sites emit narration into the per-service log ring — the interpreter
 //! (every non-spawning step), the `ShellCommandRunner` (`run_cmd` start/exit), and
@@ -17,16 +17,16 @@
 
 use std::time::Duration;
 
-/// Render a step/boundary `label` as the card's aligned, leading-space tag, e.g.
-/// `tag("RUN")` → `"[ RUN ]"`, `tag("OK")` → `"[ OK  ]"`, `tag("wf")` → `"[ wf  ]"`.
+/// Render a step/boundary `label` as its **natural-width** `[...]` tag, e.g.
+/// `tag("RUN")` → `"[RUN]"`, `tag("OK")` → `"[OK]"`, `tag("fail")` → `"[fail]"`.
 ///
-/// The inner field is a leading space plus the label, left-padded to width 5, so
-/// the bracket closes in a fixed column and the text after every tag starts in the
-/// same place regardless of label length (the aligned tag column). The eight forms
-/// the overhaul uses — `RUN`/`OK`/`ERR`/`SIG`/`wf`/`sbox`/`wt`/`if` — all fit the
-/// width; a longer label simply gets no padding (never truncated).
+/// No padding and no alignment column (ADR-0042): the bracket closes immediately
+/// after the label, so the tag is exactly `label.len() + 2` columns wide. Reclaiming
+/// the old width-5 padding (`[ RUN ]`) returns those columns to the message. This is
+/// a **single shared source**, so the unpadding necessarily reaches the headless
+/// narration stream too (ADR-0042 §"Headless vs TUI split") — accepted and owned.
 pub fn tag(label: &str) -> String {
-    format!("[{:<5}]", format!(" {label}"))
+    format!("[{label}]")
 }
 
 /// Render a measured span by magnitude, so a result line reads naturally at any
@@ -68,21 +68,22 @@ pub fn signal_name(sig: i32) -> String {
 mod tests {
     use super::*;
 
-    /// Every tag the overhaul emits renders in its aligned, leading-space
-    /// form, so the text after the tag starts in one fixed column.
+    /// Every tag renders at its natural width — no leading space, no width-5
+    /// padding — so the reclaimed columns return to the message (ADR-0042).
     #[test]
-    fn tag_renders_aligned_leading_space_forms() {
-        assert_eq!(tag("RUN"), "[ RUN ]");
-        assert_eq!(tag("OK"), "[ OK  ]");
-        assert_eq!(tag("ERR"), "[ ERR ]");
-        assert_eq!(tag("SIG"), "[ SIG ]");
-        assert_eq!(tag("wf"), "[ wf  ]");
-        assert_eq!(tag("sbox"), "[ sbox]");
-        assert_eq!(tag("wt"), "[ wt  ]");
-        assert_eq!(tag("if"), "[ if  ]");
-        // Every form is the same width, so the trailing text aligns.
-        for label in ["RUN", "OK", "ERR", "SIG", "wf", "sbox", "wt", "if"] {
-            assert_eq!(tag(label).len(), 7, "{label}");
+    fn tag_renders_natural_width_forms() {
+        assert_eq!(tag("RUN"), "[RUN]");
+        assert_eq!(tag("OK"), "[OK]");
+        assert_eq!(tag("ERR"), "[ERR]");
+        assert_eq!(tag("SIG"), "[SIG]");
+        assert_eq!(tag("wf"), "[wf]");
+        assert_eq!(tag("sbox"), "[sbox]");
+        assert_eq!(tag("wt"), "[wt]");
+        assert_eq!(tag("if"), "[if]");
+        assert_eq!(tag("fail"), "[fail]");
+        // The tag is exactly the label plus its two brackets — no alignment padding.
+        for label in ["RUN", "OK", "ERR", "SIG", "wf", "sbox", "wt", "if", "fail"] {
+            assert_eq!(tag(label).len(), label.len() + 2, "{label}");
         }
     }
 

@@ -1,27 +1,38 @@
-//! **Pure** log-view layout (ADR-0027): a [`DashboardModel`] in the log view (plus
-//! the current instant and the viewport height, passed as data) → a neutral
+//! **Pure** log-view layout (ADR-0027, ADR-0042): a [`DashboardModel`] in the log
+//! view (plus the current instant and the viewport height, passed as data) → a neutral
 //! [`LogView`] the shell turns into `ratatui` widgets.
 //!
-//! No TTY, no clock, and **no `ratatui` types**: the visible-line window, the
-//! `start–end/total` line range, and the scrollbar thumb geometry are plain
-//! arithmetic over the service's [`LogRing`](crate::logring::LogRing) and the
+//! No TTY, no clock, and **no `ratatui` types**: the visible-row window, the
+//! `start–end/total` range, and the scrollbar thumb geometry are plain arithmetic over
+//! the service's [`LogRing`](crate::logring::LogRing) and the
 //! [`LogScroll`](crate::model::LogScroll) state, so the whole thing is unit-tested
-//! without a terminal (mirroring [`crate::layout`] for the list view). Long lines are
-//! truncated on **character** boundaries (never mid-byte), single-width-glyph safe.
+//! without a terminal (mirroring [`crate::layout`] for the list view).
+//!
+//! Each stored line renders as a **time-only** `HH:MM:SS.mmm` stamp, its `[label]`
+//! tag, and the message (ADR-0042); long lines are **wrapped by display width** (never
+//! truncated), continuation rows hanging `|>` at a fixed 13-column indent; and a
+//! synthesized `-- YYYY-MM-DD --` day marker heads the log and marks every civil-day
+//! rollover. All scroll math counts **physical rows** — a wrapped line spans several,
+//! a marker is one — so `total` is the whole-ring physical count and is width-coupled.
 
 use std::time::Instant;
 
+use afkd_engine::logclock::StampTime;
+use unicode_width::UnicodeWidthChar;
+
+use crate::logring::{LogEntry, LogRing};
 use crate::model::DashboardModel;
 
-/// The neutral log view: a title bar, the visible log lines, the scrollbar geometry,
-/// the line-range label, and a footer of log-view keys (ADR-0027). The shell pins the
-/// title/footer and renders the lines + scrollbar between them.
+/// The neutral log view: a title bar, the visible physical rows, the scrollbar
+/// geometry, the row-range label, and a footer of log-view keys (ADR-0027/0042). The
+/// shell pins the title/footer and renders the rows + scrollbar between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogView {
     /// The title-bar text: `afkd › N service · state · elapsed · start–end/total`.
     pub title: String,
-    /// The visible log lines (the window `[top, top+viewport)`), already
-    /// char-truncated to the content width. Oldest → newest.
+    /// The visible physical rows (the window `[top, top+viewport)` over the expanded
+    /// ring: day markers + display-width-wrapped lines). Oldest → newest, one `String`
+    /// per rendered terminal row.
     pub lines: Vec<String>,
     /// The scrollbar geometry for the body chunk (ADR-0027): the thumb's offset and
     /// length in rows. `None` when everything fits (no scrollbar drawn).
@@ -43,11 +54,16 @@ pub struct Scrollbar {
     pub thumb_len: usize,
 }
 
-/// Lay the log view out into a neutral [`LogView`] (ADR-0027). `now` measures the
+/// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `now` measures the
 /// service's elapsed busy time for the title; `viewport` is the visible body height
-/// (rows) the scroll math clamps against; `content_width` is the per-line character
-/// budget for truncation. Returns `None` when the model is not in the log view or the
-/// logged service is unknown.
+/// (rows) the scroll math clamps against; `content_width` is the per-row display-width
+/// budget the lines are **wrapped** to. Returns `None` when the model is not in the log
+/// view or the logged service is unknown.
+///
+/// The ring is first expanded into its whole physical-row sequence ([`expand`]: day
+/// markers + display-width-wrapped lines); every scroll quantity — `top`, the range
+/// label, the scrollbar — then operates over that physical-row space, so a wrapped line
+/// counts as its full span and `total` is width-coupled (a resize changes it).
 pub fn log_view(
     model: &DashboardModel,
     now: Instant,
@@ -56,21 +72,19 @@ pub fn log_view(
 ) -> Option<LogView> {
     let card = model.log_card()?;
     let scroll = model.ui.log_scroll();
-    let total = card.log.len();
+
+    // Expand the whole ring into physical rows (markers + wrapped lines); all the
+    // scroll math below is over this width-coupled physical sequence.
+    let rows = expand(&card.log, content_width);
+    let total = rows.len();
     let viewport = viewport.max(1);
     let top = scroll.top_line(total, viewport);
 
-    // The visible window [top, top+viewport), char-truncated to the content width.
-    let lines: Vec<String> = card
-        .log
-        .iter()
-        .skip(top)
-        .take(viewport)
-        .map(|l| truncate_chars(l, content_width))
-        .collect();
+    // The visible window [top, top+viewport) over the physical rows.
+    let lines: Vec<String> = rows[top..(top + viewport).min(total)].to_vec();
 
-    // 1-based inclusive line range shown, e.g. `128–139/139`. An empty log shows
-    // `0–0/0`.
+    // 1-based inclusive physical-row range shown, e.g. `128–139/139`. An empty log
+    // shows `0–0/0`.
     let (start, end) = if total == 0 {
         (0, 0)
     } else {
@@ -145,26 +159,135 @@ fn footer(following: bool) -> String {
     )
 }
 
-/// Truncate `s` to at most `width` **characters** (not bytes), so a multi-byte glyph
-/// is never sliced mid-codepoint (ADR-0027 char-safe truncation). When truncation
-/// happens the last visible character is replaced with `…` so the cut is visible;
-/// `width == 0` yields an empty string.
-fn truncate_chars(s: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
+/// The fixed continuation hang (ADR-0042): 13 spaces, then the literal two-char ASCII
+/// `|>`, then one space — 16 display columns total. So a wrapped line's `|>` sits in
+/// the label column (0-based 13, where the timestamp+space ends) and its continued text
+/// resumes at 0-based 16.
+const CONT_HANG: &str = "             |> ";
+
+/// The display width the [`CONT_HANG`] occupies (16 columns), subtracted from a
+/// continuation row's content budget.
+const CONT_INDENT: usize = 16;
+
+/// The time-only stamp `HH:MM:SS.mmm` — exactly 12 display columns, milliseconds kept
+/// (ADR-0042). The date is deliberately absent; the day marker carries it.
+fn stamp_hms(t: &StampTime) -> String {
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        t.hour, t.minute, t.second, t.millis
+    )
+}
+
+/// The `-- YYYY-MM-DD --` day marker for `t`'s civil date (ADR-0042), synthesized at
+/// render and never stored.
+fn day_marker(t: &StampTime) -> String {
+    format!("-- {:04}-{:02}-{:02} --", t.year, t.month, t.day)
+}
+
+/// A line's civil date `(year, month, day)`, for adjacent-line day-rollover comparison.
+pub(crate) fn civil_date(t: &StampTime) -> (i32, u8, u8) {
+    (t.year, t.month, t.day)
+}
+
+/// Wrap `logical` to physical rows of at most `width` **display columns** each
+/// (ADR-0042): the first row budgets the full `width`; each continuation row hangs the
+/// fixed [`CONT_HANG`] (`|>` at col 13, text at col 16) and budgets `width - 16`. Both
+/// budgets floor to one column, so a degenerate width (narrower than the indent, or a
+/// single glyph wider than the budget) does a best-effort minimum-one-column hard split
+/// that **never panics and never drops a glyph**. Always returns ≥ 1 row.
+fn wrap(logical: &str, width: usize) -> Vec<String> {
+    let budget_first = width.max(1);
+    let budget_cont = width.saturating_sub(CONT_INDENT).max(1);
+    let mut rows = Vec::new();
+    let mut chars = logical.chars().peekable();
+    let mut first = true;
+    loop {
+        let budget = if first { budget_first } else { budget_cont };
+        let mut row = String::new();
+        let mut used = 0;
+        while let Some(&c) = chars.peek() {
+            let w = UnicodeWidthChar::width(c).unwrap_or(0);
+            // Break before a char that would overflow — unless nothing is on the row
+            // yet, in which case take it anyway (min-one-column split, never drop it).
+            if used + w > budget && used > 0 {
+                break;
+            }
+            row.push(c);
+            chars.next();
+            used += w;
+            if used >= budget {
+                break;
+            }
+        }
+        if first {
+            rows.push(row);
+            first = false;
+        } else {
+            rows.push(format!("{CONT_HANG}{row}"));
+        }
+        if chars.peek().is_none() {
+            break;
+        }
     }
-    let mut chars = s.chars();
-    // Fast path: fits whole (count up to width+1 to detect overflow without scanning
-    // the entire string for long lines).
-    let head: String = chars.by_ref().take(width).collect();
-    if chars.next().is_none() {
-        // The whole string fit within `width` chars.
-        head
-    } else {
-        // Overflowed: keep width-1 chars and append the ellipsis (single-width glyph).
-        let kept: String = head.chars().take(width.saturating_sub(1)).collect();
-        format!("{kept}…")
+    rows
+}
+
+/// The number of physical rows `logical` wraps to at `width` — `wrap(...).len()`,
+/// always ≥ 1.
+fn wrap_rows(logical: &str, width: usize) -> usize {
+    wrap(logical, width).len()
+}
+
+/// The rendered logical line for one ring entry: the time-only stamp, one space, then
+/// the entry's text (`HH:MM:SS.mmm [label] message`).
+fn render_line(entry: &LogEntry) -> String {
+    format!("{} {}", stamp_hms(&entry.stamp), entry.text)
+}
+
+/// How many physical rows `entry` occupies at `width` — the model's eviction math reads
+/// this to keep the frozen anchor stable across an evicting push (ADR-0042 physical-row
+/// accounting). Always ≥ 1.
+pub(crate) fn wrap_rows_of(entry: &LogEntry, width: usize) -> usize {
+    wrap_rows(&render_line(entry), width)
+}
+
+/// The number of physical rows the whole `ring` occupies at `width` — the leading
+/// marker, one marker per civil-day rollover, plus each entry's wrapped row span
+/// (ADR-0042). The same count [`expand`] produces, computed **without** building the
+/// row strings, so the model's scroll math ([`apply_intent`](DashboardModel::apply_intent))
+/// clamps against the physical total that `log_view` renders. `0` for an empty ring.
+pub(crate) fn physical_rows(ring: &LogRing, width: usize) -> usize {
+    let mut rows = 0;
+    let mut prev_date: Option<(i32, u8, u8)> = None;
+    for entry in ring.iter() {
+        let date = civil_date(&entry.stamp);
+        if Some(date) != prev_date {
+            rows += 1;
+            prev_date = Some(date);
+        }
+        rows += wrap_rows_of(entry, width);
     }
+    rows
+}
+
+/// Expand the whole `ring` into its physical-row sequence (ADR-0042): iterate entries
+/// oldest → newest, and before an entry whose civil date differs from the previous one
+/// push a `-- YYYY-MM-DD --` marker — which yields a **leading** marker before the first
+/// entry and one at every day rollover — then push the entry's display-width-wrapped
+/// rows. Markers are single physical rows (never wrapped). The result is the exact row
+/// sequence the scroll math (window, range, scrollbar) counts over.
+fn expand(ring: &LogRing, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut prev_date: Option<(i32, u8, u8)> = None;
+    for entry in ring.iter() {
+        let date = civil_date(&entry.stamp);
+        if Some(date) != prev_date {
+            rows.push(day_marker(&entry.stamp));
+            prev_date = Some(date);
+        }
+        rows.extend(wrap(&render_line(entry), width));
+    }
+    rows
 }
 
 /// Format the elapsed busy time `MM:SS` (matching the list view's `when` cell style).
@@ -189,6 +312,35 @@ mod tests {
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
     use afkd_engine::log::LogStream;
+    use unicode_width::UnicodeWidthStr;
+
+    /// The fixed capture time all these tests stamp lines with — `17:42:09.123` on
+    /// `2026-06-26`, so a rendered line reads `17:42:09.123 <text>` and the day marker
+    /// is `-- 2026-06-26 --`.
+    fn stamp_at(day: u8) -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }
+    }
+
+    fn stamp() -> StampTime {
+        stamp_at(26)
+    }
+
+    /// The rendered physical row for a same-day line carrying `text`: the time-only
+    /// stamp, one space, then `text` (all fits one row at the wide widths these use).
+    fn r(text: &str) -> String {
+        format!("17:42:09.123 {text}")
+    }
+
+    /// The day-26 marker row `expand` synthesizes at the log head.
+    const MARK_26: &str = "-- 2026-06-26 --";
 
     fn model_with_log(name: &str, lines: usize) -> DashboardModel {
         let mut m = DashboardModel::seed(
@@ -197,11 +349,7 @@ mod tests {
             vec![CardModel::seed(name, "manual", false)],
         );
         for i in 0..lines {
-            m.apply_log(LogLine {
-                service: name.into(),
-                stream: LogStream::Stdout,
-                line: format!("[{name}] line {i}"),
-            });
+            push(&mut m, name, &format!("[{name}] line {i}"));
         }
         m
     }
@@ -218,21 +366,156 @@ mod tests {
         m
     }
 
-    /// Fold one `line` into `name`'s ring via the append seam (the sole `card.log` writer).
+    /// Fold one `line` into `name`'s ring via the append seam (the sole `card.log`
+    /// writer), stamped at the fixed same-day instant.
     fn push(m: &mut DashboardModel, name: &str, line: &str) {
         m.apply_log(LogLine {
             service: name.into(),
             stream: LogStream::Stdout,
+            stamp: stamp(),
             line: line.into(),
         });
     }
 
-    /// Open the log for the selected service and stamp a viewport.
+    /// Open the log for the selected service and stamp a viewport + a wide content width
+    /// (so each same-day line is one unwrapped physical row and the physical-row
+    /// eviction math shifts the anchor one-per-line).
     fn open_log(m: &mut DashboardModel, viewport: usize) {
         m.set_log_viewport(viewport);
+        m.set_log_content_width(80);
         m.apply_intent(UiIntent::LogToggle);
         assert!(matches!(m.ui.view(), ViewMode::Log { .. }));
     }
+
+    // ---- ADR-0042 pure render helpers ---------------------------------------
+
+    /// The TUI stamp is time-only `HH:MM:SS.mmm`, exactly 12 display columns, with
+    /// no date segment (the day marker carries the date instead).
+    #[test]
+    fn stamp_is_time_only_twelve_columns() {
+        let s = stamp_hms(&stamp());
+        assert_eq!(s, "17:42:09.123");
+        assert_eq!(UnicodeWidthStr::width(s.as_str()), 12);
+        assert!(!s.contains("2026") && !s.contains("260626"), "no date: {s}");
+    }
+
+    /// `expand` synthesizes a `-- YYYY-MM-DD --` marker before the first line **and**
+    /// at every civil-day rollover; a single-day ring gets exactly one (top) marker.
+    #[test]
+    fn day_marker_heads_the_log_and_marks_each_rollover() {
+        let mut ring = LogRing::new(10);
+        ring.push(LogEntry {
+            stamp: stamp_at(26),
+            text: "a".into(),
+        });
+        ring.push(LogEntry {
+            stamp: stamp_at(27),
+            text: "b".into(),
+        });
+        let rows = expand(&ring, 80);
+        assert_eq!(rows[0], MARK_26);
+        assert_eq!(rows[1], r("a"));
+        assert_eq!(rows[2], "-- 2026-06-27 --");
+        assert_eq!(rows[3], r("b"));
+
+        // A single-day ring renders exactly one marker, at the top.
+        let mut same = LogRing::new(10);
+        same.push(LogEntry {
+            stamp: stamp_at(26),
+            text: "a".into(),
+        });
+        same.push(LogEntry {
+            stamp: stamp_at(26),
+            text: "b".into(),
+        });
+        let rows = expand(&same, 80);
+        assert_eq!(rows, vec![MARK_26.to_string(), r("a"), r("b")]);
+    }
+
+    /// After the line that originated a boundary marker is evicted, `expand` still
+    /// heads the surviving front with a marker carrying its date — the marker is never a
+    /// stored ring entry, so it re-emits at the head instead of ageing out.
+    #[test]
+    fn head_marker_re_emits_after_the_boundary_line_evicts() {
+        // Capacity 1: pushing the day-27 line evicts the day-26 line.
+        let mut ring = LogRing::new(1);
+        ring.push(LogEntry {
+            stamp: stamp_at(26),
+            text: "a".into(),
+        });
+        ring.push(LogEntry {
+            stamp: stamp_at(27),
+            text: "b".into(),
+        });
+        let rows = expand(&ring, 80);
+        assert_eq!(rows[0], "-- 2026-06-27 --");
+        assert_eq!(rows[1], r("b"));
+        // No stored entry is ever a marker string.
+        assert!(ring.iter().all(|e| !e.text.starts_with("-- ")));
+    }
+
+    /// A line mixing narrow + EAW-wide glyphs longer than the width wraps into rows
+    /// each ≤ the budget *by display width*, each continuation hangs `|>` at the fixed
+    /// 13-column indent (text at 16), and concatenating the stripped rows recovers the
+    /// full text (nothing truncated).
+    #[test]
+    fn wraps_by_display_width_with_the_pipe_hang() {
+        let width = 20;
+        let logical = "narrow 世界 and more text that surely exceeds twenty display columns";
+        let rows = wrap(logical, width);
+        assert!(rows.len() > 1, "a long line wraps: {rows:?}");
+        assert!(UnicodeWidthStr::width(rows[0].as_str()) <= width);
+        for cont in &rows[1..] {
+            assert!(
+                cont.starts_with(CONT_HANG),
+                "continuation hangs `|>`: {cont:?}"
+            );
+            // `|>` sits at 0-based col 13, continued text at col 16.
+            assert_eq!(&cont[..CONT_HANG.len()], "             |> ");
+            assert!(
+                UnicodeWidthStr::width(cont.as_str()) <= width,
+                "row ≤ width: {cont:?}"
+            );
+        }
+        let mut recovered = rows[0].clone();
+        for cont in &rows[1..] {
+            recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap());
+        }
+        assert_eq!(recovered, logical, "nothing truncated");
+    }
+
+    /// A degenerate width (narrower than the 13-column indent, or a single glyph
+    /// wider than the budget) does a minimum-one-column split that neither panics nor
+    /// drops a glyph, always returning ≥ 1 row.
+    #[test]
+    fn degenerate_wrap_never_panics_or_drops_a_glyph() {
+        for width in [0usize, 1, 3, 12] {
+            let logical = "世abc界"; // wide + narrow mix
+            let rows = wrap(logical, width);
+            assert!(!rows.is_empty(), "≥ 1 row at width {width}");
+            let mut recovered = rows[0].clone();
+            for cont in &rows[1..] {
+                recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap_or(cont));
+            }
+            assert_eq!(recovered, logical, "no glyph lost at width {width}");
+        }
+    }
+
+    /// A long line renders with **no** `…` and full recoverability — truncation is
+    /// gone from the render path.
+    #[test]
+    fn long_lines_wrap_with_no_ellipsis_and_full_recovery() {
+        let long = "z".repeat(100);
+        let rows = wrap(&long, 20);
+        assert!(rows.iter().all(|row| !row.contains('…')), "no ellipsis");
+        let mut recovered = rows[0].clone();
+        for cont in &rows[1..] {
+            recovered.push_str(cont.strip_prefix(CONT_HANG).unwrap());
+        }
+        assert_eq!(recovered, long);
+    }
+
+    // ---- ADR-0027/0042 layout + physical-row scroll -------------------------
 
     #[test]
     fn no_log_view_yields_none() {
@@ -248,33 +531,37 @@ mod tests {
         let v = log_view(&m, m.started, 10, 70).unwrap();
         assert!(v.title.contains("afkd › deploy_stage"));
         assert!(v.title.contains("Starting")); // freshly seeded, not yet armed
-                                               // All 5 fit in a viewport of 10 → range 1–5/5.
-        assert!(v.title.contains("1–5/5"), "got {:?}", v.title);
+                                               // 5 lines + 1 head marker = 6 physical rows, all fit → range 1–6/6.
+        assert!(v.title.contains("1–6/6"), "got {:?}", v.title);
+        // The head marker leads the visible window.
+        assert_eq!(v.lines.first().unwrap(), MARK_26);
     }
 
+    /// With a marker present the scroll math counts physical rows — a following
+    /// window over 100 lines + 1 head marker (101 physical) tails the newest rows.
     #[test]
     fn following_shows_the_last_page() {
         let mut m = model_with_log("svc", 100);
         open_log(&mut m, 10); // fresh log starts following
         let v = log_view(&m, m.started, 10, 80).unwrap();
-        // The window is the last 10 lines: 91–100/100.
-        assert!(v.title.contains("91–100/100"), "got {:?}", v.title);
+        // 100 lines + 1 head marker = 101 physical rows; following tails the last 10.
+        assert!(v.title.contains("92–101/101"), "got {:?}", v.title);
         assert_eq!(v.lines.len(), 10);
-        assert_eq!(v.lines.first().unwrap(), "[svc] line 90");
-        assert_eq!(v.lines.last().unwrap(), "[svc] line 99");
+        assert_eq!(v.lines.first().unwrap(), &r("[svc] line 90"));
+        assert_eq!(v.lines.last().unwrap(), &r("[svc] line 99"));
     }
 
     #[test]
     fn scrolling_up_moves_the_window_and_shows_a_scrollbar() {
         let mut m = model_with_log("svc", 100);
         open_log(&mut m, 10);
-        // Scroll up 5 lines off the bottom.
+        // Scroll up 5 rows off the bottom.
         for _ in 0..5 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
         let v = log_view(&m, m.started, 10, 80).unwrap();
-        // top was 90 (following), now 85 → range 86–95/100.
-        assert!(v.title.contains("86–95/100"), "got {:?}", v.title);
+        // top was 91 (following over 101 physical), now 86 → range 87–96/101.
+        assert!(v.title.contains("87–96/101"), "got {:?}", v.title);
         let bar = v
             .scrollbar
             .expect("a scrollbar shows when not everything fits");
@@ -286,6 +573,7 @@ mod tests {
     fn everything_fitting_draws_no_scrollbar() {
         let mut m = model_with_log("svc", 4);
         open_log(&mut m, 20);
+        // 4 lines + 1 marker = 5 physical rows ≤ viewport 20 → no scrollbar.
         let v = log_view(&m, m.started, 20, 80).unwrap();
         assert!(v.scrollbar.is_none());
     }
@@ -296,9 +584,35 @@ mod tests {
         open_log(&mut m, 10);
         m.apply_intent(UiIntent::LogTop);
         let v = log_view(&m, m.started, 10, 80).unwrap();
-        assert!(v.title.contains("1–10/100"), "got {:?}", v.title);
+        assert!(v.title.contains("1–10/101"), "got {:?}", v.title);
+        assert_eq!(
+            v.lines.first().unwrap(),
+            MARK_26,
+            "the head marker is on top"
+        );
         let bar = v.scrollbar.unwrap();
         assert_eq!(bar.thumb_start, 0, "thumb at the very top");
+    }
+
+    /// The physical-row count is width-coupled — a single long line wraps into more
+    /// rows at a narrow width, so `total` (and the scrollbar) grow when the width shrinks.
+    #[test]
+    fn total_is_width_coupled_via_wrapping() {
+        let mut m = model_with_log("svc", 0);
+        push(&mut m, "svc", &"x".repeat(60));
+        open_log(&mut m, 50);
+        // Wide: the line fits one row → marker + 1 line = 2 physical rows.
+        let wide = log_view(&m, m.started, 50, 200).unwrap();
+        assert_eq!(wide.lines.len(), 2);
+        assert!(wide.title.contains("/2"), "got {:?}", wide.title);
+        // Narrow: the same line wraps into several rows → strictly more physical rows.
+        let narrow = log_view(&m, m.started, 50, 20).unwrap();
+        assert!(
+            narrow.lines.len() > wide.lines.len(),
+            "narrower width wraps into more rows: {} vs {}",
+            narrow.lines.len(),
+            wide.lines.len()
+        );
     }
 
     #[test]
@@ -329,30 +643,21 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_are_truncated_on_char_boundaries_with_an_ellipsis() {
-        // A line of multi-byte glyphs longer than the width must cut cleanly.
-        let s = "ααααααα"; // 7 two-byte chars
-        let out = truncate_chars(s, 4);
-        assert_eq!(out.chars().count(), 4, "exactly width chars");
-        assert!(out.ends_with('…'));
-        // No panic / valid UTF-8 (Rust strings are always valid; the point is the cut
-        // landed on a char boundary — proven by the char count above).
-        assert_eq!(truncate_chars("abc", 10), "abc"); // fits whole, untouched
-        assert_eq!(truncate_chars("abc", 0), "");
-    }
-
-    #[test]
     fn frozen_top_stable_below_capacity() {
-        // Below capacity a push does not evict, so a frozen window is untouched.
+        // Below capacity a push does not evict, so a frozen window is untouched. 6 lines
+        // + 1 head marker = 7 physical rows; following top = 3.
         let (cap, viewport) = (10, 4);
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..6 {
             push(&mut m, "svc", &format!("line {i}"));
         }
         open_log(&mut m, viewport);
-        m.apply_intent(UiIntent::LogScrollUp); // freeze mid-buffer (top 2 → 1)
+        m.apply_intent(UiIntent::LogScrollUp); // freeze mid-buffer (top 3 → 2)
         let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
-        assert_eq!(frozen, vec!["line 1", "line 2", "line 3", "line 4"]);
+        assert_eq!(
+            frozen,
+            vec![r("line 1"), r("line 2"), r("line 3"), r("line 4")]
+        );
         // A push while below capacity evicts nothing → the frozen window is unchanged.
         push(&mut m, "svc", "line 6");
         let v = log_view(&m, m.started, viewport, 80).unwrap();
@@ -361,22 +666,26 @@ mod tests {
 
     #[test]
     fn frozen_view_holds_content_across_eviction() {
-        // The headline bug: at capacity, a frozen view must keep the *same* lines under
-        // the user's eyes as the ring drops its oldest line on each push (ADR-0027).
+        // The headline bug, in physical-row space (ADR-0042): at capacity, a frozen view
+        // keeps the *same* rows under the user's eyes as the ring drops its oldest line
+        // on each push — the head marker cancels the evicted line's marker, so an
+        // unwrapped same-day line evicts exactly one physical row.
         let (cap, viewport) = (10, 4);
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..cap {
             push(&mut m, "svc", &format!("line {i}"));
         }
         open_log(&mut m, viewport);
-        // Freeze mid-buffer: step up off the following bottom (top 6) to top 3.
+        // 10 lines + 1 marker = 11 physical; following top = 7. Step up 3 → top 4.
         for _ in 0..3 {
             m.apply_intent(UiIntent::LogScrollUp);
         }
         let frozen = log_view(&m, m.started, viewport, 80).unwrap().lines;
-        assert_eq!(frozen, vec!["line 3", "line 4", "line 5", "line 6"]);
-        // Each evicting push must keep the exact same content visible under the anchor —
-        // for as many pushes as the anchor line survives (top 3 → three evictions).
+        assert_eq!(
+            frozen,
+            vec![r("line 3"), r("line 4"), r("line 5"), r("line 6")]
+        );
+        // Each evicting push keeps the exact same content visible under the anchor.
         for i in cap..cap + 3 {
             push(&mut m, "svc", &format!("line {i}"));
             let v = log_view(&m, m.started, viewport, 80).unwrap();
@@ -386,8 +695,8 @@ mod tests {
 
     #[test]
     fn frozen_clamps_to_oldest_when_anchor_evicted() {
-        // Once the anchored content itself ages out, the view clamps to the oldest
-        // surviving line and stays frozen — it never jumps to the bottom / Following.
+        // Once the anchored content itself ages out, the view clamps to the top (the head
+        // marker + oldest surviving line) and stays frozen — never jumping to Following.
         let (cap, viewport) = (10, 4);
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..cap {
@@ -395,9 +704,9 @@ mod tests {
         }
         open_log(&mut m, viewport);
         for _ in 0..3 {
-            m.apply_intent(UiIntent::LogScrollUp); // freeze anchored on "line 3"
+            m.apply_intent(UiIntent::LogScrollUp); // freeze anchored mid-buffer
         }
-        // Push until the anchored line (and several more) has aged out of the ring.
+        // Push until the anchored rows (and several more) have aged out of the ring.
         for i in cap..cap + 6 {
             push(&mut m, "svc", &format!("line {i}"));
         }
@@ -405,20 +714,20 @@ mod tests {
             !m.ui.log_scroll().is_following(),
             "never jumps to Following"
         );
-        let total = m.log_card().unwrap().log.len();
-        assert_eq!(m.ui.log_scroll().top_line(total, viewport), 0);
         let v = log_view(&m, m.started, viewport, 80).unwrap();
+        // Clamped to the top: the head marker, then the oldest surviving line (line 6).
+        assert_eq!(v.lines[0], MARK_26);
         assert_eq!(
-            v.lines.first().unwrap(),
-            "line 6",
-            "clamped to the oldest surviving line"
+            v.lines[1],
+            r("line 6"),
+            "oldest surviving line below the marker"
         );
     }
 
     #[test]
     fn following_tails_across_eviction() {
         // A following view keeps tailing the bottom across eviction — `on_evict` is a
-        // no-op for Following, so its top stays derived from the live count.
+        // no-op for Following, so its top stays derived from the live physical count.
         let (cap, viewport) = (10, 4);
         let mut m = model_with_small_ring("svc", cap);
         for i in 0..cap {
@@ -429,8 +738,8 @@ mod tests {
         for i in cap..cap + 5 {
             push(&mut m, "svc", &format!("line {i}"));
             let v = log_view(&m, m.started, viewport, 80).unwrap();
-            // Always the last page: the four newest lines.
-            let newest: Vec<String> = ((i - 3)..=i).map(|j| format!("line {j}")).collect();
+            // Always the last page: the four newest lines (rendered).
+            let newest: Vec<String> = ((i - 3)..=i).map(|j| r(&format!("line {j}"))).collect();
             assert_eq!(v.lines, newest, "following tails after pushing line {i}");
         }
     }

@@ -125,7 +125,7 @@ impl CommandRunner for ShellCommandRunner {
             .envs(ctx.extra_env.clone())
             .stdio(SpawnStdio::PipedStreaming);
 
-        // Narrate the step's `[ RUN ]` start once, before the spawn — so it lands even
+        // Narrate the step's `[RUN]` start once, before the spawn — so it lands even
         // when the spawn itself fails. Routed through `narrate` into the same prefixed,
         // per-service ring the child output streams into. Measure the span across the
         // spawn with `Instant` (the adapter has no `Clock`), matching the interpreter's
@@ -222,8 +222,8 @@ impl CommandRunner for ShellCommandRunner {
             };
 
         // Narrate the truthful result once, at the single exit site: a coded exit
-        // reads `[ OK  ]`/`[ ERR ]` (OK only for `0`) with `(exit N, <dur>)`; a
-        // signalled one reads `[ SIG ]` with `(killed by <signal>)` and no code.
+        // reads `[OK]`/`[ERR]` (OK only for `0`) with `(exit N, <dur>)`; a
+        // signalled one reads `[SIG]` with `(killed by <signal>)` and no code.
         let dur = started.elapsed();
         match exit {
             Exit::Coded(code) => {
@@ -269,7 +269,7 @@ impl CommandRunner for ShellCommandRunner {
         // registration): the child is tracked so `kill_all` can reap it on a forced
         // shutdown. Unlike `run` we do **not** wait, drain, or deregister — the
         // `Child` handle is dropped while still registered and un-reaped (OQ5), and
-        // there is no `[ RUN ]`/completion/reap line on either path.
+        // there is no `[RUN]`/completion/reap line on either path.
         match self
             .process_groups
             .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
@@ -432,37 +432,37 @@ mod tests {
 
     #[test]
     fn narrates_the_tagged_start_line_with_the_verbatim_command() {
-        // A `[ RUN ]` start line carries `run_cmd:` and the verbatim command text.
+        // A `[RUN]` start line carries `run_cmd:` and the verbatim command text.
         let lines = capture_run(LinePrefix::plain("svc"), "true");
         assert!(
             lines
                 .iter()
-                .any(|(_, l)| l.contains("[ RUN ]") && l.contains("run_cmd: true")),
+                .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd: true")),
             "expected a tagged start narration line: {lines:?}",
         );
     }
 
     #[test]
     fn narrates_the_ok_exit_line_on_a_clean_exit() {
-        // A clean exit narrates `[ OK  ]` with `(exit 0, <dur>)`.
+        // A clean exit narrates `[OK]` with `(exit 0, <dur>)`.
         let lines = capture_run(LinePrefix::plain("svc"), "true");
         assert!(
             lines
                 .iter()
-                .any(|(_, l)| l.contains("[ OK  ]") && l.contains("(exit 0,")),
-            "expected an `[ OK  ] … (exit 0, …)` narration line: {lines:?}",
+                .any(|(_, l)| l.contains("[OK]") && l.contains("(exit 0,")),
+            "expected an `[OK] … (exit 0, …)` narration line: {lines:?}",
         );
     }
 
     #[test]
     fn narrates_the_truthful_nonzero_exit() {
-        // A non-zero exit narrates `[ ERR ]` with its real code and never `exit 0`.
+        // A non-zero exit narrates `[ERR]` with its real code and never `exit 0`.
         let lines = capture_run(LinePrefix::plain("svc"), "exit 3");
         assert!(
             lines
                 .iter()
-                .any(|(_, l)| l.contains("[ ERR ]") && l.contains("(exit 3,")),
-            "expected an `[ ERR ] … (exit 3, …)` narration line: {lines:?}",
+                .any(|(_, l)| l.contains("[ERR]") && l.contains("(exit 3,")),
+            "expected an `[ERR] … (exit 3, …)` narration line: {lines:?}",
         );
         assert!(
             !lines.iter().any(|(_, l)| l.contains("exit 0")),
@@ -472,14 +472,14 @@ mod tests {
 
     #[test]
     fn signalled_exit_names_the_real_signal_and_no_code() {
-        // A signal-terminated command narrates `[ SIG ]` with the REAL signal
+        // A signal-terminated command narrates `[SIG]` with the REAL signal
         // name (`SIGTERM`) and never fabricates an exit code.
         let lines = capture_run(LinePrefix::plain("svc"), "kill -TERM $$");
         assert!(
             lines
                 .iter()
-                .any(|(_, l)| l.contains("[ SIG ]") && l.contains("killed by SIGTERM")),
-            "expected a `[ SIG ] … (killed by SIGTERM)` narration line: {lines:?}",
+                .any(|(_, l)| l.contains("[SIG]") && l.contains("killed by SIGTERM")),
+            "expected a `[SIG] … (killed by SIGTERM)` narration line: {lines:?}",
         );
         assert!(
             !lines.iter().any(|(_, l)| l.contains("exit ")),
@@ -493,8 +493,8 @@ mod tests {
         // bounding narration to two lines per command regardless of verbosity.
         let lines = capture_run(LinePrefix::plain("svc"), "true");
         assert_eq!(lines.len(), 2, "start + result only: {lines:?}");
-        assert!(lines[0].1.contains("[ RUN ] run_cmd: true"));
-        assert!(lines[1].1.contains("[ OK  ]") && lines[1].1.contains("(exit 0,"));
+        assert!(lines[0].1.contains("[RUN] run_cmd: true"));
+        assert!(lines[1].1.contains("[OK]") && lines[1].1.contains("(exit 0,"));
     }
 
     #[test]
@@ -730,8 +730,8 @@ mod tests {
     }
 
     /// A successful detached spawn narrates **exactly one** line — the
-    /// `[ BG  ]` spawn boundary with the verbatim command — and **none** of the
-    /// awaited-path tags (`[ RUN ]`/`[ OK  ]`/`[ ERR ]`/`[ SIG ]`) ever appears.
+    /// `[BG]` spawn boundary with the verbatim command — and **none** of the
+    /// awaited-path tags (`[RUN]`/`[OK]`/`[ERR]`/`[SIG]`) ever appears.
     #[test]
     fn detached_narrates_one_bg_line_and_no_awaited_tags() {
         let dir = TempDir::new().unwrap();
@@ -742,10 +742,10 @@ mod tests {
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(lines.len(), 1, "one BG line only: {lines:?}");
         assert!(
-            lines[0].1.contains("[ BG  ]") && lines[0].1.contains("run_cmd: true"),
+            lines[0].1.contains("[BG]") && lines[0].1.contains("run_cmd: true"),
             "the one line is the tagged BG boundary: {lines:?}",
         );
-        for tag in ["[ RUN ]", "[ OK  ]", "[ ERR ]", "[ SIG ]"] {
+        for tag in ["[RUN]", "[OK]", "[ERR]", "[SIG]"] {
             assert!(
                 !lines.iter().any(|(_, l)| l.contains(tag)),
                 "no awaited-path {tag} on the detached path: {lines:?}",
@@ -755,7 +755,7 @@ mod tests {
 
     /// A spawn that fails closed (a confinement-requiring
     /// context on a runner with no backend installed) makes `spawn_detached` return
-    /// `false`, narrating **exactly one** `[ ERR ]` line and **no** `[ BG  ]`.
+    /// `false`, narrating **exactly one** `[ERR]` line and **no** `[BG]`.
     #[test]
     fn detached_spawn_failure_narrates_one_err_and_returns_false() {
         let dir = TempDir::new().unwrap();
@@ -769,11 +769,11 @@ mod tests {
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(lines.len(), 1, "one ERR line only: {lines:?}");
         assert!(
-            lines[0].1.contains("[ ERR ]") && lines[0].1.contains("run_cmd: true"),
+            lines[0].1.contains("[ERR]") && lines[0].1.contains("run_cmd: true"),
             "the one line is the tagged ERR boundary: {lines:?}",
         );
         assert!(
-            !lines.iter().any(|(_, l)| l.contains("[ BG  ]")),
+            !lines.iter().any(|(_, l)| l.contains("[BG]")),
             "a failed spawn narrates no BG line: {lines:?}",
         );
     }

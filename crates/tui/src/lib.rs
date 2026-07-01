@@ -83,13 +83,20 @@ pub const LOG_CHANNEL_CAPACITY: usize = 4096;
 /// render loop only ever reads. The channel is **bounded** ([`LOG_CHANNEL_CAPACITY`])
 /// and best-effort: a full/closed channel drops the line via `try_send`, never blocking
 /// a fire.
-pub fn log_channel() -> (
+/// The concrete civil-time [`LogClock`](afkd_engine::logclock::LogClock) is injected
+/// from `app` (which owns the `system` adapter), keeping `tui` free of any OS/`system`
+/// dependency: each minted [`ChannelLogSink`] reads it once per captured physical line
+/// to stamp the structured [`StampTime`](afkd_engine::logclock::StampTime) the pure log
+/// view renders as a time-only stamp and derives day markers from (ADR-0042).
+pub fn log_channel(
+    clock: Arc<dyn afkd_engine::logclock::LogClock>,
+) -> (
     impl Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>,
     Receiver<LogLine>,
 ) {
     let (tx, rx) = mpsc::sync_channel::<LogLine>(LOG_CHANNEL_CAPACITY);
     let sink_for = move |service: &str| -> Arc<dyn afkd_engine::log::LogSink> {
-        Arc::new(ChannelLogSink::new(service, tx.clone()))
+        Arc::new(ChannelLogSink::new(service, tx.clone(), Arc::clone(&clock)))
     };
     (sink_for, rx)
 }
@@ -98,6 +105,27 @@ pub fn log_channel() -> (
 mod tests {
     use super::*;
     use afkd_engine::log::LogStream;
+    use afkd_engine::logclock::{LogClock, StampTime};
+
+    /// A fixed-instant clock so a captured line's `stamp` is deterministic.
+    struct FixedClock(StampTime);
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    fn fixed() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }
+    }
 
     #[test]
     fn observer_transcribes_a_reporter_call_to_a_service_event() {
@@ -112,14 +140,18 @@ mod tests {
     }
 
     #[test]
-    fn log_channel_sink_tags_lines_with_their_service() {
-        let (sink_for, rx) = log_channel();
+    fn log_channel_sink_tags_lines_with_their_service_and_stamp() {
+        // The injected clock stamps each captured line, and the stored text is date-free
+        // (no `StampingSink` wrap on this path) — the structured `StampTime` carries the
+        // civil time instead (ADR-0042).
+        let (sink_for, rx) = log_channel(Arc::new(FixedClock(fixed())));
         let sink = sink_for("svc");
         sink.write_line(LogStream::Stdout, b"[svc] hello\n");
         let got: Vec<LogLine> = rx.try_iter().collect();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].service, "svc");
         assert_eq!(got[0].line, "[svc] hello");
+        assert_eq!(got[0].stamp, fixed());
     }
 
     #[test]

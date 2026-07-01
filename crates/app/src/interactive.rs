@@ -26,7 +26,7 @@ use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_engine::wallclock::WallClock;
-use afkd_system::{ChildProcessGroups, SignalListener, SystemWallClock};
+use afkd_system::{ChildProcessGroups, SignalListener, SystemLogClock, SystemWallClock};
 use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, ServiceEvent, Shell};
 
 #[cfg(test)]
@@ -88,7 +88,11 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     // The SEPARATE log-capture channel (ADR-0027): a per-service sink factory plus the
     // receiver the shell drains into each service's `LogRing`. Distinct from the
     // `ServiceEvent` channel above so log volume never back-pressures the observer.
-    let (sink_for, log_lines) = afkd_tui::log_channel();
+    // Inject the real civil-time clock (system zone resolved once) into the capture
+    // sinks: each `ChannelLogSink` reads it per line to stamp the structured `StampTime`
+    // the pure log view renders as a time-only stamp and derives day markers from
+    // (ADR-0042). Keeps `tui` free of any `system` dependency.
+    let (sink_for, log_lines) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
     let mut model = seed_dashboard(&config, config_path);
 
     // The composite interrupt inbox: `q`/Ctrl-C raise a first interrupt through the

@@ -59,9 +59,9 @@ pub struct GitWorktrees {
     repo: PathBuf,
     process_groups: Arc<ChildProcessGroups>,
     /// The per-service narration channel (the service-log overhaul): the `{sink,
-    /// prefix}` pair the **real** worktree git commands narrate their tagged `[ RUN ]`
+    /// prefix}` pair the **real** worktree git commands narrate their tagged `[RUN]`
     /// / result lines through, so they land in the same per-service ring as the
-    /// `run_cmd` path and the interpreter's `[ wt  ]` enter/leave lines. `None` (the
+    /// `run_cmd` path and the interpreter's `[wt]` enter/leave lines. `None` (the
     /// default, and unit-test construction) ⇒ the adapter narrates nothing; the
     /// `ServiceRunner` shares the one sink onto it via `set_narration`.
     narration: Option<CapturedOutput>,
@@ -182,7 +182,7 @@ impl GitWorktrees {
     }
 
     /// Run a **real** worktree git command (worktree add/remove, branch -D) with
-    /// narration: a `[ RUN ] git <args>` start line, then `[{OK|ERR}] git <args>
+    /// narration: a `[RUN] git <args>` start line, then `[{OK|ERR}] git <args>
     /// (exit N, <dur>)` — rendered without the `-C <repo>` noise so the line reads as a
     /// real git command. Returns `(ok, stderr)` for the caller's control flow. The
     /// best-effort leftover-clear and the rev-parse queries stay on the silent
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn narrates_real_git_commands_and_suppresses_the_pre_add_clear() {
         // The real worktree git commands (add on create, remove + branch -D on
-        // teardown) narrate `[ RUN ]`/result lines through the per-service channel,
+        // teardown) narrate `[RUN]`/result lines through the per-service channel,
         // while the best-effort pre-`add` leftover-clear `worktree remove` is NOT
         // logged — so exactly one narrated `worktree remove` appears (the teardown's).
         let repo = init_repo();
@@ -537,7 +537,7 @@ mod tests {
         let lines = captured.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let joined = lines.join("\n");
         assert!(
-            joined.contains("[ RUN ] git worktree add"),
+            joined.contains("[RUN] git worktree add"),
             "worktree add narrated: {lines:?}"
         );
         assert!(
@@ -552,7 +552,7 @@ mod tests {
         // start line appears.
         let remove_starts = lines
             .iter()
-            .filter(|l| l.contains("[ RUN ] git worktree remove"))
+            .filter(|l| l.contains("[RUN] git worktree remove"))
             .count();
         assert_eq!(
             remove_starts, 1,

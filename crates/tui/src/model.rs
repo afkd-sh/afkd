@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::event::ServiceEvent;
 use crate::history::FireRing;
-use crate::logring::LogRing;
+use crate::logring::{LogEntry, LogRing};
 use crate::logsink::LogLine;
+use crate::logview::{civil_date, wrap_rows_of};
 
 /// The **minimum** sparkline window — what a very narrow terminal keeps (ADR-0036). The
 /// per-card ring is now sized to the Activity column (deep enough that a full ring fills
@@ -711,6 +712,14 @@ pub struct UiState {
     /// zero. Held here so the pure scroll math (driven by `apply_intent`) has the
     /// viewport without the layout/shell owning scroll state.
     log_viewport: usize,
+    /// The most recent log-view **content width** (display columns available to a
+    /// wrapped line), stamped by the shell each frame via
+    /// [`DashboardModel::set_log_content_width`] (ADR-0042). Physical-row eviction
+    /// ([`DashboardModel::apply_log`]) reads it to count how many rows a dropped line
+    /// occupied; `0` (before the first draw) is treated as one column by the wrap math.
+    /// Held here beside [`log_viewport`](Self::log_viewport) so the pure core has the
+    /// render geometry without owning a terminal.
+    log_content_width: usize,
     /// Whether the `?` help overlay is open. A capturing overlay drawn on top of the
     /// current base view; defaults closed.
     help_open: bool,
@@ -1050,6 +1059,21 @@ impl DashboardModel {
         self.ui.log_viewport = height;
     }
 
+    /// Stamp the log view's content width (display columns a wrapped line may use),
+    /// called by the shell each frame beside [`set_log_viewport`](Self::set_log_viewport)
+    /// so the physical-row eviction math in [`apply_log`](Self::apply_log) knows the
+    /// render width (ADR-0042). The model holds no terminal; this is the data hand-off,
+    /// exactly as the viewport height is.
+    pub fn set_log_content_width(&mut self, width: usize) {
+        self.ui.log_content_width = width;
+    }
+
+    /// The last log-view content width the shell stamped (`0` before the first draw).
+    /// The wrap/eviction math reads this; exposed for the shell's frame geometry tests.
+    pub fn log_content_width(&self) -> usize {
+        self.ui.log_content_width
+    }
+
     /// Stamp the wanted sparkline-ring capacity, derived shell-side from the Activity
     /// column width and handed in as a plain `usize` each frame (ADR-0036) — the data
     /// hand-off, exactly like [`set_log_viewport`]; the model holds no terminal. It is a
@@ -1092,11 +1116,19 @@ impl DashboardModel {
         self.cards.iter().find(|c| c.name == service)
     }
 
-    /// How many log lines the log view's service currently holds (its
-    /// [`LogRing`](crate::logring::LogRing) length), or `0` outside the log view / for
-    /// an unknown service. The line count the scroll math clamps against.
+    /// How many **physical rows** the log view's service currently renders to (its
+    /// expanded [`LogRing`](crate::logring::LogRing): day markers + wrapped lines at the
+    /// stamped width), or `0` outside the log view / for an unknown service. The count
+    /// the scroll math clamps against (ADR-0042 physical-row accounting).
     fn log_line_count(&self) -> usize {
-        self.log_card().map(|c| c.log.len()).unwrap_or(0)
+        // Physical rows, not logical entries (ADR-0042): the scroll math in
+        // `apply_intent` must clamp against the same width-coupled physical total the
+        // renderer (`log_view`) windows over, so a wrapped line / day marker counts as
+        // its full span. Uses the last render width the shell stamped.
+        let width = self.ui.log_content_width;
+        self.log_card()
+            .map(|c| crate::logview::physical_rows(&c.log, width))
+            .unwrap_or(0)
     }
 
     /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state,
@@ -1234,18 +1266,51 @@ impl DashboardModel {
         // mutable card borrow — `log_service` is `None` outside the log view, so a
         // background service (or the list/info views) never moves the anchor.
         let viewed = self.ui.view.log_service() == Some(line.service.as_str());
-        // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
-        // A drop-oldest ring evicts exactly when it is already full, so `len == capacity`
-        // *before* the push tells us this push dropped the front line.
-        let evicted = if let Some(card) = self.card_mut(&line.service) {
-            let at_cap = card.log.len() == card.log.capacity();
-            card.log.push(line.line);
-            at_cap
-        } else {
-            false
+        // The last render width the shell stamped (`0` before the first draw, which the
+        // wrap math treats as one column). Eviction is physical-row space (ADR-0042), so
+        // it must know how many rows the dropped front line occupied at this width.
+        let width = self.ui.log_content_width;
+        let incoming = LogEntry {
+            stamp: line.stamp,
+            text: line.line,
         };
-        if viewed && evicted {
-            self.ui.log_scroll.on_evict(1);
+        // How many **physical rows** this push evicts, if the ring is already at
+        // capacity (a drop-oldest ring evicts exactly then). Evicting the front line
+        // `L0` removes its `wrap_rows` physical rows, and — when the surviving front
+        // `L1` (or, for a capacity-1 ring, the incoming line) begins a new civil day —
+        // collapses the between-marker before it into the persistent leading marker, so
+        // the count is `wrap_rows(L0) + (date(next) != date(L0))`. The leading marker
+        // itself cancels (it is re-synthesized at the new head). With unwrapped same-day
+        // lines this is `1`, matching the pre-ADR behaviour.
+        let evicted_rows = if let Some(card) = self.cards.iter().find(|c| c.name == line.service) {
+            let ring = &card.log;
+            if ring.len() == ring.capacity() {
+                let mut it = ring.iter();
+                let l0 = it.next();
+                let next_date = it
+                    .next()
+                    .map(|e| civil_date(&e.stamp))
+                    .unwrap_or_else(|| civil_date(&incoming.stamp));
+                Some(
+                    l0.map(|e0| {
+                        wrap_rows_of(e0, width) + (next_date != civil_date(&e0.stamp)) as usize
+                    })
+                    .unwrap_or(1),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
+        if let Some(card) = self.card_mut(&line.service) {
+            card.log.push(incoming);
+        }
+        if viewed {
+            if let Some(n) = evicted_rows {
+                self.ui.log_scroll.on_evict(n);
+            }
         }
     }
 
@@ -2658,19 +2723,43 @@ mod tests {
 
     use crate::logsink::LogLine;
     use afkd_engine::log::LogStream;
+    use afkd_engine::logclock::StampTime;
+
+    /// A fixed capture time — the scroll/eviction tests are date-agnostic (same-day,
+    /// so no synthesized marker perturbs the physical-row count), so one instant serves
+    /// every test line.
+    fn stamp() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 12,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        }
+    }
+
+    /// A stdout [`LogLine`] carrying `text` for `service` at the fixed [`stamp`].
+    fn log_line(service: &str, text: &str) -> LogLine {
+        LogLine {
+            service: service.into(),
+            stream: LogStream::Stdout,
+            stamp: stamp(),
+            line: text.into(),
+        }
+    }
 
     /// A model with `n` log lines pushed to the selected service, then the log opened
-    /// with a stamped viewport.
+    /// with a stamped viewport and a wide content width (so each line is one unwrapped
+    /// physical row, keeping the scroll math one-row-per-line for these tests).
     fn opened_log(lines: usize, viewport: usize) -> DashboardModel {
         let mut m = five();
         for i in 0..lines {
-            m.apply_log(LogLine {
-                service: "deploy_stage".into(),
-                stream: LogStream::Stdout,
-                line: format!("line {i}"),
-            });
+            m.apply_log(log_line("deploy_stage", &format!("line {i}")));
         }
         m.set_log_viewport(viewport);
+        m.set_log_content_width(80);
         m.apply_intent(UiIntent::LogToggle);
         m
     }
@@ -2758,33 +2847,20 @@ mod tests {
         m.cards[0].log = LogRing::new(8); // deploy_stage — the viewed service
         m.cards[1].log = LogRing::new(8); // nightly_docs — a background service
         for i in 0..8 {
-            m.apply_log(LogLine {
-                service: "deploy_stage".into(),
-                stream: LogStream::Stdout,
-                line: format!("a{i}"),
-            });
-            m.apply_log(LogLine {
-                service: "nightly_docs".into(),
-                stream: LogStream::Stdout,
-                line: format!("b{i}"),
-            });
+            m.apply_log(log_line("deploy_stage", &format!("a{i}")));
+            m.apply_log(log_line("nightly_docs", &format!("b{i}")));
         }
         m.set_log_viewport(4);
+        // A wide content width so each same-day line is one unwrapped physical row — an
+        // evicting push then follows the anchor down by exactly one row (ADR-0042).
+        m.set_log_content_width(80);
         m.apply_intent(UiIntent::LogToggle); // view deploy_stage
         m.ui.log_scroll = LogScroll::Frozen { top: 3 };
         // An evicting push on a *different* service must not move the anchor.
-        m.apply_log(LogLine {
-            service: "nightly_docs".into(),
-            stream: LogStream::Stdout,
-            line: "b8".into(),
-        });
+        m.apply_log(log_line("nightly_docs", "b8"));
         assert_eq!(m.ui.log_scroll, LogScroll::Frozen { top: 3 });
         // Control: an evicting push on the *viewed* service does follow it down by one.
-        m.apply_log(LogLine {
-            service: "deploy_stage".into(),
-            stream: LogStream::Stdout,
-            line: "a8".into(),
-        });
+        m.apply_log(log_line("deploy_stage", "a8"));
         assert_eq!(m.ui.log_scroll, LogScroll::Frozen { top: 2 });
     }
 
@@ -2827,23 +2903,15 @@ mod tests {
     fn apply_log_routes_lines_to_the_named_service_ring_drop_oldest() {
         let mut m = five();
         for i in 0..3 {
-            m.apply_log(LogLine {
-                service: "poll_inbox".into(),
-                stream: LogStream::Stdout,
-                line: format!("l{i}"),
-            });
+            m.apply_log(log_line("poll_inbox", &format!("l{i}")));
         }
         let card = m.cards.iter().find(|c| c.name == "poll_inbox").unwrap();
         assert_eq!(
-            card.log.iter().cloned().collect::<Vec<_>>(),
+            card.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>(),
             vec!["l0", "l1", "l2"]
         );
         // An unknown service's line is ignored (no panic, no stray card).
-        m.apply_log(LogLine {
-            service: "ghost".into(),
-            stream: LogStream::Stdout,
-            line: "x".into(),
-        });
+        m.apply_log(log_line("ghost", "x"));
     }
 
     #[test]
@@ -2931,23 +2999,24 @@ mod tests {
     #[test]
     fn half_and_full_page_scroll_steps() {
         // The paging intents step by viewport/2 (half) and viewport (full), clamped, off
-        // the followed bottom. With 100 lines, viewport 10, max_top is 90.
+        // the followed bottom. With 100 lines + 1 head day marker = 101 physical rows
+        // (ADR-0042), viewport 10, max_top is 91.
         let mut m = opened_log(100, 10);
         assert!(m.ui.log_scroll().is_following());
-        // Half-page up from the bottom: 90 - 5 = 85.
+        // Half-page up from the bottom: 91 - 5 = 86.
         m.apply_intent(UiIntent::LogHalfPageUp);
         assert!(!m.ui.log_scroll().is_following());
-        assert_eq!(m.ui.log_scroll().top_line(100, 10), 85);
-        // Full-page up: 85 - 10 = 75.
+        assert_eq!(m.ui.log_scroll().top_line(101, 10), 86);
+        // Full-page up: 86 - 10 = 76.
         m.apply_intent(UiIntent::LogPageUp);
-        assert_eq!(m.ui.log_scroll().top_line(100, 10), 75);
-        // Half-page down: 75 + 5 = 80.
+        assert_eq!(m.ui.log_scroll().top_line(101, 10), 76);
+        // Half-page down: 76 + 5 = 81.
         m.apply_intent(UiIntent::LogHalfPageDown);
-        assert_eq!(m.ui.log_scroll().top_line(100, 10), 80);
-        // Full-page down reaches the bottom and re-engages follow (80 + 10 = 90 = max_top).
+        assert_eq!(m.ui.log_scroll().top_line(101, 10), 81);
+        // Full-page down reaches the bottom and re-engages follow (81 + 10 = 91 = max_top).
         m.apply_intent(UiIntent::LogPageDown);
         assert!(m.ui.log_scroll().is_following());
-        assert_eq!(m.ui.log_scroll().top_line(100, 10), 90);
+        assert_eq!(m.ui.log_scroll().top_line(101, 10), 91);
         // The paging intents are inert outside the log view.
         let mut list = five();
         let before = list.ui.log_scroll().clone();

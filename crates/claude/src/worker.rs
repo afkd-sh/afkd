@@ -88,7 +88,7 @@ pub fn classify(stdout: &str) -> RunOutcome {
     let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
     match (is_error, subtype) {
         (Some(false), Some("success")) => {
-            // Parse the metadata the `[ OK  ]` narration line and the dashboard's
+            // Parse the metadata the `[OK]` narration line and the dashboard's
             // usage counter show, each only when its envelope field is actually
             // present (the envelope-verification rule): `num_turns` is confirmed
             // present in the known envelope, while `total_cost_usd` and the token
@@ -577,7 +577,7 @@ mod tests {
     fn classify_success_envelope_is_finished_with_parsed_turns() {
         let envelope = r#"{"type":"result","subtype":"success","is_error":false,
             "result":"done","num_turns":3,"terminal_reason":"completed"}"#;
-        // The success arm parses the present `num_turns` for the `[ OK  ]` line; the
+        // The success arm parses the present `num_turns` for the `[OK]` line; the
         // envelope carries no `total_cost_usd` or `usage`, so both are omitted (`None`).
         match classify(envelope) {
             RunOutcome::Finished {

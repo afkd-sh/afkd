@@ -9,17 +9,30 @@
 //! scrollback. The ring is finite by design (ADR-0027): scrollback shows the most
 //! recent lines, and old ones fall off the top.
 
+use afkd_engine::logclock::StampTime;
+
 use crate::ring::Ring;
 
 /// How many log lines a service's ring retains by default. Generous enough for a
 /// scrollback view, bounded so a chatty service cannot grow memory without limit.
 pub const LOG_RING_CAPACITY: usize = 2000;
 
+/// One stored ring line (ADR-0042): the structured capture time plus the date-free,
+/// service-less line text. The renderer needs each line's civil *date* (to place day
+/// markers) and civil *time* (to format the `HH:MM:SS.mmm` stamp), so a bare `String`
+/// cannot carry it — the ring stores the [`StampTime`] alongside the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    /// The civil time the line was captured, for the stamp + day-marker date.
+    pub stamp: StampTime,
+    /// The line text — the `[source]`/narration tag plus message, already sanitized.
+    pub text: String,
+}
+
 /// A bounded ring of a service's recent log lines, oldest evicted first. A thin
-/// newtype over [`Ring<String>`](crate::ring::Ring) keeping the `Into<String>` push
-/// ergonomics the capture path relies on.
+/// newtype over [`Ring<LogEntry>`](crate::ring::Ring).
 #[derive(Debug, Clone)]
-pub struct LogRing(Ring<String>);
+pub struct LogRing(Ring<LogEntry>);
 
 impl LogRing {
     /// A ring holding at most `capacity` lines. A zero capacity is clamped to 1 so a
@@ -28,16 +41,15 @@ impl LogRing {
         Self(Ring::new(capacity))
     }
 
-    /// Append `line`, evicting the oldest when already at capacity (drop-oldest). Takes
-    /// `impl Into<String>` so the capture path can push a `&str` or `String` alike.
-    pub fn push(&mut self, line: impl Into<String>) {
-        self.0.push(line.into());
+    /// Append `entry`, evicting the oldest when already at capacity (drop-oldest).
+    pub fn push(&mut self, entry: LogEntry) {
+        self.0.push(entry);
     }
 
-    /// An iterator over the retained lines, oldest → newest — the log view's reader (it
-    /// skips/takes a window over it). A `VecDeque`-backed ring exposes an iterator
-    /// rather than a `&[String]` (which would force a `&mut make_contiguous`).
-    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, String> {
+    /// An iterator over the retained entries, oldest → newest — the log view's reader
+    /// (it expands each into physical rows). A `VecDeque`-backed ring exposes an
+    /// iterator rather than a `&[LogEntry]` (which would force a `&mut make_contiguous`).
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, LogEntry> {
         self.0.iter()
     }
 
@@ -68,19 +80,41 @@ impl Default for LogRing {
 mod tests {
     use super::*;
 
-    /// Collect the retained lines, oldest → newest — the test reader.
-    fn lines(ring: &LogRing) -> Vec<String> {
-        ring.iter().cloned().collect()
+    /// A fixed stamp — the ring's ordering/eviction is date-agnostic, so one instant
+    /// serves every test entry.
+    fn stamp() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }
+    }
+
+    /// A `LogEntry` carrying `text` at the fixed stamp — the test writer.
+    fn entry(text: &str) -> LogEntry {
+        LogEntry {
+            stamp: stamp(),
+            text: text.into(),
+        }
+    }
+
+    /// Collect the retained entries' text, oldest → newest — the test reader.
+    fn texts(ring: &LogRing) -> Vec<String> {
+        ring.iter().map(|e| e.text.clone()).collect()
     }
 
     #[test]
     fn pushes_retain_order_until_capacity() {
         let mut ring = LogRing::new(3);
         assert!(ring.is_empty());
-        ring.push("a");
-        ring.push("b");
-        ring.push("c");
-        assert_eq!(lines(&ring), vec!["a", "b", "c"]);
+        ring.push(entry("a"));
+        ring.push(entry("b"));
+        ring.push(entry("c"));
+        assert_eq!(texts(&ring), vec!["a", "b", "c"]);
         assert_eq!(ring.len(), 3);
     }
 
@@ -88,10 +122,10 @@ mod tests {
     fn wraps_by_evicting_the_oldest() {
         let mut ring = LogRing::new(3);
         for v in ["a", "b", "c", "d", "e"] {
-            ring.push(v);
+            ring.push(entry(v));
         }
         // Only the three newest survive, oldest → newest (drop-oldest).
-        assert_eq!(lines(&ring), vec!["c", "d", "e"]);
+        assert_eq!(texts(&ring), vec!["c", "d", "e"]);
         assert_eq!(ring.len(), 3);
     }
 
@@ -99,8 +133,8 @@ mod tests {
     fn zero_capacity_is_clamped_to_one() {
         let mut ring = LogRing::new(0);
         assert_eq!(ring.capacity(), 1);
-        ring.push("x");
-        ring.push("y");
-        assert_eq!(lines(&ring), vec!["y"]);
+        ring.push(entry("x"));
+        ring.push(entry("y"));
+        assert_eq!(texts(&ring), vec!["y"]);
     }
 }

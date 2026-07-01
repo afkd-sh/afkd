@@ -1785,6 +1785,19 @@ struct ConfigWiring<'a> {
     stamp_clock: Arc<dyn afkd_engine::logclock::LogClock>,
 }
 
+/// The per-surface line prefix (ADR-0042): the **interactive** TUI path renders a
+/// truly empty prefix (the `[service]` segment is dropped — the view is per-service and
+/// its header carries the name), while the **headless** path keeps the aligned
+/// `[service]` label padded to the config-wide `width`. A small pure seam so the
+/// per-surface choice is unit-testable without exercising the whole `build_service`.
+fn service_prefix(interactive: bool, name: &str, width: usize) -> LinePrefix {
+    if interactive {
+        LinePrefix::empty()
+    } else {
+        LinePrefix::aligned(name, width)
+    }
+}
+
 /// Build one supervised service: look up + construct its trigger provider, then
 /// wrap it in a [`ServiceRunner`] over the shared router.
 fn build_service(
@@ -1820,21 +1833,22 @@ fn build_service(
     // `run` (`None`) falls back to the default console `StdioSink`. Minting one sink —
     // not one per consumer — keeps a service's whole output (child stdout/stderr,
     // trigger faults, lifecycle faults) flowing into the one scrollback ring.
+    // The per-surface divergence lives here (ADR-0042 §"Where the divergence lives"):
+    //  - **Interactive** (`sink_for` is `Some`): the clock-aware `ChannelLogSink`
+    //    captures each line already stamped with a structured `StampTime`; it is **not**
+    //    wrapped in `StampingSink`, so no `yymmdd hh:mm:ss.sss` date string is baked onto
+    //    the TUI path — the pure view renders a time-only stamp from the structured value.
+    //  - **Headless** (`None`): the console `StdioSink` wrapped in the stamping decorator,
+    //    byte-for-byte as before (the headless date + `[service]` label are unchanged).
+    // `stamp_clock` is therefore consumed only on the headless branch.
+    let interactive = sink_for.is_some();
     let sink: Arc<dyn afkd_engine::log::LogSink> = match sink_for {
         Some(make) => make(&service.name),
-        None => SupervisedService::stdio_sink(),
+        None => Arc::new(afkd_engine::log::StampingSink::new(
+            Arc::clone(stamp_clock),
+            SupervisedService::stdio_sink(),
+        )),
     };
-    // Stamp every emitted line with the civil-time prefix (`yymmdd hh:mm:ss.sss`).
-    // Wrapping HERE — above the `Arc::clone` fan-out below — is the single shared
-    // site both surfaces pass through: the inner sink is either the headless console
-    // `StdioSink` or the interactive `ChannelLogSink`, and every consumer (command
-    // runner, worker capture, trigger diagnostics, supervisor fault path,
-    // skill-prepare diagnostics) clones this stamped `Arc`, so each line is stamped
-    // exactly once regardless of which path emits it.
-    let sink: Arc<dyn afkd_engine::log::LogSink> = Arc::new(afkd_engine::log::StampingSink::new(
-        Arc::clone(stamp_clock),
-        sink,
-    ));
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
     // service name the supervisor binds for fire events — so a trigger's own non-fire
@@ -1873,9 +1887,12 @@ fn build_service(
         }
     }
 
-    // The service's `[name]` console label, aligned to the config-wide column so
-    // every service's command output starts its message text in the same place.
-    let prefix = LinePrefix::aligned(&service.name, *name_width);
+    // The service's line prefix. Headless keeps the `[name]` console label aligned to
+    // the config-wide column so every service's message text starts in the same place;
+    // the interactive TUI drops the `[service]` segment entirely (its view is already
+    // per-service and the header carries the name, ADR-0042). The `[source]`/narration
+    // tags survive either way — they are appended *after* this prefix.
+    let prefix = service_prefix(interactive, &service.name, *name_width);
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
     // SAME `Arc` sink minted above plus the service's rendered prefix bytes, so an
@@ -2201,6 +2218,17 @@ impl Outcome {
 mod tests {
     use super::*;
     use afkd_config::MemoryLoader;
+
+    /// ADR-0042: the interactive surface drops the `[service]` segment (an empty
+    /// prefix, so the `[source]`/tag that follows starts at column 0), while the headless
+    /// surface keeps the aligned `[service]` label padded to the config-wide width. The
+    /// named seam that makes the per-surface choice provable without the whole builder.
+    #[test]
+    fn service_prefix_diverges_by_surface() {
+        assert_eq!(service_prefix(true, "svc", 8).as_bytes(), b"");
+        // width 8 − name 3 = 5 pad spaces, plus the one field separator = 6 trailing.
+        assert_eq!(service_prefix(false, "svc", 8).as_bytes(), b"[svc]      ");
+    }
 
     /// One shipped example config and the contract it must honour. Keep in
     /// lockstep with the files under `examples/` — `every_shipped_example_config_is_a_tested_contract`

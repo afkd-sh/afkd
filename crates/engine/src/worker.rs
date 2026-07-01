@@ -167,13 +167,13 @@ impl WorkerTask {
 /// success signal.
 ///
 /// `Eq` is **not** derived: `Finished` carries a `cost: Option<f64>` parsed from the
-/// provider's result envelope for the `[ OK  ]` narration line, and `f64` is not
+/// provider's result envelope for the `[OK]` narration line, and `f64` is not
 /// `Eq`. No `Eq`/`Hash` use of `RunOutcome` exists (only `assert_eq!`/`matches!`),
 /// so `PartialEq` suffices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RunOutcome {
     /// The run completed under its own power (provider-signalled success). Carries
-    /// the metadata the `[ OK  ]` narration line and the dashboard's usage counter
+    /// the metadata the `[OK]` narration line and the dashboard's usage counter
     /// show — the turn count, the run cost, and the total tokens consumed — each
     /// `Some` only when the provider's envelope confirmed the field (the
     /// envelope-verification rule); duration is measured at the narration site, not

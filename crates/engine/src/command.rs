@@ -53,7 +53,7 @@ pub trait CommandRunner {
     /// chokepoint and return immediately, without waiting for it (ADR-0040). The
     /// child is registered under the run token like every spawn (so `kill_all`
     /// can reap it) but is never joined here. Returns `true` iff the spawn itself
-    /// succeeded; the adapter owns the one-line `[ BG ]`/`[ ERR ]` narration.
+    /// succeeded; the adapter owns the one-line `[BG]`/`[ERR]` narration.
     ///
     /// A `bool` (not [`CommandStatus`]) because there is no exit code to observe —
     /// the only fact is "did it launch?" (ADR-0040 OQ4).

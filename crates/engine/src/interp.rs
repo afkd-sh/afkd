@@ -162,7 +162,7 @@ fn step_label(step: &Step) -> &'static str {
     }
 }
 
-/// How an `if` guard renders on the `[ if  ] <guard> -> …` decision line
+/// How an `if` guard renders on the `[if] <guard> -> …` decision line
 /// (ADR-0033 §2). A `run_cmd` guard shows its command verbatim; a typed
 /// filesystem-verb guard shows `<verb> <path>`. Any other (non-command) step
 /// falls back to its label — the grammar never produces one, but the match stays
@@ -454,7 +454,7 @@ impl<'a> Interpreter<'a> {
                         )))
                     }
                     Ok(RunOutcome::CutShort) => {
-                        // The deadline-reason rides a SEPARATE prior `[ wf  ]` line at
+                        // The deadline-reason rides a SEPARATE prior `[wf]` line at
                         // the point afkd initiated the kill (where it knows the reason);
                         // the SIG line itself names only what afkd drove the group toward
                         // (no fabricated reason). afkd's deadline path escalates and is
@@ -494,7 +494,7 @@ impl<'a> Interpreter<'a> {
                 let Some(workflow) = self.workflows.iter().find(|w| &w.name == name) else {
                     return Flow::of(Signal::Fault(format!("unknown workflow '{name}'")));
                 };
-                // `[ wf  ]` boundary lines around the body: a start line, then a loop
+                // `[wf]` boundary lines around the body: a start line, then a loop
                 // tracking the top-level step that faulted (for the `failed at` line)
                 // and summing the body's agent cost (for the `finished` line).
                 self.narrate(ctx, "wf", &format!("run_workflow {name}: start"));
@@ -541,7 +541,7 @@ impl<'a> Interpreter<'a> {
                 // The command line is run verbatim — no token rewriting, so a
                 // literal `.afkd` path the user wrote reaches the shell intact. No
                 // interpreter narration here: the command runner owns the spawn and
-                // narrates the `[ RUN ]`/`[ BG ]`/result lines itself; this only
+                // narrates the `[RUN]`/`[BG]`/result lines itself; this only
                 // passes cost.
                 if *detached {
                     // ADR-0040: launch through the same chokepoint and proceed
@@ -576,7 +576,7 @@ impl<'a> Interpreter<'a> {
                     );
                     Flow::proceed()
                 } else {
-                    // Absent still FAULTS (semantics unchanged); the `[ ERR ]` tag
+                    // Absent still FAULTS (semantics unchanged); the `[ERR]` tag
                     // reflects the step's own outcome, independent of the fault.
                     self.narrate(ctx, "ERR", &format!("file_exists {path} (not found)"));
                     Flow::of(Signal::Fault(format!("file not found: {path}")))
@@ -718,7 +718,7 @@ impl<'a> Interpreter<'a> {
                 // is discarded at teardown. Stamp the store onto the body's context
                 // so every spawn it makes grants the store read-write (with the
                 // adapter's read-only carve-outs) — structural, like the working dir.
-                // `[ wt  ]` enter before the copy is cut; the real worktree git
+                // `[wt]` enter before the copy is cut; the real worktree git
                 // commands (add/remove/branch -D) narrate from the adapter, landing
                 // between enter and leave on the same ring.
                 self.narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
@@ -752,7 +752,7 @@ impl<'a> Interpreter<'a> {
                 let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
                     return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
                 };
-                // `[ sbox]` enter/leave around the body's dynamic extent.
+                // `[sbox]` enter/leave around the body's dynamic extent.
                 self.narrate(ctx, "sbox", &format!("enter {name}"));
                 let inner = ctx.with_pushed_sandbox(policy.clone());
                 let flow = self.run_seq(body, &inner);
@@ -771,9 +771,9 @@ impl<'a> Interpreter<'a> {
                 // leading `not`) flips that test. When the resolved test is true the
                 // `then` body runs; otherwise the `else_body` runs — empty ⇒ skip and
                 // proceed, exactly today's no-`else` behaviour. The guard's own
-                // `[ RUN ]`/result line comes from whatever ran it; the `[ if  ]` line
+                // `[RUN]`/result line comes from whatever ran it; the `[if]` line
                 // below adds only the decision arrow on top — a false `run_cmd` guard
-                // still logs its `[ ERR ]` without the run faulting.
+                // still logs its `[ERR]` without the run faulting.
                 let held = matches!(self.step_flow(guard, ctx).signal, Signal::Proceed);
                 let take_then = held ^ *negate;
                 let label = if *negate {
@@ -873,7 +873,14 @@ impl<'a> Interpreter<'a> {
                 // that propagates like any other through `run_seq`/`on_fail`. No
                 // clock, no I/O — the message is built purely from the step's stored
                 // reason and its splice-stamped source location.
-                Flow::of(Signal::Fault(fail_message(reason.as_deref(), *line, file)))
+                let msg = fail_message(reason.as_deref(), *line, file);
+                // Surface the failing step's `file:line` on an unpadded `[fail]`
+                // narration line (ADR-0042), emitted **before** the fault
+                // propagates so it lands in the per-service ring ahead of any
+                // downstream failure rendering. Reuses the same message the fault
+                // carries, so `[fail]` is the only tagged surfacing of it.
+                self.narrate(ctx, "fail", &msg);
+                Flow::of(Signal::Fault(msg))
             }
         }
     }
@@ -2371,7 +2378,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("[ if  ] guard -> false (else)")),
+                .any(|l| l.contains("[if] guard -> false (else)")),
             "the else-branch decision line: {lines:?}",
         );
 
@@ -2482,6 +2489,20 @@ mod tests {
         let p = Parts::new();
         let signal = p.run(&cfg.workflows[0].steps);
         assert_eq!(signal, Signal::Fault("sub.conf:2: no plan".into()));
+    }
+
+    /// ADR-0042: a `fail` step narrates an unpadded `[fail]` line carrying the
+    /// conf `file:line` (from ADR-0039's `fail_message`) into the per-service ring,
+    /// ahead of the fault it then raises.
+    #[test]
+    fn fail_narrates_an_unpadded_fail_line_with_file_line() {
+        let p = Parts::new();
+        let lines = p.narrated(&[Step::Fail {
+            reason: Some("tests failed".into()),
+            line: 42,
+            file: Some(PathBuf::from("afkd.conf")),
+        }]);
+        assert_eq!(lines, vec!["[svc] [fail] afkd.conf:42: tests failed"]);
     }
 
     /// C4: `fail` aborts the enclosing sequence — a step after it does not run.
@@ -3056,7 +3077,7 @@ mod tests {
     //
     // The `Parts::narrated` helper drives steps against a recording narration
     // channel and returns the captured lines (each prefixed `[svc] `). A `run_cmd`'s
-    // own `[ RUN ]`/result lines come from the command runner (the system crate's
+    // own `[RUN]`/result lines come from the command runner (the system crate's
     // suite), not the interpreter, so these tests assert only the interpreter-owned
     // lines. Durations render `0ms` (the `FakeClock` is a fixed instant).
 
@@ -3087,20 +3108,20 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "[svc] [ RUN ] file_exists ready".to_string(),
-                "[svc] [ OK  ] file_exists ready (0ms)".to_string(),
-                "[svc] [ if  ] test -f ready -> true".to_string(),
-                "[svc] [ RUN ] sleep 1.00s".to_string(),
-                "[svc] [ OK  ] sleep 1.00s (0ms)".to_string(),
-                "[svc] [ sbox] enter box1".to_string(),
-                "[svc] [ sbox] leave box1".to_string(),
+                "[svc] [RUN] file_exists ready".to_string(),
+                "[svc] [OK] file_exists ready (0ms)".to_string(),
+                "[svc] [if] test -f ready -> true".to_string(),
+                "[svc] [RUN] sleep 1.00s".to_string(),
+                "[svc] [OK] sleep 1.00s (0ms)".to_string(),
+                "[svc] [sbox] enter box1".to_string(),
+                "[svc] [sbox] leave box1".to_string(),
             ],
         );
     }
 
     /// A failure-path sequence — a false `if`-guard then a faulting
-    /// `file_exists` — emits the decision and the `[ ERR ]` outcome in order; the
-    /// false guard's `[ ERR ]` tag (its own `run_cmd`, from the runner) does not make
+    /// `file_exists` — emits the decision and the `[ERR]` outcome in order; the
+    /// false guard's `[ERR]` tag (its own `run_cmd`, from the runner) does not make
     /// the run fault, while the absent `file_exists` does.
     #[test]
     fn narration_failure_path_sequence() {
@@ -3122,14 +3143,14 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "[svc] [ if  ] test -f gone -> false (skipped)".to_string(),
-                "[svc] [ RUN ] file_exists absent".to_string(),
-                "[svc] [ ERR ] file_exists absent (not found)".to_string(),
+                "[svc] [if] test -f gone -> false (skipped)".to_string(),
+                "[svc] [RUN] file_exists absent".to_string(),
+                "[svc] [ERR] file_exists absent (not found)".to_string(),
             ],
         );
     }
 
-    /// A `run_workflow` brackets its body with `[ wf  ]` start/finished
+    /// A `run_workflow` brackets its body with `[wf]` start/finished
     /// lines, and the `finished` line carries the body's *aggregated* agent cost
     /// (here two agents at $0.05 + $0.10), `:.2`-formatted.
     #[test]
@@ -3159,12 +3180,12 @@ mod tests {
         }]);
         assert_eq!(
             lines.first().map(String::as_str),
-            Some("[svc] [ wf  ] run_workflow build: start"),
+            Some("[svc] [wf] run_workflow build: start"),
             "{lines:?}"
         );
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("[svc] [ wf  ] run_workflow build: finished (0ms, $0.15)"),
+            Some("[svc] [wf] run_workflow build: finished (0ms, $0.15)"),
             "{lines:?}"
         );
     }
@@ -3189,7 +3210,7 @@ mod tests {
         }]);
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("[svc] [ wf  ] run_workflow build: finished (0ms)"),
+            Some("[svc] [wf] run_workflow build: finished (0ms)"),
             "{lines:?}"
         );
         assert!(
@@ -3214,11 +3235,11 @@ mod tests {
             name: "build".into(),
         }]);
         assert!(
-            lines.contains(&"[svc] [ wf  ] run_workflow build: start".to_string()),
+            lines.contains(&"[svc] [wf] run_workflow build: start".to_string()),
             "{lines:?}"
         );
         assert!(
-            lines.contains(&"[svc] [ wf  ] run_workflow build: failed at file_exists".to_string()),
+            lines.contains(&"[svc] [wf] run_workflow build: failed at file_exists".to_string()),
             "{lines:?}"
         );
         assert!(
@@ -3257,7 +3278,7 @@ mod tests {
         );
     }
 
-    /// A `run_agent` shows a `[ RUN ]` start line and a parsed `[ OK  ]` result,
+    /// A `run_agent` shows a `[RUN]` start line and a parsed `[OK]` result,
     /// never the raw JSON envelope.
     #[test]
     fn run_agent_emits_run_and_parsed_result() {
@@ -3269,8 +3290,8 @@ mod tests {
             tokens: None,
         });
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
-        assert!(joined.contains("[ RUN ] run_agent: coder"), "{joined}");
-        assert!(joined.contains("[ OK  ] run_agent: coder ("), "{joined}");
+        assert!(joined.contains("[RUN] run_agent: coder"), "{joined}");
+        assert!(joined.contains("[OK] run_agent: coder ("), "{joined}");
         assert!(
             !joined.contains("{\"type\""),
             "no raw envelope in the log: {joined}"
@@ -3320,13 +3341,13 @@ mod tests {
             p.worker.push(outcome);
             let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
             assert!(
-                joined.contains(&format!("[ OK  ] run_agent: coder {expect}")),
+                joined.contains(&format!("[OK] run_agent: coder {expect}")),
                 "{joined}"
             );
         }
     }
 
-    /// `Unfinished` → `[ ERR ] … (turn limit, <dur>)`.
+    /// `Unfinished` → `[ERR] … (turn limit, <dur>)`.
     #[test]
     fn run_agent_unfinished_is_err_turn_limit() {
         let mut p = Parts::new();
@@ -3334,12 +3355,12 @@ mod tests {
         p.worker.push(RunOutcome::Unfinished);
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(
-            joined.contains("[ ERR ] run_agent: coder (turn limit, 0ms)"),
+            joined.contains("[ERR] run_agent: coder (turn limit, 0ms)"),
             "{joined}"
         );
     }
 
-    /// `NoReply` → `[ ERR ] … (no reply, <dur>)`.
+    /// `NoReply` → `[ERR] … (no reply, <dur>)`.
     #[test]
     fn run_agent_no_reply_is_err_no_reply() {
         let mut p = Parts::new();
@@ -3347,7 +3368,7 @@ mod tests {
         p.worker.push(RunOutcome::NoReply);
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(
-            joined.contains("[ ERR ] run_agent: coder (no reply, 0ms)"),
+            joined.contains("[ERR] run_agent: coder (no reply, 0ms)"),
             "{joined}"
         );
     }
@@ -3364,13 +3385,13 @@ mod tests {
             .narrated(&[run_agent("coder", Prompt::File("p.md".into()))])
             .join("\n");
         assert!(
-            joined.contains("[ RUN ] run_agent: coder  prompt_file=p.md"),
+            joined.contains("[RUN] run_agent: coder  prompt_file=p.md"),
             "{joined}"
         );
     }
 
-    /// A deadline cut-short renders the SEPARATE prior `[ wf  ]` reason line
-    /// before the `[ SIG ]` exit line (which names only the signal it sent).
+    /// A deadline cut-short renders the SEPARATE prior `[wf]` reason line
+    /// before the `[SIG]` exit line (which names only the signal it sent).
     #[test]
     fn run_agent_cutshort_is_sig_with_prior_wf_line() {
         struct SlowWorker;
@@ -3424,20 +3445,18 @@ mod tests {
         );
         assert!(matches!(signal, Signal::Fault(_)));
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        // The prior `[ wf  ]` reason line names the bare agent (no prompt token)…
+        // The prior `[wf]` reason line names the bare agent (no prompt token)…
         let wf = lines
             .iter()
-            .position(|l| {
-                l.contains("[ wf  ] run_agent: slow timed out after 20ms - sending SIGKILL")
-            })
+            .position(|l| l.contains("[wf] run_agent: slow timed out after 20ms - sending SIGKILL"))
             .expect("the prior wf reason line");
-        // …while the `[ SIG ]` exit line carries the full label (name + prompt token),
-        // matching the card's `[ SIG ] run_agent: coder  prompt_file=… (killed by SIGKILL)`.
+        // …while the `[SIG]` exit line carries the full label (name + prompt token),
+        // matching the card's `[SIG] run_agent: coder  prompt_file=… (killed by SIGKILL)`.
         let sig = lines
             .iter()
             .position(|l| {
                 l.contains(
-                    "[ SIG ] run_agent: slow  prompt_file=docs/agents/fix.md (killed by SIGKILL)",
+                    "[SIG] run_agent: slow  prompt_file=docs/agents/fix.md (killed by SIGKILL)",
                 )
             })
             .expect("the SIG exit line");
@@ -3481,24 +3500,21 @@ mod tests {
                 path: "here".into(),
             }])
             .join("\n");
-        assert!(
-            present.contains("[ OK  ] file_exists here (0ms)"),
-            "{present}"
-        );
+        assert!(present.contains("[OK] file_exists here (0ms)"), "{present}");
         let absent = p
             .narrated(&[Step::FileExists {
                 path: "gone".into(),
             }])
             .join("\n");
         assert!(
-            absent.contains("[ ERR ] file_exists gone (not found)"),
+            absent.contains("[ERR] file_exists gone (not found)"),
             "{absent}"
         );
     }
 
-    /// After the flip, `delete_file` narrates `[ OK  ] (deleted, <dur>)`
-    /// when a file was removed, `[ ERR ] (absent)` for a bare delete of a missing
-    /// target, and `[ OK  ] (absent)` when `{ force true }` makes the miss a no-op.
+    /// After the flip, `delete_file` narrates `[OK] (deleted, <dur>)`
+    /// when a file was removed, `[ERR] (absent)` for a bare delete of a missing
+    /// target, and `[OK] (absent)` when `{ force true }` makes the miss a no-op.
     #[test]
     fn delete_file_deleted_then_absent_err_then_force_absent_ok() {
         let p = Parts::new();
@@ -3510,7 +3526,7 @@ mod tests {
             }])
             .join("\n");
         assert!(
-            deleted.contains("[ OK  ] delete_file here (deleted, 0ms)"),
+            deleted.contains("[OK] delete_file here (deleted, 0ms)"),
             "{deleted}"
         );
         let absent_bare = p
@@ -3520,7 +3536,7 @@ mod tests {
             }])
             .join("\n");
         assert!(
-            absent_bare.contains("[ ERR ] delete_file gone (absent)"),
+            absent_bare.contains("[ERR] delete_file gone (absent)"),
             "{absent_bare}"
         );
         let absent_force = p
@@ -3530,12 +3546,12 @@ mod tests {
             }])
             .join("\n");
         assert!(
-            absent_force.contains("[ OK  ] delete_file gone (absent)"),
+            absent_force.contains("[OK] delete_file gone (absent)"),
             "{absent_force}"
         );
     }
 
-    /// `in_worktree` emits `[ wt  ]` enter/leave around the body.
+    /// `in_worktree` emits `[wt]` enter/leave around the body.
     #[test]
     fn in_worktree_emits_wt_enter_leave() {
         let p = Parts::new();
@@ -3548,16 +3564,16 @@ mod tests {
         }]);
         let enter = lines
             .iter()
-            .position(|l| l.contains("[ wt  ] enter in_worktree main"))
+            .position(|l| l.contains("[wt] enter in_worktree main"))
             .expect("enter line");
         let leave = lines
             .iter()
-            .position(|l| l.contains("[ wt  ] leave in_worktree main"))
+            .position(|l| l.contains("[wt] leave in_worktree main"))
             .expect("leave line");
         assert!(enter < leave, "enter precedes leave: {lines:?}");
     }
 
-    /// `in_sandbox` emits `[ sbox]` enter/leave.
+    /// `in_sandbox` emits `[sbox]` enter/leave.
     #[test]
     fn in_sandbox_emits_sbox_enter_leave() {
         let mut p = Parts::new();
@@ -3572,8 +3588,8 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "[svc] [ sbox] enter repo-only".to_string(),
-                "[svc] [ sbox] leave repo-only".to_string(),
+                "[svc] [sbox] enter repo-only".to_string(),
+                "[svc] [sbox] leave repo-only".to_string(),
             ],
         );
     }
@@ -3584,6 +3600,6 @@ mod tests {
         let p = Parts::new();
         p.commands.push(CommandStatus::ok()); // guard true
         let joined = p.narrated(&[if_cmd("test -f x", Vec::new())]).join("\n");
-        assert!(joined.contains("[ if  ] test -f x -> true"), "{joined}");
+        assert!(joined.contains("[if] test -f x -> true"), "{joined}");
     }
 }

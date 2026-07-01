@@ -56,6 +56,16 @@ impl LinePrefix {
         Self::aligned(name, name.len())
     }
 
+    /// A **truly empty** prefix — no `[service]` label, no separating space (ADR-0042).
+    /// The interactive TUI log view is already per-service and its header shows the
+    /// name, so its wiring drops the service segment; the `[source]` / narration tags
+    /// survive because they are appended *after* this empty prefix.
+    pub fn empty() -> Self {
+        Self {
+            rendered: String::new(),
+        }
+    }
+
     /// The rendered prefix bytes, prepended to each line by [`pump_prefixed`].
     pub fn as_bytes(&self) -> &[u8] {
         self.rendered.as_bytes()
@@ -212,6 +222,13 @@ mod tests {
     #[test]
     fn plain_is_unpadded() {
         assert_eq!(LinePrefix::plain("tg").as_bytes(), b"[tg] ");
+    }
+
+    #[test]
+    fn empty_renders_no_bytes() {
+        // ADR-0042: the interactive path drops the `[service]` segment entirely, so
+        // the `[source]`/narration tag that follows starts at column 0.
+        assert_eq!(LinePrefix::empty().as_bytes(), b"");
     }
 
     #[test]
