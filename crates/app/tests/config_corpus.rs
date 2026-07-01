@@ -208,6 +208,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::Sleep { .. } => "sleep",
         Step::InParallel { .. } => "in_parallel",
         Step::InEnv { .. } => "in_env",
+        Step::Fail { .. } => "fail",
     }
 }
 
@@ -239,9 +240,14 @@ fn collect_steps<'a>(
                     }
                 }
             }
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_steps(body, config, seen, labels);
+                collect_steps(else_body, config, seen, labels);
+            }
             Step::InSandbox { body, .. }
             | Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
             | Step::InParallel { body } => collect_steps(body, config, seen, labels),
@@ -252,7 +258,8 @@ fn collect_steps<'a>(
             | Step::DeleteDir { .. }
             | Step::CreateDir { .. }
             | Step::Sleep { .. }
-            | Step::Break { .. } => {}
+            | Step::Break { .. }
+            | Step::Fail { .. } => {}
         }
     }
 }
@@ -285,9 +292,14 @@ fn collect_env(steps: &[Step], names: &mut BTreeSet<String>) {
                 }
                 collect_env(body, names);
             }
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_env(body, names);
+                collect_env(else_body, names);
+            }
             Step::InSandbox { body, .. }
             | Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InParallel { body } => collect_env(body, names),
             _ => {}

@@ -191,8 +191,13 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox]) -> Result<(),
                 }
                 walk_for_unknown_sandbox(body, sandboxes)?;
             }
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_unknown_sandbox(body, sandboxes)?;
+                walk_for_unknown_sandbox(else_body, sandboxes)?;
+            }
             Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
             | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes)?,
@@ -304,9 +309,15 @@ fn walk_for_escaping_break(
             Step::Repeat { body, .. } => walk_for_escaping_break(body, false)?,
             // Entering a parallel body sets the flag for its descendants.
             Step::InParallel { body } => walk_for_escaping_break(body, true)?,
-            // `if`/`in_worktree`/`in_sandbox`/`in_env` change neither scope: carry through.
-            Step::If { body, .. }
-            | Step::InWorktree { body, .. }
+            // `if` carries through both branches; `in_worktree`/`in_sandbox`/`in_env`
+            // change neither scope: carry through.
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_escaping_break(body, in_parallel_since_loop)?;
+                walk_for_escaping_break(else_body, in_parallel_since_loop)?;
+            }
+            Step::InWorktree { body, .. }
             | Step::InSandbox { body, .. }
             | Step::InEnv { body, .. } => {
                 walk_for_escaping_break(body, in_parallel_since_loop)?;
@@ -350,8 +361,13 @@ fn walk_for_env(steps: &[Step]) -> Result<(), ConfigError> {
                 validate_env_block(bindings)?;
                 walk_for_env(body)?;
             }
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_env(body)?;
+                walk_for_env(else_body)?;
+            }
             Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InSandbox { body, .. }
             | Step::InParallel { body } => walk_for_env(body)?,

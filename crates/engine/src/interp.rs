@@ -14,6 +14,7 @@
 //! even a hung one, is bounded without the provider owning the deadline itself.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -157,6 +158,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::Sleep { .. } => "sleep",
         Step::InParallel { .. } => "in_parallel",
         Step::InEnv { .. } => "in_env",
+        Step::Fail { .. } => "fail",
     }
 }
 
@@ -173,6 +175,20 @@ fn guard_display(step: &Step) -> String {
         Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
         Step::CreateDir { path, .. } => format!("create_dir {path}"),
         other => step_label(other).to_string(),
+    }
+}
+
+/// The fault message a [`Step::Fail`] surfaces (ADR-0039 §2): the operator's
+/// reason (or `"explicit fail"` for a bare `fail`) prefixed with the step's
+/// source location. A splice-stamped `file` renders `<file>:<line>: <reason>`;
+/// an unstamped `None` — only reachable from a hand-built test step, never a
+/// loaded config — drops the file segment to `<line>: <reason>` (no placeholder,
+/// no panic).
+fn fail_message(reason: Option<&str>, line: usize, file: &Option<PathBuf>) -> String {
+    let reason = reason.unwrap_or("explicit fail");
+    match file {
+        Some(path) => format!("{}:{line}: {reason}", path.display()),
+        None => format!("{line}: {reason}"),
     }
 }
 
@@ -727,25 +743,43 @@ impl<'a> Interpreter<'a> {
                 self.narrate(ctx, "sbox", &format!("leave {name}"));
                 flow
             }
-            Step::If { guard, body } => {
-                // Evaluate the guard command for truthiness (ADR-0033 §2): Proceed
-                // => true (run body); a guard Fault/Break reads as a *false*
-                // condition — skip the body and proceed silently (the conditional
-                // swallows it). The guard's own `[ RUN ]`/result line comes from
-                // whatever ran it (the command runner for a `run_cmd` guard, the
-                // `file_exists` arm for a typed guard, …); the `[ if  ]` line below
-                // adds only the decision arrow on top — a false `run_cmd` guard still
-                // logs its `[ ERR ]` without the run faulting.
-                let label = guard_display(guard);
-                match self.step_flow(guard, ctx).signal {
-                    Signal::Proceed => {
-                        self.narrate(ctx, "if", &format!("{label} -> true"));
-                        self.run_seq(body, ctx)
-                    }
-                    Signal::Break | Signal::Fault(_) => {
-                        self.narrate(ctx, "if", &format!("{label} -> false (skipped)"));
-                        Flow::proceed()
-                    }
+            Step::If {
+                guard,
+                negate,
+                body,
+                else_body,
+            } => {
+                // Evaluate the guard command **once** for truthiness (ADR-0033 §2,
+                // ADR-0039): Proceed => the guard holds; a guard Fault/Break reads as
+                // a *false* condition (the conditional swallows it). `negate` (a
+                // leading `not`) flips that test. When the resolved test is true the
+                // `then` body runs; otherwise the `else_body` runs — empty ⇒ skip and
+                // proceed, exactly today's no-`else` behaviour. The guard's own
+                // `[ RUN ]`/result line comes from whatever ran it; the `[ if  ]` line
+                // below adds only the decision arrow on top — a false `run_cmd` guard
+                // still logs its `[ ERR ]` without the run faulting.
+                let held = matches!(self.step_flow(guard, ctx).signal, Signal::Proceed);
+                let take_then = held ^ *negate;
+                let label = if *negate {
+                    format!("not {}", guard_display(guard))
+                } else {
+                    guard_display(guard)
+                };
+                // Keep `-> false (skipped)` for the no-`else` case (nothing runs, as
+                // today); when an `else` body actually runs, `(skipped)` would be a
+                // lie, so narrate the distinct `-> false (else)` instead.
+                let arrow = if take_then {
+                    "true"
+                } else if else_body.is_empty() {
+                    "false (skipped)"
+                } else {
+                    "false (else)"
+                };
+                self.narrate(ctx, "if", &format!("{label} -> {arrow}"));
+                if take_then {
+                    self.run_seq(body, ctx)
+                } else {
+                    self.run_seq(else_body, ctx)
                 }
             }
             Step::Repeat { times, body } => {
@@ -817,6 +851,13 @@ impl<'a> Interpreter<'a> {
                 }
                 let inner = ctx.with_env(&additions);
                 self.run_seq(body, &inner)
+            }
+            Step::Fail { reason, line, file } => {
+                // `fail` (ADR-0039 §2): abort the sequence with an explicit fault
+                // that propagates like any other through `run_seq`/`on_fail`. No
+                // clock, no I/O — the message is built purely from the step's stored
+                // reason and its splice-stamped source location.
+                Flow::of(Signal::Fault(fail_message(reason.as_deref(), *line, file)))
             }
         }
     }
@@ -1018,7 +1059,9 @@ mod tests {
                 cmd: cmd.into(),
                 timeout: None,
             }),
+            negate: false,
             body,
+            else_body: vec![],
         }
     }
 
@@ -2122,7 +2165,9 @@ mod tests {
         }];
         let signal = p.run(&[Step::If {
             guard: Box::new(Step::FileExists { path: "p".into() }),
+            negate: false,
             body: body.clone(),
+            else_body: vec![],
         }]);
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), vec!["ran"]);
@@ -2133,10 +2178,233 @@ mod tests {
             guard: Box::new(Step::FileExists {
                 path: "gone".into(),
             }),
+            negate: false,
             body,
+            else_body: vec![],
         }]);
         assert_eq!(signal, Signal::Proceed);
         assert!(p.commands.seen().is_empty(), "body must not run");
+    }
+
+    // ---- ADR-0039: `if not`, `else`, `fail` ---------------------------------
+
+    /// A `run_cmd "<c>"` leaf, used as a branch marker the mocks record.
+    fn cmd(c: &str) -> Step {
+        Step::RunCmd {
+            cmd: c.into(),
+            timeout: None,
+        }
+    }
+
+    /// An `if not <guard> { body } [else { else_body }]` step.
+    fn if_not(guard: Step, body: Vec<Step>, else_body: Vec<Step>) -> Step {
+        Step::If {
+            guard: Box::new(guard),
+            negate: true,
+            body,
+            else_body,
+        }
+    }
+
+    /// B1: `if not file_exists "p"` runs the body when `p` is **absent** (the guard
+    /// faults ⇒ false ⇒ negated ⇒ true) and skips it when present.
+    #[test]
+    fn if_not_file_exists_runs_body_when_absent_skips_when_present() {
+        // Absent ⇒ body runs.
+        let p = Parts::new();
+        let signal = p.run(&[if_not(
+            Step::FileExists { path: "p".into() },
+            vec![cmd("ran")],
+            vec![],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["ran"]);
+
+        // Present ⇒ body skipped, still proceeds.
+        let p = Parts::new();
+        p.fs.touch("/work/p");
+        let signal = p.run(&[if_not(
+            Step::FileExists { path: "p".into() },
+            vec![cmd("ran")],
+            vec![],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert!(p.commands.seen().is_empty(), "body must not run");
+    }
+
+    /// B2/B3: `if not run_cmd` skips the body on a clean success and runs it on a
+    /// failing (erroring) command — the foot-gun `not` case.
+    #[test]
+    fn if_not_run_cmd_skips_on_success_runs_on_failure() {
+        // Clean success ⇒ held ⇒ negated ⇒ skip.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // guard
+        let signal = p.run(&[if_not(cmd("guard"), vec![cmd("ran")], vec![])]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["guard"], "body skipped on success");
+
+        // Erroring command ⇒ not held ⇒ negated ⇒ run.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard errors
+        let signal = p.run(&[if_not(cmd("guard"), vec![cmd("ran")], vec![])]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            p.commands.seen(),
+            vec!["guard", "ran"],
+            "body ran on failure"
+        );
+    }
+
+    /// B4: `if/else` runs exactly one branch and evaluates the guard **once**; a
+    /// false guard runs the `else` branch and narrates the distinct `-> false (else)`
+    /// decision line (not `(skipped)`, since the `else` body does run).
+    #[test]
+    fn if_else_runs_exactly_one_branch_and_evaluates_guard_once() {
+        // False guard ⇒ else branch.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard false
+        let step = Step::If {
+            guard: Box::new(cmd("guard")),
+            negate: false,
+            body: vec![cmd("then")],
+            else_body: vec![cmd("else")],
+        };
+        let lines = p.narrated(std::slice::from_ref(&step));
+        // Guard ran once; only the else marker ran (the then marker did not).
+        assert_eq!(p.commands.seen(), vec!["guard", "else"]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[ if  ] guard -> false (else)")),
+            "the else-branch decision line: {lines:?}",
+        );
+
+        // True guard ⇒ then branch, else untouched.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // guard true
+        let step = Step::If {
+            guard: Box::new(cmd("guard")),
+            negate: false,
+            body: vec![cmd("then")],
+            else_body: vec![cmd("else")],
+        };
+        let signal = p.run(std::slice::from_ref(&step));
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["guard", "then"]);
+    }
+
+    /// B5: a **faulting** guard takes the `else` branch and the run still proceeds —
+    /// the guard's fault reads as a false condition and does not escape.
+    #[test]
+    fn guard_fault_takes_else_without_aborting() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard faults
+        let signal = p.run(&[Step::If {
+            guard: Box::new(cmd("guard")),
+            negate: false,
+            body: vec![cmd("then")],
+            else_body: vec![cmd("else")],
+        }]);
+        assert_eq!(signal, Signal::Proceed, "no fault escapes");
+        assert_eq!(p.commands.seen(), vec!["guard", "else"]);
+    }
+
+    /// B6: `if not X { A } else { B }` selects `A` (the then body) only when `X` is
+    /// **not** a clean success; a clean success selects `B`.
+    #[test]
+    fn if_not_x_else_y_double_negative_selects_a_on_not_clean_success() {
+        // Not a clean success (errors) ⇒ A.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // X errors
+        let signal = p.run(&[if_not(cmd("x"), vec![cmd("a")], vec![cmd("b")])]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["x", "a"]);
+
+        // Clean success ⇒ B.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // X succeeds
+        let signal = p.run(&[if_not(cmd("x"), vec![cmd("a")], vec![cmd("b")])]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["x", "b"]);
+    }
+
+    /// B7 (regression): an `if` with no `else` and a false guard skips and proceeds —
+    /// the empty `else_body` preserves today's skip-and-proceed behaviour.
+    #[test]
+    fn if_without_else_and_false_guard_skips_and_proceeds() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // guard false
+        let signal = p.run(&[Step::If {
+            guard: Box::new(cmd("guard")),
+            negate: false,
+            body: vec![cmd("then")],
+            else_body: vec![],
+        }]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["guard"], "body skipped");
+    }
+
+    /// C1: a bare `fail` surfaces a `Fault` whose message names the file and ends
+    /// `:<line>: explicit fail`.
+    #[test]
+    fn fail_generic_surfaces_fault_with_file_line_explicit_fail() {
+        let p = Parts::new();
+        let signal = p.run(&[Step::Fail {
+            reason: None,
+            line: 12,
+            file: Some(PathBuf::from("x.conf")),
+        }]);
+        assert_eq!(signal, Signal::Fault("x.conf:12: explicit fail".into()));
+    }
+
+    /// C2: `fail "reason"` surfaces `<file>:<line>: <reason>`.
+    #[test]
+    fn fail_with_reason_surfaces_file_line_reason() {
+        let p = Parts::new();
+        let signal = p.run(&[Step::Fail {
+            reason: Some("no plan".into()),
+            line: 7,
+            file: Some(PathBuf::from("x.conf")),
+        }]);
+        assert_eq!(signal, Signal::Fault("x.conf:7: no plan".into()));
+    }
+
+    /// C3 (load-bearing): a `fail` in an **included** file surfaces a fault naming
+    /// that file and its per-file line — the config is loaded through the real
+    /// include splice, then run end-to-end through the interpreter.
+    #[test]
+    fn fail_in_included_file_names_that_file_and_its_line() {
+        use afkd_config::{ConfigLoader, MemoryLoader};
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"sub.conf\"")
+            .with("sub.conf", "workflow w {\n  fail \"no plan\"\n}");
+        let cfg = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load()
+            .unwrap();
+        let p = Parts::new();
+        let signal = p.run(&cfg.workflows[0].steps);
+        assert_eq!(signal, Signal::Fault("sub.conf:2: no plan".into()));
+    }
+
+    /// C4: `fail` aborts the enclosing sequence — a step after it does not run.
+    #[test]
+    fn fail_aborts_the_enclosing_sequence() {
+        let p = Parts::new();
+        let signal = p.run(&[
+            Step::Fail {
+                reason: None,
+                line: 1,
+                file: Some(PathBuf::from("x.conf")),
+            },
+            cmd("after"),
+        ]);
+        assert!(matches!(signal, Signal::Fault(_)));
+        assert!(
+            p.commands.seen().is_empty(),
+            "the step after `fail` must not run",
+        );
     }
 
     // ---- times --------------------------------------------------------------

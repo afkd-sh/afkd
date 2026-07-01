@@ -13,7 +13,7 @@ use crate::error::ConfigError;
 use crate::grammar::{self, Item};
 use crate::lexer::lex;
 use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
-use crate::model::Config;
+use crate::model::{Config, Step};
 use crate::raw::RawConfig;
 use crate::validate;
 
@@ -152,8 +152,17 @@ impl Walk<'_> {
         self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
         for item in parsed.items {
             match item {
-                Item::Workflow(wf) => self.raw.workflows.push(wf),
-                Item::Service(svc) => self.raw.services.push(svc),
+                Item::Workflow(mut wf) => {
+                    stamp_fail_file(&mut wf.steps, file);
+                    self.raw.workflows.push(wf);
+                }
+                Item::Service(mut svc) => {
+                    // Stamp every lifecycle body: `fail` may live in any of them.
+                    stamp_fail_file(&mut svc.init, file);
+                    stamp_fail_file(&mut svc.on_trigger, file);
+                    stamp_fail_file(&mut svc.cleanup, file);
+                    self.raw.services.push(svc);
+                }
                 Item::Agent(ag) => self.raw.agents.push(ag),
                 Item::Sandbox(sb) => self.raw.sandboxes.push(sb),
                 Item::Include { target, line } => {
@@ -163,6 +172,34 @@ impl Walk<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Stamp the including `file`'s path onto every [`Step::Fail`] in `steps`,
+/// recursing into every body-bearing step (ADR-0039 §C). `splice` runs once per
+/// file with that file's path, so a `fail` in an included file is stamped with
+/// the **included** file's path — the only place the file identity is available.
+fn stamp_fail_file(steps: &mut [Step], file: &Path) {
+    for step in steps {
+        match step {
+            Step::Fail { file: slot, .. } => *slot = Some(file.to_path_buf()),
+            Step::If {
+                guard,
+                body,
+                else_body,
+                ..
+            } => {
+                stamp_fail_file(std::slice::from_mut(guard.as_mut()), file);
+                stamp_fail_file(body, file);
+                stamp_fail_file(else_body, file);
+            }
+            Step::Repeat { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InParallel { body, .. }
+            | Step::InEnv { body, .. } => stamp_fail_file(body, file),
+            _ => {}
+        }
     }
 }
 
@@ -205,6 +242,29 @@ mod tests {
         assert_eq!(cfg.agents.len(), 1);
         assert_eq!(cfg.agents[0].name, "planner");
         assert_eq!(cfg.workflows.len(), 1);
+    }
+
+    /// A `fail` in an **included** file is stamped with that included file's path
+    /// (and keeps its per-file line), not the root's — the splice runs once per
+    /// file with that file's path (ADR-0039 §C).
+    #[test]
+    fn splice_stamps_fail_with_the_including_file() {
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"sub.conf\"")
+            .with("sub.conf", "workflow w {\n  fail \"no plan\"\n}");
+        let cfg = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load()
+            .unwrap();
+        match &cfg.workflows[0].steps[0] {
+            crate::Step::Fail { reason, line, file } => {
+                assert_eq!(reason.as_deref(), Some("no plan"));
+                assert_eq!(*line, 2, "the per-file line inside sub.conf");
+                assert_eq!(file.as_deref(), Some(std::path::Path::new("sub.conf")));
+            }
+            other => panic!("expected a stamped fail, got {other:?}"),
+        }
     }
 
     #[test]

@@ -804,10 +804,12 @@ mod tests {
                         cmd: "test -f /no/such/afkd/file".into(),
                         timeout: None,
                     }),
+                    negate: false,
                     body: vec![Step::RunCmd {
                         cmd: "echo ran".into(),
                         timeout: None,
                     }],
+                    else_body: vec![],
                 }],
                 workflows: Vec::new(),
                 agents: Vec::new(),

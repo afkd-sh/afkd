@@ -938,8 +938,14 @@ fn collect_reachable_refs<'a>(
                 push_unique(&mut refs.sandboxes, name);
                 collect_reachable_refs(body, config, refs, seen_workflows);
             }
+            // `if` has two bodies: a ref inside an `else` branch is still reachable.
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_reachable_refs(body, config, refs, seen_workflows);
+                collect_reachable_refs(else_body, config, refs, seen_workflows);
+            }
             Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
             | Step::InParallel { body } => {
@@ -1503,8 +1509,14 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
             Step::RunAgent { name, over } if over.retunes() => {
                 out.push((name.clone(), over.clone()));
             }
+            // A retuning call inside an `else` branch retunes just the same.
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_retuning(body, out);
+                collect_retuning(else_body, out);
+            }
             Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InSandbox { body, .. }
             | Step::InEnv { body, .. }
@@ -2022,8 +2034,14 @@ fn collect_in_sandbox_names<'a>(
                 }
                 collect_in_sandbox_names(body, config, names, seen_workflows);
             }
+            // `if` has two bodies: an `in_sandbox` inside an `else` branch counts too.
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_in_sandbox_names(body, config, names, seen_workflows);
+                collect_in_sandbox_names(else_body, config, names, seen_workflows);
+            }
             Step::Repeat { body, .. }
-            | Step::If { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InParallel { body } => {
                 collect_in_sandbox_names(body, config, names, seen_workflows);
@@ -2240,7 +2258,10 @@ mod tests {
                 | Step::DeleteDir { .. }
                 | Step::CreateDir { .. }
                 | Step::Sleep { .. }
-                | Step::Break { .. } => count += 1,
+                | Step::Break { .. }
+                // `fail` is a terminal action leaf: a service whose only reachable
+                // step is a `fail` still has a non-empty action set (ADR-0039).
+                | Step::Fail { .. } => count += 1,
                 Step::RunWorkflow { name } => {
                     count += 1;
                     if !seen_workflows.contains(&name.as_str()) {
@@ -2251,9 +2272,14 @@ mod tests {
                         }
                     }
                 }
+                Step::If {
+                    body, else_body, ..
+                } => {
+                    count += count_reachable_action_steps(body, config, seen_workflows);
+                    count += count_reachable_action_steps(else_body, config, seen_workflows);
+                }
                 Step::InSandbox { body, .. }
                 | Step::Repeat { body, .. }
-                | Step::If { body, .. }
                 | Step::InWorktree { body, .. }
                 | Step::InEnv { body, .. }
                 | Step::InParallel { body } => {

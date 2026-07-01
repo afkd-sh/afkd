@@ -153,16 +153,28 @@ pub enum Step {
         /// Steps run with the named policy pushed onto the confinement stack.
         body: Vec<Step>,
     },
-    /// Run the nested body only when the guarding command holds (ADR-0033 §2).
+    /// Run the nested body only when the guarding command holds (ADR-0033 §2,
+    /// ADR-0039).
     ///
     /// The guard is a **command step** that begins with a command keyword
     /// (ADR-0038), evaluated for truthiness: it runs, and `Proceed` ⇒ true (run
     /// the body) while a `Fault`/`Break` ⇒ false (skip the body, no run-fault).
+    /// `negate` (from a leading `not`) flips that test; `else_body` (from a
+    /// trailing `else { … }`) is the branch run when the guard does **not** hold,
+    /// empty when there is no `else` (ADR-0039 §2).
+    ///
+    /// Note: `negate` and `else_body` are newly added `Step::If`
+    /// fields (ADR-0039), following the additive-field idiom of `RunCmd { timeout }`
+    /// / `Break { line }`.
     If {
         /// The command evaluated as the condition.
         guard: Box<Step>,
-        /// Steps run when the guard holds.
+        /// Whether a leading `not` inverts the guard's truthiness.
+        negate: bool,
+        /// Steps run when the guard holds (as inverted by `negate`).
         body: Vec<Step>,
+        /// Steps run when the guard does not hold; empty when there is no `else`.
+        else_body: Vec<Step>,
     },
     /// Repeat the nested body up to `times` passes.
     Repeat {
@@ -221,6 +233,24 @@ pub enum Step {
         bindings: Vec<EnvBinding>,
         /// Steps run with the bindings merged onto the inherited environment.
         body: Vec<Step>,
+    },
+    /// Abort the enclosing sequence with an explicit fault (ADR-0039 §2). A
+    /// terminal action leaf: it surfaces a `Fault` that propagates like any other,
+    /// carrying an optional operator-written reason and its source location for a
+    /// legible message. Typically the body of an `if not` guard or an `else` branch.
+    ///
+    /// Note: `Step::Fail` is a newly added public `Step` variant
+    /// (ADR-0039). Its `line`/`file` follow the per-construct source-location idiom
+    /// (`Break { line }`); `file` is `None` at parse time and stamped with the
+    /// including file's path at splice (the only place file identity is available).
+    Fail {
+        /// The operator-written reason; `None` for a bare `fail`.
+        reason: Option<String>,
+        /// Source line of the `fail` keyword (for the fault message).
+        line: usize,
+        /// Path of the file the `fail` was loaded from; `None` until stamped at
+        /// splice, then the including file's path (ADR-0039 §C).
+        file: Option<PathBuf>,
     },
 }
 

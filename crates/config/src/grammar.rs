@@ -84,6 +84,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "sleep",
     "in_parallel",
     "in_env",
+    "fail",
 ];
 /// The **command** step keywords (ADR-0033 §2): the fallible filesystem/shell
 /// operations that take an operand plus an optional prop bag and may stand as an
@@ -873,16 +874,40 @@ impl Productions<'_> {
                 Ok(Step::InSandbox { name, body })
             }
             "if" => {
-                // `if <guard> { body }` (ADR-0033 §2): the guard is a command step,
-                // evaluated for truthiness. Its leading command keyword selects the
-                // typed-command guard (with its own optional bag); a non-keyword
-                // guard is a load-time fault (ADR-0038).
+                // `if [not] <guard> { body } [else { else_body }]` (ADR-0033 §2,
+                // ADR-0039). The guard is a command step, evaluated for truthiness;
+                // its leading command keyword selects the typed-command guard (with
+                // its own optional bag); a non-keyword guard is a load-time fault
+                // (ADR-0038). A leading `not` inverts the test and a trailing `else`
+                // adds the branch run when the guard does not hold — both recognized
+                // only positionally here, never as step keywords.
+                let negate = matches!(
+                    self.cur.peek().map(|t| &t.kind),
+                    Some(TokKind::Word(w)) if w == "not"
+                );
+                if negate {
+                    self.cur.bump();
+                }
                 let guard = self.parse_guard(line)?;
                 let open = expect_open_brace(&mut self.cur, line)?;
                 let body = self.parse_steps(open)?;
+                // A trailing `else` must follow the body's `}` directly (same line);
+                // otherwise the block loop reads the next statement as usual.
+                let else_body = if matches!(
+                    self.cur.peek().map(|t| &t.kind),
+                    Some(TokKind::Word(w)) if w == "else"
+                ) {
+                    self.cur.bump();
+                    let else_open = expect_open_brace(&mut self.cur, line)?;
+                    self.parse_steps(else_open)?
+                } else {
+                    Vec::new()
+                };
                 Ok(Step::If {
                     guard: Box::new(guard),
+                    negate,
                     body,
+                    else_body,
                 })
             }
             "times" => {
@@ -930,6 +955,33 @@ impl Productions<'_> {
                 let body_open = expect_open_brace(&mut self.cur, line)?;
                 let body = self.parse_steps(body_open)?;
                 Ok(Step::InEnv { bindings, body })
+            }
+            "fail" => {
+                // `fail` / `fail "reason"` (ADR-0039 §2): abort the sequence with an
+                // explicit fault. The optional reason is a **same-line quoted string
+                // only** (D1): a bareword/`{`/`,` operand is rejected, while a
+                // newline/`;`/`}`/EOF ends the bare form (`reason: None`). `file` is
+                // stamped at splice; `line` is the `fail` keyword's line, as `break`.
+                let reason = match self.cur.peek().cloned() {
+                    Some(Token {
+                        kind: TokKind::Str(s),
+                        ..
+                    }) => {
+                        self.cur.bump();
+                        Some(s)
+                    }
+                    Some(Token {
+                        kind: TokKind::Newline | TokKind::Semi | TokKind::RBrace,
+                        ..
+                    })
+                    | None => None,
+                    Some(t) => return Err(ConfigError::UnexpectedBrace { line: t.line }),
+                };
+                Ok(Step::Fail {
+                    reason,
+                    line,
+                    file: None,
+                })
             }
             _ => Err(ConfigError::UnknownStep {
                 suggestion: crate::suggest::nearest(&w, STEP_KEYWORDS),
@@ -1468,7 +1520,7 @@ mod tests {
     #[test]
     fn if_guard_requires_a_command_keyword() {
         match only_step(r#"workflow w { if file_exists "p" { break } }"#) {
-            Step::If { guard, body } => {
+            Step::If { guard, body, .. } => {
                 assert_eq!(*guard, Step::FileExists { path: "p".into() });
                 assert!(matches!(body.as_slice(), [Step::Break { .. }]));
             }
@@ -1508,7 +1560,7 @@ mod tests {
     #[test]
     fn if_guard_command_with_a_prop_bag_then_a_body_disambiguates() {
         match only_step(r#"workflow w { if delete_dir "p" { force true } { break } }"#) {
-            Step::If { guard, body } => match *guard {
+            Step::If { guard, body, .. } => match *guard {
                 Step::DeleteDir { path, props } => {
                     assert_eq!(path, "p");
                     assert!(props.bool("force").unwrap());
@@ -1526,7 +1578,7 @@ mod tests {
     #[test]
     fn if_guard_command_without_a_bag_keeps_the_block_as_the_body() {
         match only_step(r#"workflow w { if delete_file "p" { break } }"#) {
-            Step::If { guard, body } => match *guard {
+            Step::If { guard, body, .. } => match *guard {
                 Step::DeleteFile { path, props } => {
                     assert_eq!(path, "p");
                     assert!(props.is_empty(), "the body block is not the bag");
@@ -1536,6 +1588,113 @@ mod tests {
             },
             other => panic!("expected if, got {other:?}"),
         }
+    }
+
+    // ---- ADR-0039: `if not`, `else`, `fail` ---------------------------------
+
+    /// A1: a leading `not` sets `negate` on the `if`, over a command guard.
+    #[test]
+    fn if_not_parses_with_negate_true_over_a_command_guard() {
+        match only_step(r#"workflow w { if not file_exists "p" { break } }"#) {
+            Step::If {
+                guard,
+                negate,
+                body,
+                else_body,
+            } => {
+                assert!(negate, "leading `not` sets negate");
+                assert_eq!(*guard, Step::FileExists { path: "p".into() });
+                assert!(matches!(body.as_slice(), [Step::Break { .. }]));
+                assert!(else_body.is_empty(), "no else ⇒ empty else_body");
+            }
+            other => panic!("expected a negated if, got {other:?}"),
+        }
+    }
+
+    /// A2: a trailing `else` fills `else_body`; its absence leaves it empty.
+    #[test]
+    fn if_else_parses_both_bodies() {
+        match only_step(r#"workflow w { if run_cmd "c" { run_cmd "t" } else { run_cmd "e" } }"#) {
+            Step::If {
+                negate,
+                body,
+                else_body,
+                ..
+            } => {
+                assert!(!negate);
+                assert!(matches!(body.as_slice(), [Step::RunCmd { cmd, .. }] if cmd == "t"));
+                assert!(matches!(else_body.as_slice(), [Step::RunCmd { cmd, .. }] if cmd == "e"));
+            }
+            other => panic!("expected an if/else, got {other:?}"),
+        }
+    }
+
+    /// A2: an `if` with no `else` leaves `else_body` empty (today's shape).
+    #[test]
+    fn absent_else_leaves_else_body_empty() {
+        match only_step(r#"workflow w { if run_cmd "c" { break } }"#) {
+            Step::If { else_body, .. } => assert!(else_body.is_empty()),
+            other => panic!("expected an if, got {other:?}"),
+        }
+    }
+
+    /// A2: empty `then` and empty `else` blocks are both valid — `parse_steps`
+    /// accepts an empty body.
+    #[test]
+    fn empty_then_and_empty_else_are_valid() {
+        match only_step(r#"workflow w { if run_cmd "c" { } else { } }"#) {
+            Step::If {
+                body, else_body, ..
+            } => {
+                assert!(body.is_empty());
+                assert!(else_body.is_empty());
+            }
+            other => panic!("expected an if/else, got {other:?}"),
+        }
+    }
+
+    /// A3: `fail` carries no reason; `fail "boom"` carries it; `line` is the `fail`
+    /// keyword's line (here line 3 of the source).
+    #[test]
+    fn fail_bare_and_with_reason_parse() {
+        assert!(matches!(
+            only_step("workflow w { fail }"),
+            Step::Fail { reason: None, .. }
+        ));
+        match only_step("workflow w {\n\n  fail \"boom\"\n}") {
+            Step::Fail { reason, line, file } => {
+                assert_eq!(reason.as_deref(), Some("boom"));
+                assert_eq!(line, 3, "line is the `fail` keyword's line");
+                // `load` runs splice, so the file is stamped with the loaded path;
+                // the include-aware stamping is asserted directly in resolve.rs.
+                assert_eq!(file.as_deref(), Some(std::path::Path::new("afkd.conf")));
+            }
+            other => panic!("expected a fail, got {other:?}"),
+        }
+    }
+
+    /// A4: a non-string `fail` operand (a `{` or a bareword) is a load fault — the
+    /// reason must be a same-line quoted string (D1). Asserts the fault, not a
+    /// bespoke message.
+    #[test]
+    fn malformed_fail_operand_is_a_load_fault() {
+        assert!(load(r#"workflow w { fail { } }"#).is_err());
+        assert!(load(r#"workflow w { fail bareword }"#).is_err());
+    }
+
+    /// A5: `not` and `else` are recognized only positionally inside `if` — a bare
+    /// `not` statement and a leading `else` block each fall through to an unknown
+    /// step, no bespoke diagnostic.
+    #[test]
+    fn bare_not_and_leading_else_are_unknown_step() {
+        assert!(matches!(
+            load(r#"workflow w { not file_exists "p" { break } }"#).unwrap_err(),
+            ConfigError::UnknownStep { .. }
+        ));
+        assert!(matches!(
+            load(r#"workflow w { else { break } }"#).unwrap_err(),
+            ConfigError::UnknownStep { .. }
+        ));
     }
 
     /// `delete_file "p" { force true }` stores the validated prop; the
@@ -2924,7 +3083,9 @@ mod tests {
                 // typed-command guards have dedicated unit tests.
                 (safe_value(), body.clone()).prop_map(|(cmd, body)| Step::If {
                     guard: Box::new(Step::RunCmd { cmd, timeout: None }),
+                    negate: false,
                     body,
+                    else_body: vec![],
                 }),
                 (safe_value(), body.clone()).prop_map(|(rev, body)| Step::InWorktree { rev, body }),
                 // `in_sandbox NAME { body }` is excluded from this round-trip: it
@@ -3001,15 +3162,30 @@ mod tests {
                 ser_steps(body, out);
                 out.push('}');
             }
-            Step::If { guard, body } => {
+            Step::If {
+                guard,
+                negate,
+                body,
+                else_body,
+            } => {
                 // Serialize the guard as a command, then the body block. A generated
                 // `run_cmd` guard renders `if run_cmd "…" { … }`, which parses back to
-                // the same guard step.
+                // the same guard step. `negate`/`else_body` are rendered faithfully
+                // (the generator leaves them `false`/empty, but the serializer stays
+                // honest so it round-trips any `Step::If`).
                 out.push_str("if ");
+                if *negate {
+                    out.push_str("not ");
+                }
                 ser_step(guard, out);
                 out.push_str(" {\n");
                 ser_steps(body, out);
                 out.push('}');
+                if !else_body.is_empty() {
+                    out.push_str(" else {\n");
+                    ser_steps(else_body, out);
+                    out.push('}');
+                }
             }
             Step::InWorktree { rev, body } => {
                 out.push_str(&format!("in_worktree \"{}\" {{\n", esc(rev)));
@@ -3035,6 +3211,16 @@ mod tests {
                 ser_steps(body, out);
                 out.push('}');
             }
+            // `fail` renders its parseable surface: bare, or `fail "<reason>"`. Like
+            // `in_sandbox`, `arb_step` does **not** generate `Step::Fail` — its
+            // splice-stamped `file`/`line` would not survive a `line: 0, file: None`
+            // generate→serialize→load→compare cycle — so this arm is present for
+            // exhaustiveness and correctness but unexercised by the round-trip; the
+            // `fail` surface is covered by the dedicated parse/behaviour tests.
+            Step::Fail { reason, .. } => match reason {
+                Some(r) => out.push_str(&format!("fail \"{}\"", esc(r))),
+                None => out.push_str("fail"),
+            },
         }
     }
 
@@ -3078,9 +3264,16 @@ mod tests {
             }),
             // `if`/`in_worktree`/`in_sandbox` bodies do not change loop scope: a
             // break in them is governed by whatever enclosed the construct.
-            Step::If { guard, body } => Some(Step::If {
+            Step::If {
+                guard,
+                negate,
+                body,
+                else_body,
+            } => Some(Step::If {
                 guard: guard.clone(),
+                negate: *negate,
                 body: normalize_steps(body, in_parallel_since_loop),
+                else_body: normalize_steps(else_body, in_parallel_since_loop),
             }),
             Step::InWorktree { rev, body } => Some(Step::InWorktree {
                 rev: rev.clone(),
