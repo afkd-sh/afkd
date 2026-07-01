@@ -2694,12 +2694,50 @@ mod tests {
         )
     }
 
-    /// Render the list view of `m` to a `TestBackend` of `w`×`h`.
+    /// A three-service list model for the first-open filter render tests.
+    fn multi_service_model() -> crate::model::DashboardModel {
+        use crate::model::{CardModel, DashboardModel};
+        DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("alpha", "manual", false),
+                CardModel::seed("bravo", "interval·1h", false),
+                CardModel::seed("charlie", "daily·09:00", false),
+            ],
+        )
+    }
+
+    /// The entire render buffer flattened to a string, for substring scans.
+    fn whole_buf(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> String {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| glyph(buf, x, y))
+            .collect()
+    }
+
+    /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh
+    /// [`TableState`] (the common case).
     fn render_list_buf(
         m: &crate::model::DashboardModel,
         w: u16,
         h: u16,
         color: bool,
+    ) -> Terminal<ratatui::backend::TestBackend> {
+        let mut state = TableState::default();
+        render_list_buf_with_state(m, w, h, color, &mut state)
+    }
+
+    /// Like [`render_list_buf`] but threads a caller-provided [`TableState`], mirroring the
+    /// drive loop's persistent `shell.table_state` — the lone piece of cross-frame render
+    /// state (selection + scroll offset). Lets a test render successive frames (e.g. two
+    /// `/`-opens) through the *same* state and prove they carry no first-run divergence.
+    fn render_list_buf_with_state(
+        m: &crate::model::DashboardModel,
+        w: u16,
+        h: u16,
+        color: bool,
+        state: &mut TableState,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
@@ -2711,22 +2749,14 @@ mod tests {
             DEFAULT_SPARK_STYLE,
             activity_col_width(w, service_w),
         );
-        let mut state = TableState::default();
-        // Mirror the model's selection into ratatui's state, as `draw_list` does, so the
-        // `> ` selection marker renders (it rides the reserved column-0 gutter).
+        // Mirror the model's selection into ratatui's state each frame, as `draw_list`
+        // does, so the `> ` selection marker renders (it rides the reserved column-0
+        // gutter). Only the scroll offset persists across frames; the model stays the
+        // source of truth for the selection.
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    service_w,
-                    &mut state,
-                    RunState::Running,
-                    color,
-                )
-            })
+            .draw(|frame| render_list(frame, &view, service_w, state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -2880,6 +2910,96 @@ mod tests {
             (0..h).any(|y| glyph(buf, 0, y) == ">"),
             "the selection marker reaches column 0"
         );
+    }
+
+    #[test]
+    fn first_open_of_the_filter_shows_every_row_like_an_esc_reopen() {
+        // Regression lock for "the filter shown with `/` is empty on first open" (the bug
+        // does not reproduce against the current state-machine filter — the pure/render
+        // paths hold no first-run flag — so this pins correct first-open behavior rather
+        // than diffing a fixed defect). The first `/` open must show the FULL list and
+        // render byte-for-byte identically to a `/` opened after an `Esc`.
+        use crate::model::UiIntent;
+        let (w, h) = (100u16, 24u16);
+
+        // First open: `/` with no prior interaction. Every service name and its 1-based row
+        // index must appear — the first-open list shows the full set, never an empty one.
+        let mut first = multi_service_model();
+        first.apply_intent(UiIntent::FilterBegin);
+        let first_buf = render_list_buf(&first, w, h, false);
+        let text = whole_buf(first_buf.backend().buffer(), w, h);
+        for (i, name) in ["alpha", "bravo", "charlie"].iter().enumerate() {
+            assert!(text.contains(name), "first open shows `{name}`: {text:?}");
+            assert!(
+                text.contains(&(i + 1).to_string()),
+                "first open shows row index {}: {text:?}",
+                i + 1
+            );
+        }
+
+        // Esc-then-reopen from a fresh identical seed: begin → clear → begin. The buffer
+        // must be byte-for-byte identical to the first open — so the `Esc` workaround the
+        // report describes is a no-op w.r.t. what the first open renders (AC #1/#2). Both
+        // renders use each model's own `started` as `now`, so elapsed is 0 for each and the
+        // comparison is deterministic.
+        let mut reopened = multi_service_model();
+        reopened.apply_intent(UiIntent::FilterBegin);
+        reopened.apply_intent(UiIntent::FilterClear);
+        reopened.apply_intent(UiIntent::FilterBegin);
+        let reopened_buf = render_list_buf(&reopened, w, h, false);
+        assert_eq!(
+            first_buf.backend().buffer(),
+            reopened_buf.backend().buffer(),
+            "the first `/` open renders identically to a `/` opened after an `Esc`"
+        );
+    }
+
+    #[test]
+    fn first_open_and_esc_reopen_render_equal_through_one_table_state() {
+        // Thread ONE `TableState` — the drive loop's lone cross-frame render state
+        // (`shell.table_state`, selection + scroll offset) — through the first `/` open and
+        // then a `/` reopened after `Esc`, mirroring the persistent state the report's
+        // hypothesis would implicate. A first-run scroll/selection carry bug would surface
+        // as a divergence here; both opens present the identical `Typing("")` view, so they
+        // must render equal.
+        use crate::model::UiIntent;
+        let (w, h) = (100u16, 24u16);
+        let mut state = TableState::default();
+
+        let mut m = multi_service_model();
+        m.apply_intent(UiIntent::FilterBegin);
+        let first = render_list_buf_with_state(&m, w, h, false, &mut state);
+
+        m.apply_intent(UiIntent::FilterClear);
+        m.apply_intent(UiIntent::FilterBegin);
+        let reopened = render_list_buf_with_state(&m, w, h, false, &mut state);
+
+        assert_eq!(
+            first.backend().buffer(),
+            reopened.backend().buffer(),
+            "threading one TableState across `/`-opens carries no first-run divergence"
+        );
+    }
+
+    #[test]
+    fn first_open_on_an_empty_model_renders_no_phantom_rows() {
+        // The phantom-row guard: an empty model has no visible cards, so the first `/` open
+        // must draw no selected row (the `>` marker never renders) and leave the table body
+        // blank — first-open must not fabricate rows.
+        use crate::model::{DashboardModel, UiIntent};
+        let (w, h) = (100u16, 24u16);
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        m.apply_intent(UiIntent::FilterBegin);
+        let buf = render_list_buf(&m, w, h, false);
+        let backend = buf.backend();
+        assert!(
+            !whole_buf(backend.buffer(), w, h).contains('>'),
+            "an empty model's first `/` open draws no selected row"
+        );
+        // The body region (below the title row 0 and the column-header row 1, above the
+        // footer row) is entirely blank — no rows were fabricated.
+        let body_blank = (2..h - 1).all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
+        assert!(body_blank, "an empty model's first `/` open draws no rows");
     }
 
     #[test]

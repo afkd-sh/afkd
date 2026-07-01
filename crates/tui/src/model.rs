@@ -2718,6 +2718,56 @@ mod tests {
     }
 
     #[test]
+    fn reopening_the_filter_after_clear_yields_the_identical_visible_set() {
+        // The pure invariant behind "the filter shown with `/` is empty on first open": a
+        // first open and an open-after-clear present the SAME visible set. There is no
+        // hidden first-run state a later open would populate differently.
+        let mut m = five();
+        let full: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
+
+        // First open: an empty needle shows everything.
+        m.apply_intent(UiIntent::FilterBegin);
+        let first_count = m.visible_count();
+        let first_names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
+        assert_eq!(first_count, 5);
+        assert_eq!(first_names, full);
+
+        // Esc then reopen: the snapshots are unchanged and still the full set.
+        m.apply_intent(UiIntent::FilterClear);
+        m.apply_intent(UiIntent::FilterBegin);
+        assert_eq!(m.visible_count(), first_count);
+        assert_eq!(
+            m.visible_cards()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            first_names
+        );
+    }
+
+    #[test]
+    fn reopening_after_a_nonmatching_filter_shows_everything_again() {
+        // The `Esc`-workaround edge: after typing a needle that matches nothing, `Esc`
+        // clears the filter and reopening with `/` shows the full set again (empty needle),
+        // not a stale empty list.
+        let mut m = five();
+        let full: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(m.visible_count(), 0);
+        m.apply_intent(UiIntent::FilterClear);
+        m.apply_intent(UiIntent::FilterBegin);
+        assert_eq!(m.visible_count(), 5);
+        assert_eq!(
+            m.visible_cards()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            full
+        );
+    }
+
+    #[test]
     fn visible_count_matches_visible_cards() {
         let mut m = five();
         assert_eq!(m.visible_count(), m.visible_cards().count());
