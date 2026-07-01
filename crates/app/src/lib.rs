@@ -55,6 +55,8 @@ use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_gitea::{Gitea, GiteaIssueTrigger, GiteaPrReviewTrigger};
+use afkd_github::{Github, GithubIssueTrigger, GithubPrReviewTrigger};
+use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
@@ -1146,6 +1148,22 @@ impl ProviderRegistry {
             afkd_gitea::PR_REVIEW_TRIGGER_KIND,
             gitea_pr_review_trigger_factory,
         );
+        triggers.insert(
+            afkd_gitlab::ISSUE_TRIGGER_KIND,
+            gitlab_issue_trigger_factory,
+        );
+        triggers.insert(
+            afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
+            gitlab_mr_review_trigger_factory,
+        );
+        triggers.insert(
+            afkd_github::ISSUE_TRIGGER_KIND,
+            github_issue_trigger_factory,
+        );
+        triggers.insert(
+            afkd_github::PR_REVIEW_TRIGGER_KIND,
+            github_pr_review_trigger_factory,
+        );
 
         Self { workers, triggers }
     }
@@ -1417,6 +1435,87 @@ fn gitea_pr_review_trigger_factory(
     let client = Gitea::new(cfg.base_url.clone(), cfg.token.clone());
     let trigger =
         GiteaPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
+            .with_sink(Arc::clone(&ctx.sink))
+            .with_report(ctx.report.clone());
+    Ok(BuiltTrigger {
+        trigger: Arc::new(trigger),
+        prepares_scratch: true,
+    })
+}
+
+/// The GitLab issue trigger provider's factory: validate the issue settings, build
+/// the real REST client from `base_url`+`token`, and assemble the issue trigger
+/// (which prepares its own per-issue-attempt scratch directories).
+fn gitlab_issue_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = afkd_gitlab::issue_config(settings)
+        .map_err(|e| invalid_setting(afkd_gitlab::ISSUE_TRIGGER_KIND, e))?;
+    let client = Gitlab::new(cfg.base_url.clone(), cfg.token.clone());
+    let trigger =
+        GitlabIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
+            .with_sink(Arc::clone(&ctx.sink))
+            .with_report(ctx.report.clone());
+    Ok(BuiltTrigger {
+        trigger: Arc::new(trigger),
+        prepares_scratch: true,
+    })
+}
+
+/// The GitLab MR-review trigger provider's factory: validate the MR-review
+/// settings, build the real REST client, and assemble the MR-review trigger.
+fn gitlab_mr_review_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = afkd_gitlab::mr_review_config(settings)
+        .map_err(|e| invalid_setting(afkd_gitlab::MR_REVIEW_TRIGGER_KIND, e))?;
+    let client = Gitlab::new(cfg.base_url.clone(), cfg.token.clone());
+    let trigger =
+        GitlabMrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
+            .with_sink(Arc::clone(&ctx.sink))
+            .with_report(ctx.report.clone());
+    Ok(BuiltTrigger {
+        trigger: Arc::new(trigger),
+        prepares_scratch: true,
+    })
+}
+
+/// The GitHub issue trigger provider's factory: validate the issue settings, build
+/// the real REST client from `host`+`token`, and assemble the issue trigger.
+fn github_issue_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = afkd_github::issue_config(settings)
+        .map_err(|e| invalid_setting(afkd_github::ISSUE_TRIGGER_KIND, e))?;
+    let client = Github::new(cfg.host.clone(), cfg.token.clone());
+    let trigger =
+        GithubIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
+            .with_sink(Arc::clone(&ctx.sink))
+            .with_report(ctx.report.clone());
+    Ok(BuiltTrigger {
+        trigger: Arc::new(trigger),
+        prepares_scratch: true,
+    })
+}
+
+/// The GitHub PR-review trigger provider's factory: validate the PR-review
+/// settings, build the real REST client, and assemble the PR-review trigger.
+fn github_pr_review_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = afkd_github::pr_review_config(settings)
+        .map_err(|e| invalid_setting(afkd_github::PR_REVIEW_TRIGGER_KIND, e))?;
+    let client = Github::new(cfg.host.clone(), cfg.token.clone());
+    let trigger =
+        GithubPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
             .with_report(ctx.report.clone());
     Ok(BuiltTrigger {
@@ -2705,6 +2804,144 @@ mod tests {
         assert!(
             kinds.contains(&"gitea_pr_review"),
             "gitea_pr_review kind registered: {kinds:?}"
+        );
+    }
+
+    #[test]
+    fn the_four_new_kinds_are_registered_trigger_kinds() {
+        // The two GitLab + two GitHub kinds all appear in the registry's candidate
+        // set (ADR-0041), alongside gitea's (parallel to the gitea assertion above).
+        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        for kind in ["gitlab", "gitlab_mr_review", "github", "github_pr_review"] {
+            assert!(kinds.contains(&kind), "{kind} kind registered: {kinds:?}");
+        }
+    }
+
+    #[test]
+    fn build_services_drives_the_gitlab_kinds() {
+        // A config naming each GitLab kind validates and builds a service, proving
+        // both factories are registered and wired through the shared seam (ADR-0041).
+        let cfg = load_src(
+            r#"
+            service issues {
+              root "/repo"
+              trigger gitlab {
+                base_url "https://gitlab.example.com"
+                project "group/widgets"
+                token "PAT"
+                source_label "afkd::ready"
+                on_start { assign_me; label_add "afkd::claimed" }
+                on_finish { close }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            service reviews {
+              root "/repo"
+              trigger gitlab_mr_review {
+                base_url "https://gitlab.example.com"
+                project "group/widgets"
+                token "PAT"
+                author_me
+                on_fail { label_remove "afkd::claimed"; unassign }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            "#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].name, "issues");
+        assert_eq!(services[1].name, "reviews");
+    }
+
+    #[test]
+    fn build_services_drives_the_github_kinds() {
+        // A config naming each GitHub kind validates and builds a service (ADR-0041).
+        let cfg = load_src(
+            r#"
+            service issues {
+              root "/repo"
+              trigger github {
+                host "github.com"
+                repo "acme/widgets"
+                token "PAT"
+                source_label "afkd/ready"
+                on_start { assign_me; label_add "afkd/claimed" }
+                on_finish { close }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            service reviews {
+              root "/repo"
+              trigger github_pr_review {
+                repo "acme/widgets"
+                token "PAT"
+                author_me
+                on_fail { label_remove "afkd/claimed"; unassign }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            "#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].name, "issues");
+        assert_eq!(services[1].name, "reviews");
+    }
+
+    #[test]
+    fn unknown_gitlab_setting_is_invalid_setting_tagged_with_the_kind() {
+        // A bad setting under the intake kind is a load-time InvalidSetting tagged
+        // with that kind; `source_label` is rejected under the review kind.
+        let issue = load_src(
+            r#"service s { root "/r" trigger gitlab { project "g/w" bogus "x" } on_trigger { run_cmd "t" } }"#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let Err(err) = build_services(&issue, &process_groups, None, None) else {
+            panic!("expected a bad gitlab setting to fail validation");
+        };
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitlab"),
+            "got {err:?}"
+        );
+        let mr = load_src(
+            r#"service s { root "/r" trigger gitlab_mr_review { project "g/w" source_label "x" } on_trigger { run_cmd "t" } }"#,
+        );
+        let Err(err) = build_services(&mr, &process_groups, None, None) else {
+            panic!("expected source_label to be rejected under gitlab_mr_review");
+        };
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitlab_mr_review"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_github_setting_is_invalid_setting_tagged_with_the_kind() {
+        // A bad setting under the intake kind is a load-time InvalidSetting tagged
+        // with that kind; `source_label` is rejected under the review kind.
+        let issue = load_src(
+            r#"service s { root "/r" trigger github { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let Err(err) = build_services(&issue, &process_groups, None, None) else {
+            panic!("expected a bad github setting to fail validation");
+        };
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "github"),
+            "got {err:?}"
+        );
+        let pr = load_src(
+            r#"service s { root "/r" trigger github_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
+        );
+        let Err(err) = build_services(&pr, &process_groups, None, None) else {
+            panic!("expected source_label to be rejected under github_pr_review");
+        };
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "github_pr_review"),
+            "got {err:?}"
         );
     }
 

@@ -8,6 +8,8 @@ members = [
     "crates/claude",
     "crates/trello",
     "crates/gitea",
+    "crates/gitlab",
+    "crates/github",
     "crates/bwrap",
     "crates/tui",
     "crates/app",
@@ -29,6 +31,8 @@ afkd-system = { path = "crates/system" }
 afkd-claude = { path = "crates/claude" }
 afkd-trello = { path = "crates/trello" }
 afkd-gitea = { path = "crates/gitea" }
+afkd-gitlab = { path = "crates/gitlab" }
+afkd-github = { path = "crates/github" }
 afkd-bwrap = { path = "crates/bwrap" }
 afkd-tui = { path = "crates/tui" }
 afkd-app = { path = "crates/app" }

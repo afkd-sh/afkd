@@ -30,6 +30,8 @@ dependencies = [
  "afkd-config",
  "afkd-engine",
  "afkd-gitea",
+ "afkd-github",
+ "afkd-gitlab",
  "afkd-sandbox",
  "afkd-system",
  "afkd-trello",
@@ -76,6 +78,30 @@ dependencies = [
 
 [[package]]
 name = "afkd-gitea"
+version = "0.1.0"
+dependencies = [
+ "afkd-config",
+ "afkd-engine",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
+name = "afkd-github"
+version = "0.1.0"
+dependencies = [
+ "afkd-config",
+ "afkd-engine",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
+name = "afkd-gitlab"
 version = "0.1.0"
 dependencies = [
  "afkd-config",

@@ -1,0 +1,68 @@
+//! afkd **GitHub** issue+PR-review trigger provider (ADR-0041, parallel to
+//! ADR-0031's Gitea provider).
+//!
+//! Two real [`afkd_engine::trigger::Trigger`]s for a GitHub repository:
+//! [`GithubIssueTrigger`] claims eligible issues and drives each through the
+//! service's [`afkd_engine::step::StepsRunner`]; [`GithubPrReviewTrigger`] polls
+//! the bot's own open pull requests and re-fires whenever a human leaves feedback
+//! newer than the bot's last word. Both reflect lifecycle back via GitHub's native
+//! assignee/label/state primitives and enforce `max_in_flight` with the same
+//! in-flight `HashSet` + `SlotGuard` discipline `crates/gitea` uses.
+//!
+//! The network REST mapping lives behind a mockable [`client::GithubClient`] seam
+//! (with an in-memory `MockClient` for offline tests), so both triggers'
+//! claim/eligibility/watermark logic is unit-tested with **no network**. This is
+//! the single GitHub-aware crate — the engine and config never name it; only the
+//! wiring crate ([`afkd-app`]) reaches it, behind the trigger seam.
+//!
+//! [`afkd-app`]: https://docs.rs/afkd-app
+//!
+//! The crate DAG points one way (`config ◀ engine ◀ github`): it implements the
+//! engine's trigger seam using only engine seams + `ureq` + std (it spawns no
+//! children, so it needs no `system` edge). It parses/validates its settings from
+//! the generic [`afkd_config::SettingsTree`] and owns its own
+//! [`LifecycleAction`]/credential vocabulary — the core names no vendor (ADR-0006).
+//!
+//! GitHub is a near-verbatim parallel of the Gitea provider (a PR is an issue on
+//! both), diverging only where the vendor genuinely differs: the API host
+//! resolution ([`client::github_api_base`]), the `Authorization: Bearer` header,
+//! dedicated assignee add/remove endpoints, and label removal by name (never the
+//! all-clearing bare `…/labels` path).
+
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![warn(missing_docs)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod client;
+pub mod common;
+pub mod settings;
+pub mod trigger_issue;
+pub mod trigger_pr;
+
+pub use client::{
+    github_api_base, Github, GithubClient, GithubError, Issue, IssueComment, PullRequest, Repo,
+    Review, User,
+};
+pub use settings::{issue_config, pr_review_config, GithubConfig, LifecycleAction};
+pub use trigger_issue::GithubIssueTrigger;
+pub use trigger_pr::GithubPrReviewTrigger;
+
+/// The issue trigger's kind token (ADR-0041). The config root stores only an
+/// opaque `kind` string; this literal lives in the vendor crate.
+pub const ISSUE_TRIGGER_KIND: &str = "github";
+
+/// The PR-review trigger's kind token (ADR-0041). Distinct from
+/// [`ISSUE_TRIGGER_KIND`] so a service fires on exactly one of the two loops.
+pub const PR_REVIEW_TRIGGER_KIND: &str = "github_pr_review";
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_kind_tokens_are_distinct_and_stable() {
+        assert_eq!(ISSUE_TRIGGER_KIND, "github");
+        assert_eq!(PR_REVIEW_TRIGGER_KIND, "github_pr_review");
+        assert_ne!(ISSUE_TRIGGER_KIND, PR_REVIEW_TRIGGER_KIND);
+    }
+}

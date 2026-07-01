@@ -300,6 +300,148 @@ trigger gitea_pr_review {
 }
 ```
 
+### `gitlab` (issues)
+
+Fires for open issues on a single GitLab project and reflects progress back through
+the issue's assignees, labels, and state. A provider trigger; its token stays in
+the provider layer. Independent of the Gitea provider — its own vocabulary, no
+shared forge abstraction (ADR-0041).
+
+| Key             | Value             | Notes                                              |
+|-----------------|-------------------|----------------------------------------------------|
+| `base_url`      | `"<url>"`         | optional; empty → `https://gitlab.com` (API under `/api/v4`) |
+| `project`       | `"<id-or-path>"`  | **required**: a numeric id or a path-with-namespace (`group/widgets`) |
+| `token`         | `"<token>"`       | personal/project access token (`PRIVATE-TOKEN`)    |
+| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
+| `max_in_flight` | `<n>`             | default `1`                                         |
+| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
+| `poll_interval` | `<duration>`      | default `30s`                                      |
+| `on_start`      | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_finish`     | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
+| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
+
+There is no `group`/org key — a GitLab trigger polls a single `project` (required,
+non-empty). `author_me` is **not** a key here; it belongs to `gitlab_mr_review`. A
+path-with-namespace `project` is URL-encoded to its `:id` (`group/widgets` →
+`group%2Fwidgets`); a numeric id passes through. The lifecycle actions manage the
+issue's *claim* only (assignees, labels, state), through one `PUT` per action:
+
+| Action                  | Effect                                          |
+|-------------------------|-------------------------------------------------|
+| `assign_me`             | assign the issue/MR to the bot (`assignee_ids`) |
+| `unassign`              | clear assignees (release for a human)           |
+| `label_add "<name>"`    | add a named label (`add_labels`)                |
+| `label_remove "<name>"` | remove a named label (`remove_labels`, by name) |
+| `close`                 | close the issue (`state_event=close`)           |
+
+```conf
+trigger gitlab {
+  base_url "https://gitlab.example.com"
+  project  "group/widgets"
+  token    "REPLACE_ME"
+
+  on_start  { assign_me; label_add "afkd::working" }
+  on_finish { label_remove "afkd::working"; close }
+  on_fail   { label_remove "afkd::working"; unassign }
+}
+```
+
+### `gitlab_mr_review` (merge-request review)
+
+Fires on open merge requests — optionally only the bot's own — and re-fires when a
+human leaves a note newer than the bot's last word, for an automated review loop.
+
+It takes the **same shared keys, lifecycle blocks, and defaults** (`max_in_flight`
+`1`, `max_attempts` `1`, `poll_interval` `30s`) and the required single `project`
+as [`gitlab`](#gitlab-issues) above. The one difference is the key it adds in place
+of `source_label`:
+
+| Key         | Value    | Notes                                                       |
+|-------------|----------|-------------------------------------------------------------|
+| `author_me` | (flag)   | restrict to the bot's own MRs; `source_label` is **not** a key here |
+
+Feedback is read from the MR's **notes** (GitLab has no separate review list).
+
+```conf
+trigger gitlab_mr_review {
+  base_url "https://gitlab.example.com"
+  project  "group/widgets"
+  token    "REPLACE_ME"
+  author_me
+
+  on_finish { unassign }
+}
+```
+
+### `github` (issues)
+
+Fires for open issues on a single GitHub repository and reflects progress back
+through the issue's assignees, labels, and state. A provider trigger; its token
+stays in the provider layer. Independent of the Gitea provider (ADR-0041).
+
+| Key             | Value             | Notes                                              |
+|-----------------|-------------------|----------------------------------------------------|
+| `host`          | `"<host>"`        | optional; empty/`github.com` → the cloud API, any other host → GitHub Enterprise `…/api/v3` |
+| `repo`          | `"owner/name"`    | **required**: a single repository                  |
+| `token`         | `"<token>"`       | personal access token (`Authorization: Bearer`)    |
+| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
+| `max_in_flight` | `<n>`             | default `1`                                         |
+| `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
+| `poll_interval` | `<duration>`      | default `30s`                                      |
+| `on_start`      | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_finish`     | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
+| `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
+
+There is no `org` key — a GitHub trigger polls a single `repo` (required,
+non-empty). `author_me` is **not** a key here; it belongs to `github_pr_review`.
+GitHub assignment is additive, so `assign_me`/`unassign` add/remove only the bot;
+label removal is by name (never GitHub's all-clearing `…/labels` path):
+
+| Action                  | Effect                                          |
+|-------------------------|-------------------------------------------------|
+| `assign_me`             | assign the issue/PR to the bot (add assignee)   |
+| `unassign`              | remove the bot from the assignees               |
+| `label_add "<name>"`    | add a named label                               |
+| `label_remove "<name>"` | remove a named label (by name)                  |
+| `close`                 | close the issue (`state=closed`)                |
+
+```conf
+trigger github {
+  host  "github.com"
+  repo  "acme/widgets"
+  token "REPLACE_ME"
+
+  on_start  { assign_me; label_add "afkd/working" }
+  on_finish { label_remove "afkd/working"; close }
+  on_fail   { label_remove "afkd/working"; unassign }
+}
+```
+
+### `github_pr_review` (pull-request review)
+
+Fires on open pull requests — optionally only the bot's own — and re-fires when a
+human leaves feedback newer than the bot's last word, for an automated review loop.
+
+It takes the **same shared keys, lifecycle blocks, and defaults** (`max_in_flight`
+`1`, `max_attempts` `1`, `poll_interval` `30s`) and the required single `repo` as
+[`github`](#github-issues) above. The one difference is the key it adds in place of
+`source_label`:
+
+| Key         | Value    | Notes                                                       |
+|-------------|----------|-------------------------------------------------------------|
+| `author_me` | (flag)   | restrict to the bot's own PRs; `source_label` is **not** a key here |
+
+```conf
+trigger github_pr_review {
+  host  "github.com"
+  repo  "acme/widgets"
+  token "REPLACE_ME"
+  author_me
+
+  on_finish { unassign }
+}
+```
+
 ---
 
 ## Workflow steps

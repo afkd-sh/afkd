@@ -1,0 +1,433 @@
+//! Validate a [`Trigger`]'s generic settings into a typed [`GitlabConfig`], and the
+//! provider-internal lifecycle vocabulary (ADR-0041).
+//!
+//! Pure: no I/O, no network. Each trigger factory calls [`issue_config`] /
+//! [`mr_review_config`] once at construction, so a bad setting becomes a
+//! configuration error (with a source line) before any poll. The two kinds share
+//! one config struct where their keys overlap (`base_url`/`project`/`token`/…) and
+//! reject against different allow-lists. [`LifecycleAction`] is GitLab vocabulary
+//! the core does not own (ADR-0006), parsed with the same flatten-to-leaf approach
+//! `crates/gitea` uses.
+//!
+//! [`Trigger`]: afkd_config::Trigger
+
+use std::time::Duration;
+
+use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+
+/// A lifecycle action performed on an issue/MR at a moment in its life. The
+/// settings parser flattens an `on_*` block into a flat, ordered list of these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleAction {
+    /// Assign the issue/MR to the bot (the token's own user).
+    AssignMe,
+    /// Clear the issue/MR's assignees (release for a human).
+    Unassign,
+    /// Add a named label.
+    LabelAdd(String),
+    /// Remove a named label (by name — never an all-clearing path).
+    LabelRemove(String),
+    /// Close the issue (`state_event=close`).
+    Close,
+}
+
+/// A validated GitLab trigger configuration, parsed from the generic settings tree
+/// the grammar built for the `trigger gitlab { … }` / `trigger gitlab_mr_review
+/// { … }` block. One struct covers the union of both kinds' keys.
+///
+/// `Debug` is **hand-written** (not derived) so the `token` field never reaches a
+/// log/diagnostic: a derived `Debug` would render it verbatim, and this struct is
+/// exactly the kind of thing that ends up in a `{:?}` someday.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct GitlabConfig {
+    /// The GitLab instance base URL (empty → `https://gitlab.com`; the API lives
+    /// under `/api/v4` of it for both cloud and self-managed).
+    pub base_url: String,
+    /// The project to poll, as a numeric id or a path-with-namespace
+    /// (`group/subgroup/widgets`).
+    pub project: String,
+    /// The personal/project access token (empty when not given).
+    pub token: String,
+    /// The eligibility source label (issue trigger only; empty when not given).
+    pub source_label: String,
+    /// Restrict the MR-review trigger to the bot's own MRs (MR trigger only).
+    pub author_me: bool,
+    /// How many work units run at once; defaults to one.
+    pub max_in_flight: u32,
+    /// How many attempts are made per unit; defaults to one.
+    pub max_attempts: u32,
+    /// How often the forge is polled; defaults to thirty seconds.
+    pub poll_interval: Duration,
+    /// Actions performed (in order) when work on a unit begins.
+    pub on_start: Vec<LifecycleAction>,
+    /// Actions performed when a unit's work finishes successfully.
+    pub on_finish: Vec<LifecycleAction>,
+    /// Actions performed when a unit's work fails.
+    pub on_fail: Vec<LifecycleAction>,
+}
+
+/// Redact `token` so a `{:?}` of a [`GitlabConfig`] can never spill it into a log
+/// line; presence is shown as `<set>`/`<unset>` so the config stays debuggable.
+impl std::fmt::Debug for GitlabConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "<unset>" } else { "<set>" };
+        f.debug_struct("GitlabConfig")
+            .field("base_url", &self.base_url)
+            .field("project", &self.project)
+            .field("token", &redact(&self.token))
+            .field("source_label", &self.source_label)
+            .field("author_me", &self.author_me)
+            .field("max_in_flight", &self.max_in_flight)
+            .field("max_attempts", &self.max_attempts)
+            .field("poll_interval", &self.poll_interval)
+            .field("on_start", &self.on_start)
+            .field("on_finish", &self.on_finish)
+            .field("on_fail", &self.on_fail)
+            .finish()
+    }
+}
+
+/// The issue trigger's full key set: the shared keys plus `source_label`.
+const ALLOWED_ISSUE_KEYS: &[&str] = &[
+    "base_url",
+    "project",
+    "token",
+    "source_label",
+    "max_in_flight",
+    "max_attempts",
+    "poll_interval",
+    "on_start",
+    "on_finish",
+    "on_fail",
+];
+
+/// The MR-review trigger's full key set: the shared keys plus `author_me` (and,
+/// notably, **not** `source_label`).
+const ALLOWED_MR_KEYS: &[&str] = &[
+    "base_url",
+    "project",
+    "token",
+    "author_me",
+    "max_in_flight",
+    "max_attempts",
+    "poll_interval",
+    "on_start",
+    "on_finish",
+    "on_fail",
+];
+
+/// The lifecycle actions an `on_*` block recognizes.
+const LIFECYCLE_KEYS: &[&str] = &[
+    "assign_me",
+    "unassign",
+    "label_add",
+    "label_remove",
+    "close",
+];
+
+/// Validate `settings` into a [`GitlabConfig`] for the **issue** trigger, or report
+/// the first bad setting. Allows `source_label`; rejects `author_me`.
+pub fn issue_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError> {
+    settings.reject_unknown(ALLOWED_ISSUE_KEYS)?;
+    let mut cfg = shared_config(settings)?;
+    cfg.source_label = settings
+        .opt_scalar("source_label")
+        .unwrap_or_default()
+        .to_string();
+    Ok(cfg)
+}
+
+/// Validate `settings` into a [`GitlabConfig`] for the **MR-review** trigger, or
+/// report the first bad setting. Allows the `author_me` flag; rejects
+/// `source_label`.
+pub fn mr_review_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError> {
+    settings.reject_unknown(ALLOWED_MR_KEYS)?;
+    let mut cfg = shared_config(settings)?;
+    cfg.author_me = settings.has("author_me");
+    Ok(cfg)
+}
+
+/// The shared validation body: the keys both kinds carry, plus the "the single
+/// `project` target is required and non-empty" rule (there is no `group`/second
+/// target, so gitea's `require_exactly_one_target` does not carry over).
+fn shared_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError> {
+    let project = settings
+        .opt_scalar("project")
+        .unwrap_or_default()
+        .to_string();
+    require_project(settings, &project)?;
+    Ok(GitlabConfig {
+        base_url: settings
+            .opt_scalar("base_url")
+            .unwrap_or_default()
+            .to_string(),
+        project,
+        token: settings.opt_scalar("token").unwrap_or_default().to_string(),
+        source_label: String::new(),
+        author_me: false,
+        max_in_flight: settings.opt_u32("max_in_flight", 1)?,
+        max_attempts: settings.opt_u32("max_attempts", 1)?,
+        poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(30))?,
+        on_start: parse_actions(settings.block("on_start"))?,
+        on_finish: parse_actions(settings.block("on_finish"))?,
+        on_fail: parse_actions(settings.block("on_fail"))?,
+    })
+}
+
+/// Enforce that the single `project` addressing target is set and non-empty: the
+/// trigger polls exactly one project (no group/second target exists).
+fn require_project(settings: &SettingsTree, project: &str) -> Result<(), SettingsError> {
+    if project.is_empty() {
+        Err(SettingsError {
+            key: "project".to_string(),
+            line: settings_line(settings),
+            problem: "a gitlab trigger needs a `project` (numeric id or path-with-namespace)"
+                .to_string(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// The line of the first entry (for a block-level fault), or 0 when empty.
+fn settings_line(settings: &SettingsTree) -> usize {
+    settings.entries().first().map(|e| e.line).unwrap_or(0)
+}
+
+/// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.
+///
+/// Each entry is a lifecycle action: a bare `assign_me`/`unassign`/`close` flag,
+/// or a `label_add`/`label_remove` whose own scalar value names the label. An
+/// absent block is an empty list.
+fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, SettingsError> {
+    let Some(tree) = block else {
+        return Ok(Vec::new());
+    };
+    tree.reject_unknown(LIFECYCLE_KEYS)?;
+    let mut actions = Vec::with_capacity(tree.entries().len());
+    for entry in tree.entries() {
+        let action = match entry.key.as_str() {
+            "assign_me" => LifecycleAction::AssignMe,
+            "unassign" => LifecycleAction::Unassign,
+            "close" => LifecycleAction::Close,
+            "label_add" => LifecycleAction::LabelAdd(label_name(entry, "label_add")?),
+            "label_remove" => LifecycleAction::LabelRemove(label_name(entry, "label_remove")?),
+            other => {
+                // reject_unknown already guards this, so it is unreachable in
+                // practice; fault defensively rather than silently dropping it.
+                return Err(SettingsError {
+                    key: other.to_string(),
+                    line: entry.line,
+                    problem: format!("unknown lifecycle action `{other}`"),
+                });
+            }
+        };
+        actions.push(action);
+    }
+    Ok(actions)
+}
+
+/// Read a `label_add`/`label_remove` entry's scalar value as the label name, or
+/// fault when it is missing.
+fn label_name(entry: &SettingsEntry, key: &str) -> Result<String, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(name)) => Ok(name.clone()),
+        _ => Err(SettingsError {
+            key: key.to_string(),
+            line: entry.line,
+            problem: format!("`{key}` expects a label name"),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scalar(key: &str, value: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: Some(SettingsValue::Scalar(value.into())),
+            block: None,
+        }
+    }
+
+    fn flag(key: &str) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: None,
+        }
+    }
+
+    fn block(key: &str, entries: Vec<SettingsEntry>) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: None,
+            block: Some(SettingsTree::from_entries(entries)),
+        }
+    }
+
+    fn tree(entries: Vec<SettingsEntry>) -> SettingsTree {
+        SettingsTree::from_entries(entries)
+    }
+
+    #[test]
+    fn issue_config_reads_scalars_and_defaults() {
+        let cfg = issue_config(&tree(vec![
+            scalar("base_url", "https://gitlab.example.com"),
+            scalar("project", "group/widgets"),
+            scalar("token", "PAT"),
+            scalar("source_label", "afkd::ready"),
+            scalar("max_in_flight", "2"),
+            scalar("poll_interval", "1m"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.base_url, "https://gitlab.example.com");
+        assert_eq!(cfg.project, "group/widgets");
+        assert_eq!(cfg.source_label, "afkd::ready");
+        assert_eq!(cfg.max_in_flight, 2);
+        assert_eq!(cfg.poll_interval, Duration::from_secs(60));
+        // Unspecified attempts default to one.
+        assert_eq!(cfg.max_attempts, 1);
+    }
+
+    #[test]
+    fn review_config_reads_author_me_flag() {
+        let cfg = mr_review_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            flag("author_me"),
+        ]))
+        .expect("valid");
+        assert!(cfg.author_me);
+    }
+
+    #[test]
+    fn review_rejects_source_label() {
+        // `source_label` is an issue-only key; under the MR allow-list it is an
+        // unknown setting (not silently ignored).
+        let err = mr_review_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            scalar("source_label", "afkd::ready"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "source_label");
+    }
+
+    #[test]
+    fn intake_rejects_author_me() {
+        // Symmetric to `review_rejects_source_label`: `author_me` is a review-only
+        // key, unknown under the intake allow-list.
+        let err = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            flag("author_me"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "author_me");
+    }
+
+    #[test]
+    fn missing_target_faults() {
+        // Neither empty nor absent `project` is acceptable — it is the whole target.
+        let err = issue_config(&tree(vec![scalar("token", "t")])).unwrap_err();
+        assert_eq!(err.key, "project");
+        let err = issue_config(&tree(vec![scalar("project", "")])).unwrap_err();
+        assert_eq!(err.key, "project");
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_a_hint() {
+        let err = issue_config(&tree(vec![scalar("projekt", "x")])).unwrap_err();
+        assert_eq!(err.key, "projekt");
+        assert!(
+            err.problem.contains("did you mean `project`"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn lifecycle_block_parses_in_order_with_label_names() {
+        let cfg = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            block(
+                "on_start",
+                vec![flag("assign_me"), scalar("label_add", "afkd::claimed")],
+            ),
+            block(
+                "on_fail",
+                vec![scalar("label_remove", "afkd::claimed"), flag("unassign")],
+            ),
+            block("on_finish", vec![flag("close")]),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_start,
+            vec![
+                LifecycleAction::AssignMe,
+                LifecycleAction::LabelAdd("afkd::claimed".into()),
+            ]
+        );
+        assert_eq!(
+            cfg.on_fail,
+            vec![
+                LifecycleAction::LabelRemove("afkd::claimed".into()),
+                LifecycleAction::Unassign,
+            ]
+        );
+        assert_eq!(cfg.on_finish, vec![LifecycleAction::Close]);
+    }
+
+    #[test]
+    fn label_add_without_a_name_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            block("on_start", vec![flag("label_add")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "label_add");
+        assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    #[test]
+    fn unknown_lifecycle_action_is_rejected() {
+        let err = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            block("on_start", vec![flag("teleport")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "teleport");
+    }
+
+    #[test]
+    fn debug_redacts_the_token() {
+        // The token must never render verbatim in `{:?}` — only as presence.
+        let cfg = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            scalar("token", "SECRET-PAT-abc123"),
+        ]))
+        .expect("valid");
+        let shown = format!("{cfg:?}");
+        assert!(
+            !shown.contains("SECRET-PAT-abc123"),
+            "token leaked into Debug: {shown}"
+        );
+        assert!(shown.contains("<set>"), "presence should show: {shown}");
+        // An unset token reads as `<unset>`, not an empty string.
+        let empty = issue_config(&tree(vec![scalar("project", "group/widgets")])).expect("valid");
+        assert!(format!("{empty:?}").contains("<unset>"));
+    }
+
+    #[test]
+    fn malformed_max_in_flight_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("project", "group/widgets"),
+            scalar("max_in_flight", "lots"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "max_in_flight");
+    }
+}

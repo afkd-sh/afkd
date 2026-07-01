@@ -1,0 +1,703 @@
+//! The GitHub **PR-review** trigger (`github_pr_review`, ADR-0041): a second
+//! effectful provider adapter implementing the engine's unchanged [`Trigger`] seam.
+//!
+//! It polls the bot's own open pull requests through the mockable [`GithubClient`]
+//! seam, treats a PR as eligible when it carries **feedback newer than the bot's
+//! last word** (the watermark is the newest of the bot's own comments/reviews —
+//! the trigger posts no separate marker; the agent's reply is what advances it),
+//! claims one with the same native assignee + `afkd/claimed` claim as the issue
+//! trigger, and drives an address/respond/push run, looping across polls until a
+//! human merges/closes the PR (a closed PR leaves the `state=open` set and drops
+//! out — no special "until closed" case). There is **no `on_finish close`** — the
+//! human's merge ends the loop.
+//!
+//! The watermark/feedback-delta decision is in pure, unit-tested helpers
+//! ([`pr_watermark`]/[`pr_has_new_feedback`]/[`pr_feedback_delta`]); all
+//! eligibility/claim/lifecycle logic is unit-tested with **no network** by driving
+//! the [`MockClient`](crate::client::MockClient) and a fake clock.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use afkd_engine::clock::{Clock, WaitOutcome};
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::report::ReportHandle;
+use afkd_engine::signal::Signal;
+use afkd_engine::step::StepsRunner;
+use afkd_engine::sync::StopToken;
+use afkd_engine::trigger::Trigger;
+
+use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
+use crate::common::{
+    apply_actions, claim_issue, creds_env, lock, panic_message, sanitize, unit_key, SlotGuard,
+    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
+};
+use crate::settings::{GithubConfig, LifecycleAction};
+
+/// One PR taken on as a unit of work.
+struct Unit {
+    repo: Repo,
+    number: u64,
+    head_branch: String,
+    /// The human-feedback delta delivered in this run's brief (oldest-first).
+    feedback: Vec<String>,
+}
+
+/// The GitHub PR-review trigger.
+pub struct GithubPrReviewTrigger {
+    client: Box<dyn GithubClient>,
+    /// The single repository polled, or `None` when the `repo` setting was malformed.
+    repo: Option<Repo>,
+    /// Restrict to the bot's own PRs (the `author_me` flag).
+    author_me: bool,
+    poll_interval: Duration,
+    max_in_flight: usize,
+    max_attempts: u32,
+    on_start: Vec<LifecycleAction>,
+    on_finish: Vec<LifecycleAction>,
+    on_fail: Vec<LifecycleAction>,
+    scratch_root: PathBuf,
+    working_dir: PathBuf,
+    creds_env: BTreeMap<String, String>,
+    sink: Arc<dyn LogSink>,
+    report: ReportHandle,
+}
+
+impl GithubPrReviewTrigger {
+    /// Build a trigger for `cfg`, talking to GitHub through `client`.
+    pub fn new(
+        client: Box<dyn GithubClient>,
+        cfg: &GithubConfig,
+        working_dir: impl Into<PathBuf>,
+        scratch_root: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            client,
+            repo: Repo::parse(&cfg.repo),
+            author_me: cfg.author_me,
+            poll_interval: cfg.poll_interval,
+            max_in_flight: cfg.max_in_flight.max(1) as usize,
+            max_attempts: cfg.max_attempts.max(1),
+            on_start: cfg.on_start.clone(),
+            on_finish: cfg.on_finish.clone(),
+            on_fail: cfg.on_fail.clone(),
+            scratch_root: scratch_root.into(),
+            working_dir: working_dir.into(),
+            creds_env: creds_env(cfg),
+            sink: stdio_sink(),
+            report: ReportHandle::noop(),
+        }
+    }
+
+    /// Route this trigger's own diagnostics into `sink`.
+    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.sink = sink;
+        self
+    }
+
+    /// Raise this trigger's own diagnostics as non-fire `service_error` signals.
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
+    }
+
+    fn diagnose(&self, msg: &str) {
+        self.sink
+            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
+        self.report.service_error(msg);
+    }
+
+    fn log_err(&self, err: &GithubError) {
+        self.diagnose(&format!("afkd: {err}"));
+    }
+
+    /// Resolve the authenticated user (the claim identity + `author_me` filter),
+    /// logging on failure. Called lazily once at drive start.
+    fn resolve_me(&self) -> Option<String> {
+        match self.client.current_user() {
+            Ok(user) => Some(user.login),
+            Err(e) => {
+                self.log_err(&e);
+                None
+            }
+        }
+    }
+
+    fn repos(&self) -> Vec<Repo> {
+        self.repo.clone().into_iter().collect()
+    }
+
+    /// One poll's bookkeeping: when below the ceiling, claim the next PR with new
+    /// feedback. Forge failures are logged with their stage and swallowed.
+    fn poll(&self, in_flight: &Mutex<HashSet<String>>, me: &str) -> Option<Unit> {
+        let busy = lock(in_flight).clone();
+        if busy.len() >= self.max_in_flight {
+            return None;
+        }
+        match self.try_claim_next(&busy, in_flight, me) {
+            Ok(unit) => unit,
+            Err(e) => {
+                self.log_err(&e);
+                None
+            }
+        }
+    }
+
+    fn try_claim_next(
+        &self,
+        busy: &HashSet<String>,
+        in_flight: &Mutex<HashSet<String>>,
+        me: &str,
+    ) -> Result<Option<Unit>, GithubError> {
+        for repo in self.repos() {
+            for pr in self.client.list_open_pulls(&repo)? {
+                if self.author_me && pr.user.login != me {
+                    continue;
+                }
+                if busy.contains(&unit_key(&repo, pr.number)) {
+                    continue;
+                }
+                let comments = self.client.list_issue_comments(&repo, pr.number)?;
+                let reviews = self.client.list_pull_reviews(&repo, pr.number)?;
+                if !pr_has_new_feedback(&comments, &reviews, me) {
+                    continue;
+                }
+                if claim_issue(&*self.client, &repo, pr.number, me)? {
+                    if let Err(e) =
+                        apply_actions(&*self.client, &repo, pr.number, &self.on_start, me)
+                    {
+                        self.log_err(&e);
+                    }
+                    lock(in_flight).insert(unit_key(&repo, pr.number));
+                    return Ok(Some(Unit {
+                        repo,
+                        number: pr.number,
+                        head_branch: pr.head_branch.clone(),
+                        feedback: pr_feedback_delta(&comments, &reviews, me),
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run one unit with the same panic-safe slot discipline as the issue trigger.
+    fn run_unit(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        in_flight: &Mutex<HashSet<String>>,
+        me: &str,
+    ) {
+        let _slot = SlotGuard {
+            in_flight,
+            key: unit_key(&unit.repo, unit.number),
+        };
+        let outcome = {
+            let _recover = afkd_engine::recover::RecoveryScope::enter();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.run_unit_inner(runner, stop, unit, me);
+            }))
+        };
+        if let Err(payload) = outcome {
+            self.diagnose(&format!(
+                "afkd: unit panicked during run/wind-down: {}",
+                panic_message(payload.as_ref())
+            ));
+        }
+    }
+
+    /// The unit body: attempts until clean or exhausted, then the terminal
+    /// lifecycle. There is no `on_finish close` here — a human's merge ends the
+    /// loop by dropping the PR from the `state=open` set.
+    fn run_unit_inner(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        me: &str,
+    ) {
+        let clean = self.run_attempts(runner, stop, unit);
+        let actions = if clean {
+            &self.on_finish
+        } else {
+            &self.on_fail
+        };
+        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
+            self.log_err(&e);
+        }
+    }
+
+    fn run_attempts(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+    ) -> bool {
+        for n in 1..=self.max_attempts {
+            match self.run_one_attempt(runner, stop, unit, n) {
+                Signal::Proceed | Signal::Break => return true,
+                Signal::Fault(_) => {}
+            }
+        }
+        false
+    }
+
+    /// Prepare a fresh per-unit-attempt scratch directory (feedback brief + PR
+    /// number), then run the service workflow once against it. The PR number +
+    /// head branch are threaded so a prompted `git fetch`/checkout reconstructs
+    /// the branch (no engine seam).
+    fn run_one_attempt(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        n: u32,
+    ) -> Signal {
+        let key = unit_key(&unit.repo, unit.number);
+        let scratch = self.prepare_scratch(unit, n);
+        let token = RunToken::new(format!("{}-{n}", sanitize(&key)));
+        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
+        ctx.extra_env = self.creds_env.clone();
+        ctx.extra_env
+            .insert(ENV_REPO.to_string(), unit.repo.full_name());
+        ctx.extra_env
+            .insert(ENV_PR_NUMBER.to_string(), unit.number.to_string());
+        ctx.extra_env
+            .insert(ENV_PR_BRANCH.to_string(), unit.head_branch.clone());
+        ctx.extra_env.insert(
+            ENV_SCRATCH_DIR.to_string(),
+            scratch.to_string_lossy().into_owned(),
+        );
+        ctx = ctx.with_stop(stop.clone());
+        runner.run_once(&ctx)
+    }
+
+    fn prepare_scratch(&self, unit: &Unit, n: u32) -> PathBuf {
+        let key = unit_key(&unit.repo, unit.number);
+        let dir = self.scratch_root.join(format!("{}-{n}", sanitize(&key)));
+        let pr_dir = dir.join(PR_DIR);
+        if let Err(e) = std::fs::create_dir_all(&pr_dir)
+            .and_then(|()| {
+                std::fs::write(dir.join(TASK_FILE), brief_text(unit.number, &unit.feedback))
+            })
+            .and_then(|()| std::fs::write(pr_dir.join(NUMBER_FILE), unit.number.to_string()))
+        {
+            self.diagnose(&format!(
+                "afkd: github could not prepare scratch for {key}: {e}"
+            ));
+        }
+        dir
+    }
+}
+
+impl Trigger for GithubPrReviewTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        let mut me: Option<String> = None;
+        thread::scope(|scope| loop {
+            match clock.wait(self.poll_interval, stop) {
+                WaitOutcome::Interrupted => break,
+                WaitOutcome::Elapsed => {
+                    if me.is_none() {
+                        me = self.resolve_me();
+                    }
+                    let Some(me) = me.clone() else {
+                        continue;
+                    };
+                    if let Some(unit) = self.poll(&in_flight, &me) {
+                        let in_flight = &in_flight;
+                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight, &me));
+                    }
+                }
+            }
+        });
+    }
+}
+
+// --- Pure watermark/feedback helpers (no seam). ------------------------------
+
+/// The watermark: the newest timestamp among the bot's **own** comments
+/// (`updated_at`) and reviews (`submitted_at`). `None` when the bot has said
+/// nothing yet — every human comment then counts as new feedback (first round).
+pub fn pr_watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> Option<SystemTime> {
+    comments
+        .iter()
+        .filter(|c| c.user.login == me)
+        .map(|c| c.updated_at)
+        .chain(
+            reviews
+                .iter()
+                .filter(|r| r.user.login == me)
+                .map(|r| r.submitted_at),
+        )
+        .max()
+}
+
+/// The human-feedback delta to deliver this run: others' comments/reviews with a
+/// timestamp strictly after the watermark (or all of them, first round), as
+/// readable lines, **oldest-first** so a review thread reads chronologically.
+pub fn pr_feedback_delta(comments: &[IssueComment], reviews: &[Review], me: &str) -> Vec<String> {
+    let watermark = pr_watermark(comments, reviews, me);
+    let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
+    let mut items: Vec<(SystemTime, String)> = Vec::new();
+    for c in comments {
+        if c.user.login != me && after(c.updated_at) {
+            items.push((c.updated_at, c.body.clone()));
+        }
+    }
+    for r in reviews {
+        if r.user.login != me && after(r.submitted_at) {
+            items.push((r.submitted_at, format!("(review {})", r.id)));
+        }
+    }
+    items.sort_by_key(|(t, _)| *t);
+    items.into_iter().map(|(_, text)| text).collect()
+}
+
+/// Whether a PR carries human feedback newer than the bot's last word.
+pub fn pr_has_new_feedback(comments: &[IssueComment], reviews: &[Review], me: &str) -> bool {
+    !pr_feedback_delta(comments, reviews, me).is_empty()
+}
+
+/// The brief written to `task.md`: a header naming the PR, then the feedback delta
+/// (oldest-first). Empty feedback (claimed mid-race) still writes the header.
+fn brief_text(number: u64, feedback: &[String]) -> String {
+    let mut s = format!("Address review feedback on PR #{number}.");
+    if !feedback.is_empty() {
+        s.push_str("\n\n## New feedback\n");
+        for item in feedback {
+            s.push('\n');
+            s.push_str(item.trim_end());
+            s.push('\n');
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    //! No network: every test drives the in-memory `MockClient` and a fake clock.
+
+    use super::*;
+    use crate::client::{Action, MockClient, User};
+    use std::collections::VecDeque;
+    use std::time::{Instant, UNIX_EPOCH};
+    use tempfile::TempDir;
+
+    struct StepClock {
+        ticks: Mutex<VecDeque<WaitOutcome>>,
+    }
+    impl StepClock {
+        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
+            Self {
+                ticks: Mutex::new(ticks.into_iter().collect()),
+            }
+        }
+    }
+    impl Clock for StepClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            lock(&self.ticks)
+                .pop_front()
+                .unwrap_or(WaitOutcome::Interrupted)
+        }
+    }
+
+    struct ScriptRunner {
+        signals: Mutex<VecDeque<Signal>>,
+        seen: Mutex<Vec<RunContext>>,
+    }
+    impl ScriptRunner {
+        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
+            Self {
+                signals: Mutex::new(signals.into_iter().collect()),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        fn seen(&self) -> Vec<RunContext> {
+            lock(&self.seen).clone()
+        }
+    }
+    impl StepsRunner for ScriptRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.clone());
+            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    fn cfg(repo: &str) -> GithubConfig {
+        GithubConfig {
+            host: "github.com".into(),
+            repo: repo.into(),
+            token: "PAT".into(),
+            source_label: String::new(),
+            author_me: true,
+            max_in_flight: 1,
+            max_attempts: 1,
+            poll_interval: Duration::from_secs(60),
+            on_start: vec![
+                LifecycleAction::AssignMe,
+                LifecycleAction::LabelAdd("afkd/claimed".into()),
+            ],
+            on_finish: vec![],
+            on_fail: vec![LifecycleAction::Unassign],
+        }
+    }
+
+    struct Harness {
+        _tmp: TempDir,
+        client: Arc<MockClient>,
+        trigger: GithubPrReviewTrigger,
+    }
+    impl Harness {
+        fn new(cfg: GithubConfig, me: &str) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let client = Arc::new(MockClient::new(me));
+            let trigger = GithubPrReviewTrigger::new(
+                Box::new(Arc::clone(&client)),
+                &cfg,
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+            );
+            Self {
+                _tmp: tmp,
+                client,
+                trigger,
+            }
+        }
+    }
+
+    fn empty_in_flight() -> Mutex<HashSet<String>> {
+        Mutex::new(HashSet::new())
+    }
+
+    fn repo() -> Repo {
+        Repo {
+            owner: "acme".into(),
+            name: "widgets".into(),
+        }
+    }
+
+    fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
+        IssueComment {
+            id,
+            body: format!("comment {id}"),
+            user: User {
+                login: author.into(),
+            },
+            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    fn review(id: u64, author: &str, secs: u64) -> Review {
+        Review {
+            id,
+            user: User {
+                login: author.into(),
+            },
+            submitted_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    // --- Pure helpers ---
+
+    #[test]
+    fn watermark_is_the_newest_of_the_bots_own_comments_and_reviews() {
+        let comments = [comment(1, "human", 100), comment(2, "me", 200)];
+        let reviews = [review(3, "me", 150), review(4, "human", 250)];
+        // The bot's own newest is the comment at t=200.
+        assert_eq!(
+            pr_watermark(&comments, &reviews, "me"),
+            Some(UNIX_EPOCH + Duration::from_secs(200))
+        );
+        // With nothing said by the bot, there is no watermark.
+        assert_eq!(pr_watermark(&[comment(1, "human", 100)], &[], "me"), None);
+    }
+
+    #[test]
+    fn new_feedback_only_after_the_bots_last_word() {
+        // bot@200; a human comment at 300 is new, one at 150 is already addressed.
+        let comments = [
+            comment(1, "human", 150),
+            comment(2, "me", 200),
+            comment(3, "human", 300),
+        ];
+        assert!(pr_has_new_feedback(&comments, &[], "me"));
+        let delta = pr_feedback_delta(&comments, &[], "me");
+        assert_eq!(delta, vec!["comment 3".to_string()]);
+
+        // No human comment newer than the bot's last word ⇒ idle.
+        let addressed = [comment(1, "human", 150), comment(2, "me", 200)];
+        assert!(!pr_has_new_feedback(&addressed, &[], "me"));
+    }
+
+    #[test]
+    fn feedback_delta_is_oldest_first_and_excludes_the_bots_own() {
+        let comments = [
+            comment(2, "human", 300),
+            comment(1, "human", 100),
+            comment(9, "me", 50),
+        ];
+        let reviews = [review(5, "human", 200)];
+        let delta = pr_feedback_delta(&comments, &reviews, "me");
+        // Oldest-first across comments + reviews; the bot's own comment is dropped.
+        assert_eq!(
+            delta,
+            vec![
+                "comment 1".to_string(),
+                "(review 5)".to_string(),
+                "comment 2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn first_round_keeps_all_human_feedback() {
+        // No prior bot comment: every human comment is new.
+        let comments = [comment(1, "human", 100), comment(2, "human", 200)];
+        let delta = pr_feedback_delta(&comments, &[], "me");
+        assert_eq!(
+            delta,
+            vec!["comment 1".to_string(), "comment 2".to_string()]
+        );
+    }
+
+    // --- Eligibility + claim ---
+
+    #[test]
+    fn polls_only_author_me_open_prs_and_claims_one_with_new_feedback() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        // Mine, with new human feedback → eligible.
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        // Someone else's PR → filtered out by author_me.
+        h.client.add_pull(8, "other", "feature/y");
+        h.client.add_comment(8, 2, "human", 100);
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&in_flight, "me").expect("claimed");
+        assert_eq!(unit.number, 7);
+        assert_eq!(unit.head_branch, "feature/x");
+        assert!(lock(&in_flight).contains(&unit_key(&repo(), 7)));
+        // The claim assigned us + labelled (on_start).
+        assert!(h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Label { name, .. } if name == "afkd/claimed")));
+    }
+
+    #[test]
+    fn a_pr_with_no_new_feedback_is_idle() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        // The bot already replied last (t=200) and nothing newer arrived.
+        h.client.add_comment(7, 1, "human", 100);
+        h.client.add_comment(7, 2, "me", 200);
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+    }
+
+    #[test]
+    fn a_merged_or_closed_pr_drops_out_of_the_open_set() {
+        // Modelled by the PR simply not being in `list_open_pulls`: a poll over an
+        // empty open set claims nothing (no special "until closed" case).
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+    }
+
+    #[test]
+    fn max_in_flight_bounds_concurrency() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("other#1".to_string());
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+    }
+
+    // --- Run threading + terminal lifecycle ---
+
+    #[test]
+    fn run_env_carries_pr_number_and_branch_and_writes_the_feedback_brief() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec!["please rename the flag".into()],
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let base = &runner.seen()[0];
+        assert_eq!(
+            base.extra_env.get(ENV_PR_NUMBER).map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            base.extra_env.get(ENV_PR_BRANCH).map(String::as_str),
+            Some("feature/x")
+        );
+        // The feedback delta reaches the brief and the number reaches scratch.
+        let brief = std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap();
+        assert!(brief.contains("please rename the flag"));
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(PR_DIR).join(NUMBER_FILE)).unwrap(),
+            "7"
+        );
+    }
+
+    #[test]
+    fn a_clean_run_emits_no_on_finish_close() {
+        // The PR-review service configures no `on_finish` — a human's merge ends
+        // the loop — so a clean run records no state change (no `close`).
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert(unit_key(&repo(), 7));
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec![],
+        };
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, "me");
+
+        assert!(!h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { .. })));
+        assert!(!lock(&in_flight).contains(&unit_key(&repo(), 7)));
+    }
+
+    #[test]
+    fn drive_claims_and_runs_one_pr_end_to_end() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+        assert_eq!(runner.seen().len(), 1);
+    }
+}

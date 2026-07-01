@@ -1,0 +1,683 @@
+//! The GitLab **MR-review** trigger (`gitlab_mr_review`, ADR-0041): a second
+//! effectful provider adapter implementing the engine's unchanged [`Trigger`] seam.
+//!
+//! It polls the bot's own open merge requests through the mockable [`GitlabClient`]
+//! seam, treats an MR as eligible when it carries a **note newer than the bot's
+//! last word** (the watermark is the newest of the bot's own notes — the trigger
+//! posts no separate marker; the agent's reply is what advances it), claims one with
+//! the same native assignee + `afkd::claimed` claim as the issue trigger, and drives
+//! an address/respond/push run, looping across polls until a human merges/closes the
+//! MR (a closed MR leaves the `state=opened` set and drops out — no special "until
+//! closed" case). There is **no `on_finish close`** — the human's merge ends the
+//! loop.
+//!
+//! GitLab has no Gitea-style review list, so MR feedback is **notes** only. The
+//! watermark/feedback-delta decision is in pure, unit-tested helpers
+//! ([`mr_watermark`]/[`mr_has_new_feedback`]/[`mr_feedback_delta`]); all
+//! eligibility/claim/lifecycle logic is unit-tested with **no network** by driving
+//! the [`MockClient`](crate::client::MockClient) and a fake clock.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use afkd_engine::clock::{Clock, WaitOutcome};
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::report::ReportHandle;
+use afkd_engine::signal::Signal;
+use afkd_engine::step::StepsRunner;
+use afkd_engine::sync::StopToken;
+use afkd_engine::trigger::Trigger;
+
+use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
+use crate::common::{
+    apply_actions, claim_item, creds_env, lock, panic_message, sanitize, unit_key, SlotGuard,
+    ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, MR_DIR, NUMBER_FILE, TASK_FILE,
+};
+use crate::settings::{GitlabConfig, LifecycleAction};
+
+/// One MR taken on as a unit of work.
+struct Unit {
+    iid: u64,
+    source_branch: String,
+    /// The human-feedback delta delivered in this run's brief (oldest-first).
+    feedback: Vec<String>,
+}
+
+/// The GitLab MR-review trigger.
+pub struct GitlabMrReviewTrigger {
+    client: Box<dyn GitlabClient>,
+    project: Project,
+    /// Restrict to the bot's own MRs (the `author_me` flag).
+    author_me: bool,
+    poll_interval: Duration,
+    max_in_flight: usize,
+    max_attempts: u32,
+    on_start: Vec<LifecycleAction>,
+    on_finish: Vec<LifecycleAction>,
+    on_fail: Vec<LifecycleAction>,
+    scratch_root: PathBuf,
+    working_dir: PathBuf,
+    creds_env: BTreeMap<String, String>,
+    sink: Arc<dyn LogSink>,
+    report: ReportHandle,
+}
+
+impl GitlabMrReviewTrigger {
+    /// Build a trigger for `cfg`, talking to GitLab through `client`.
+    pub fn new(
+        client: Box<dyn GitlabClient>,
+        cfg: &GitlabConfig,
+        working_dir: impl Into<PathBuf>,
+        scratch_root: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            client,
+            project: Project::new(cfg.project.clone()),
+            author_me: cfg.author_me,
+            poll_interval: cfg.poll_interval,
+            max_in_flight: cfg.max_in_flight.max(1) as usize,
+            max_attempts: cfg.max_attempts.max(1),
+            on_start: cfg.on_start.clone(),
+            on_finish: cfg.on_finish.clone(),
+            on_fail: cfg.on_fail.clone(),
+            scratch_root: scratch_root.into(),
+            working_dir: working_dir.into(),
+            creds_env: creds_env(cfg),
+            sink: stdio_sink(),
+            report: ReportHandle::noop(),
+        }
+    }
+
+    /// Route this trigger's own diagnostics into `sink`.
+    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.sink = sink;
+        self
+    }
+
+    /// Raise this trigger's own diagnostics as non-fire `service_error` signals.
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
+    }
+
+    fn diagnose(&self, msg: &str) {
+        self.sink
+            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
+        self.report.service_error(msg);
+    }
+
+    fn log_err(&self, err: &GitlabError) {
+        self.diagnose(&format!("afkd: {err}"));
+    }
+
+    /// Resolve the authenticated user (the claim identity + `author_me` filter),
+    /// logging on failure. Called lazily once at drive start.
+    fn resolve_me(&self) -> Option<User> {
+        match self.client.current_user() {
+            Ok(user) => Some(user),
+            Err(e) => {
+                self.log_err(&e);
+                None
+            }
+        }
+    }
+
+    /// One poll's bookkeeping: when below the ceiling, claim the next MR with new
+    /// feedback. Forge failures are logged with their stage and swallowed.
+    fn poll(&self, in_flight: &Mutex<HashSet<String>>, me: &User) -> Option<Unit> {
+        let busy = lock(in_flight).clone();
+        if busy.len() >= self.max_in_flight {
+            return None;
+        }
+        match self.try_claim_next(&busy, in_flight, me) {
+            Ok(unit) => unit,
+            Err(e) => {
+                self.log_err(&e);
+                None
+            }
+        }
+    }
+
+    fn try_claim_next(
+        &self,
+        busy: &HashSet<String>,
+        in_flight: &Mutex<HashSet<String>>,
+        me: &User,
+    ) -> Result<Option<Unit>, GitlabError> {
+        for mr in self.client.list_open_mrs(&self.project)? {
+            if self.author_me && mr.author.username != me.username {
+                continue;
+            }
+            if busy.contains(&unit_key(&self.project, mr.iid)) {
+                continue;
+            }
+            let notes = self.client.list_mr_notes(&self.project, mr.iid)?;
+            if !mr_has_new_feedback(&notes, &me.username) {
+                continue;
+            }
+            if claim_item(
+                &*self.client,
+                &self.project,
+                ItemKind::MergeRequest,
+                mr.iid,
+                me,
+            )? {
+                if let Err(e) = apply_actions(
+                    &*self.client,
+                    &self.project,
+                    ItemKind::MergeRequest,
+                    mr.iid,
+                    &self.on_start,
+                    me,
+                ) {
+                    self.log_err(&e);
+                }
+                lock(in_flight).insert(unit_key(&self.project, mr.iid));
+                return Ok(Some(Unit {
+                    iid: mr.iid,
+                    source_branch: mr.source_branch.clone(),
+                    feedback: mr_feedback_delta(&notes, &me.username),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run one unit with the same panic-safe slot discipline as the issue trigger.
+    fn run_unit(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        in_flight: &Mutex<HashSet<String>>,
+        me: &User,
+    ) {
+        let _slot = SlotGuard {
+            in_flight,
+            key: unit_key(&self.project, unit.iid),
+        };
+        let outcome = {
+            let _recover = afkd_engine::recover::RecoveryScope::enter();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.run_unit_inner(runner, stop, unit, me);
+            }))
+        };
+        if let Err(payload) = outcome {
+            self.diagnose(&format!(
+                "afkd: unit panicked during run/wind-down: {}",
+                panic_message(payload.as_ref())
+            ));
+        }
+    }
+
+    /// The unit body: attempts until clean or exhausted, then the terminal
+    /// lifecycle. There is no `on_finish close` here — a human's merge ends the
+    /// loop by dropping the MR from the `state=opened` set.
+    fn run_unit_inner(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        me: &User,
+    ) {
+        let clean = self.run_attempts(runner, stop, unit);
+        let actions = if clean {
+            &self.on_finish
+        } else {
+            &self.on_fail
+        };
+        if let Err(e) = apply_actions(
+            &*self.client,
+            &self.project,
+            ItemKind::MergeRequest,
+            unit.iid,
+            actions,
+            me,
+        ) {
+            self.log_err(&e);
+        }
+    }
+
+    fn run_attempts(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+    ) -> bool {
+        for n in 1..=self.max_attempts {
+            match self.run_one_attempt(runner, stop, unit, n) {
+                Signal::Proceed | Signal::Break => return true,
+                Signal::Fault(_) => {}
+            }
+        }
+        false
+    }
+
+    /// Prepare a fresh per-unit-attempt scratch directory (feedback brief + MR iid),
+    /// then run the service workflow once against it. The MR iid + source branch are
+    /// threaded so a prompted `git fetch`/checkout reconstructs the branch.
+    fn run_one_attempt(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        n: u32,
+    ) -> Signal {
+        let key = unit_key(&self.project, unit.iid);
+        let scratch = self.prepare_scratch(unit, n);
+        let token = RunToken::new(format!("{}-{n}", sanitize(&key)));
+        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
+        ctx.extra_env = self.creds_env.clone();
+        ctx.extra_env
+            .insert(ENV_PROJECT.to_string(), self.project.raw().to_string());
+        ctx.extra_env
+            .insert(ENV_MR_NUMBER.to_string(), unit.iid.to_string());
+        ctx.extra_env
+            .insert(ENV_MR_BRANCH.to_string(), unit.source_branch.clone());
+        ctx.extra_env.insert(
+            ENV_SCRATCH_DIR.to_string(),
+            scratch.to_string_lossy().into_owned(),
+        );
+        ctx = ctx.with_stop(stop.clone());
+        runner.run_once(&ctx)
+    }
+
+    fn prepare_scratch(&self, unit: &Unit, n: u32) -> PathBuf {
+        let key = unit_key(&self.project, unit.iid);
+        let dir = self.scratch_root.join(format!("{}-{n}", sanitize(&key)));
+        let mr_dir = dir.join(MR_DIR);
+        if let Err(e) = std::fs::create_dir_all(&mr_dir)
+            .and_then(|()| {
+                std::fs::write(dir.join(TASK_FILE), brief_text(unit.iid, &unit.feedback))
+            })
+            .and_then(|()| std::fs::write(mr_dir.join(NUMBER_FILE), unit.iid.to_string()))
+        {
+            self.diagnose(&format!(
+                "afkd: gitlab could not prepare scratch for {key}: {e}"
+            ));
+        }
+        dir
+    }
+}
+
+impl Trigger for GitlabMrReviewTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        let mut me: Option<User> = None;
+        thread::scope(|scope| loop {
+            match clock.wait(self.poll_interval, stop) {
+                WaitOutcome::Interrupted => break,
+                WaitOutcome::Elapsed => {
+                    if me.is_none() {
+                        me = self.resolve_me();
+                    }
+                    let Some(me) = me.clone() else {
+                        continue;
+                    };
+                    if let Some(unit) = self.poll(&in_flight, &me) {
+                        let in_flight = &in_flight;
+                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight, &me));
+                    }
+                }
+            }
+        });
+    }
+}
+
+// --- Pure watermark/feedback helpers (no seam). ------------------------------
+
+/// The watermark: the newest `updated_at` among the bot's **own** notes (matched by
+/// username). `None` when the bot has said nothing yet — every human note then
+/// counts as new feedback (first round).
+pub fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
+    notes
+        .iter()
+        .filter(|n| n.author.username == me)
+        .map(|n| n.updated_at)
+        .max()
+}
+
+/// The human-feedback delta to deliver this run: others' notes with a timestamp
+/// strictly after the watermark (or all of them, first round), as readable lines,
+/// **oldest-first** so a review thread reads chronologically.
+pub fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<String> {
+    let watermark = mr_watermark(notes, me);
+    let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
+    let mut items: Vec<(SystemTime, String)> = Vec::new();
+    for n in notes {
+        if n.author.username != me && after(n.updated_at) {
+            items.push((n.updated_at, n.body.clone()));
+        }
+    }
+    items.sort_by_key(|(t, _)| *t);
+    items.into_iter().map(|(_, text)| text).collect()
+}
+
+/// Whether an MR carries human feedback newer than the bot's last word.
+pub fn mr_has_new_feedback(notes: &[Note], me: &str) -> bool {
+    !mr_feedback_delta(notes, me).is_empty()
+}
+
+/// The brief written to `task.md`: a header naming the MR, then the feedback delta
+/// (oldest-first). Empty feedback (claimed mid-race) still writes the header.
+fn brief_text(iid: u64, feedback: &[String]) -> String {
+    let mut s = format!("Address review feedback on MR !{iid}.");
+    if !feedback.is_empty() {
+        s.push_str("\n\n## New feedback\n");
+        for item in feedback {
+            s.push('\n');
+            s.push_str(item.trim_end());
+            s.push('\n');
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    //! No network: every test drives the in-memory `MockClient` and a fake clock.
+
+    use super::*;
+    use crate::client::{Action, MockClient};
+    use std::collections::VecDeque;
+    use std::time::{Instant, UNIX_EPOCH};
+    use tempfile::TempDir;
+
+    struct StepClock {
+        ticks: Mutex<VecDeque<WaitOutcome>>,
+    }
+    impl StepClock {
+        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
+            Self {
+                ticks: Mutex::new(ticks.into_iter().collect()),
+            }
+        }
+    }
+    impl Clock for StepClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            lock(&self.ticks)
+                .pop_front()
+                .unwrap_or(WaitOutcome::Interrupted)
+        }
+    }
+
+    struct ScriptRunner {
+        signals: Mutex<VecDeque<Signal>>,
+        seen: Mutex<Vec<RunContext>>,
+    }
+    impl ScriptRunner {
+        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
+            Self {
+                signals: Mutex::new(signals.into_iter().collect()),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        fn seen(&self) -> Vec<RunContext> {
+            lock(&self.seen).clone()
+        }
+    }
+    impl StepsRunner for ScriptRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.clone());
+            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    fn cfg(project: &str) -> GitlabConfig {
+        GitlabConfig {
+            base_url: "https://gitlab.example.com".into(),
+            project: project.into(),
+            token: "PAT".into(),
+            source_label: String::new(),
+            author_me: true,
+            max_in_flight: 1,
+            max_attempts: 1,
+            poll_interval: Duration::from_secs(60),
+            on_start: vec![
+                LifecycleAction::AssignMe,
+                LifecycleAction::LabelAdd("afkd::claimed".into()),
+            ],
+            on_finish: vec![],
+            on_fail: vec![LifecycleAction::Unassign],
+        }
+    }
+
+    struct Harness {
+        _tmp: TempDir,
+        client: Arc<MockClient>,
+        trigger: GitlabMrReviewTrigger,
+    }
+    impl Harness {
+        fn new(cfg: GitlabConfig, me_id: u64, me_name: &str) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let client = Arc::new(MockClient::new(me_id, me_name));
+            let trigger = GitlabMrReviewTrigger::new(
+                Box::new(Arc::clone(&client)),
+                &cfg,
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+            );
+            Self {
+                _tmp: tmp,
+                client,
+                trigger,
+            }
+        }
+    }
+
+    fn me() -> User {
+        User {
+            id: 1,
+            username: "me".into(),
+        }
+    }
+
+    fn empty_in_flight() -> Mutex<HashSet<String>> {
+        Mutex::new(HashSet::new())
+    }
+
+    fn project() -> Project {
+        Project::new("group/widgets")
+    }
+
+    fn note(id: u64, author: &str, secs: u64) -> Note {
+        Note {
+            id,
+            body: format!("note {id}"),
+            author: User {
+                id: if author == "me" { 1 } else { 99 },
+                username: author.into(),
+            },
+            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    // --- Pure helpers ---
+
+    #[test]
+    fn watermark_is_the_newest_of_the_bots_own_notes() {
+        let notes = [
+            note(1, "human", 100),
+            note(2, "me", 200),
+            note(3, "me", 150),
+        ];
+        assert_eq!(
+            mr_watermark(&notes, "me"),
+            Some(UNIX_EPOCH + Duration::from_secs(200))
+        );
+        // With nothing said by the bot, there is no watermark.
+        assert_eq!(mr_watermark(&[note(1, "human", 100)], "me"), None);
+    }
+
+    #[test]
+    fn new_feedback_only_after_the_bots_last_word() {
+        // bot@200; a human note at 300 is new, one at 150 is already addressed.
+        let notes = [
+            note(1, "human", 150),
+            note(2, "me", 200),
+            note(3, "human", 300),
+        ];
+        assert!(mr_has_new_feedback(&notes, "me"));
+        let delta = mr_feedback_delta(&notes, "me");
+        assert_eq!(delta, vec!["note 3".to_string()]);
+
+        // No human note newer than the bot's last word ⇒ idle.
+        let addressed = [note(1, "human", 150), note(2, "me", 200)];
+        assert!(!mr_has_new_feedback(&addressed, "me"));
+    }
+
+    #[test]
+    fn feedback_delta_is_oldest_first_and_excludes_the_bots_own() {
+        let notes = [
+            note(2, "human", 300),
+            note(1, "human", 100),
+            note(9, "me", 50),
+        ];
+        let delta = mr_feedback_delta(&notes, "me");
+        // Oldest-first; the bot's own note is dropped.
+        assert_eq!(delta, vec!["note 1".to_string(), "note 2".to_string()]);
+    }
+
+    #[test]
+    fn first_round_keeps_all_human_feedback() {
+        // No prior bot note: every human note is new.
+        let notes = [note(1, "human", 100), note(2, "human", 200)];
+        let delta = mr_feedback_delta(&notes, "me");
+        assert_eq!(delta, vec!["note 1".to_string(), "note 2".to_string()]);
+    }
+
+    // --- Eligibility + claim ---
+
+    #[test]
+    fn polls_only_author_me_open_mrs_and_claims_one_with_new_feedback() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        // Mine, with new human feedback → eligible.
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note(7, 1, 99, "human", 100);
+        // Someone else's MR → filtered out by author_me.
+        h.client.add_mr(8, 2, "other", "feature/y");
+        h.client.add_note(8, 2, 99, "human", 100);
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&in_flight, &me()).expect("claimed");
+        assert_eq!(unit.iid, 7);
+        assert_eq!(unit.source_branch, "feature/x");
+        assert!(lock(&in_flight).contains(&unit_key(&project(), 7)));
+        // The claim assigned us + labelled (on_start), on the MR path.
+        assert!(h.client.actions().iter().any(|a| matches!(
+            a,
+            Action::Label { kind: ItemKind::MergeRequest, name, .. } if name == "afkd::claimed"
+        )));
+    }
+
+    #[test]
+    fn an_mr_with_no_new_feedback_is_idle() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        // The bot already replied last (t=200) and nothing newer arrived.
+        h.client.add_note(7, 1, 99, "human", 100);
+        h.client.add_note(7, 2, 1, "me", 200);
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+    }
+
+    #[test]
+    fn a_merged_or_closed_mr_drops_out_of_the_open_set() {
+        // Modelled by the MR simply not being in `list_open_mrs`: a poll over an
+        // empty open set claims nothing (no special "until closed" case).
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+    }
+
+    #[test]
+    fn max_in_flight_bounds_concurrency() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note(7, 1, 99, "human", 100);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert("other#1".to_string());
+        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+    }
+
+    // --- Run threading + terminal lifecycle ---
+
+    #[test]
+    fn run_env_carries_mr_number_and_branch_and_writes_the_feedback_brief() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let unit = Unit {
+            iid: 7,
+            source_branch: "feature/x".into(),
+            feedback: vec!["please rename the flag".into()],
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let base = &runner.seen()[0];
+        assert_eq!(
+            base.extra_env.get(ENV_MR_NUMBER).map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            base.extra_env.get(ENV_MR_BRANCH).map(String::as_str),
+            Some("feature/x")
+        );
+        // The feedback delta reaches the brief and the number reaches scratch.
+        let brief = std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap();
+        assert!(brief.contains("please rename the flag"));
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(MR_DIR).join(NUMBER_FILE)).unwrap(),
+            "7"
+        );
+    }
+
+    #[test]
+    fn a_clean_run_emits_no_on_finish_close() {
+        // The MR-review service configures no `on_finish` — a human's merge ends
+        // the loop — so a clean run records no state change (no `close`).
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert(unit_key(&project(), 7));
+        let unit = Unit {
+            iid: 7,
+            source_branch: "feature/x".into(),
+            feedback: vec![],
+        };
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, &me());
+
+        assert!(!h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { .. })));
+        assert!(!lock(&in_flight).contains(&unit_key(&project(), 7)));
+    }
+
+    #[test]
+    fn drive_claims_and_runs_one_mr_end_to_end() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note(7, 1, 99, "human", 100);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+        assert_eq!(runner.seen().len(), 1);
+    }
+}
