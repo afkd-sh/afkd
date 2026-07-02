@@ -423,7 +423,7 @@ impl Shell {
         let color = self.color;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_log(frame, &view, color);
+            render_log(frame, &view);
             render_overlays(frame, overlay, color);
         })?;
         Ok(())
@@ -440,7 +440,7 @@ impl Shell {
         let color = self.color;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_info(frame, &view, color);
+            render_info(frame, &view);
             render_overlays(frame, overlay, color);
         })?;
         Ok(())
@@ -531,49 +531,23 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
     Style::default().fg(fg)
 }
 
-/// Segment the neutral footer string into styled spans (the footer color path).
-/// `layout::footer` emits the footer as one plain `String`, marking live keys with
-/// the `[…]` bracket convention; the shell keys off that convention here so no
-/// `ratatui` span leaks into `layout.rs` (ADR-0024 boundary). Baseline is DIM for the
-/// whole line — today's look. When `color`, each `[…]` live-key run is lifted OUT of
-/// DIM to full intensity so the actionable keys read clearly; prose stays dim. With
-/// color off, every span is DIM — the render is byte-compatible with the prior
-/// single-`Paragraph` footer.
-///
-/// Accent = un-dim only (no new hue): a live key is rendered at `Style::default()`,
-/// keeping the small palette coherent with the header dot (green) and busy badge
-/// (cyan) rather than introducing a competing footer color. An unclosed `[` with no
-/// `]` falls through as DIM prose (no panic, no `unwrap`), mirroring the defensive
-/// `split_once` used for the header dot.
-fn footer_spans(footer: &str, color: bool) -> Vec<Span<'static>> {
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    if !color {
-        // Byte-for-byte today's whole-line `Paragraph(...).style(DIM)`.
-        return vec![Span::styled(footer.to_string(), dim)];
-    }
-    let live = Style::default();
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut rest = footer;
-    while let Some(open) = rest.find('[') {
-        // Everything before the `[` is dim prose (possibly empty if `[` is first).
-        match rest[open..].find(']') {
-            Some(rel_close) => {
-                let close = open + rel_close;
-                if open > 0 {
-                    spans.push(Span::styled(rest[..open].to_string(), dim));
-                }
-                // The live key run, brackets included, lifted out of DIM.
-                spans.push(Span::styled(rest[open..=close].to_string(), live));
-                rest = &rest[close + 1..];
-            }
-            // A stray `[` with no closing `]`: the remainder is dim prose, no panic.
-            None => break,
-        }
-    }
-    if !rest.is_empty() {
-        spans.push(Span::styled(rest.to_string(), dim));
-    }
-    spans
+/// Render a key-legend footer line. One convention across every legend surface
+/// (footers and popups): bare key tokens (no `[…]`), alternates joined tightly with
+/// `/` (`k/j`, `l/esc`, `n/esc`), and `<key> <action>` pairs separated by two spaces
+/// on inline footers. The whole line renders DIM — the same calm baseline everywhere
+/// (byte-identical to today's NO_COLOR footer).
+fn footer_line(footer: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        footer.to_string(),
+        Style::default().add_modifier(Modifier::DIM),
+    ))
+}
+
+/// The force-quit modal's key legend (ADR-0026). Obeys the same convention as the
+/// footers and the help overlay (the modal shares the centered-popup render class):
+/// bare keys, tight `/` join (`n/esc`), and hints separated by two spaces.
+fn force_quit_legend() -> &'static str {
+    "y kill now  n/esc keep draining"
 }
 
 /// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
@@ -659,10 +633,7 @@ fn render_list(
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
-    frame.render_widget(
-        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
-        chunks[2],
-    );
+    frame.render_widget(Paragraph::new(footer_line(&view.footer)), chunks[2]);
 }
 
 /// Render the neutral [`LogView`] into the frame (ADR-0027): a pinned title line, the
@@ -670,7 +641,7 @@ fn render_list(
 /// a pinned footer of log-view keys — no outer frame. Mirrors [`render_list`]'s pinning
 /// discipline: the title and footer are `Constraint::Length(1)`; the body
 /// (`Constraint::Min(0)`) flexes between them.
-fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
+fn render_log(frame: &mut ratatui::Frame, view: &LogView) {
     // title(pinned) · body(flex) · footer(pinned)
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -711,10 +682,7 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
         );
     }
 
-    frame.render_widget(
-        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
-        chunks[2],
-    );
+    frame.render_widget(Paragraph::new(footer_line(&view.footer)), chunks[2]);
 }
 
 /// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the
@@ -723,7 +691,7 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
 /// `Constraint::Length(1)`; the body flexes via `Constraint::Min(0)`) but has no scrollbar
 /// gutter — the info view is a static detail page. The label column is padded to the widest
 /// label so the values align (pure formatting, owned by the shell).
-fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
+fn render_info(frame: &mut ratatui::Frame, view: &InfoView) {
     // title(pinned) · body(flex) · footer(pinned)
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -757,10 +725,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         .collect();
     frame.render_widget(Paragraph::new(lines), chunks[1]);
 
-    frame.render_widget(
-        Paragraph::new(Line::from(footer_spans(&view.footer, color))),
-        chunks[2],
-    );
+    frame.render_widget(Paragraph::new(footer_line(&view.footer)), chunks[2]);
 }
 
 /// Draw the active **capturing overlay** on top of the base frame, if any (ADR-0026
@@ -788,7 +753,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
             }
         }
         lines.push(Line::from(""));
-        lines.push(Line::from("y kill now    n/esc keep draining"));
+        lines.push(Line::from(force_quit_legend()));
         render_popup(frame, "force quit", lines, color);
     } else if model.is_help_open() {
         let lines: Vec<Line> = help_lines(model.ui.view())
@@ -1742,64 +1707,43 @@ mod tests {
         );
     }
 
-    /// The DIM modifier the footer baseline applies (and that live keys are lifted out
-    /// of under color).
-    fn is_dim(span: &Span) -> bool {
-        span.style.add_modifier.contains(Modifier::DIM)
+    #[test]
+    fn force_quit_legend_uses_two_space_separator() {
+        // The modal legend separates its hints by exactly two spaces (down from the
+        // old four), keys already bare and tight (`n/esc`).
+        assert_eq!(force_quit_legend(), "y kill now  n/esc keep draining");
+        assert!(!force_quit_legend().contains("    "), "no four-space gap");
     }
 
     #[test]
-    fn footer_spans_are_all_dim_with_color_off() {
-        // Color OFF: one span, DIM, text byte-identical to the input — exactly today's
-        // whole-line `Paragraph(...).style(DIM)`.
-        let footer = "▸ 1 deploy · Idle   [x] stop  [r] restart  [l] log  / find  q quit";
-        let spans = footer_spans(footer, false);
-        assert_eq!(spans.len(), 1);
-        assert!(is_dim(&spans[0]));
-        assert_eq!(spans[0].content, footer);
-    }
-
-    #[test]
-    fn footer_spans_lift_live_keys_out_of_dim_when_color_on() {
-        // Color ON: the `[s]` live run drops DIM; the surrounding prose stays dim.
-        // Concatenating the span texts reproduces the input exactly.
-        let footer = "[s] start  q quit";
-        let spans = footer_spans(footer, true);
-        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, footer, "no characters dropped or reordered");
-        // The span carrying `[s]` is un-dimmed and sets no fg (no new hue).
-        let live = spans.iter().find(|s| s.content.contains("[s]")).unwrap();
-        assert!(!is_dim(live), "live key lifted out of DIM");
-        assert_eq!(live.style.fg, None, "live key adds no new colour");
-        // A non-bracketed prose run (here the trailing `start  q quit`) stays dim.
-        let prose = spans.iter().find(|s| s.content.contains("quit")).unwrap();
-        assert!(is_dim(prose), "non-bracketed prose stays dim");
-    }
-
-    #[test]
-    fn footer_spans_handles_an_unclosed_bracket() {
-        // A stray `[` with no `]`: the text survives intact as DIM prose, no panic.
-        let footer = "ok [oops no close";
-        let spans = footer_spans(footer, true);
-        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, footer);
-        assert!(
-            spans.iter().all(|s| is_dim(s)),
-            "unclosed bracket stays dim prose"
-        );
-    }
-
-    #[test]
-    fn footer_spans_styles_every_live_run() {
-        // Two `[…]` runs (e.g. the contextual footer) are both lifted.
-        let footer = "[x] stop  [l] log  / find  q quit";
-        let spans = footer_spans(footer, true);
-        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, footer);
-        let stop = spans.iter().find(|s| s.content.contains("[x]")).unwrap();
-        let log = spans.iter().find(|s| s.content.contains("[l]")).unwrap();
-        assert!(!is_dim(stop), "[x] lifted");
-        assert!(!is_dim(log), "[l] lifted");
+    fn popup_legends_are_bare_and_tight() {
+        // The two centered-popup surfaces (force-quit modal + `?` help overlay) mark
+        // keys identically — bare (no brackets) and joined with a tight `/`.
+        use crate::model::ViewMode;
+        let modal = force_quit_legend();
+        assert!(!modal.contains('[') && !modal.contains(']'), "modal bare");
+        assert!(modal.contains("n/esc"), "modal joins tightly");
+        for view in [
+            ViewMode::List,
+            ViewMode::Log {
+                service: "svc".into(),
+            },
+            ViewMode::Info {
+                service: "svc".into(),
+            },
+        ] {
+            for line in help_lines(&view) {
+                let key_cell: String = line.chars().take(11).collect();
+                assert!(
+                    !key_cell.contains('[') && !key_cell.contains(']'),
+                    "help key cell bare: {line:?}"
+                );
+                assert!(
+                    !key_cell.contains(" / "),
+                    "help key cell joins tightly: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2773,7 +2717,7 @@ mod tests {
             title: "afkd › svc · idle · — · 1–2/2".to_string(),
             lines: vec!["alpha".to_string(), "beta".to_string()],
             scrollbar: None,
-            footer: "[l]/[esc] back   q quit".to_string(),
+            footer: "l/esc back  q quit".to_string(),
         }
     }
 
@@ -2785,7 +2729,7 @@ mod tests {
                 ("state".to_string(), "idle".to_string()),
                 ("runs".to_string(), "3".to_string()),
             ],
-            footer: "[i]/[esc] back   q quit".to_string(),
+            footer: "i/esc back  q quit".to_string(),
         }
     }
 
@@ -2804,9 +2748,7 @@ mod tests {
         // Log.
         let view = sample_log_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log(frame, &view, false))
-            .unwrap();
+        terminal.draw(|frame| render_log(frame, &view)).unwrap();
         assert!(
             !edges_have_box_glyph(terminal.backend().buffer(), w, h),
             "the log view draws no outer frame"
@@ -2815,9 +2757,7 @@ mod tests {
         // Info.
         let view = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &view, false))
-            .unwrap();
+        terminal.draw(|frame| render_info(frame, &view)).unwrap();
         assert!(
             !edges_have_box_glyph(terminal.backend().buffer(), w, h),
             "the info view draws no outer frame"
@@ -3086,9 +3026,7 @@ mod tests {
         // The log and info title bars survive too.
         let log = sample_log_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log(frame, &log, false))
-            .unwrap();
+        terminal.draw(|frame| render_log(frame, &log)).unwrap();
         assert!(
             whole(terminal.backend().buffer(), w, h).contains(&log.title),
             "the log title survives without the box"
@@ -3096,9 +3034,7 @@ mod tests {
 
         let info = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &info, false))
-            .unwrap();
+        terminal.draw(|frame| render_info(frame, &info)).unwrap();
         assert!(
             whole(terminal.backend().buffer(), w, h).contains(&info.title),
             "the info title survives without the box"
@@ -3142,12 +3078,10 @@ mod tests {
                 thumb_start: 3,
                 thumb_len: 4,
             }),
-            footer: "[l]/[esc] back   q quit".to_string(),
+            footer: "l/esc back  q quit".to_string(),
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log(frame, &view, false))
-            .unwrap();
+        terminal.draw(|frame| render_log(frame, &view)).unwrap();
         let buf = terminal.backend().buffer();
 
         // The scrollbar rides the rightmost column over the body rows `[1, 1 + body_h)`
@@ -3219,9 +3153,7 @@ mod tests {
         let view =
             log_view(&m, m.started, log_body_height(h), log_content_width(w)).expect("log view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log(frame, &view, false))
-            .unwrap();
+        terminal.draw(|frame| render_log(frame, &view)).unwrap();
         let buf = terminal.backend().buffer();
 
         for y in 0..h {

@@ -155,7 +155,7 @@ fn footer(following: bool) -> String {
         "f follow ○"
     };
     format!(
-        "[l]/[esc] back   k/j or ↑↓ scroll   ctrl-u/d ½page · pgup/pgdn page   g/G top/bot   {follow}   ? help   q quit"
+        "l/esc back  k/j or ↑↓ scroll  ctrl-u/d ½page  pgup/pgdn page  g/G top/bot  {follow}  ? help  q quit"
     )
 }
 
@@ -667,7 +667,9 @@ mod tests {
         let mut m = model_with_log("svc", 3);
         open_log(&mut m, 10);
         let v = log_view(&m, m.started, 10, 70).unwrap();
-        assert!(v.footer.contains("back"));
+        // The back hint is bare and tight (`l/esc back`, no brackets).
+        assert!(v.footer.contains("l/esc back"), "got {:?}", v.footer);
+        assert!(!v.footer.contains('['), "got {:?}", v.footer);
         assert!(v.footer.contains("scroll"));
         assert!(v.footer.contains("top/bot"));
         assert!(v.footer.contains("q quit"));
@@ -681,6 +683,11 @@ mod tests {
         assert!(v.footer.contains("ctrl-u/d"), "got {:?}", v.footer);
         assert!(v.footer.contains("pgup/pgdn"), "got {:?}", v.footer);
         assert!(!v.footer.contains("^U"), "got {:?}", v.footer);
+        // Hints are separated by exactly two spaces — the `·` sub-group separator is
+        // folded away and no 3-space run survives.
+        assert!(!v.footer.contains(" · "), "got {:?}", v.footer);
+        assert!(!v.footer.contains("½page ·"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("   "), "got {:?}", v.footer);
         // Fresh log follows → lit indicator.
         assert!(v.footer.contains("f follow ●"), "got {:?}", v.footer);
         // Disengage follow → unlit.

@@ -17,7 +17,7 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
     match view {
         ViewMode::List => vec![
             "↑/k  ↓/j   move selection",
-            "g / G      first / last",
+            "g/G        first / last",
             "1–9        jump to row",
             "s          start service",
             "x          stop service",
@@ -36,14 +36,14 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "k/↑  j/↓   scroll line",
             "ctrl-u/d   half page up / down",
             "pgup/pgdn  page up / down",
-            "g / G      top / bottom",
+            "g/G        top / bottom",
             "f          toggle follow",
-            "l / esc    back to list",
+            "l/esc      back to list",
             "q          quit",
             "?          close help",
         ],
         ViewMode::Info { .. } => vec![
-            "i / esc    back to list",
+            "i/esc      back to list",
             "q          quit",
             "?          close help",
         ],
@@ -64,7 +64,7 @@ mod tests {
 
         let list = joined(&ViewMode::List);
         for needle in [
-            "start", "stop", "restart", "g / G", "ctrl-r", "esc", "log", "info", "?", "*", "!",
+            "start", "stop", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "*", "!",
             "stale", "orphan",
         ] {
             assert!(
@@ -113,7 +113,7 @@ mod tests {
 
         // ADR-0032: key-name hints are lowercase. No capitalized key name survives in any
         // mode's legend — `Ctrl`/`Esc`/`PgUp`/`PgDn`/`^U`/`^D` are all gone — while the
-        // semantic `G` (distinct from `g`) is deliberately kept (the `g / G` line).
+        // semantic `G` (distinct from `g`) is deliberately kept (the `g/G` line).
         for view in [
             ViewMode::List,
             ViewMode::Log {
@@ -132,6 +132,51 @@ mod tests {
             }
         }
         // The one semantic capital — `G` (top/bottom) — stays.
-        assert!(list.contains("g / G"), "list legend keeps g / G: {list}");
+        assert!(list.contains("g/G"), "list legend keeps g/G: {list}");
+    }
+
+    #[test]
+    fn help_key_cells_have_no_spaced_slash() {
+        // Multi-key joins in the *key cell* are tight (`g/G`, `l/esc`, `i/esc`) with
+        // no brackets — but a spaced ` / ` inside an *action label* (`first / last`,
+        // `top / bottom`, …) is wording and must survive. The key cell is the fixed
+        // action-column region: the action column starts at 0-based col 11 on every line,
+        // before and after this change, so the first 11 chars are exactly the key cell
+        // (plus its padding) and never a split heuristic that would slice `↑/k  ↓/j` or
+        // swallow a 2-space-padded action label.
+        for view in [
+            ViewMode::List,
+            ViewMode::Log {
+                service: "svc".into(),
+            },
+            ViewMode::Info {
+                service: "svc".into(),
+            },
+        ] {
+            for line in help_lines(&view) {
+                let key_cell: String = line.chars().take(11).collect();
+                assert!(
+                    !key_cell.contains(" / "),
+                    "key cell joins tightly: {line:?}"
+                );
+                assert!(
+                    !key_cell.contains('[') && !key_cell.contains(']'),
+                    "key cell marks keys bare: {line:?}"
+                );
+            }
+        }
+        let list = help_lines(&ViewMode::List).join("\n");
+        assert!(
+            list.contains("first / last"),
+            "action wording survives: {list}"
+        );
+        let log = help_lines(&ViewMode::Log {
+            service: "svc".into(),
+        })
+        .join("\n");
+        assert!(
+            log.contains("top / bottom"),
+            "action wording survives: {log}"
+        );
     }
 }
