@@ -323,6 +323,177 @@ mod tests {
         }
     }
 
+    // --- K. env & includes (file/loader level) ---------------------------------
+
+    /// K103/K105: a service `env { … }` baseline parses its bindings whether they
+    /// are space- or `;`-separated on one line or newline-separated, and an empty
+    /// block is allowed; each binding value is stored verbatim (no interpolation at
+    /// the config layer, ADR-0023).
+    #[test]
+    fn env_block_spacing_and_emptiness() {
+        let one_line =
+            load("service s { trigger interval { every 1h } env { A \"1\" B \"2\" } }").unwrap();
+        let semis =
+            load("service s { trigger interval { every 1h } env { A \"1\"; B \"2\" } }").unwrap();
+        let newlines =
+            load("service s { trigger interval { every 1h } env {\nA \"1\"\nB \"2\"\n} }").unwrap();
+        for cfg in [&one_line, &semis, &newlines] {
+            let names: Vec<&str> = cfg.services[0]
+                .env
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["A", "B"]);
+        }
+        // K104: a `$`-bearing value is stored verbatim (interpolation, if any, is a
+        // later concern — the config layer neither expands nor rejects it).
+        let interp =
+            load("service s { trigger interval { every 1h } env { A \"$HOME/x\" } }").unwrap();
+        assert_eq!(interp.services[0].env[0].value, "$HOME/x");
+        // An empty env block is allowed.
+        let empty = load("service s { trigger interval { every 1h } env { } }").unwrap();
+        assert!(empty.services[0].env.is_empty());
+    }
+
+    /// K105: a duplicate env key is a `DuplicateEnvKey`, and a malformed name is a
+    /// `BadEnvName` — the binding-block validation the loader path surfaces.
+    #[test]
+    fn env_duplicate_and_bad_name_fault() {
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } env { FOO \"1\" FOO \"2\" } }")
+                .unwrap_err(),
+            ConfigError::DuplicateEnvKey { .. }
+        ));
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } env { 1bad \"x\" } }").unwrap_err(),
+            ConfigError::BadEnvName { .. }
+        ));
+    }
+
+    /// K107: `include "f"` tolerates spacing and a glued `include"f"` (the quote is
+    /// a token boundary), and a missing target is a structured `ReadInclude`.
+    #[test]
+    fn include_spacing_glued_and_missing() {
+        let spaced = MemoryLoader::new()
+            .with("afkd.conf", "include   \"more.conf\"\n")
+            .with("more.conf", "workflow w { break }\n");
+        assert_eq!(
+            ConfigLoader::builder()
+                .loader(spaced)
+                .root("afkd.conf")
+                .load()
+                .unwrap()
+                .workflows
+                .len(),
+            1
+        );
+        // Glued: `include"more.conf"` lexes as the keyword word plus a `Str`.
+        let glued = MemoryLoader::new()
+            .with("afkd.conf", "include\"more.conf\"\n")
+            .with("more.conf", "workflow w { break }\n");
+        assert_eq!(
+            ConfigLoader::builder()
+                .loader(glued)
+                .root("afkd.conf")
+                .load()
+                .unwrap()
+                .workflows
+                .len(),
+            1
+        );
+        // A missing include target is a structured read error.
+        assert!(matches!(
+            load(r#"include "nope.conf""#).unwrap_err(),
+            ConfigError::ReadInclude { .. }
+        ));
+    }
+
+    /// K108: an `include` splices at its reference point (definitions land in source
+    /// order around it) and nested includes are followed depth-first.
+    #[test]
+    fn include_splices_at_reference_point_and_nests() {
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "workflow a { break }\ninclude \"mid.conf\"\nworkflow z { break }\n",
+            )
+            .with("mid.conf", "include \"leaf.conf\"\nworkflow m { break }\n")
+            .with("leaf.conf", "workflow l { break }\n");
+        let cfg = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap();
+        let names: Vec<&str> = cfg.workflows.iter().map(|w| w.name.as_str()).collect();
+        // Depth-first at the reference point: a, then mid's include (leaf, m), then z.
+        assert_eq!(names, vec!["a", "l", "m", "z"]);
+    }
+
+    // --- L. file-level encoding / degenerate files ------------------------------
+
+    /// L110/L114: a file with no trailing newline still loads, and a blank,
+    /// whitespace-only, or comments-only file loads to an empty config (no fault).
+    #[test]
+    fn degenerate_files_load_to_an_empty_config() {
+        // No trailing newline after the closing `}`.
+        assert_eq!(load("workflow w { break }").unwrap().workflows.len(), 1);
+        // Blank / whitespace-only / comments-only ⇒ an empty, valid config.
+        for src in ["", "   \n\t\n", "# only a comment\n# and another\n"] {
+            let cfg = load(src).unwrap();
+            assert!(
+                cfg.workflows.is_empty()
+                    && cfg.services.is_empty()
+                    && cfg.agents.is_empty()
+                    && cfg.sandboxes.is_empty(),
+                "expected an empty config for {src:?}",
+            );
+        }
+    }
+
+    /// L109: a CRLF file loads identically to its LF form — the `\r` is skipped and
+    /// only `\n` terminates, so tokens (and the resulting config) are uncorrupted.
+    #[test]
+    fn crlf_file_loads_identically_to_lf() {
+        let lf = "workflow w {\n  run_cmd \"x\"\n  break\n}\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(load(lf).unwrap(), load(&crlf).unwrap());
+    }
+
+    /// Variant-invariance backstop: a representative multi-construct config parses to
+    /// the **identical** [`Config`] fully-spaced and fully-glued (every brace-adjacent
+    /// space removed). Kept on one line so the two forms are line-for-line identical,
+    /// isolating spacing as the only difference (the corpus-level guarantee the
+    /// per-construct grammar tables assert construct-by-construct).
+    #[test]
+    fn a_multi_construct_config_is_invariant_spaced_vs_glued() {
+        let spaced = concat!(
+            r#"sandbox s { network none } "#,
+            r#"agent a { worker k { model opus } } "#,
+            r#"workflow w { times 2 { if file_exists "p" { in_sandbox s { run_cmd "x" } } else { break } } } "#,
+            r#"service svc { trigger interval { every 1h } on_trigger { run_agent a { prompt "go" } } }"#,
+        );
+        assert_eq!(load(spaced).unwrap(), load(&glue_braces(spaced)).unwrap());
+    }
+
+    /// Remove every space directly adjacent to a `{` or `}` (before/after `{`, before
+    /// `}`), leaving newlines and all other spaces untouched — the "fully glued"
+    /// form, line-for-line identical to the input.
+    fn glue_braces(s: &str) -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let mut out = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            if c == ' ' {
+                let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+                let next = chars.get(i + 1).copied();
+                if next == Some('{') || prev == Some('{') || next == Some('}') {
+                    continue;
+                }
+            }
+            out.push(c);
+        }
+        out
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 

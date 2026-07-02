@@ -520,6 +520,11 @@ impl Productions<'_> {
     /// policy key. Whether `network`/`read_only`/`read_write` are meaningful is the
     /// `afkd-sandbox` policy algebra's decision (ADR-0011 §6), not the grammar's.
     fn parse_sandbox_def(&mut self, line: usize) -> Result<Sandbox, ConfigError> {
+        // DECIDE B31: an empty `sandbox NAME { }` is valid and yields an empty
+        // policy tree — the uniform settings grammar accepts a zero-entry block, so
+        // an empty policy is a well-formed (permissive) sandbox, not a fault. What
+        // an empty policy *means* is the `afkd-sandbox` algebra's decision, not the
+        // grammar's.
         let name = expect_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
         let policy = self.parse_settings_block(open)?;
@@ -546,6 +551,10 @@ impl Productions<'_> {
                 })
             }
         };
+        // DECIDE B32: an empty `trigger KIND { }` parses to an empty settings tree.
+        // The grammar is vendor-blind, so at parse time empty settings are always
+        // well-formed; whether a given provider *requires* a key (e.g. `interval`'s
+        // `every`) is that provider's later validation, not a parse concern.
         let open = expect_open_brace(&mut self.cur, line)?;
         let settings = self.parse_settings_block(open)?;
         Ok(Trigger {
@@ -893,8 +902,19 @@ impl Productions<'_> {
                 // optional same-line prop bag. Shared with the `if`-guard form via
                 // `parse_command_like`; in statement position the bag is never
                 // ambiguous (a same-line `{` is always the bag).
+                //
+                // DECIDE D54: the operand is read by `read_value`, which accepts an
+                // empty-string literal — `run_cmd ""` / `file_exists ""` parse to a
+                // step with an empty command/path. An empty operand is a legal (if
+                // useless) value, not a parse fault; the runtime, not the grammar,
+                // decides what an empty command means.
                 self.parse_command_like(&w, false, line)
             }
+            // DECIDE N126: `break` always parses to `Step::Break`, wherever it
+            // appears — a `break` outside any loop is *not* a parse fault. Loop
+            // scoping is a validate/runtime concern; the one load-time rule is that
+            // a `break` escaping an enclosing `in_parallel` is rejected later
+            // (`validate::reject_break_escaping_parallel`), never here.
             "break" => Ok(Step::Break { line }),
             "in_worktree" => {
                 // `in_worktree <rev> { steps }` (ADR-0015 §3): an execution-context
@@ -955,6 +975,14 @@ impl Productions<'_> {
                 })
             }
             "times" => {
+                // DECIDE B22/D51: the count is an optional leading bare *word*
+                // parsed as a `u32`. `times 0` is valid and means zero iterations
+                // (the body never runs) — 0 is a well-formed count, not a fault.
+                // A bad/missing count degrades to 1 (the lenient leaf-step idiom,
+                // shared with `sleep`/agent `timeout`). A *quoted* count
+                // (`times "3"`) is a `Str`, not a `Word`, so the count-peek reads
+                // no count (defaulting to 1) and the leftover `Str` then fails the
+                // mandatory `{` — a clean `UnexpectedBrace`, not a silent count.
                 let times = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::Word(_))) {
                     read_u32(&mut self.cur).unwrap_or(1)
                 } else {
@@ -1065,6 +1093,11 @@ impl Productions<'_> {
                     self.cur.bump();
                     return Ok(over);
                 }
+                // DECIDE E60: `prompt` and `prompt_file` both write the single
+                // `over.prompt` slot, so when both appear the **last one wins** (a
+                // later key replaces an earlier one) — they are not additive and a
+                // duplicate is not a fault. `prompt` was never special; it is the
+                // override you always supply (ADR-0007 §4).
                 TokKind::Word(w) if w == "prompt" => {
                     self.cur.bump();
                     over.prompt = Prompt::Inline(read_value(&mut self.cur));
@@ -1121,6 +1154,13 @@ impl Productions<'_> {
     /// lenient-record-then-reject path (`skip_unknown`) an unknown `run_agent`
     /// override key does, surfacing as [`ConfigError::UnknownProperty`] with the
     /// did-you-mean hint at validate time.
+    ///
+    /// DECIDE G76 (typed-prop half): `timeout`/`detached` are **typed fields** on
+    /// [`RunCmdProps`], so a repeated prop is **last-wins** — each occurrence
+    /// re-assigns the field, and no duplicate is rejected. This differs from the
+    /// tree-backed bool props of the filesystem verbs, which store *both* entries
+    /// and read find-first ([`Self::parse_bool_props`]); the split is pinned as-is
+    /// (unifying it would be a behaviour change out of this task's scope).
     fn parse_run_cmd_props(&mut self, open: usize) -> Result<RunCmdProps, ConfigError> {
         let mut props = RunCmdProps::default();
         loop {
@@ -1334,6 +1374,12 @@ impl Productions<'_> {
     /// a hard [`ConfigError::InvalidStepProp`]. Each declared entry is stored with
     /// its raw scalar so the engine re-reads it through
     /// [`SettingsTree::bool`](crate::SettingsTree::bool).
+    ///
+    /// DECIDE G76 (tree-prop half): a repeated declared key is **recorded, not
+    /// rejected** — both entries are pushed onto the stored tree — and the engine's
+    /// [`SettingsTree::bool`] read is **find-first**, so the first occurrence wins.
+    /// This is the counterpart to the last-wins typed props of
+    /// [`Self::parse_run_cmd_props`]; both are pinned as-is.
     fn parse_bool_props(
         &mut self,
         step: &'static str,
@@ -3332,6 +3378,889 @@ mod tests {
         }
     }
 
+    // =========================================================================
+    // Variant-form characterization (task categories A–N): pin how brace
+    // placement/spacing, semicolons, gluing, empty blocks, comments, prop-bags,
+    // durations, lists, and the error cases parse today, so a future lexer/grammar
+    // refactor cannot silently change them. Table-driven wherever a shape repeats.
+    // =========================================================================
+
+    /// The steps of the single workflow `w` whose body is `body`, kept on one line
+    /// so every step's source line is 1 (spacing variants stay line-invariant).
+    fn steps(body: &str) -> Vec<Step> {
+        load(&format!("workflow w {{ {body} }}"))
+            .unwrap_or_else(|e| panic!("body {body:?} failed to load: {e:?}"))
+            .workflows[0]
+            .steps
+            .clone()
+    }
+
+    /// Which brace-adjacent whitespace a spacing variant edits. Every edit is pure
+    /// whitespace next to a `{`/`}`, so a well-formed source parses identically
+    /// under all of them (none of the test sources place a brace inside a string).
+    #[derive(Clone, Copy)]
+    enum BraceWs {
+        /// Drop the space directly before a `{`.
+        NoBefore,
+        /// Drop the space directly after a `{` and directly before a `}`.
+        NoInner,
+        /// Drop all three (fully glued).
+        Glued,
+        /// Widen each brace-adjacent space to several spaces.
+        Extra,
+        /// Turn each brace-adjacent space into a tab.
+        Tabs,
+    }
+
+    /// Rewrite the brace-adjacent whitespace of `s` per `mode` (a pure whitespace
+    /// edit around `{`/`}`), leaving newlines and non-adjacent spaces untouched so
+    /// source lines — and therefore every `line` field — are preserved.
+    fn edit_brace_ws(s: &str, mode: BraceWs) -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let mut out = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            if c == ' ' {
+                let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+                let next = chars.get(i + 1).copied();
+                let before_open = next == Some('{');
+                let after_open = prev == Some('{');
+                let before_close = next == Some('}');
+                let brace_adjacent =
+                    matches!(prev, Some('{') | Some('}')) || matches!(next, Some('{') | Some('}'));
+                match mode {
+                    BraceWs::NoBefore if before_open => continue,
+                    BraceWs::NoInner if after_open || before_close => continue,
+                    BraceWs::Glued if before_open || after_open || before_close => continue,
+                    BraceWs::Extra if brace_adjacent => {
+                        out.push_str("   ");
+                        continue;
+                    }
+                    BraceWs::Tabs if brace_adjacent => {
+                        out.push('\t');
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// Assert all six brace-spacing variants of `canonical` (which uses a single
+    /// space on each side of every `{`/`}`) parse to the identical [`Config`]. The
+    /// row label names any failing variant.
+    fn assert_spacing_invariant(canonical: &str) {
+        let variants = [
+            ("baseline", canonical.to_string()),
+            (
+                "no-space-before",
+                edit_brace_ws(canonical, BraceWs::NoBefore),
+            ),
+            ("no-inner", edit_brace_ws(canonical, BraceWs::NoInner)),
+            ("fully-glued", edit_brace_ws(canonical, BraceWs::Glued)),
+            ("extra-spaces", edit_brace_ws(canonical, BraceWs::Extra)),
+            ("tabs", edit_brace_ws(canonical, BraceWs::Tabs)),
+        ];
+        let base = load(&variants[0].1)
+            .unwrap_or_else(|e| panic!("baseline {:?} failed: {e:?}", variants[0].1));
+        for (label, src) in &variants[1..] {
+            let got =
+                load(src).unwrap_or_else(|e| panic!("variant `{label}` {src:?} failed: {e:?}"));
+            assert_eq!(
+                got, base,
+                "variant `{label}` ({src:?}) differs from baseline"
+            );
+        }
+    }
+
+    // --- A. brace placement / spacing ------------------------------------------
+
+    /// A1–A6, A10–A12, A14: for every block-taking construct, all six brace-spacing
+    /// variants parse to the same AST. Grouped by structural shape (bare-guard /
+    /// value+block / two-block / operand+bag), each construct on one line so the
+    /// variants stay line-invariant. Constructs needing a referenced definition
+    /// (`in_sandbox`) carry it inline.
+    #[test]
+    fn brace_spacing_is_invariant_across_every_block_construct() {
+        let constructs = [
+            // bare-guard block
+            r#"workflow w { if file_exists "p" { break } }"#,
+            r#"workflow w { if not file_exists "p" { break } }"#,
+            r#"workflow w { in_parallel { run_cmd "x" } }"#,
+            r#"workflow w { break }"#,
+            r#"sandbox s { network none }"#,
+            r#"service s { trigger interval { every 1h } init { break } on_trigger { break } cleanup { break } }"#,
+            // value + block
+            r#"workflow w { times 3 { break } }"#,
+            r#"sandbox s { }
+workflow w { in_sandbox s { break } }"#,
+            r#"workflow w { in_worktree rev { break } }"#,
+            r#"agent a { worker k { model opus } }"#,
+            // two-block
+            r#"workflow w { in_env { A "1" } { run_cmd "x" } }"#,
+            // operand + prop-bag
+            r#"workflow w { delete_dir "p" { force true } }"#,
+            r#"workflow w { delete_file "p" { force true } }"#,
+            r#"workflow w { run_cmd "x" { timeout 30s } }"#,
+            r#"workflow w { run_agent a { prompt "hi" } }"#,
+        ];
+        for c in constructs {
+            assert_spacing_invariant(c);
+        }
+    }
+
+    /// A7 (DECIDE): a `{` on the **next line** is accepted for every block that
+    /// reaches its body through `expect_open_brace` (which skips separators first),
+    /// parsing identically to the same-line form. The block-less command/override
+    /// forms instead require a same-line `{`, so a next-line brace ends the
+    /// block-less form (covered by `next_line_brace_ends_a_block_less_form`).
+    #[test]
+    fn a7_brace_on_the_next_line_is_accepted_for_block_constructs() {
+        // A next-line brace parses the same shape as the same-line form (only the
+        // body's source line shifts, so compare structure, not `Break` lines).
+        match &steps("times 3\n{\nbreak\n}")[0] {
+            Step::Repeat { times, body } => {
+                assert_eq!(*times, 3);
+                assert!(matches!(body[..], [Step::Break { .. }]));
+            }
+            other => panic!("expected a repeat, got {other:?}"),
+        }
+        match &steps("if file_exists \"p\"\n{\nbreak\n}")[0] {
+            Step::If { body, .. } => assert!(matches!(body[..], [Step::Break { .. }])),
+            other => panic!("expected an if, got {other:?}"),
+        }
+        // A workflow header's brace may also drop to the next line.
+        assert_eq!(
+            load("workflow w\n{\nbreak\n}").unwrap().workflows[0]
+                .steps
+                .len(),
+            1
+        );
+    }
+
+    /// A block-less command's prop bag and a `run_agent` override must open on the
+    /// **same line**: a newline before the `{` ends the block-less form, so the
+    /// brace begins the next construct rather than attaching. `run_cmd "x"` then a
+    /// braced block on the next line therefore parses as a bare `run_cmd` followed
+    /// by a stray-brace fault (the `{` where a step keyword was expected).
+    #[test]
+    fn next_line_brace_ends_a_block_less_form() {
+        // `run_cmd "x"` with the bag on the next line: the bare run_cmd takes no
+        // bag, and the next-line `{` is an unknown-step lead (a non-word token).
+        match load("workflow w {\nrun_cmd \"x\"\n{ timeout 30s }\n}").unwrap_err() {
+            ConfigError::UnknownStep { word, .. } => assert_eq!(word, "{"),
+            other => panic!("expected an unknown-step `{{`, got {other:?}"),
+        }
+    }
+
+    /// A13: an `else` chains only when it directly follows the body's `}` (same
+    /// line) — spacing around those braces does not matter, but a **newline**
+    /// between `}` and `else` breaks the chain, leaving `else` a separate (unknown)
+    /// step. Pins the observed same-line rule.
+    #[test]
+    fn a13_else_chains_only_on_the_same_line_as_the_closing_brace() {
+        let with_else = steps(r#"if file_exists "p" { break } else { fail }"#);
+        for glued in [
+            r#"if file_exists "p" { break } else {break}"#,
+            r#"if file_exists "p" { break } else{ break }"#,
+            r#"if file_exists "p" { break }else{break}"#,
+        ] {
+            // The else branch is present (non-empty) in every same-line form.
+            match &steps(glued)[0] {
+                Step::If { else_body, .. } => assert_eq!(else_body.len(), 1, "{glued:?}"),
+                other => panic!("expected an if, got {other:?}"),
+            }
+        }
+        // Sanity: the baseline has an else branch too.
+        assert!(matches!(&with_else[0], Step::If { else_body, .. } if else_body.len() == 1));
+        // A newline before `else` breaks the chain: `else` is read as a next step.
+        match load("workflow w {\nif file_exists \"p\" { break }\nelse { break }\n}").unwrap_err() {
+            ConfigError::UnknownStep { word, .. } => assert_eq!(word, "else"),
+            other => panic!("expected unknown-step `else`, got {other:?}"),
+        }
+    }
+
+    /// A15 (DECIDE): a closing `}` terminates the entry, so a statement may follow
+    /// it immediately on the same line — `{ break }run_cmd "x"` is two steps (the
+    /// `}` is the separator, no `;`/newline needed).
+    #[test]
+    fn a15_closing_brace_lets_a_statement_follow_on_the_same_line() {
+        let body = steps(r#"times 1 { break }run_cmd "x""#);
+        assert_eq!(body.len(), 2);
+        assert!(matches!(body[0], Step::Repeat { .. }));
+        assert!(matches!(body[1], Step::RunCmd { .. }));
+    }
+
+    /// A14: a `not` prefix glued to its command keyword (`if not file_exists …`)
+    /// still parses — `not` is recognized positionally, and gluing the surrounding
+    /// braces does not change the negated guard. (The full spacing sweep runs in
+    /// the construct table; here we pin `negate`.)
+    #[test]
+    fn a14_not_prefixed_guard_negates() {
+        match &steps(r#"if not file_exists "p" { break }"#)[0] {
+            Step::If { negate, .. } => assert!(*negate),
+            other => panic!("expected an if, got {other:?}"),
+        }
+    }
+
+    // --- B. empty blocks -------------------------------------------------------
+
+    /// B17/B21/B23–B30: an empty `{ }` body on every step/definition construct is
+    /// accepted and yields an empty body (`Vec<Step>` / `SettingsTree`).
+    #[test]
+    fn empty_blocks_are_accepted_across_constructs() {
+        // Step bodies: the workflow's single step carries an empty body.
+        let empty_body = [
+            (r#"if file_exists "p" { }"#, "if"),
+            (r#"times 3 { }"#, "times"),
+            (r#"in_parallel { }"#, "in_parallel"),
+            (r#"in_worktree r { }"#, "in_worktree"),
+        ];
+        for (body, label) in empty_body {
+            let s = steps(body);
+            assert_eq!(s.len(), 1, "{label}");
+        }
+        // in_env with an empty body (B27 is empty bindings, here empty body).
+        assert!(matches!(
+            &steps(r#"in_env { A "1" } { }"#)[0],
+            Step::InEnv { body, .. } if body.is_empty()
+        ));
+        // in_env with empty bindings and a non-empty body (B27).
+        assert!(matches!(
+            &steps(r#"in_env { } { run_cmd "a" }"#)[0],
+            Step::InEnv { bindings, body } if bindings.is_empty() && body.len() == 1
+        ));
+        // Definitions with empty bodies.
+        let cfg = load("workflow w { }").unwrap();
+        assert!(cfg.workflows[0].steps.is_empty());
+        let cfg = load("agent a { }").unwrap();
+        assert!(cfg.agents[0].settings.is_empty());
+        let cfg = load("agent a { worker k { } }").unwrap();
+        assert_eq!(cfg.agents[0].worker_kind, "k");
+        assert!(cfg.agents[0].settings.is_empty());
+        // Service lifecycle bodies, each empty.
+        let cfg =
+            load("service s { trigger interval { every 1h } init { } on_trigger { } cleanup { } }")
+                .unwrap();
+        assert!(cfg.services[0].init.is_empty());
+        assert!(cfg.services[0].on_trigger.is_empty());
+        assert!(cfg.services[0].cleanup.is_empty());
+    }
+
+    /// B18–B20: an `if`/`else` accepts empty branches in any combination — both
+    /// empty, empty-else-only, empty-then-only.
+    #[test]
+    fn if_else_accepts_empty_branches_in_any_combination() {
+        let cases = [
+            (r#"if file_exists "p" { } else { }"#, 0, 0),
+            (r#"if file_exists "p" { break } else { }"#, 1, 0),
+            (r#"if file_exists "p" { } else { break }"#, 0, 1),
+        ];
+        for (body, want_body, want_else) in cases {
+            match &steps(body)[0] {
+                Step::If {
+                    body, else_body, ..
+                } => {
+                    assert_eq!(body.len(), want_body, "{body:?}");
+                    assert_eq!(else_body.len(), want_else, "{body:?}");
+                }
+                other => panic!("expected an if, got {other:?}"),
+            }
+        }
+    }
+
+    /// B22 (DECIDE): `times 0 { … }` is valid and carries a count of zero (zero
+    /// iterations), distinct from the bad-count default of 1.
+    #[test]
+    fn b22_times_zero_is_valid_zero_iterations() {
+        match &steps(r#"times 0 { break }"#)[0] {
+            Step::Repeat { times, .. } => assert_eq!(*times, 0),
+            other => panic!("expected repeat, got {other:?}"),
+        }
+    }
+
+    /// B31 (DECIDE): an empty `sandbox NAME { }` is valid with an empty policy tree.
+    #[test]
+    fn b31_empty_sandbox_is_valid_empty_policy() {
+        let cfg = load("sandbox s { }").unwrap();
+        assert_eq!(cfg.sandboxes[0].name, "s");
+        assert!(cfg.sandboxes[0].policy.is_empty());
+    }
+
+    /// B32 (DECIDE): an empty `trigger KIND { }` parses to an empty settings tree at
+    /// the grammar level (a provider may later require keys, but that is not a parse
+    /// fault).
+    #[test]
+    fn b32_empty_trigger_settings_parse() {
+        let cfg = load("service s { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "interval");
+        assert!(cfg.services[0].trigger.settings.is_empty());
+    }
+
+    /// B33: an empty prop bag `{ }` equals *no bag* on every command step that
+    /// stores one — the stored props tree is empty either way, and `run_cmd`'s
+    /// typed fields default.
+    #[test]
+    fn b33_empty_prop_bag_equals_no_bag_on_command_steps() {
+        assert_eq!(steps(r#"delete_dir "p" { }"#), steps(r#"delete_dir "p""#));
+        assert_eq!(steps(r#"delete_file "p" { }"#), steps(r#"delete_file "p""#));
+        assert_eq!(steps(r#"create_dir "p" { }"#), steps(r#"create_dir "p""#));
+        assert_eq!(steps(r#"run_cmd "x" { }"#), steps(r#"run_cmd "x""#));
+        // file_exists stores no props, so bag/no-bag are the same step.
+        assert_eq!(steps(r#"file_exists "p" { }"#), steps(r#"file_exists "p""#));
+    }
+
+    /// B34/B35: a block containing only comments/blank lines, or only `;` (empty
+    /// statements), parses to an empty body — separators and comments are skipped
+    /// exactly like blank lines (C40).
+    #[test]
+    fn b34_b35_comment_only_and_semicolon_only_blocks_are_empty() {
+        for body in ["times 1 {\n# just a comment\n\n}", "times 1 { ; ; ; }"] {
+            match &steps(body)[0] {
+                Step::Repeat { body, .. } => assert!(body.is_empty(), "{body:?}"),
+                other => panic!("expected a repeat, got {other:?}"),
+            }
+        }
+    }
+
+    // --- C. semicolons / one-line statements -----------------------------------
+
+    /// C36–C44: `;` is the inline newline. Every semicolon-packed form parses to
+    /// the same step list as its newline-separated equivalent — including trailing/
+    /// leading/`;;` (C40) runs, `;` adjacent to braces, and a whole body on one
+    /// line.
+    #[test]
+    fn semicolons_are_equivalent_to_newlines() {
+        let newline = steps("run_cmd \"a\"\nrun_cmd \"b\"");
+        for packed in [
+            r#"run_cmd "a"; run_cmd "b""#,
+            r#"run_cmd "a" ; run_cmd "b""#,
+            r#";run_cmd "a"; run_cmd "b";"#,
+            r#"run_cmd "a";; run_cmd "b""#, // C40: `;;` is a skipped empty statement
+        ] {
+            assert_eq!(steps(packed), newline, "{packed:?}");
+        }
+        // C37: a block then a `;`-separated step.
+        assert_eq!(
+            steps(r#"if file_exists "p" { break }; run_cmd "x""#),
+            steps("if file_exists \"p\" { break }\nrun_cmd \"x\""),
+        );
+        // C43: `;` immediately after `{` and before `}` inside a block is skipped.
+        assert_eq!(steps("times 1 {; break ;}"), steps("times 1 { break }"));
+    }
+
+    // --- D. gluing / operand kinds ---------------------------------------------
+
+    /// D45: `run_cmd"x"` (keyword glued to a string) parses to a `RunCmd` — the
+    /// quote boundary splits keyword and operand, so it is identical to the spaced
+    /// form.
+    #[test]
+    fn d45_keyword_glued_to_string_parses_as_the_command() {
+        assert_eq!(steps(r#"run_cmd"x""#), steps(r#"run_cmd "x""#));
+        assert_eq!(steps(r#"file_exists"p""#), steps(r#"file_exists "p""#));
+    }
+
+    /// D50/D51: a keyword glued to a **bare word** (`sleep10s`, `times3`) is a single
+    /// word and so an unknown step — the gluing does not silently make it `sleep`/
+    /// `times`.
+    #[test]
+    fn d50_d51_keyword_glued_to_a_bareword_is_an_unknown_step() {
+        for (src, glued) in [("sleep10s", "sleep10s"), ("times3", "times3")] {
+            match load(&format!("workflow w {{ {src} }}")).unwrap_err() {
+                ConfigError::UnknownStep { word, .. } => assert_eq!(word, glued),
+                other => panic!("expected unknown-step {glued:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// D51 (DECIDE): a **quoted** count `times "3"` is a clean `UnexpectedBrace` —
+    /// the count-peek accepts only a bare word, so the leftover `Str` is neither a
+    /// count nor the mandatory `{`. (Not the "default count 1 with a body" the
+    /// interpretation guessed; the real behavior is pinned here.)
+    #[test]
+    fn d51_quoted_times_count_is_an_unexpected_brace() {
+        match load(r#"workflow w { times "3" { break } }"#).unwrap_err() {
+            ConfigError::UnexpectedBrace { .. } => {}
+            other => panic!("expected UnexpectedBrace, got {other:?}"),
+        }
+    }
+
+    /// D54 (DECIDE): an empty-string operand is allowed — `run_cmd ""` / `file_exists
+    /// ""` parse to a step with an empty command/path (a legal, if useless, value).
+    #[test]
+    fn d54_empty_string_operand_is_allowed() {
+        assert_eq!(
+            steps(r#"run_cmd """#),
+            vec![Step::RunCmd {
+                cmd: String::new(),
+                timeout: None,
+                detached: false
+            }]
+        );
+        assert_eq!(
+            steps(r#"file_exists """#),
+            vec![Step::FileExists {
+                path: String::new()
+            }]
+        );
+    }
+
+    /// D52: a bare-word operand and a quoted operand are equivalent when the value
+    /// has no special chars (`in_worktree rev` == `in_worktree "rev"`).
+    #[test]
+    fn d52_bareword_and_quoted_operands_are_equivalent() {
+        assert_eq!(
+            steps(r#"in_worktree rev { break }"#),
+            steps(r#"in_worktree "rev" { break }"#),
+        );
+    }
+
+    /// D53: an operand with spaces or unicode needs quotes, and then round-trips
+    /// verbatim into the command/path.
+    #[test]
+    fn d53_quoted_operand_carries_spaces_and_unicode() {
+        match &steps(r#"run_cmd "echo 日本 🚀""#)[0] {
+            Step::RunCmd { cmd, .. } => assert_eq!(cmd, "echo 日本 🚀"),
+            other => panic!("expected run_cmd, got {other:?}"),
+        }
+    }
+
+    /// D55: `run_agent`/`run_workflow` need a name. A `run_agent` with no name (the
+    /// block or EOF where the name belongs) is a fault, never a nameless call.
+    #[test]
+    fn d55_run_agent_without_a_name_faults() {
+        assert!(load("workflow w { run_agent { prompt \"x\" } }").is_err());
+        assert!(load("workflow w { run_agent\n}").is_err());
+    }
+
+    // --- E. prompts ------------------------------------------------------------
+
+    /// E60 (DECIDE): `prompt` and `prompt_file` write the same slot, so when both
+    /// appear the **last one wins** (later replaces earlier), rather than erroring
+    /// or combining.
+    #[test]
+    fn e60_prompt_and_prompt_file_are_last_wins() {
+        // prompt then prompt_file ⇒ the file prompt wins.
+        match &steps(r#"run_agent a { prompt "inline" prompt_file "f" }"#)[0] {
+            Step::RunAgent { over, .. } => assert_eq!(over.prompt, Prompt::File("f".into())),
+            other => panic!("expected run_agent, got {other:?}"),
+        }
+        // prompt_file then prompt ⇒ the inline prompt wins.
+        match &steps(r#"run_agent a { prompt_file "f" prompt "inline" }"#)[0] {
+            Step::RunAgent { over, .. } => {
+                assert_eq!(over.prompt, Prompt::Inline("inline".into()))
+            }
+            other => panic!("expected run_agent, got {other:?}"),
+        }
+    }
+
+    // --- G. prop-bags ----------------------------------------------------------
+
+    /// G74 (DECIDE): every `parse_bool` spelling — `yes`/`no`, `true`/`false`,
+    /// `1`/`0`, `on`/`off` — is accepted for a command bool prop and reads to the
+    /// right value through the stored tree.
+    #[test]
+    fn g74_bool_prop_accepts_every_spelling() {
+        for (tok, want) in [
+            ("yes", true),
+            ("true", true),
+            ("1", true),
+            ("on", true),
+            ("no", false),
+            ("false", false),
+            ("0", false),
+            ("off", false),
+        ] {
+            match &steps(&format!(r#"delete_dir "p" {{ force {tok} }}"#))[0] {
+                Step::DeleteDir { props, .. } => {
+                    assert_eq!(props.bool("force").unwrap(), want, "force {tok}")
+                }
+                other => panic!("expected delete_dir, got {other:?}"),
+            }
+        }
+    }
+
+    /// G75/G78: an unknown bag key is recorded and rejected as an `UnknownProperty`;
+    /// a `run_cmd` timeout with a bad duration is an `InvalidStepProp`.
+    #[test]
+    fn g75_g78_unknown_and_bad_bag_values_fault() {
+        match load(r#"workflow w { delete_dir "p" { frobnicate true } }"#).unwrap_err() {
+            ConfigError::UnknownProperty { key, context, .. } => {
+                assert_eq!(key, "frobnicate");
+                assert_eq!(context, "delete_dir");
+            }
+            other => panic!("expected UnknownProperty, got {other:?}"),
+        }
+        match load(r#"workflow w { run_cmd "x" { timeout 30x } }"#).unwrap_err() {
+            ConfigError::InvalidStepProp { prop, value, .. } => {
+                assert_eq!(prop, "timeout");
+                assert_eq!(value, "30x");
+            }
+            other => panic!("expected InvalidStepProp, got {other:?}"),
+        }
+    }
+
+    /// G76 (DECIDE): a duplicate declared bool prop is **recorded, not rejected**,
+    /// and the engine read is **find-first** (the first occurrence wins). Contrast
+    /// the typed `run_cmd` fields, which are **last-wins**.
+    #[test]
+    fn g76_duplicate_prop_resolution_is_pinned() {
+        // Tree-backed bool prop (delete_dir force): both entries stored, first wins.
+        match &steps(r#"delete_dir "p" { force true force false }"#)[0] {
+            Step::DeleteDir { props, .. } => {
+                assert_eq!(props.len(), 2, "both duplicate entries are recorded");
+                assert!(props.bool("force").unwrap(), "find-first: the first wins");
+            }
+            other => panic!("expected delete_dir, got {other:?}"),
+        }
+        // Typed run_cmd field (detached): last-wins.
+        match &steps(r#"run_cmd "x" { detached false detached true }"#)[0] {
+            Step::RunCmd { detached, .. } => assert!(*detached, "last-wins on the typed field"),
+            other => panic!("expected run_cmd, got {other:?}"),
+        }
+    }
+
+    /// G80/G81: an empty bag equals no bag (see B33); a bag whose `{` is on the next
+    /// line is not a bag — it becomes the following statement's block, so the
+    /// command takes no bag. For `delete_dir`, the next-line `{ force true }` is
+    /// then a stray-brace step lead.
+    #[test]
+    fn g81_bag_brace_on_next_line_does_not_attach() {
+        match load("workflow w {\ndelete_dir \"p\"\n{ force true }\n}").unwrap_err() {
+            ConfigError::UnknownStep { word, .. } => assert_eq!(word, "{"),
+            other => panic!("expected unknown-step `{{`, got {other:?}"),
+        }
+    }
+
+    // --- H. durations & numbers ------------------------------------------------
+
+    /// H82/H84/H85: well-formed durations parse on `sleep`; `0s` is a zero wait; a
+    /// malformed/compound/whitespace-split duration on `sleep` **degrades to zero**
+    /// (the lenient leaf-step default), while the same bad value on a `run_cmd`
+    /// timeout is a hard error.
+    #[test]
+    fn h_durations_on_sleep_and_timeout() {
+        for (src, secs) in [
+            ("sleep 10s", 10),
+            ("sleep 30m", 1800),
+            ("sleep 1h", 3600),
+            ("sleep 0s", 0),
+        ] {
+            match &steps(src)[0] {
+                Step::Sleep { dur } => assert_eq!(dur.as_secs(), secs, "{src}"),
+                other => panic!("expected sleep, got {other:?}"),
+            }
+        }
+        // H85: `500ms` is sub-second, not read as `m` (minutes).
+        match &steps("sleep 500ms")[0] {
+            Step::Sleep { dur } => assert_eq!(*dur, Duration::from_millis(500)),
+            other => panic!("expected sleep, got {other:?}"),
+        }
+        // H83/H87: a compound/whitespace-split duration is not a duration; `sleep`
+        // degrades it to ZERO rather than erroring.
+        for bad in ["sleep 2h30m", "sleep 10", "sleep nonsense"] {
+            match &steps(bad)[0] {
+                Step::Sleep { dur } => assert_eq!(*dur, Duration::ZERO, "{bad}"),
+                other => panic!("expected sleep, got {other:?}"),
+            }
+        }
+        // The same bad value on a run_cmd timeout is a hard InvalidStepProp.
+        assert!(matches!(
+            load(r#"workflow w { run_cmd "x" { timeout 2h30m } }"#).unwrap_err(),
+            ConfigError::InvalidStepProp { .. }
+        ));
+    }
+
+    /// H86: `times` counts — a huge count parses, zero is zero (B22), a non-integer
+    /// or quoted count is not a bare `u32` so it falls to the default 1 (non-integer)
+    /// or faults (quoted, D51).
+    #[test]
+    fn h86_times_counts() {
+        match &steps("times 1000000 { break }")[0] {
+            Step::Repeat { times, .. } => assert_eq!(*times, 1_000_000),
+            other => panic!("expected repeat, got {other:?}"),
+        }
+        // A non-integer count word is not a `u32` ⇒ the lenient default 1.
+        match &steps("times abc { break }")[0] {
+            Step::Repeat { times, .. } => assert_eq!(*times, 1),
+            other => panic!("expected repeat, got {other:?}"),
+        }
+    }
+
+    // --- I. lists --------------------------------------------------------------
+
+    /// I88/I92/I93: a space-separated settings list carries every atom; quoted items
+    /// keep their internal spaces; a long list round-trips. Read through a sandbox
+    /// policy tree (a generic settings block).
+    #[test]
+    fn i_space_separated_lists_carry_every_atom() {
+        let cfg = load(r#"sandbox s { read_only "/a" "/b c" "/d" }"#).unwrap();
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_only"),
+            vec!["/a".to_string(), "/b c".to_string(), "/d".to_string()],
+        );
+        // I89: a single value reads as a one-element list.
+        let cfg = load(r#"sandbox s { read_only "/only" }"#).unwrap();
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_only"),
+            vec!["/only".to_string()]
+        );
+    }
+
+    /// I90: a `,` between list items is a `StrayComma` — lists are space-separated
+    /// (ADR-0007 §2.1), the comma kept only to raise this migration error.
+    #[test]
+    fn i90_comma_in_a_list_is_a_stray_comma() {
+        assert!(matches!(
+            load(r#"sandbox s { read_only "/a", "/b" }"#).unwrap_err(),
+            ConfigError::StrayComma { .. }
+        ));
+    }
+
+    /// I91: a list wraps across a `\` line-continuation — the continuation suppresses
+    /// the terminating newline, so the atoms on both physical lines form one list.
+    #[test]
+    fn i91_list_spans_a_line_continuation() {
+        let cfg = load("sandbox s {\nread_only \"/a\" \\\n\"/b\"\n}").unwrap();
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_only"),
+            vec!["/a".to_string(), "/b".to_string()],
+        );
+    }
+
+    // --- J. triggers / service / agent / sandbox -------------------------------
+
+    /// J94/J95: every trigger kind's settings parse as a generic tree, and a vendor
+    /// kind (`trello`/`gitea`) with arbitrary keys parses vendor-blind (no key is
+    /// recognized or rejected at the config layer).
+    #[test]
+    fn j94_j95_trigger_settings_parse_vendor_blind() {
+        for kind in ["interval", "daily", "hourly", "watch"] {
+            let cfg = load(&format!("service s {{ trigger {kind} {{ every 1h }} }}")).unwrap();
+            assert_eq!(cfg.services[0].trigger.kind, kind);
+        }
+        // A vendor kind with vendor keys: parsed, not interpreted. Entries are
+        // newline/`;`-separated so each key takes its own scalar (all atoms on one
+        // line would be a single space-separated list).
+        let cfg =
+            load("service s { trigger trello {\nboard \"https://x\"\nlist \"Todo\"\n} }").unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "trello");
+        assert_eq!(
+            cfg.services[0].trigger.settings.opt_scalar("board"),
+            Some("https://x")
+        );
+    }
+
+    /// J96/J97/J98: an unknown service key is rejected with a suggestion; a duplicate
+    /// single-instance `trigger` is a `DuplicateBlock`; a service with no trigger is
+    /// a `ServiceWithoutTrigger`.
+    #[test]
+    fn j96_j97_j98_service_faults() {
+        match load("service s { trigger interval { every 1h }\nsteps { break } }").unwrap_err() {
+            ConfigError::UnknownProperty { key, context, .. } => {
+                assert_eq!(key, "steps");
+                assert_eq!(context, "service");
+            }
+            other => panic!("expected UnknownProperty, got {other:?}"),
+        }
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } trigger daily { at \"9\" } }")
+                .unwrap_err(),
+            ConfigError::DuplicateBlock { .. }
+        ));
+        assert!(matches!(
+            load("service s { on_trigger { break } }").unwrap_err(),
+            ConfigError::ServiceWithoutTrigger { .. }
+        ));
+    }
+
+    /// J99: `autostart` accepts a bare-word boolean (any `parse_bool` spelling),
+    /// defaults to `true` when absent, and rejects a quoted or non-boolean value.
+    #[test]
+    fn j99_autostart_boolean() {
+        let cfg = load("service s { trigger interval { every 1h } autostart false }").unwrap();
+        assert!(!cfg.services[0].autostart);
+        // Absent ⇒ the default true.
+        let cfg = load("service s { trigger interval { every 1h } }").unwrap();
+        assert!(cfg.services[0].autostart);
+        // A non-boolean / quoted value is a hard fault.
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } autostart maybe }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } autostart \"true\" }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+    }
+
+    /// J100: agent/worker settings tolerate `;`-separated entries on one line, the
+    /// worker kind word, and mixed spacing (`worker k { model opus; effort high }`).
+    #[test]
+    fn j100_worker_settings_accept_semicolons() {
+        let cfg = load("agent a { worker k { model opus; effort high } }").unwrap();
+        assert_eq!(cfg.agents[0].worker_kind, "k");
+        assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("opus"));
+        assert_eq!(cfg.agents[0].settings.opt_scalar("effort"), Some("high"));
+    }
+
+    /// J101/J102: a sandbox policy carries `read_only`/`read_write` path lists and a
+    /// `network host|none` value as a generic tree (the config layer stores, never
+    /// interprets, these policy keys).
+    #[test]
+    fn j101_j102_sandbox_policy_is_a_generic_tree() {
+        // `;`-separated so `network` is a scalar, not the head of a space-list.
+        let cfg =
+            load(r#"sandbox s { network host; read_write "/w1" "/w2"; read_only "/r" }"#).unwrap();
+        let policy = &cfg.sandboxes[0].policy;
+        assert_eq!(policy.opt_scalar("network"), Some("host"));
+        assert_eq!(
+            policy.list("read_write"),
+            vec!["/w1".to_string(), "/w2".to_string()]
+        );
+        assert_eq!(policy.list("read_only"), vec!["/r".to_string()]);
+    }
+
+    // --- M. nesting combos -----------------------------------------------------
+
+    /// M115/M116/M117/M118: a deep nest parses identically fully-spaced and
+    /// fully-glued, and an independently-glued `if/else` nest is unaffected by
+    /// per-brace spacing.
+    #[test]
+    fn m_deep_nests_are_spacing_invariant() {
+        assert_spacing_invariant(
+            r#"sandbox s { }
+workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#,
+        );
+        assert_spacing_invariant(
+            r#"workflow w { in_worktree r { times 3 { if run_cmd "c" { break } } } }"#,
+        );
+        assert_spacing_invariant(
+            r#"workflow w { if not file_exists "p" { run_cmd "a" } else { run_cmd "b" } }"#,
+        );
+    }
+
+    /// M120: an `else`-if is expressed as a nested `if` inside an `else` branch —
+    /// the else body holds a single `If` step.
+    #[test]
+    fn m120_else_if_via_a_nested_if() {
+        match &steps(
+            r#"if file_exists "a" { break } else { if file_exists "b" { break } else { fail } }"#,
+        )[0]
+        {
+            Step::If { else_body, .. } => {
+                assert_eq!(else_body.len(), 1);
+                assert!(matches!(else_body[0], Step::If { .. }));
+            }
+            other => panic!("expected an if, got {other:?}"),
+        }
+    }
+
+    /// M119: nesting one past `MAX_NESTING_DEPTH` faults as `NestingTooDeep` reading
+    /// the bound from the constant (not a hard-coded number), never a stack overflow.
+    /// (The existing `deeply_nested_blocks_fault_cleanly_instead_of_overflowing`
+    /// exercises the step-body path; this pins the constant is the reported limit.)
+    #[test]
+    fn m119_one_past_the_depth_limit_reports_the_constant() {
+        let nest = super::MAX_NESTING_DEPTH + 1;
+        let mut src = String::from("workflow w {\n");
+        for _ in 0..nest {
+            src.push_str("times 1 {\n");
+        }
+        src.push_str("break\n");
+        for _ in 0..nest {
+            src.push_str("}\n");
+        }
+        src.push('}');
+        match load(&src).unwrap_err() {
+            ConfigError::NestingTooDeep { limit, .. } => {
+                assert_eq!(limit, super::MAX_NESTING_DEPTH)
+            }
+            other => panic!("expected NestingTooDeep, got {other:?}"),
+        }
+    }
+
+    // --- N. error cases (every malformed input is a clean ConfigError) ---------
+
+    /// N121–N130: the malformed-input table. The row label is the source itself.
+    #[test]
+    fn error_cases_map_to_specific_config_error_variants() {
+        // Each row: a malformed source and the predicate naming the variant it must
+        // produce.
+        type ErrCheck = fn(&ConfigError) -> bool;
+        let cases: &[(&str, ErrCheck)] = &[
+            // N121: a guardless `if { break }` — the `{` is not a command keyword.
+            (r#"workflow w { if { break } }"#, |e| {
+                matches!(e, ConfigError::GuardNotCommand { .. })
+            }),
+            // N122: a stray `}` where a step was expected.
+            (r#"workflow w { } }"#, |e| {
+                matches!(e, ConfigError::UnexpectedBrace { .. })
+            }),
+            // N123: an unclosed block at EOF.
+            (r#"workflow w { times 1 { break "#, |e| {
+                matches!(e, ConfigError::UnclosedBlock { .. })
+            }),
+            // N124: `else` with no preceding `if` is an unknown step.
+            (r#"workflow w { else { break } }"#, |e| {
+                matches!(e, ConfigError::UnknownStep { .. })
+            }),
+            // N125: `not` with no guard — `not` is only positional after `if`, so a
+            // bare `not` step is an unknown step.
+            (r#"workflow w { not file_exists "p" }"#, |e| {
+                matches!(e, ConfigError::UnknownStep { .. })
+            }),
+            // N128: a garbage token where a step is expected (a bare string).
+            ("workflow w { \"loose\" }", |e| {
+                matches!(e, ConfigError::UnknownStep { .. })
+            }),
+            // N129: a mismatched extra `{` where a step keyword was expected.
+            (r#"workflow w { { } }"#, |e| {
+                matches!(e, ConfigError::UnknownStep { .. })
+            }),
+            // N130: a reserved category keyword used where a step is expected is an
+            // unknown step (the top-level kinds are not step keywords).
+            (r#"workflow w { workflow x { } }"#, |e| {
+                matches!(e, ConfigError::UnknownStep { .. })
+            }),
+        ];
+        for (src, want) in cases {
+            let err = load(src).unwrap_err();
+            assert!(
+                want(&err),
+                "source {src:?} produced the wrong variant: {err:?}"
+            );
+        }
+    }
+
+    /// N126 (DECIDE): a `break` outside any loop is **not** a fault — it parses to a
+    /// `Step::Break`. (Loop scoping is a validate/runtime concern; only a `break`
+    /// escaping an `in_parallel` is rejected, and elsewhere.)
+    #[test]
+    fn n126_break_outside_a_loop_parses() {
+        assert!(matches!(steps("break")[0], Step::Break { .. }));
+    }
+
+    /// N127: `fail` with and without a reason, and the D1 rule that a reason is a
+    /// same-line quoted string only — a glued `fail"x"` still splits (quote is a
+    /// boundary), while a bareword operand after `fail` is rejected.
+    #[test]
+    fn n127_fail_reason_rules() {
+        assert!(matches!(&steps("fail")[0], Step::Fail { reason: None, .. }));
+        match &steps(r#"fail "boom""#)[0] {
+            Step::Fail { reason, .. } => assert_eq!(reason.as_deref(), Some("boom")),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        // Glued: the quote boundary splits `fail` and the string.
+        match &steps(r#"fail"boom""#)[0] {
+            Step::Fail { reason, .. } => assert_eq!(reason.as_deref(), Some("boom")),
+            other => panic!("expected fail, got {other:?}"),
+        }
+        // A bareword operand after `fail` is not an accepted reason shape.
+        assert!(load(r#"workflow w { fail boom }"#).is_err());
+    }
+
     // --- property tests --------------------------------------------------------
     //
     // SAFETY: every generated structure is bounded. Recursive step bodies use
@@ -3660,10 +4589,14 @@ mod tests {
         #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
         /// The lexer + parser never panic on bounded arbitrary input, and always
-        /// terminate (the test returning is the termination witness).
+        /// terminate (the test returning is the termination witness). The alphabet
+        /// includes the separator/encoding chars whose handling this task pins —
+        /// CR, VT (U+000B), FF (U+000C), NBSP (U+00A0), and a BOM (U+FEFF) — so the
+        /// property also guards the L113 non-terminating-lex fix.
         #[test]
         fn parser_never_panics_on_bounded_input(
-            src in prop::string::string_regex(r"[ -~\n\t]{0,64}").expect("valid regex")
+            src in prop::string::string_regex("[ -~\n\t\r\u{0b}\u{0c}\u{a0}\u{feff}]{0,64}")
+                .expect("valid regex")
         ) {
             let _ = load(&src);
         }

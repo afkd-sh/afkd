@@ -805,6 +805,36 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_read_find_first() {
+        // G76 (read half): the tree preserves *both* entries of a duplicated key
+        // (nothing is collapsed), and every value accessor is find-first — the
+        // FIRST occurrence wins. This is the read counterpart to the grammar
+        // recording a duplicate bool prop rather than rejecting it.
+        let t = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "force".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("true".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "force".into(),
+                line: 2,
+                value: Some(SettingsValue::Scalar("false".into())),
+                block: None,
+            },
+        ]);
+        assert_eq!(t.len(), 2, "both duplicate entries are kept");
+        assert!(t.bool("force").unwrap(), "bool reads the first occurrence");
+        assert_eq!(t.opt_scalar("force"), Some("true"));
+        assert_eq!(
+            t.line_of("force"),
+            1,
+            "line_of reports the first occurrence"
+        );
+    }
+
+    #[test]
     fn settings_reject_unknown_offers_a_hint() {
         let t = tree(vec![("modle", Some(SettingsValue::Scalar("opus".into())))]);
         let err = t.reject_unknown(&["model", "effort"]).unwrap_err();

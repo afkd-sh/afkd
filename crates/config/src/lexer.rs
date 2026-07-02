@@ -74,7 +74,19 @@ pub fn lex(src: &str) -> Vec<Token> {
                 line += 1;
                 i += 1;
             }
-            ' ' | '\t' | '\r' => {
+            // Any whitespace other than `\n` is horizontal separation between
+            // tokens: skipped here, never a statement terminator (`\n` is matched
+            // above so it stays a `Newline`, and `\r` folds in as before so CRLF
+            // leaves tokens intact — L109). Skipping the *full* `char::is_whitespace`
+            // set — not just ` `/`\t`/`\r` — keeps this in step with
+            // `is_token_boundary`, which already treats every whitespace char as a
+            // boundary. A stray NBSP/FF/VT (U+00A0/U+000C/U+000B) is such a boundary:
+            // before this it was neither skipped nor consumed into a word, so the
+            // word loop pushed a zero-width `Word("")` and never advanced `i` — a
+            // non-terminating lex (L113). Treating it as a separator (like `\r`) is
+            // the smallest fix; erroring would need a new fault for input that today
+            // only hangs.
+            c if c.is_whitespace() => {
                 i += 1;
             }
             '#' => {
@@ -148,6 +160,18 @@ pub fn lex(src: &str) -> Vec<Token> {
     tokens
 }
 
+/// The chars that end a bare word. Everything else glues into the word, which
+/// decides two DECIDE cases at the lexical level:
+/// - D45: a `"` is a boundary, so `run_cmd"x"` lexes as the keyword word plus a
+///   separate `Str` — a quote never glues into the preceding word.
+/// - D50/D51: a bare value has no boundary before it, so `sleep10s` / `times3`
+///   lex as a **single** `Word` (the grammar then rejects it as an unknown step),
+///   never as the keyword plus a value.
+///
+/// This set is kept in step with the main lex loop's whitespace skip (which skips
+/// every `char::is_whitespace()` other than `\n`): both treat the full whitespace
+/// set as a boundary, so a non-`\n` Unicode whitespace char separates tokens
+/// rather than stalling the word loop (L113).
 fn is_token_boundary(c: char) -> bool {
     c.is_whitespace() || matches!(c, '{' | '}' | '"' | '#' | ',' | ';')
 }
@@ -452,6 +476,250 @@ mod tests {
     fn trailing_escape_at_end_of_input_is_kept_literally() {
         // A lone trailing backslash (no following char) is emitted as-is.
         assert_eq!(one_kind("\"ab\\"), TokKind::Str("ab\\".to_string()));
+    }
+
+    fn prompt_tok(s: &str) -> TokKind {
+        TokKind::Prompt(s.to_string())
+    }
+
+    // --- brace / whitespace tokenization (categories A, L112) ------------------
+
+    #[test]
+    fn braces_tokenize_regardless_of_surrounding_whitespace() {
+        // A `{`/`}` is its own token whether spaced, glued, or wrapped in tabs;
+        // horizontal whitespace between tokens never changes the token stream.
+        let baseline = kinds("if x { break }");
+        for src in [
+            "if x { break }",
+            "if x{ break }",
+            "if x {break}",
+            "if x{break}",
+            "if x    {   break   }",
+            "if x\t{\tbreak\t}",
+        ] {
+            assert_eq!(
+                kinds(src),
+                baseline,
+                "brace spacing changed tokens: {src:?}"
+            );
+        }
+        assert_eq!(
+            baseline,
+            vec![
+                word("if"),
+                word("x"),
+                TokKind::LBrace,
+                word("break"),
+                TokKind::RBrace,
+            ]
+        );
+    }
+
+    #[test]
+    fn mixed_tabs_and_spaces_are_all_separators() {
+        // L112: a statement line indented with a mix of tabs and spaces tokenizes
+        // exactly as the space-only form — every horizontal whitespace char is a
+        // separator, none survives into a token.
+        assert_eq!(
+            kinds("\t  \trun_cmd \"x\""),
+            vec![word("run_cmd"), str_tok("x")]
+        );
+    }
+
+    // --- operand / keyword gluing (D45/D46/D50/D51, H83/H87) -------------------
+
+    #[test]
+    fn a_quote_is_a_token_boundary_so_a_keyword_glued_to_a_string_splits() {
+        // D45/D46: a `"` always begins a new token, so `run_cmd"x"` lexes as the
+        // keyword word plus a separate `Str` — the keyword is never glued into the
+        // string, and the grammar sees `run_cmd "x"`.
+        assert_eq!(kinds(r#"run_cmd"x""#), vec![word("run_cmd"), str_tok("x")]);
+        assert_eq!(
+            kinds(r#"file_exists"p""#),
+            vec![word("file_exists"), str_tok("p")]
+        );
+    }
+
+    #[test]
+    fn a_bare_word_glued_to_a_value_is_one_word() {
+        // D50/D51: with no boundary between them, a keyword and a following bare
+        // value lex as a single `Word` (the grammar later rejects it as an unknown
+        // step). Only a boundary char (whitespace, quote, brace, `;`, `#`, `,`)
+        // splits a bare run.
+        assert_eq!(kinds("sleep10s"), vec![word("sleep10s")]);
+        assert_eq!(kinds("times3"), vec![word("times3")]);
+    }
+
+    #[test]
+    fn duration_and_number_atoms_tokenize_as_single_words() {
+        // H83/H87 at the token level: a duration is one bare word (no internal
+        // boundary), a compound `2h30m` is likewise one word, but a space inside a
+        // value (`10 s`) splits into two atoms — the space is a boundary.
+        for d in ["10s", "30m", "1h", "500ms", "0s", "2h30m", "1h5s"] {
+            assert_eq!(kinds(d), vec![word(d)], "duration tokenization: {d:?}");
+        }
+        assert_eq!(kinds("10 s"), vec![word("10"), word("s")]);
+    }
+
+    // --- semicolons (C, ADR-0007 §2.2) -----------------------------------------
+
+    #[test]
+    fn semicolons_lex_to_their_own_tokens() {
+        // A `;` is the inline newline; a run of them is a run of `Semi` tokens
+        // (C40 — the grammar skips them like blank lines).
+        assert_eq!(
+            kinds("run_cmd \"a\"; run_cmd \"b\""),
+            vec![
+                word("run_cmd"),
+                str_tok("a"),
+                TokKind::Semi,
+                word("run_cmd"),
+                str_tok("b"),
+            ]
+        );
+        assert_eq!(kinds(";;"), vec![TokKind::Semi, TokKind::Semi]);
+    }
+
+    // --- comments (F) ----------------------------------------------------------
+
+    #[test]
+    fn comments_are_dropped_to_end_of_line_but_not_inside_strings() {
+        // A `#` runs to (not past) the newline and drops the comment text; the
+        // newline itself is still emitted. `#` inside a string is ordinary content.
+        assert_eq!(
+            kinds("run_cmd \"x\" # trailing\nbreak"),
+            vec![
+                word("run_cmd"),
+                str_tok("x"),
+                TokKind::Newline,
+                word("break"),
+            ]
+        );
+        // F69: a `#` inside a quoted string is not a comment.
+        assert_eq!(one_kind(r#""a # b""#), str_tok("a # b"));
+        // F72: `##`/`#!`/no-space `#x` are all just comment bodies.
+        assert_eq!(kinds("## a"), Vec::<TokKind>::new());
+        assert_eq!(kinds("#!x"), Vec::<TokKind>::new());
+        assert_eq!(kinds("#nospace"), Vec::<TokKind>::new());
+    }
+
+    #[test]
+    fn a_comment_only_line_still_ends_in_a_newline() {
+        // F65/F68: a full-line comment contributes no token but its newline stays,
+        // so a comment between two statements separates them.
+        assert_eq!(
+            kinds("break\n# a comment\nbreak"),
+            vec![
+                word("break"),
+                TokKind::Newline,
+                TokKind::Newline,
+                word("break"),
+            ]
+        );
+    }
+
+    // --- strings / prompts (E) -------------------------------------------------
+
+    #[test]
+    fn triple_quoted_prompts_single_multi_and_empty() {
+        // E58: a `"""…"""` prompt covers a single line, a multi-line dedented body,
+        // and the empty prompt.
+        assert_eq!(one_kind(r#""""one line""""#), prompt_tok("one line"));
+        assert_eq!(one_kind(r#""""""""#), prompt_tok(""));
+        assert_eq!(
+            one_kind("\"\"\"\n  first\n  second\n\"\"\""),
+            prompt_tok("first\nsecond")
+        );
+    }
+
+    #[test]
+    fn triple_quoted_prompt_keeps_embedded_quotes_and_strips_indentation() {
+        // E59: embedded single/double quotes survive, and the common indentation is
+        // stripped from every line while relative indentation is preserved.
+        assert_eq!(
+            one_kind("\"\"\"\n    say \"hi\"\n      indented\n    \"\"\""),
+            prompt_tok("say \"hi\"\n  indented")
+        );
+    }
+
+    #[test]
+    fn strings_carry_unicode_content_verbatim() {
+        // E63: emoji, CJK, and combining marks pass through a `"…"` unchanged.
+        assert_eq!(
+            one_kind("\"日本語 🚀 e\u{0301}\""),
+            str_tok("日本語 🚀 e\u{0301}")
+        );
+    }
+
+    #[test]
+    fn a_multi_kilobyte_string_lexes_to_one_token() {
+        // E64: a large single string is one `Str` token (no size-driven split).
+        let big = "x".repeat(4096);
+        assert_eq!(one_kind(&format!("\"{big}\"")), str_tok(&big));
+    }
+
+    // --- encoding / file-level (L) ---------------------------------------------
+
+    #[test]
+    fn crlf_line_endings_leave_tokens_intact() {
+        // L109: `\r` is skipped as horizontal whitespace and only `\n` terminates,
+        // so a CRLF file tokenizes exactly like its LF form — the `\r` never
+        // corrupts the adjacent tokens.
+        assert_eq!(kinds("a\r\nb"), kinds("a\nb"));
+        assert_eq!(
+            kinds("workflow w {\r\n  break\r\n}"),
+            kinds("workflow w {\n  break\n}")
+        );
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_glues_onto_the_first_word() {
+        // L111: a BOM (U+FEFF) is not whitespace, so it is part of the first bare
+        // word rather than stripped — `\u{feff}workflow` lexes as one word, which
+        // the grammar then rejects cleanly (never silently accepted).
+        assert_eq!(kinds("\u{feff}workflow"), vec![word("\u{feff}workflow")]);
+    }
+
+    #[test]
+    fn non_newline_unicode_whitespace_is_a_separator_not_a_hang() {
+        // L113 (the one production fix): NBSP/FF/VT between two words are token
+        // separators — they lex to two distinct words, exactly like an ASCII space,
+        // rather than stalling the lexer on a zero-width word that never advances.
+        for ws in ['\u{a0}', '\u{000c}', '\u{000b}'] {
+            let glued = kinds(&format!("workflow{ws}w"));
+            assert_eq!(
+                glued,
+                vec![word("workflow"), word("w")],
+                "unicode whitespace U+{:04X} did not separate tokens",
+                ws as u32
+            );
+        }
+        // And the whole stream matches the ASCII-space form.
+        assert_eq!(kinds("workflow\u{a0}w"), kinds("workflow w"));
+    }
+
+    #[test]
+    fn no_trailing_newline_and_empty_or_blank_input() {
+        // L110: input with no final newline (after a `}` or mid-word) tokenizes to
+        // exactly its tokens, no phantom trailing token — the with-newline form is
+        // identical but for the extra terminating `Newline`.
+        assert_eq!(
+            kinds("workflow w {\n}"),
+            vec![
+                word("workflow"),
+                word("w"),
+                TokKind::LBrace,
+                TokKind::Newline,
+                TokKind::RBrace,
+            ]
+        );
+        assert_eq!(kinds("break"), vec![word("break")]);
+        // L114: blank and whitespace-only inputs produce only newline/no tokens,
+        // never a word.
+        assert_eq!(kinds(""), Vec::<TokKind>::new());
+        assert_eq!(kinds("   \t  "), Vec::<TokKind>::new());
+        assert_eq!(kinds("\u{a0}\u{000c}"), Vec::<TokKind>::new());
+        assert_eq!(kinds("\n\n"), vec![TokKind::Newline, TokKind::Newline]);
     }
 
     // --- the dedent transform --------------------------------------------------
