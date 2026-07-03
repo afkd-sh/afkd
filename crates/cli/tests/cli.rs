@@ -2542,6 +2542,409 @@ fn github_open_pr_errors_without_credentials() {
     );
 }
 
+// --- The bundled `gitlab` skill helpers (helper behavior) --------------------
+//
+// Direct behavior tests for the `gitlab` skill's `list_comments.py`,
+// `post_comment.py`, and `open_mr.py`. The guard paths run with no network; the
+// fetch/post paths drive each script against a loopback stub through the
+// `GITLAB_BASE_URL` seam — the ported `gitlab_api_base` appends `/api/v4` to the
+// loopback `http://127.0.0.1:PORT`, so the stub receives `/api/v4/projects/…` and
+// the request head proves the GitLab-specific divergences from gitea (no `/api/v1`,
+// `PRIVATE-TOKEN` auth, the percent-encoded project, and the issue-vs-MR notes
+// path). The scripts are invoked through `python3` explicitly (not by exec bit);
+// they parse JSON with the stdlib `json` module (no jq), so these tests run
+// unconditionally, and `env_clear()` keeps the developer's real creds out of the
+// test. `open_mr.py`'s push shells out to `git` against a token URL with no loopback
+// git remote, so only its no-network guard paths are covered here (the push/create
+// path is left to porting fidelity + review, exactly as gitea's/github's is).
+
+/// The repo's bundled gitlab helper named `script`, relative to this crate's
+/// manifest: `<root>/../../skills/gitlab/<script>`.
+fn gitlab_script(script: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("gitlab")
+        .join(script)
+}
+
+#[test]
+fn gitlab_list_comments_errors_without_credentials() {
+    // No creds in the environment ⇒ a non-zero exit and a stderr message naming
+    // the missing vars, before any network. Run with a cleared env so the
+    // developer's real creds never leak in.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "missing creds is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITLAB_TOKEN")
+            && stderr.contains("GITLAB_BASE_URL")
+            && stderr.contains("GITLAB_PROJECT"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_list_comments_errors_without_a_number() {
+    // Creds present but no issue/MR number (no GITLAB_*_NUMBER, no scratch dir) ⇒ a
+    // non-zero exit with a stderr message.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
+        .env("GITLAB_PROJECT", "group/widgets")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "missing number is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no issue/MR number"),
+        "stderr explains the missing number: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_list_comments_renders_author_time_and_body() {
+    // Happy path through the base seam: the stub serves two notes — one with an
+    // `author.username`, one without — and the reader prints each note's author
+    // (username where present, `unknown` where not), `updated_at`, and body. Setting
+    // only `GITLAB_ISSUE_NUMBER` proves the number resolution reads it. The token
+    // never lands in stdout.
+    let body = r#"[
+      {"author":{"username":"ada"},"updated_at":"2026-06-26T04:29:11Z","body":"first comment"},
+      {"updated_at":"2026-06-26T05:00:00Z","body":"second comment"}
+    ]"#;
+    let (base, captured) = serve_once_capturing("200 OK", body);
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "secrettoken")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(
+        out.status.success(),
+        "the fetch succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    // The base resolved through `gitlab_api_base` to its `/api/v4` root and the
+    // project percent-encoded, so the endpoint hangs off
+    // `/api/v4/projects/group%2Fwidgets/issues/7/notes` — never a stale `/api/v1`.
+    assert!(
+        request.contains("GET /api/v4/projects/group%2Fwidgets/issues/7/notes"),
+        "the request hits the /api/v4 notes endpoint with the encoded project: {request:?}"
+    );
+    assert!(
+        !request.contains("/api/v1"),
+        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
+    );
+    // `PRIVATE-TOKEN` auth (not gitea's `token <t>` or github's `Bearer`).
+    assert!(
+        request.contains("PRIVATE-TOKEN: secrettoken"),
+        "the token rides a PRIVATE-TOKEN header: {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ada"), "username author: {stdout:?}");
+    assert!(
+        stdout.contains("unknown"),
+        "a missing author floors to `unknown`: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("2026-06-26T04:29:11Z"),
+        "note time: {stdout:?}"
+    );
+    assert!(stdout.contains("first comment"), "note body: {stdout:?}");
+    assert!(
+        stdout.contains("second comment"),
+        "second note body: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn gitlab_list_comments_reports_an_empty_issue_as_success() {
+    // An issue/MR with zero notes is success, not an error: a single
+    // `no comments on <project>#<number>` line and exit 0.
+    let base = serve_once("[]");
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(out.status.success(), "an empty issue is success");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("no comments on group/widgets#7"),
+        "the empty-issue line: {stdout:?}"
+    );
+}
+
+#[test]
+fn gitlab_list_comments_surfaces_an_http_failure() {
+    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
+    // prints a stderr failure line (fail-loud, no blind retry).
+    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to read comments"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_list_comments_uses_the_merge_requests_path_for_an_mr_number() {
+    // A GitLab-specific divergence gitea/github didn't need: notes live under
+    // `issues` or `merge_requests` by which number resolved. Setting
+    // `GITLAB_MR_NUMBER` selects the `merge_requests` segment (and MR wins over an
+    // issue number set alongside it).
+    let (base, captured) = serve_once_capturing("200 OK", "[]");
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_MR_NUMBER", "9")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(
+        out.status.success(),
+        "the fetch succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("GET /api/v4/projects/group%2Fwidgets/merge_requests/9/notes"),
+        "an MR number hits the merge_requests notes endpoint: {request:?}"
+    );
+}
+
+#[test]
+fn gitlab_post_comment_errors_without_a_message() {
+    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
+    // before any network.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("post_comment.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a comment message is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_post_comment_refuses_the_placeholder() {
+    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
+    // NOTHING reaches the stub (posts nothing). The stub is armed but must
+    // record no request.
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":1}"#);
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("post_comment.py"))
+        .arg("<REPLACE WITH YOUR COMMENT>")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("refusing to post the placeholder"),
+        "stderr carries the refusal line: {stderr:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "no request reaches the stub: {:?}",
+        captured.lock().unwrap()
+    );
+}
+
+#[test]
+fn gitlab_post_comment_errors_without_credentials() {
+    // A message is present but no creds are set ⇒ exit 1 with a stderr line naming
+    // the missing vars, before any network.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("post_comment.py"))
+        .arg("done")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITLAB_TOKEN")
+            && stderr.contains("GITLAB_BASE_URL")
+            && stderr.contains("GITLAB_PROJECT"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_post_comment_posts_body_to_the_issue() {
+    // Happy path through the base seam: the script POSTs to the issue's notes
+    // endpoint with a JSON `{"body":…}` payload, exits 0 with its confirmation
+    // line, and never leaks the token to stdout.
+    let (base, captured) = serve_once_capturing("201 Created", r#"{"id":1}"#);
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("post_comment.py"))
+        .arg("plan finished")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "secrettoken")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert!(
+        out.status.success(),
+        "the post succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    // `/api/v4` base resolution + encoded project reached the stub; no `/api/v1`.
+    assert!(
+        request.contains("POST /api/v4/projects/group%2Fwidgets/issues/7/notes"),
+        "the request hits the /api/v4 notes endpoint with the encoded project: {request:?}"
+    );
+    assert!(
+        !request.contains("/api/v1"),
+        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
+    );
+    // `PRIVATE-TOKEN` auth.
+    assert!(
+        request.contains("PRIVATE-TOKEN: secrettoken"),
+        "the token rides a PRIVATE-TOKEN header: {request:?}"
+    );
+    assert!(
+        request.contains(r#""body""#) && request.contains("plan finished"),
+        "the note rides a JSON body payload: {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("posted a comment to group/widgets#7"),
+        "the confirmation line: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn gitlab_post_comment_surfaces_an_http_failure() {
+    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
+    // line (fail-loud, no blind retry).
+    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("post_comment.py"))
+        .arg("blocked")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", base)
+        .env("GITLAB_PROJECT", "group/widgets")
+        .env("GITLAB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to post the comment"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_open_mr_errors_without_a_title() {
+    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
+    // before any network or push.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("open_mr.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITLAB_TOKEN", "t")
+        .env("GITLAB_BASE_URL", "http://127.0.0.1:1")
+        .env("GITLAB_PROJECT", "group/widgets")
+        .output()
+        .expect("run open_mr.py");
+    assert_eq!(out.status.code(), Some(2), "missing title exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("an MR title is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn gitlab_open_mr_errors_without_credentials() {
+    // A title is present but no creds are set ⇒ exit 1 with a stderr line naming
+    // the missing vars, before any push.
+    let out = StdCommand::new("python3")
+        .arg(gitlab_script("open_mr.py"))
+        .arg("Fix the widget")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .expect("run open_mr.py");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITLAB_TOKEN")
+            && stderr.contains("GITLAB_BASE_URL")
+            && stderr.contains("GITLAB_PROJECT"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
 // --- The bundled `telegram` skill helpers (helper behavior) ------------------
 //
 // Direct behavior tests for the `telegram` skill's `send_message.py` and
