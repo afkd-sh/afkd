@@ -539,7 +539,62 @@ pub(crate) fn build_worker_router(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    /// A minimal agent naming `worker_kind` with empty (all-optional) settings — enough
+    /// to drive the wiring/routing arms without a live worker.
+    fn agent(name: &str, worker_kind: &str, line: usize) -> Agent {
+        Agent {
+            name: name.to_string(),
+            line,
+            worker_kind: worker_kind.to_string(),
+            timeout: Duration::from_secs(1),
+            skills: Vec::new(),
+            settings: SettingsTree::default(),
+        }
+    }
+
+    #[test]
+    fn build_worker_router_rejects_an_unknown_worker_kind() {
+        // An agent whose `worker_kind` no provider registered is a configuration error,
+        // caught at wiring (before any run), carrying the role, the offending kind, and
+        // the agent's source line for the diagnostic.
+        let providers = ProviderRegistry::builtin();
+        let groups = ChildProcessGroups::new();
+        // The Ok arm is not `Debug` (a boxed `dyn Worker`), so match rather than `expect_err`.
+        match build_worker_router(&providers, &[agent("a", "nope", 7)], &groups) {
+            Err(ConfigError::UnknownKind {
+                role, kind, line, ..
+            }) => {
+                assert_eq!(role, "worker");
+                assert_eq!(kind, "nope");
+                assert_eq!(line, 7);
+            }
+            Err(other) => panic!("expected UnknownKind, got {other:?}"),
+            Ok(_) => panic!("an unknown worker kind must be refused"),
+        }
+    }
+
+    #[test]
+    fn worker_router_replies_no_reply_for_an_unrouted_kind() {
+        // The router's defensive arm: a task whose kind matches no registered provider
+        // yields `NoReply` rather than panicking. Unreachable in production (every kind is
+        // validated at wiring), but the total match keeps routing sound. Built from a real
+        // `claude` agent (settings-only validation, no live worker), then queried with an
+        // unknown kind — so no real worker is ever invoked.
+        let providers = ProviderRegistry::builtin();
+        let groups = ChildProcessGroups::new();
+        let (router, _reqs) = build_worker_router(
+            &providers,
+            &[agent("planner", afkd_claude::WORKER_KIND, 1)],
+            &groups,
+        )
+        .expect("the claude agent builds a router");
+        let task = WorkerTask::new("planner", "not-a-registered-kind", "hi", ".");
+        assert_eq!(router.run(&task).unwrap(), RunOutcome::NoReply);
+    }
 
     #[test]
     fn event_kind_lowers_every_token() {

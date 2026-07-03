@@ -2682,6 +2682,55 @@ mod tests {
     }
 
     #[test]
+    fn confirm_is_a_no_op_when_not_typing() {
+        // Confirm only transitions a `Typing` filter; from `Off` or `Active` it is inert
+        // (the shell only routes a confirm while typing, but the state machine stays total).
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterConfirm);
+        assert_eq!(m.ui.filter(), &Filter::Off, "confirm from Off stays Off");
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "doc".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        m.apply_intent(UiIntent::FilterConfirm); // Typing → Active
+        m.apply_intent(UiIntent::FilterConfirm); // Active → (no-op) Active
+        assert_eq!(m.ui.filter(), &Filter::Active("doc".to_string()));
+    }
+
+    #[test]
+    fn selection_ops_clamp_to_zero_on_an_empty_visible_set() {
+        // A filter matching nothing leaves zero visible rows; every select op must clamp to
+        // `0` without panicking or indexing out of range (the empty-set boundary arms of
+        // `clamped_selected` and `select_down`).
+        let mut m = five();
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        m.apply_intent(UiIntent::FilterConfirm);
+        assert_eq!(m.visible_count(), 0, "nothing matches the needle");
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectUp);
+        m.apply_intent(UiIntent::SelectLast);
+        assert_eq!(
+            m.selected_index(),
+            0,
+            "selection clamps to 0 on an empty set"
+        );
+        assert!(m.selected_card().is_none(), "no card is selectable");
+    }
+
+    #[test]
+    fn selected_exposes_the_raw_unclamped_index() {
+        // The raw `selected()` accessor tracks the moves directly (the render-safe read is
+        // `selected_index`, which clamps to the visible set) — two downs land on row 2.
+        let mut m = five();
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.ui.selected(), 2);
+    }
+
+    #[test]
     fn push_and_pop_are_inert_when_not_typing() {
         let mut m = five();
         // Active (not typing): push/pop must not edit the needle.

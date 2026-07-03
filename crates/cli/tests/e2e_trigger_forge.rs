@@ -59,19 +59,25 @@ fn dir_for_gitea(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfil
     dir
 }
 
+/// The claim re-read that shows the issue assigned to **us** (`bot`) with no rival:
+/// `won_claim` decides the claim is **won**.
+const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+/// The claim re-read that shows the issue assigned to a **rival** (`rival`): the
+/// claim is **lost** and released. The stateless router answers every re-read of
+/// `GET /issues/1` with this body, so the poll re-read always reflects the rival.
+const RIVAL_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"rival"}],"labels":[]}"#;
+
 /// A loopback forge whose authenticated user is `bot`, that lists one open,
-/// unclaimed, source-labelled issue #1, and answers the claim's re-read with the
-/// issue assigned to `bot` (so the claim is won). `issue_list` is the JSON array
-/// returned by the poll (swap it for `[]` or an already-claimed issue).
-fn forge_with(issue_list: &str) -> Loopback {
+/// unclaimed, source-labelled issue #1, and answers the claim's re-read
+/// (`GET /issues/1`) with `reread_body` — the sole knob that decides won vs lost.
+/// `issue_list` is the JSON array returned by the poll (swap it for `[]` or an
+/// already-claimed issue).
+fn forge_reread(issue_list: &str, reread_body: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/issues", issue_list)
-        // The claim re-read: assigned to us, no rival → the claim is won.
-        .get(
-            "/api/v1/repos/acme/widgets/issues/1",
-            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
-        )
+        // The claim re-read: the caller decides whether it reflects us or a rival.
+        .get("/api/v1/repos/acme/widgets/issues/1", reread_body)
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
@@ -81,7 +87,16 @@ fn forge_with(issue_list: &str) -> Loopback {
             r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
         )
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        // The lost-race release: remove the claimed label by its resolved id (`1`).
+        // The default `200 []` would serve this too; the explicit route documents intent.
+        .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()
+}
+
+/// A loopback forge whose claim re-read shows us the winner (the happy-path default):
+/// a thin wrapper over [`forge_reread`] with [`WON_REREAD`].
+fn forge_with(issue_list: &str) -> Loopback {
+    forge_reread(issue_list, WON_REREAD)
 }
 
 /// One eligible open issue (source label, no claimed label, unassigned).
@@ -229,5 +244,44 @@ fn gitea_already_claimed_issue_is_skipped() {
     assert!(
         !forge.saw("PATCH", "/issues/1"),
         "an already-claimed issue is never claimed again"
+    );
+}
+
+/// Claim lost → no fire, claim released: an eligible issue is claimed (assign + label),
+/// but the claim re-read shows a **rival** assignee, so `claim_issue` loses the race,
+/// releases the claim, and never fires. Driven through the real binary against the
+/// loopback forge (`forge_reread(..., RIVAL_REREAD)`).
+///
+/// The lost path always runs the claim (`PATCH bot` + `POST afkd/claimed` + the re-read
+/// `GET`) *before* deciding, so a PATCH to `/issues/1` is present, not absent — the
+/// unique positive signature of a **lost** race is the release **`DELETE /issues/1/
+/// labels/1`** (the claimed-label removal; no other lifecycle block emits it). A bare
+/// `"assignees":[]` PATCH would *not* discriminate — the `on_fail { unassign }` test
+/// above asserts that identical body. So this test pins: marker **absent** (a lost claim
+/// returns `false`, so no `on_start`/`on_trigger` runs) **and** the release DELETE seen
+/// **and** the claim was attempted (PATCH `bot`) then re-read (GET) — proving it reached
+/// and lost the race, not that nothing ran.
+#[test]
+fn gitea_lost_claim_releases_and_does_not_fire() {
+    let forge = forge_reread(ELIGIBLE, RIVAL_REREAD);
+    let dir = dir_for_gitea(&forge, r#"on_start { assign_me }"#, GUARDED_BODY);
+
+    // A lost claim never fires, so the guarded marker stays absent through the window.
+    let out = expect_no_fire(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    // The positive lost-race discriminator: the claimed label is released by id.
+    assert!(
+        forge.wait_saw("DELETE", "/issues/1/labels/", Duration::from_secs(2)),
+        "the lost claim released its claimed label (the DELETE by id)"
+    );
+    // It reached and lost the race: the claim PATCH (assigns `bot`) and the re-read fired.
+    assert!(
+        forge.saw_body("PATCH", "/issues/1", "bot"),
+        "the claim was attempted (assigned the bot) before losing"
+    );
+    assert!(
+        forge.saw("GET", "/issues/1"),
+        "the claim re-read happened (the race was actually run)"
     );
 }

@@ -264,6 +264,38 @@ mod tests {
     }
 
     #[test]
+    fn do_action_label_remove_is_a_no_op_when_the_name_has_no_id() {
+        // A LabelRemove for a name that resolves to no id is a no-op (nothing to remove) —
+        // never the all-clearing bare `…/labels` path (ADR-0031). Here the label was never
+        // defined, so `label_id` returns `None` and no removal is recorded.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::LabelRemove("afkd/absent".into()),
+            "me",
+        )
+        .unwrap();
+        assert!(
+            !c.actions()
+                .iter()
+                .any(|a| matches!(a, crate::client::Action::Unlabel { .. })),
+            "an unresolved label name removes nothing"
+        );
+    }
+
+    #[test]
+    fn panic_message_renders_non_string_payloads() {
+        // The common `&str`/`String` panic payloads render verbatim; any other payload type
+        // (here an `i32`) falls back to the generic note rather than being lost.
+        assert_eq!(panic_message(&"boom"), "boom");
+        assert_eq!(panic_message(&"boom".to_string()), "boom");
+        assert_eq!(panic_message(&42i32), "non-string panic payload");
+    }
+
+    #[test]
     fn do_action_close_sets_state_closed() {
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &[]);
