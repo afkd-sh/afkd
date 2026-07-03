@@ -38,7 +38,7 @@ pub fn build_args(
     // provider wrote `<dir>/.claude-plugin/plugin.json` host-side before the spawn
     // (see `crate::plugin`). `--plugin-dir` is the one mechanism that loads skills
     // from an arbitrary dir without writing into `.claude/`. Omitted entirely when
-    // the agent staged no skill, so a skill-less agent launches exactly as before.
+    // the agent staged no skill, so a skill-less agent gets no `--plugin-dir`.
     if let Some(dir) = skill_staging_dir {
         args.push("--plugin-dir".to_string());
         args.push(dir.to_string_lossy().into_owned());
@@ -97,8 +97,7 @@ fn push_dir(args: &mut Vec<String>, dir: &Path) {
 ///
 /// The flag name appears once, followed by each list entry verbatim — the
 /// variadic spelling the `claude` CLI uses for `--tools`/`--allowed-tools`/
-/// `--disallowed-tools` (ADR-0013 §1). An empty list emits no flag at all, so an
-/// agent that sets none behaves exactly as before.
+/// `--disallowed-tools` (ADR-0013 §1). An empty list emits no flag at all.
 fn push_list_flag(args: &mut Vec<String>, flag: &str, values: &[String]) {
     if values.is_empty() {
         return;
@@ -192,7 +191,7 @@ mod tests {
             ]
         );
         assert!(!args.iter().any(|a| a.contains("max-turns")));
-        // `json` is no longer the output format — `stream-json` replaced it.
+        // The output format is `stream-json`, so the literal `json` never appears.
         assert!(!args.iter().any(|a| a == "json"));
         // No staged plugin ⇒ no `--plugin-dir`.
         assert!(!args.iter().any(|a| a == "--plugin-dir"));

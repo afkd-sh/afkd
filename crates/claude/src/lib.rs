@@ -61,11 +61,9 @@ pub const WORKER_KIND: &str = "claude";
 /// vendor plugin layout (`.claude-plugin`, `plugin.json`, `--plugin-dir`) lives in
 /// [`args`]/[`plugin`], not in the path the engine stages under.
 ///
-/// Note: `SKILL_STAGING_SUBDIR` / [`skill_staging_subdir`] are the
-/// renamed declaration (was `SKILL_DISCOVERY_SUBDIR`/`skill_discovery_subdir`, which
-/// pointed at `.claude/skills` under the working dir): the staging point is now a
-/// scratch-relative plugin dir (ADR-0019). Shaped as a data-only declaration (a
-/// `&'static str` the wiring reads at construction), NOT a run-time seam or downcast.
+/// `SKILL_STAGING_SUBDIR` / [`skill_staging_subdir`] are a data-only declaration (a
+/// `&'static str` the wiring reads at construction, the ADR-0014 pattern), NOT a
+/// run-time seam or downcast.
 pub const SKILL_STAGING_SUBDIR: &str = "claude-plugin";
 
 /// The claude provider's skill-staging subdir declaration (ADR-0017 Revision §2):

@@ -1,8 +1,7 @@
-//! Pure `claude --output-format stream-json` rendering (the service-log overhaul).
 //!
 //! Under `stream-json` the CLI emits one JSON object per line — assistant turns,
 //! tool calls, tool results, and the terminal `result` envelope — instead of the
-//! single buffered envelope `--output-format json` produced. This module is the
+//! single buffered envelope `--output-format json` produces. This module is the
 //! vendor-specific, **pure** half of streaming those events into the readable log:
 //!
 //! - [`decode_event`] renders one event line to one human-readable line, falling
@@ -124,8 +123,7 @@ mod tests {
 
     #[test]
     fn result_envelope_line_falls_back_to_raw() {
-        // The terminal envelope now appears raw in the log (ADR-0035 supersedes
-        // ADR-0027's suppression of it).
+        // The terminal envelope appears raw in the log (ADR-0035).
         let line = r#"{"type":"result","subtype":"success","is_error":false}"#;
         assert_eq!(decode_event(line), line);
     }

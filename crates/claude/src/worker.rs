@@ -5,7 +5,7 @@
 //!
 //! The per-agent settings were validated and mapped at construction time
 //! ([`crate::settings`] / [`crate::args`]); this module owns only the thin
-//! effectful glue: spawn, drain both pipes, reap, classify. It no longer races a
+//! effectful glue: spawn, drain both pipes, reap, classify. It does not own the
 //! deadline — the engine guarantees the timeout (ADR-0006 OQ1), racing every
 //! `Worker::run` and killing this worker's process group on expiry. The worker
 //! still registers its group — and, per ADR-0008 §7, it does so through the
@@ -169,8 +169,8 @@ fn is_turn_limit(subtype: &str) -> bool {
 
 /// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, and
 /// — when `capture` is `Some` — decode each event line and stream the rendered,
-/// source-tagged result through the sink **as it arrives** (the live-streaming half
-/// of the service-log overhaul; ADR-0035).
+/// source-tagged result through the sink **as it arrives** (the live-streaming path;
+/// ADR-0035).
 ///
 /// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
 /// [`drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
@@ -179,8 +179,7 @@ fn is_turn_limit(subtype: &str) -> bool {
 /// split on `\r\n`/`\r`/`\n`, and each physical line is emitted through [`emit_line`]
 /// framed with `prefix` (the source-tagged stdout prefix), so a multi-line decoded body
 /// wears the tag on every line and each sub-line is independently framed and downstream
-/// stamped. When `None` (headless), nothing is streamed — identical to the pre-overhaul
-/// drain.
+/// stamped. When `None` (headless), nothing is streamed — a plain drain to EOF.
 fn drain_decoding(mut reader: impl BufRead, capture: Option<(&dyn LogSink, &[u8])>) -> Vec<u8> {
     let mut acc = Vec::new();
     let mut chunk = Vec::new();
@@ -372,7 +371,7 @@ impl Worker for ClaudeWorker {
                 // stderr is purely diagnostic — never fed to classify() — but on
                 // a non-finish it is the only clue to *why*. Surface a bounded
                 // snippet ONLY when no capture sink is installed (the headless
-                // path, byte-for-byte as before): with a sink the full stderr is
+                // path only): with a sink the full stderr is
                 // already streamed line-by-line into the ring, so a raw `eprintln!`
                 // here would be both redundant and alternate-screen-corrupting
                 // (ADR-0027 OQ2).

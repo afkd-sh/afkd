@@ -7,9 +7,9 @@
 //! recognized keys are `model`, `effort`, `permission_mode`, and the three
 //! tool-permission keys `tools`/`allowed_tools`/`disallowed_tools` (ADR-0013);
 //! `worker`, `timeout`, and `skills` are typed shell fields the core owns, never
-//! settings (ADR-0017 §3 promoted `skills` out of the vendor settings, so it is no
-//! longer a vendor key here), and `max_turns` is gone (ADR-0006 §7), so naming any
-//! of them is an unknown-setting fault here.
+//! settings (`skills` is a typed core field, ADR-0017 §3, not a vendor key here),
+//! and `max_turns` is not a setting (ADR-0006 §7), so naming any of them is an
+//! unknown-setting fault here.
 
 use afkd_config::{Agent, SettingsError, SettingsTree};
 
@@ -133,7 +133,7 @@ mod tests {
             line: 1,
             worker_kind: super::super::WORKER_KIND.into(),
             timeout: Duration::from_secs(3600),
-            // `skills` is a typed core field now (ADR-0017 §3), not a vendor setting:
+            // `skills` is a typed core field (ADR-0017 §3), not a vendor setting:
             // the provider never reads it, so it stays empty in these settings tests.
             skills: Vec::new(),
             settings: SettingsTree::from_entries(entries),
@@ -174,11 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn skills_is_no_longer_a_vendor_key() {
-        // ADR-0017 §3: `skills` is promoted to the typed core `Agent.skills` field
-        // and dropped from this provider's whitelist — so a `skills` entry reaching
-        // the settings tree is now an unknown vendor key (the grammar normally
-        // extracts it before it ever arrives here; this guards the whitelist).
+    fn skills_is_an_unknown_vendor_key() {
+        // `skills` is a typed core `Agent.skills` field (ADR-0017 §3), not a vendor
+        // key — so a `skills` entry reaching the settings tree is an unknown vendor
+        // key (the grammar normally extracts it before it ever arrives here; this
+        // guards the whitelist).
         let err = validate(&agent_with(vec![list("skills", &["code/review"], 8)])).unwrap_err();
         assert_eq!(err.key, "skills");
         assert!(err.problem.contains("unknown setting"), "{}", err.problem);
