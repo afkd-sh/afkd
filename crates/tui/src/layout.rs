@@ -126,12 +126,18 @@ pub fn list_view(
     // `◓`. The run-state word is a named status *value*, so it is **capitalized**
     // (`Running`/`Stopped`/`Quitting`) — ADR-0032, the same rule as [`Badge::label`]. The
     // descriptive clause around it stays lowercase prose (`draining N in-flight`, `up`,
-    // `service(s)`).
+    // `up/total service(s)`).
     let up = format_uptime(uptime);
-    let svc = model.cards.len();
+    let total = model.cards.len();
+    // "up" count: services in a live state (not `Stopped`/`Crashed`), reusing the single
+    // alive/terminal split in [`Badge::is_alive`]. Counted over ALL cards (not the `/`
+    // filter's `visible_cards`), matching the `total` denominator; a folded state count,
+    // so it does not flicker per tick.
+    let alive = model.cards.iter().filter(|c| c.badge.is_alive()).count();
+    let svc_word = if total == 1 { "service" } else { "services" };
     // The session usage counter (ADR usage feature): total tokens + cost across all
     // services, folded from each `AgentFinished`. A descriptive clause (lowercase
-    // prose, like `up`/`service(s)`), placed before the config path so the run-state
+    // prose, like `up`/`up/total service(s)`), placed before the config path so the run-state
     // line reads left-to-right as identity → usage → where. Always shown — a session
     // with no agent runs reads a calm `0 tok · $0.00`.
     let usage = format!(
@@ -146,11 +152,11 @@ pub fn list_view(
             model.config_path,
         ),
         RunState::Running => format!(
-            "● Running · {svc} service(s) · up {up} · {usage} · {}",
+            "● Running · {alive}/{total} {svc_word} · up {up} · {usage} · {}",
             model.config_path,
         ),
         RunState::Stopped => format!(
-            "● Stopped · {svc} service(s) · up {up} · {usage} · {}",
+            "● Stopped · {alive}/{total} {svc_word} · up {up} · {usage} · {}",
             model.config_path,
         ),
     };
@@ -339,7 +345,7 @@ fn footer(
         Some(row) => {
             // The whole hint sequence is one joined vec so spacing stays correct by
             // construction for 0/1/2 live control keys: an empty `control_hints`
-            // leaves exactly the `· {label}   r restart …` 3-space prefix, no gap.
+            // leaves exactly the `· {label} · r restart …` prefix, no gap.
             let mut hints = control_hints(row.badge);
             hints.extend([
                 "[r] restart",
@@ -360,7 +366,7 @@ fn footer(
                 row.service.clone()
             };
             let footer = format!(
-                "▸ {} {} · {}   {}{affordance}",
+                "▸ #{} {} · {} · {}{affordance}",
                 row.index,
                 name,
                 row.badge.label(),
@@ -462,13 +468,40 @@ mod tests {
         let now = m.started + Duration::from_secs(75);
         let v = view(&m, now);
         assert!(v.header.contains("Running"));
-        assert!(v.header.contains("2 service(s)"));
+        assert!(v.header.contains("2/2 services"));
         assert!(
             v.header.contains("01:15"),
             "uptime mm:ss, got {:?}",
             v.header
         );
         assert!(v.header.contains("afkd.conf"));
+    }
+
+    #[test]
+    fn header_service_count_shows_alive_over_total_and_pluralizes() {
+        // up < total: crash one of the two `Starting` cards to a terminal `Crashed`
+        // state, so `alive` drops to 1 while `total` stays 2. Proves the `is_alive`
+        // count excludes terminal badges.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "init faulted".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.header.contains("1/2 services"), "got {:?}", v.header);
+
+        // Singular boundary: a one-card model has `total == 1`, so the count reads
+        // `1/1 service` (singular).
+        let solo = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("solo", "manual", false)],
+        );
+        let v = view(&solo, solo.started);
+        assert!(v.header.contains("1/1 service"), "got {:?}", v.header);
     }
 
     #[test]
@@ -551,7 +584,7 @@ mod tests {
         let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let v = view(&m, m.started);
         assert!(v.rows.is_empty());
-        assert!(v.header.contains("0 service(s)"));
+        assert!(v.header.contains("0/0 services"));
     }
 
     #[test]
@@ -856,10 +889,13 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer.starts_with("▸ 1 deploy_stage · Busy"),
+            v.footer.starts_with("▸ #1 deploy_stage · Busy"),
             "got {:?}",
             v.footer
         );
+        // The badge→keys join is ` · ` (matching the `name · badge` join), immediately
+        // before the first live control key (`[x] stop` for Busy).
+        assert!(v.footer.contains(" · [x] stop"), "got {:?}", v.footer);
         // Busy → stop is live, start is omitted (not dimmed to `(s)`).
         assert!(v.footer.contains("[x] stop"));
         assert!(!v.footer.contains("[s] start"));
@@ -925,7 +961,7 @@ mod tests {
             v.footer
         );
         assert!(
-            v.footer.contains("· Starting   [r] restart"),
+            v.footer.contains("· Starting · [r] restart"),
             "got {:?}",
             v.footer
         );
@@ -963,7 +999,7 @@ mod tests {
         assert!(!v.footer.starts_with("/ filter:"), "got {:?}", v.footer);
         // The contextual footer for the surviving match (deploy_stage renumbered to 1).
         assert!(
-            v.footer.starts_with("▸ 1 deploy_stage"),
+            v.footer.starts_with("▸ #1 deploy_stage"),
             "got {:?}",
             v.footer
         );
