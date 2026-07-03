@@ -27,10 +27,10 @@ the box you drew.
 
 ```conf
 service welcome {
-  root "/tmp"
+  work_dir "/tmp"
   init       { run_cmd "echo 'afkd is installed and running.'" }
   trigger interval { every 1h }
-  on_trigger { run_cmd "echo 'afkd heartbeat: still running.'" }
+  run { run_cmd "echo 'afkd heartbeat: still running.'" }
 }
 ```
 
@@ -154,14 +154,14 @@ loop instead of a clock ([`05-watch-rebuild.conf`](examples/gallery/05-watch-reb
 
 ```conf
 service rebuild_docs {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   trigger watch {
     paths    "docs" "README.md"     # watched roots, relative to the service root
     events   create modify
     glob     "**/*.md"              # markdown at any depth
     debounce 500ms                  # collapse a burst of saves into one fire
   }
-  on_trigger { run_cmd "make docs" }
+  run { run_cmd "make docs" }
 }
 ```
 
@@ -170,13 +170,13 @@ matters ([`03-daily-schedule.conf`](examples/gallery/03-daily-schedule.conf)):
 
 ```conf
 service standup_digest {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   trigger daily {
     at       "09:00"                # one or more 24h wall-clock times
     days     mon tue wed thu fri    # absent ⇒ every day
     timezone "Europe/Amsterdam"     # IANA zone name
   }
-  on_trigger {
+  run {
     run_agent reviewer {
       prompt """Summarize what changed since yesterday and flag anything urgent."""
     }
@@ -190,9 +190,9 @@ stop as soon as the suite is green
 
 ```conf
 service fix_flaky {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   trigger interval { every 2h }
-  on_trigger {
+  run {
     in_worktree origin/main {
       times 3 {
         run_agent fixer { prompt """Make `cargo test` pass. Keep changes minimal.""" }
@@ -212,14 +212,14 @@ trigger un-armed, to be started by hand with the interactive `s` control
 
 ```conf
 service dev_server {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   autostart false
   init {
     run_cmd "echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080" { detached true }
     sleep 2s
   }
   trigger interval { every 5m }
-  on_trigger {
+  run {
     if file_exists ".server.pid" {
       run_cmd "curl -fsS http://localhost:8080/health"
     }

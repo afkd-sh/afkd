@@ -395,7 +395,9 @@ pub struct Service {
     pub name: String,
     /// Source line of the definition header (for diagnostics).
     pub line: usize,
-    /// Working location; defaults to the current directory (`.`).
+    /// Working location; defaults to the current directory (`.`). Declared with the
+    /// preferred key `work_dir` (deprecated alias: `root`, which still loads with a
+    /// warning). The field name is unchanged — both spellings lower to it.
     pub root: PathBuf,
     /// The single trigger that fires this service.
     pub trigger: Trigger,
@@ -425,13 +427,16 @@ pub struct Service {
     /// that actually runs `init` before the drive loop (and gates the loop on its
     /// success) is ADR-0012 Slice B — not yet executed by the engine.
     pub init: Vec<Step>,
-    /// The body run **on each trigger fire** — the per-fire body formerly named
-    /// `steps` (ADR-0012 §2/§3). The rename to `on_trigger` is a hard break: a
-    /// config still using `steps` fails to load (the key is gone from the grammar).
+    /// The body run **on each trigger fire** — the per-fire body. Declared with the
+    /// preferred key `run` (deprecated alias: `on_trigger`, which still loads with a
+    /// warning; `on_trigger` was itself the earlier rename of `steps`, and `steps`
+    /// is now a hard break). The field name is unchanged — both spellings lower to it.
     ///
-    /// Note: `on_trigger` is the renamed `steps` field (ADR-0012
-    /// Slice A). Its runtime behavior is unchanged — it is still the body the
-    /// supervisor interprets on every fire.
+    /// Note: the field is still named `on_trigger` (the internal name
+    /// is kept to minimise blast radius); the preferred *config* key is now `run`
+    /// (deprecated aliases: `on_trigger`, and before it `steps`). Its runtime
+    /// behavior is unchanged — it is still the body the supervisor interprets on
+    /// every fire.
     pub on_trigger: Vec<Step>,
     /// The body run **once at service stop**, on every exit path (ADR-0012 §2/§5).
     /// Empty by default.

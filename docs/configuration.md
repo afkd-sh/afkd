@@ -22,7 +22,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 
 | Definition          | Purpose                                                        |
 |---------------------|---------------------------------------------------------------|
-| `service NAME { … }`| a long-running supervised unit: a root, a trigger, lifecycle  |
+| `service NAME { … }`| a long-running supervised unit: a work_dir, a trigger, lifecycle |
 | `agent NAME { … }`  | a named, pre-tuned worker that workflows invoke by name       |
 | `workflow NAME { … }`| a reusable, named sequence of steps                          |
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
@@ -51,35 +51,41 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 
 | Key            | Value                          | Notes                                          |
 |----------------|--------------------------------|------------------------------------------------|
-| `root`         | `"<dir>"`                      | working directory; defaults to `.`             |
+| `work_dir`     | `"<dir>"`                      | working directory; defaults to `.`             |
 | `trigger`      | `<kind> { … }`                 | exactly one; a second is a duplicate fault     |
 | `init`         | `{ <steps> }`                  | runs once at service start                     |
-| `on_trigger`   | `{ <steps> }`                  | runs on every trigger fire                     |
+| `run`          | `{ <steps> }`                  | runs on every trigger fire                     |
 | `cleanup`      | `{ <steps> }`                  | runs once at service stop                      |
 | `env`          | `{ <bindings> }`               | service-level environment baseline             |
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
 
-The lifecycle trio `init` / `on_trigger` / `cleanup` each holds a step block (see
+The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.
 
 ```conf
 service rebuild_docs {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
 
   trigger watch {
     paths  "docs" "README.md"
     glob   "**/*.md"
   }
 
-  init       { run_cmd "echo 'doc watcher up'" }
-  on_trigger { run_cmd "make docs" }
-  cleanup    { run_cmd "echo 'doc watcher down'" }
+  init    { run_cmd "echo 'doc watcher up'" }
+  run     { run_cmd "make docs" }
+  cleanup { run_cmd "echo 'doc watcher down'" }
 }
 ```
 
-> **Removed keys.** A `steps` block (now `on_trigger`) and a per-service
-> `sandbox` property no longer exist — both fault as unknown service keys.
-> Confinement is applied only by wrapping a region in the `in_sandbox` step.
+> **Deprecated aliases.** `work_dir` and `run` were formerly spelled `root` and
+> `on_trigger`. The old spellings still load — with a deprecation warning telling
+> you to switch — so existing configs keep working; migrate at your leisure.
+> Setting both a preferred key and its old alias in one service (`work_dir` +
+> `root`, or `run` + `on_trigger`) is a hard error.
+
+> **Removed keys.** A `steps` block (renamed to `on_trigger`, now `run`) and a
+> per-service `sandbox` property no longer exist — both fault as unknown service
+> keys. Confinement is applied only by wrapping a region in the `in_sandbox` step.
 
 ---
 
@@ -462,7 +468,7 @@ trigger github_pr_review {
 
 ## Workflow steps
 
-The body of a `workflow`, or of an `init` / `on_trigger` / `cleanup` block, is a
+The body of a `workflow`, or of an `init` / `run` / `cleanup` block, is a
 sequence of steps. The complete set of step keywords:
 
 | Step                          | Does                                                       |
@@ -501,7 +507,7 @@ Notes:
   optional `"reason"` string for the fault message.
 
 ```conf
-on_trigger {
+run {
   in_worktree origin/main {
     times 3 {
       run_agent fixer { prompt """Make `cargo test` pass.""" }
@@ -515,7 +521,7 @@ Guards, negation, and `fail` compose into a gate — refuse to proceed unless th
 preconditions hold, and branch on the outcome:
 
 ```conf
-on_trigger {
+run {
   if not run_cmd "git diff --quiet" {
     fail "working tree is dirty; commit or stash before releasing"
   }
@@ -650,9 +656,9 @@ sandbox repo_only {
 }
 
 service fix_flaky {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   trigger interval { every 2h }
-  on_trigger {
+  run {
     in_sandbox repo_only {
       run_agent fixer { prompt """Fix the failing test.""" }
     }
@@ -674,13 +680,13 @@ binding shape:
 
 ```conf
 service deploy {
-  root "/path/to/repo"
+  work_dir "/path/to/repo"
   env {
     DEPLOY_ENV "staging"
   }
 
   trigger interval { every 30m }
-  on_trigger {
+  run {
     in_env { DEPLOY_ENV "production" } {
       run_cmd "./deploy.sh"
     }

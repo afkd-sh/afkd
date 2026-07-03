@@ -44,6 +44,7 @@ mod settings;
 mod suggest;
 mod triggers;
 mod validate;
+mod warning;
 
 pub use error::ConfigError;
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
@@ -58,3 +59,4 @@ pub use triggers::{
     daily_config, hourly_config, watch_config, DailyConfig, EventKindToken, HourlyConfig,
     WatchConfig,
 };
+pub use warning::ConfigWarning;

@@ -16,6 +16,7 @@ use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
 use crate::model::{Config, Step};
 use crate::raw::RawConfig;
 use crate::validate;
+use crate::warning::ConfigWarning;
 
 /// Default cap on include nesting depth (a backstop for pathological nesting;
 /// genuine cycles are caught precisely by [`ConfigError::IncludeCycle`], the
@@ -69,8 +70,25 @@ impl ConfigLoaderBuilder {
     /// Load and validate the configuration, returning the first fault on error.
     ///
     /// Walks the include graph into one merged unvalidated config, then runs the
-    /// semantic validation pass over it.
+    /// semantic validation pass over it. Any non-fatal deprecation warnings are
+    /// dropped — use [`Self::load_with_warnings`] to receive them.
     pub fn load(self) -> Result<Config, ConfigError> {
+        self.run().map(|(config, _warnings)| config)
+    }
+
+    /// Load and validate the configuration, returning the validated [`Config`]
+    /// **and** any non-fatal [`ConfigWarning`]s a successful load raised (currently
+    /// deprecated `service`-key spellings). Warnings ride only the `Ok` path: a
+    /// fatal config returns `Err` and drops them.
+    pub fn load_with_warnings(self) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        self.run()
+    }
+
+    /// The shared walk-then-validate core behind [`Self::load`] and
+    /// [`Self::load_with_warnings`]: walk the include graph into one merged
+    /// unvalidated config, then run the semantic validation pass over it, yielding
+    /// the [`Config`] paired with the warnings that pass drained.
+    fn run(self) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
         let fs = FsLoader;
         let loader: &dyn SourceLoader = match &self.loader {
             Some(boxed) => boxed.as_ref(),
@@ -150,6 +168,7 @@ impl Walk<'_> {
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) -> Result<(), ConfigError> {
         self.raw.unknown_props.extend(parsed.unknown_props);
         self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
+        self.raw.deprecations.extend(parsed.deprecations);
         for item in parsed.items {
             match item {
                 Item::Workflow(mut wf) => {

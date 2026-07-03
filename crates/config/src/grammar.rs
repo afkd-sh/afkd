@@ -15,7 +15,8 @@
 //! include-walk driver's job ([`crate::resolve`]).
 //!
 //! The **agent and service levels are fixed-key core blocks** (`{timeout,
-//! worker}` and `{root, trigger, on_trigger, init, cleanup}`): a key
+//! worker}` and `{work_dir, trigger, run, init, cleanup}`, with `root`/`on_trigger`
+//! accepted as deprecated aliases of `work_dir`/`run`): a key
 //! outside that set is recorded for
 //! [`crate::validate`] to reject, never folded into settings. The **vendor-blind
 //! generic settings tree** lives one level in — the body of a `trigger <kind> {
@@ -97,18 +98,23 @@ const COMMAND_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
 ];
-/// Properties of a `service` block. `on_trigger`/`init`/`cleanup` are the
-/// lifecycle step bodies (ADR-0012 §2): the per-fire body (`on_trigger`, formerly
+/// Properties of a `service` block — the **preferred** spellings, used as the
+/// "did you mean …?" candidate set (so a typo is steered toward these, never the
+/// deprecated aliases). `work_dir` is the working location (deprecated alias:
+/// `root`); `run`/`init`/`cleanup` are the lifecycle step bodies (ADR-0012 §2):
+/// `run` is the per-fire body (deprecated alias: `on_trigger`, itself once
 /// `steps`), the once-at-start body (`init`), and the once-at-stop body
-/// (`cleanup`). `steps` is **removed** — a config still using it is rejected as an
-/// unknown service key (ADR-0012 §3, a hard break). The service-level `sandbox`
-/// property is **removed** (ADR-0015 §3): confinement is applied only by wrapping
-/// a region in `in_sandbox`, so a `sandbox` line here now faults as an unknown
-/// service key.
+/// (`cleanup`). The deprecated aliases `root`/`on_trigger` are handled by explicit
+/// match arms in [`Productions::parse_service_def`] (each recording a
+/// [`DeprecatedKey`]), so they are deliberately **absent** from this candidate
+/// list. `steps` is **removed** — a config still using it is rejected as an unknown
+/// service key (ADR-0012 §3, a hard break). The service-level `sandbox` property is
+/// **removed** (ADR-0015 §3): confinement is applied only by wrapping a region in
+/// `in_sandbox`, so a `sandbox` line here now faults as an unknown service key.
 const SERVICE_KEYS: &[&str] = &[
-    "root",
+    "work_dir",
     "trigger",
-    "on_trigger",
+    "run",
     "init",
     "cleanup",
     "env",
@@ -165,6 +171,11 @@ pub(crate) struct ParsedFile {
     /// for the same reason: the grammar reads past the duplicate, so the fault is
     /// deferred to the semantic pass instead of silently overwriting the first.
     pub duplicate_blocks: Vec<DuplicateBlock>,
+    /// Deprecated-but-accepted service keys encountered (`root`/`on_trigger`), in
+    /// encounter order. Non-fatal: recorded here, merged forward, and lowered to a
+    /// [`ConfigWarning`](crate::ConfigWarning) that a successful load returns —
+    /// mirroring `unknown_props`/`duplicate_blocks`, but on the `Ok` path.
+    pub deprecations: Vec<DeprecatedKey>,
 }
 
 /// An unrecognized property key encountered inside a core block, recorded by the
@@ -178,6 +189,21 @@ pub(crate) struct UnknownProperty {
     pub context: &'static str,
     /// The nearest valid key for this block, when `key` is a plausible typo.
     pub suggestion: Option<String>,
+}
+
+/// A deprecated-but-accepted `service` key spelling encountered by the grammar,
+/// recorded (not rejected) so a successful load can surface a non-fatal
+/// [`ConfigWarning`](crate::ConfigWarning) telling the user to switch. One record
+/// per deprecated key per service — the per-occurrence granularity faults use.
+pub(crate) struct DeprecatedKey {
+    /// The deprecated key as written (`root` or `on_trigger`).
+    pub deprecated: &'static str,
+    /// The preferred key to switch to (`work_dir` or `run`).
+    pub preferred: &'static str,
+    /// Name of the service the deprecated key appeared in.
+    pub service: String,
+    /// Line the deprecated key appears on.
+    pub line: usize,
 }
 
 /// A repeated single-instance block recorded by the grammar for
@@ -237,7 +263,8 @@ pub(crate) struct RawService {
     pub name: String,
     /// Source line of the definition header.
     pub line: usize,
-    /// Working location; defaults to the current directory (`.`).
+    /// Working location; defaults to the current directory (`.`). Declared with the
+    /// preferred key `work_dir` (deprecated alias: `root`).
     pub root: PathBuf,
     /// The trigger shell, if one was declared.
     pub trigger: Option<Trigger>,
@@ -249,8 +276,9 @@ pub(crate) struct RawService {
     pub env: Vec<EnvBinding>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
-    /// The body run each time the trigger fires (`on_trigger`, formerly `steps` —
-    /// ADR-0012 §3).
+    /// The body run each time the trigger fires. Declared with the preferred key
+    /// `run` (deprecated alias: `on_trigger`, itself the earlier rename of `steps`
+    /// — ADR-0012 §3).
     pub on_trigger: Vec<Step>,
     /// The body run once at service stop (`cleanup`, ADR-0012 §2); empty by default.
     pub cleanup: Vec<Step>,
@@ -265,12 +293,14 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<ParsedFile, ConfigError> {
         depth: 0,
         unknown: Vec::new(),
         duplicates: Vec::new(),
+        deprecations: Vec::new(),
     };
     let items = p.parse_top_level()?;
     Ok(ParsedFile {
         items,
         unknown_props: p.unknown,
         duplicate_blocks: p.duplicates,
+        deprecations: p.deprecations,
     })
 }
 
@@ -284,6 +314,8 @@ struct Productions<'t> {
     unknown: Vec<UnknownProperty>,
     /// Repeated single-instance blocks recorded for the validation pass.
     duplicates: Vec<DuplicateBlock>,
+    /// Deprecated-but-accepted service keys recorded for the warning channel.
+    deprecations: Vec<DeprecatedKey>,
 }
 
 impl Productions<'_> {
@@ -441,6 +473,17 @@ impl Productions<'_> {
         // ADR-0043: absent ⇒ `true`, byte-for-byte today's always-armed service.
         let mut autostart = true;
 
+        // The preferred/deprecated key pairs are independent: `work_dir`↔`root` sets
+        // the same `root` field, `run`↔`on_trigger` the same `on_trigger` body.
+        // Track which spelling of each pair has been seen (and where) so writing
+        // BOTH spellings of one pair is an eager `ConflictingServiceKeys` fault — the
+        // same eager-raise idiom the `autostart` arm below uses — while mixing across
+        // pairs (`work_dir` + `on_trigger`) stays legal.
+        let mut saw_work_dir: Option<usize> = None;
+        let mut saw_root: Option<usize> = None;
+        let mut saw_run: Option<usize> = None;
+        let mut saw_on_trigger: Option<usize> = None;
+
         loop {
             self.cur.skip_separators();
             let Some(tok) = self.cur.peek().cloned() else {
@@ -452,9 +495,41 @@ impl Productions<'_> {
                     break;
                 }
                 TokKind::Word(w) => match w.as_str() {
-                    "root" => {
+                    // The working location. `work_dir` is preferred; `root` is the
+                    // accepted deprecated alias — both lower to the same `root`
+                    // field, so setting both is the ambiguous `ConflictingServiceKeys`
+                    // fault, raised eagerly.
+                    "work_dir" => {
+                        if saw_root.is_some() {
+                            return Err(ConfigError::ConflictingServiceKeys {
+                                service: name,
+                                preferred: "work_dir",
+                                deprecated: "root",
+                                line: tok.line,
+                            });
+                        }
                         self.cur.bump();
                         root = PathBuf::from(read_value(&mut self.cur));
+                        saw_work_dir = Some(tok.line);
+                    }
+                    "root" => {
+                        if saw_work_dir.is_some() {
+                            return Err(ConfigError::ConflictingServiceKeys {
+                                service: name,
+                                preferred: "work_dir",
+                                deprecated: "root",
+                                line: tok.line,
+                            });
+                        }
+                        self.cur.bump();
+                        root = PathBuf::from(read_value(&mut self.cur));
+                        saw_root = Some(tok.line);
+                        self.deprecations.push(DeprecatedKey {
+                            deprecated: "root",
+                            preferred: "work_dir",
+                            service: name.clone(),
+                            line: tok.line,
+                        });
                     }
                     "trigger" => {
                         self.cur.bump();
@@ -475,15 +550,48 @@ impl Productions<'_> {
                     }
                     // The lifecycle trio (ADR-0012 §2): each reads a trailing
                     // `{ body }` via `parse_steps`, the exact step-body grammar.
-                    // `on_trigger` is the per-fire body (renamed from `steps`, §3);
-                    // `init`/`cleanup` are once-per-lifetime. Following the existing
-                    // service single-block idiom (e.g. `sandbox`), a repeated block
-                    // here simply takes the last occurrence — there is no nested
-                    // settings to lose, so no duplicate record is warranted.
-                    "on_trigger" => {
+                    // The per-fire body is `run` (preferred), with `on_trigger` the
+                    // accepted deprecated alias (itself once `steps`, §3); `init`/
+                    // `cleanup` are once-per-lifetime. `run` and `on_trigger` both
+                    // lower to the same `on_trigger` field, so setting both is the
+                    // ambiguous `ConflictingServiceKeys` fault, raised eagerly.
+                    // Following the existing service single-block idiom (e.g. `env`),
+                    // a repeated block of the same spelling simply takes the last
+                    // occurrence — there is no nested settings to lose, so no
+                    // duplicate record is warranted.
+                    "run" => {
+                        if saw_on_trigger.is_some() {
+                            return Err(ConfigError::ConflictingServiceKeys {
+                                service: name,
+                                preferred: "run",
+                                deprecated: "on_trigger",
+                                line: tok.line,
+                            });
+                        }
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
                         on_trigger = self.parse_steps(open)?;
+                        saw_run = Some(tok.line);
+                    }
+                    "on_trigger" => {
+                        if saw_run.is_some() {
+                            return Err(ConfigError::ConflictingServiceKeys {
+                                service: name,
+                                preferred: "run",
+                                deprecated: "on_trigger",
+                                line: tok.line,
+                            });
+                        }
+                        self.cur.bump();
+                        let open = expect_open_brace(&mut self.cur, tok.line)?;
+                        on_trigger = self.parse_steps(open)?;
+                        saw_on_trigger = Some(tok.line);
+                        self.deprecations.push(DeprecatedKey {
+                            deprecated: "on_trigger",
+                            preferred: "run",
+                            service: name.clone(),
+                            line: tok.line,
+                        });
                     }
                     "init" => {
                         self.cur.bump();
@@ -601,8 +709,8 @@ impl Productions<'_> {
     /// Parse an `agent <name> { … }` into a vendor-blind [`Agent`] shell.
     ///
     /// The agent level is a **fixed-key core block** with `AGENT_KEYS = {timeout,
-    /// worker}`, isomorphic to a service's `{root, trigger,
-    /// on_trigger, …}`:
+    /// worker}`, isomorphic to a service's `{work_dir, trigger,
+    /// run, …}`:
     ///
     /// - `timeout <duration>` → the typed, core-guaranteed [`Agent::timeout`]
     ///   (default 1h); never a setting.
@@ -4801,5 +4909,174 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 None => prop_assert!(block.block("place").is_none()),
             }
         }
+    }
+
+    // --- service-key rename: work_dir/run preferred, root/on_trigger deprecated ---
+    //
+    // The two renames are the first (and only) users of the config layer's new
+    // non-fatal deprecation-warning channel. These lock the grammar half: the
+    // preferred keys lower identically to the aliases, each alias records
+    // exactly one warning, both spellings of one pair is a hard conflict , and
+    // `run` never clashes with the `run_cmd`/`run_workflow` step verbs .
+
+    /// Load a single in-memory main file, returning the config paired with any
+    /// non-fatal deprecation warnings the load raised.
+    fn load_with_warnings(src: &str) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let loader = MemoryLoader::new().with("afkd.conf", src);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_with_warnings()
+    }
+
+    /// The preferred `work_dir`/`run` keys load with **zero** warnings and
+    /// produce the **same** `Config` as the equivalent `root`/`on_trigger` source —
+    /// proving identical lowering (the alias behaves identically).
+    #[test]
+    fn preferred_keys_load_without_warnings_and_lower_identically() {
+        let preferred = load_with_warnings(
+            r#"service s { trigger interval { } work_dir "/tmp" run { run_cmd "true" } }"#,
+        )
+        .unwrap();
+        assert!(
+            preferred.1.is_empty(),
+            "preferred keys raise no deprecation warning: {:?}",
+            preferred.1
+        );
+
+        let alias =
+            load(r#"service s { trigger interval { } root "/tmp" on_trigger { run_cmd "true" } }"#)
+                .unwrap();
+        // Identical Config ⇒ same lowering (same root path, same on_trigger body).
+        assert_eq!(preferred.0, alias);
+        assert_eq!(alias.services[0].root, std::path::PathBuf::from("/tmp"));
+        assert_eq!(alias.services[0].on_trigger.len(), 1);
+    }
+
+    /// A `root`-only service raises exactly one `DeprecatedServiceKey`
+    /// (`root` → `work_dir`), and an `on_trigger`-only service one (`on_trigger` →
+    /// `run`); each rendered message says "is deprecated" and names both keys. The
+    /// config still loads (non-fatal).
+    #[test]
+    fn each_deprecated_alias_records_one_specific_warning() {
+        let (_, warnings) =
+            load_with_warnings(r#"service s { trigger interval { } root "/tmp" }"#).unwrap();
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::DeprecatedServiceKey {
+                deprecated: "root",
+                preferred: "work_dir",
+                service: "s".to_string(),
+                line: 1,
+            }]
+        );
+        let rendered = warnings[0].to_string();
+        assert!(rendered.contains("is deprecated"), "{rendered}");
+        assert!(
+            rendered.contains("root") && rendered.contains("work_dir"),
+            "{rendered}"
+        );
+
+        let (_, warnings) = load_with_warnings(
+            r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::DeprecatedServiceKey {
+                deprecated: "on_trigger",
+                preferred: "run",
+                service: "s".to_string(),
+                line: 1,
+            }]
+        );
+    }
+
+    /// A single service setting **both** spellings of one pair is a hard
+    /// `ConflictingServiceKeys` fault (each pair independently) — `work_dir` + `root`
+    /// and `run` + `on_trigger`.
+    #[test]
+    fn both_spellings_of_a_pair_is_a_conflict() {
+        let err =
+            load(r#"service s { trigger interval { } work_dir "/a" root "/b" }"#).unwrap_err();
+        match err {
+            ConfigError::ConflictingServiceKeys {
+                preferred,
+                deprecated,
+                service,
+                ..
+            } => {
+                assert_eq!(preferred, "work_dir");
+                assert_eq!(deprecated, "root");
+                assert_eq!(service, "s");
+            }
+            other => panic!("expected conflicting-service-keys, got {other:?}"),
+        }
+        let err = load(
+            r#"service s { trigger interval { } run { run_cmd "a" } on_trigger { run_cmd "b" } }"#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ConflictingServiceKeys {
+                preferred,
+                deprecated,
+                ..
+            } => {
+                assert_eq!(preferred, "run");
+                assert_eq!(deprecated, "on_trigger");
+            }
+            other => panic!("expected conflicting-service-keys, got {other:?}"),
+        }
+    }
+
+    /// The two pairs are independent, so `work_dir` +
+    /// `on_trigger` in one service is **legal** — it loads with exactly one warning
+    /// (for the `on_trigger` alias only).
+    #[test]
+    fn mixing_across_pairs_is_legal_with_one_warning() {
+        let (_, warnings) = load_with_warnings(
+            r#"service s { trigger interval { } work_dir "/tmp" on_trigger { run_cmd "true" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            warnings,
+            vec![ConfigWarning::DeprecatedServiceKey {
+                deprecated: "on_trigger",
+                preferred: "run",
+                service: "s".to_string(),
+                line: 1,
+            }]
+        );
+    }
+
+    /// `run` as a service property key does not clash with the `run_cmd` /
+    /// `run_workflow` step verbs — they occupy a different grammar position (a
+    /// step-body leading word vs. a service key). Both `run { run_cmd … }` and
+    /// `run { run_workflow … }` parse to the expected step, with no warning.
+    #[test]
+    fn run_service_key_does_not_clash_with_run_step_verbs() {
+        let (cfg, warnings) =
+            load_with_warnings(r#"service s { trigger interval { } run { run_cmd "true" } }"#)
+                .unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            cfg.services[0].on_trigger,
+            vec![Step::RunCmd {
+                cmd: "true".into(),
+                timeout: None,
+                detached: false
+            }]
+        );
+
+        let (cfg, warnings) =
+            load_with_warnings(r#"service s { trigger interval { } run { run_workflow ship } }"#)
+                .unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            cfg.services[0].on_trigger,
+            vec![Step::RunWorkflow {
+                name: "ship".into()
+            }]
+        );
     }
 }

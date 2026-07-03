@@ -7,7 +7,7 @@
 //! [`crate::grammar::RawService`] / [`crate::grammar::UnknownProperty`] flow
 //! forward into both stages.
 
-use crate::grammar::{DuplicateBlock, RawService, UnknownProperty};
+use crate::grammar::{DeprecatedKey, DuplicateBlock, RawService, UnknownProperty};
 use crate::model::{Agent, Sandbox, SparklineStyleSetting, Workflow};
 
 /// The merged, *unvalidated* configuration the include walk assembles: model
@@ -30,6 +30,10 @@ pub(crate) struct RawConfig {
     /// Repeated single-instance blocks (`worker`/`trigger`) recorded across every
     /// file, in encounter order, for [`crate::validate`] to reject.
     pub duplicate_blocks: Vec<DuplicateBlock>,
+    /// Deprecated-but-accepted service keys (`root`/`on_trigger`) recorded across
+    /// every file, in encounter order, for [`crate::validate`] to lower into the
+    /// non-fatal [`ConfigWarning`](crate::ConfigWarning)s a successful load returns.
+    pub deprecations: Vec<DeprecatedKey>,
     /// Every top-level `sparkline_style` directive, in encounter order across all
     /// files, for [`crate::validate`] to collapse: none ⇒ `None`, one ⇒ that
     /// setting, two or more ⇒ a `DuplicateSparklineStyle` fault (the process-global

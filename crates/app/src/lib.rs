@@ -40,7 +40,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, AgentOverride, Config, ConfigError, ConfigLoader, Sandbox, Service, Step, Workflow,
+    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Sandbox, Service, Step,
+    Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::interrupt::SignalSource;
@@ -137,10 +138,30 @@ const WATCH_KIND: &str = "watch";
 ///
 /// A missing or unreadable main file surfaces as a structured
 /// [`ConfigError::ReadMainConfig`] (ADR-0002/0003), not as a generic error.
+///
+/// This is the **single chokepoint** every config-loading command funnels through
+/// — the run path (`cli::run_mode → load`) and the diagnostics
+/// (`validate`/`doctor → load_and_build → load`) — so any non-fatal
+/// [`ConfigWarning`] the load raises (currently deprecated `service`-key spellings)
+/// is emitted to stderr **here**, reaching every surface with no CLI wiring churn.
+/// The warning is non-fatal by construction: it is emitted only on the `Ok` path,
+/// then the `Config` is returned unchanged.
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
-    ConfigLoader::builder()
+    let (config, warnings) = ConfigLoader::builder()
         .root(path.as_ref().to_path_buf())
-        .load()
+        .load_with_warnings()?;
+    emit_config_warnings(&warnings);
+    Ok(config)
+}
+
+/// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
+/// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`,
+/// [`SupervisorBuild::Refused`]). The canonical wording lives in the config layer
+/// ([`ConfigWarning`]'s `Display`); the app only prints it.
+fn emit_config_warnings(warnings: &[ConfigWarning]) {
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
 }
 
 /// Load and validate the configuration at `path` through **both** layers — the

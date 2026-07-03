@@ -18,14 +18,18 @@ use crate::error::ConfigError;
 use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
 use crate::raw::RawConfig;
 use crate::settings::SettingsValue;
+use crate::warning::ConfigWarning;
 
-/// Validate the merged configuration and lower it into a [`Config`].
+/// Validate the merged configuration and lower it into a [`Config`], returning it
+/// paired with any non-fatal [`ConfigWarning`]s (currently deprecated `service`-key
+/// spellings) the load raised.
 ///
 /// Faults are reported in a fixed precedence — name uniqueness, then duplicate
 /// `worker`/`trigger` blocks, then the service-trigger rule and sandbox-reference
 /// resolution, then unknown properties — so a single deterministic fault surfaces
-/// regardless of source order.
-pub(crate) fn validate(raw: RawConfig) -> Result<Config, ConfigError> {
+/// regardless of source order. Warnings ride only the success path: a fatal config
+/// returns `Err` before they are lowered (they are non-fatal by construction).
+pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
     check_unique_names(&raw)?;
     reject_duplicate_blocks(&raw.duplicate_blocks)?;
     let services = lower_services(raw.services)?;
@@ -43,13 +47,33 @@ pub(crate) fn validate(raw: RawConfig) -> Result<Config, ConfigError> {
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services)?;
     let sparkline_style = collapse_sparkline_style(raw.sparkline_styles)?;
-    Ok(Config {
+    // Only reached on the success path: lower each recorded deprecated-key
+    // occurrence into its public warning, in encounter order.
+    let warnings = raw
+        .deprecations
+        .into_iter()
+        .map(lower_deprecation)
+        .collect();
+    let config = Config {
         workflows: raw.workflows,
         services,
         agents: raw.agents,
         sandboxes: raw.sandboxes,
         sparkline_style,
-    })
+    };
+    Ok((config, warnings))
+}
+
+/// Lower one recorded [`DeprecatedKey`](crate::grammar::DeprecatedKey) into its
+/// public [`ConfigWarning`]. A pure field carry-over — the canonical wording lives
+/// in [`ConfigWarning`]'s `Display`, phrased once (as faults are).
+fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
+    ConfigWarning::DeprecatedServiceKey {
+        deprecated: dep.deprecated,
+        preferred: dep.preferred,
+        service: dep.service,
+        line: dep.line,
+    }
 }
 
 /// Collapse the encountered top-level `sparkline_style` directives into the single
@@ -520,11 +544,17 @@ mod tests {
     }
 
     #[test]
-    fn unknown_property_suggestion_is_exposed_via_the_accessor() {
+    fn unknown_property_suggestion_points_at_the_preferred_keys() {
+        // Typos are steered toward the PREFERRED spellings — a near-miss of
+        // `work_dir` suggests `work_dir`, a near-miss of `run` suggests `run`.
+        let err = load(r#"service s { trigger interval { } work_dr "/x" }"#).unwrap_err();
+        assert_eq!(err.suggestion(), Some("work_dir"));
+        let err = load(r#"service s { trigger interval { } rn "/x" }"#).unwrap_err();
+        assert_eq!(err.suggestion(), Some("run"));
+        // The deprecated `root` is no longer a candidate, so a `rooot` typo no
+        // longer resolves to it (it steers elsewhere, never to `root`).
         let err = load(r#"service s { trigger interval { } rooot "/x" }"#).unwrap_err();
-        // A near miss earns a specific candidate, carried as data on the error so the
-        // renderer can format the hint without knowing any key list.
-        assert_eq!(err.suggestion(), Some("root"));
+        assert_ne!(err.suggestion(), Some("root"));
     }
 
     #[test]
