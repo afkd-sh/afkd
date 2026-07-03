@@ -64,6 +64,7 @@ use afkd_system::{
     ServiceRunner, SignalListener, SystemClock, SystemLogClock, SystemWallClock,
 };
 use afkd_trello::{TrelloClient, TrelloTrigger};
+use afkd_tui::{SparkStyle, DEFAULT_SPARK_STYLE};
 
 mod bootstrap;
 pub use bootstrap::{bootstrap_home, BootstrapError};
@@ -1432,6 +1433,29 @@ fn build_worker_router(
     Ok((Arc::new(WorkerRouter { workers }), requirements))
 }
 
+/// Resolve the config's process-global `sparkline_style` directive to a concrete
+/// [`SparkStyle`] (ADR-0036): the default [`DEFAULT_SPARK_STYLE`] when the key is
+/// omitted, else `SparkStyle::from_token` of the stored token — the **sole** owner
+/// of the token↔style mapping. An unrecognized token is a load-time
+/// [`ConfigError::InvalidSparklineStyle`] carrying the directive's line, so a bad
+/// value surfaces through the normal config-error banner on every entry path.
+///
+/// Pure (no I/O), so calling it inside the hermetic [`build_services`] chokepoint
+/// (ADR-0010) faults an invalid value on every path that builds the config, while
+/// [`run_interactive`] calls it once more before entering raw mode to resolve the
+/// style it hands into the shell.
+pub(crate) fn spark_style(config: &Config) -> Result<SparkStyle, ConfigError> {
+    match &config.sparkline_style {
+        None => Ok(DEFAULT_SPARK_STYLE),
+        Some(sel) => {
+            SparkStyle::from_token(&sel.value).ok_or_else(|| ConfigError::InvalidSparklineStyle {
+                value: sel.value.clone(),
+                line: sel.line,
+            })
+        }
+    }
+}
+
 /// Assemble one [`SupervisedService`] per service in `config`, validating every
 /// agent and trigger through its provider.
 ///
@@ -1447,6 +1471,12 @@ fn build_services(
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
+    // Resolve the process-global sparkline style so an invalid `sparkline_style`
+    // value faults here — the universal construction chokepoint — on every path
+    // (`validate`/`doctor`/`run`/`run_interactive`), beside the sandbox-policy
+    // check below. Pure and hermetic (no I/O); the resolved value is consumed by
+    // `run_interactive`, so the result is discarded here.
+    spark_style(config)?;
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
     let (router, worker_requirements) = build_worker_router(&providers, &agents, process_groups)?;
@@ -2529,6 +2559,40 @@ mod tests {
             .root("afkd.conf")
             .load()
             .unwrap()
+    }
+
+    /// `spark_style` resolves each configured token to its style, defaults to
+    /// [`DEFAULT_SPARK_STYLE`] when the directive is omitted, and faults with the
+    /// offending line on an unknown value — the sole token→style seam (the token
+    /// table lives in `SparkStyle::from_token`, so the app owns only the fault).
+    #[test]
+    fn spark_style_resolves_tokens_default_and_invalid() {
+        assert_eq!(
+            spark_style(&load_src("sparkline_style block\n")).unwrap(),
+            SparkStyle::Block
+        );
+        assert_eq!(
+            spark_style(&load_src("sparkline_style braille\n")).unwrap(),
+            SparkStyle::Braille
+        );
+        assert_eq!(
+            spark_style(&load_src("sparkline_style ascii\n")).unwrap(),
+            SparkStyle::Ascii
+        );
+        // Omitted ⇒ the default, which is Block (ADR-0036).
+        assert_eq!(DEFAULT_SPARK_STYLE, SparkStyle::Block);
+        assert_eq!(
+            spark_style(&load_src("workflow w { break }\n")).unwrap(),
+            DEFAULT_SPARK_STYLE
+        );
+        // An unknown token faults, carrying the directive's line.
+        match spark_style(&load_src("sparkline_style fancy\n")) {
+            Err(ConfigError::InvalidSparklineStyle { value, line }) => {
+                assert_eq!(value, "fancy");
+                assert_eq!(line, 1);
+            }
+            other => panic!("expected InvalidSparklineStyle, got {other:?}"),
+        }
     }
 
     #[test]

@@ -339,6 +339,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
         ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
         ConfigError::InvalidSetting { .. } => "InvalidSetting",
+        ConfigError::DuplicateSparklineStyle { .. } => "DuplicateSparklineStyle",
+        ConfigError::InvalidSparklineStyle { .. } => "InvalidSparklineStyle",
     }
 }
 

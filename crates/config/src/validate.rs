@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::error::ConfigError;
-use crate::model::{Config, EnvBinding, Sandbox, Service, Step, Workflow};
+use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
 use crate::raw::RawConfig;
 use crate::settings::SettingsValue;
 
@@ -42,12 +42,36 @@ pub(crate) fn validate(raw: RawConfig) -> Result<Config, ConfigError> {
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services)?;
+    let sparkline_style = collapse_sparkline_style(raw.sparkline_styles)?;
     Ok(Config {
         workflows: raw.workflows,
         services,
         agents: raw.agents,
         sandboxes: raw.sandboxes,
+        sparkline_style,
     })
+}
+
+/// Collapse the encountered top-level `sparkline_style` directives into the single
+/// process-global setting: none ⇒ `None`, exactly one ⇒ that setting, two or more
+/// ⇒ a hard [`ConfigError::DuplicateSparklineStyle`] naming the first two source
+/// lines (mirroring how [`ConfigError::DuplicateDefinition`] reports first +
+/// repeat). The directive is process-global, so a second one — in the same file or
+/// pulled in via an `include` — is a mistake, not a silent override.
+fn collapse_sparkline_style(
+    styles: Vec<SparklineStyleSetting>,
+) -> Result<Option<SparklineStyleSetting>, ConfigError> {
+    let mut iter = styles.into_iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if let Some(second) = iter.next() {
+        return Err(ConfigError::DuplicateSparklineStyle {
+            first_line: first.line,
+            second_line: second.line,
+        });
+    }
+    Ok(Some(first))
 }
 
 /// Reject the first repeated single-instance block (a second `worker` in an
@@ -885,5 +909,102 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::BreakEscapesParallel { .. }));
+    }
+
+    // ---- sparkline_style: the process-global top-level directive ------------------
+
+    /// Each of the three tokens parses to `Config.sparkline_style == Some({ value,
+    /// line })` carrying the raw token verbatim and the directive's source line —
+    /// stored opaquely (the config never maps it to a style).
+    #[test]
+    fn sparkline_style_stores_the_raw_token_and_line() {
+        for token in ["block", "braille", "ascii"] {
+            let cfg = load(&format!("sparkline_style {token}\n")).unwrap();
+            let sel = cfg
+                .sparkline_style
+                .expect("the directive is stored as Some");
+            assert_eq!(sel.value, token);
+            assert_eq!(sel.line, 1, "the directive is on line 1");
+        }
+        // A directive below other content carries its actual line.
+        let cfg = load("workflow w { break }\nsparkline_style ascii\n").unwrap();
+        assert_eq!(cfg.sparkline_style.unwrap().line, 2);
+    }
+
+    /// An omitted directive leaves the setting `None` (the default is resolved by
+    /// the wiring layer, not stored here).
+    #[test]
+    fn omitted_sparkline_style_is_none() {
+        assert!(load("workflow w { break }\n")
+            .unwrap()
+            .sparkline_style
+            .is_none());
+    }
+
+    /// Two directives — in one file, or one pulled in via an `include` — are a hard
+    /// `DuplicateSparklineStyle` naming the two source lines, not a silent override.
+    #[test]
+    fn duplicate_sparkline_style_is_rejected() {
+        let err = load("sparkline_style block\nsparkline_style ascii\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateSparklineStyle {
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 2);
+            }
+            other => panic!("expected DuplicateSparklineStyle, got {other:?}"),
+        }
+        // The duplicate spans files: one in the root, one in an included file.
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "sparkline_style block\ninclude \"more.conf\"\n",
+            )
+            .with("more.conf", "sparkline_style braille\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateSparklineStyle { .. }));
+    }
+
+    /// A quoted value (`sparkline_style "block"`) is a grammar fault — the style is
+    /// a case-sensitive bare word — surfaced as `UnexpectedTopLevel`, not silently
+    /// accepted as `Block` and not an `InvalidSparklineStyle`.
+    #[test]
+    fn quoted_sparkline_style_value_is_rejected() {
+        let err = load("sparkline_style \"block\"\n").unwrap_err();
+        match err {
+            ConfigError::UnexpectedTopLevel { word, line } => {
+                assert_eq!(word, "sparkline_style");
+                assert_eq!(line, 1);
+            }
+            other => panic!("expected UnexpectedTopLevel, got {other:?}"),
+        }
+    }
+
+    /// A bare `sparkline_style` with no value (newline/EOF) is the same
+    /// `UnexpectedTopLevel` grammar fault, so no empty-value item reaches the app.
+    #[test]
+    fn missing_sparkline_style_value_is_rejected() {
+        for src in ["sparkline_style\n", "sparkline_style"] {
+            let err = load(src).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::UnexpectedTopLevel { ref word, .. } if word == "sparkline_style"),
+                "expected UnexpectedTopLevel for {src:?}, got {err:?}"
+            );
+        }
+    }
+
+    /// An unknown bare word (`fancy`) *parses* — value validity is a wiring concern,
+    /// not the grammar's — so the config loads with the token stored opaquely and
+    /// only the app's `spark_style` rejects it.
+    #[test]
+    fn unknown_sparkline_style_token_parses_opaquely() {
+        let cfg = load("sparkline_style fancy\n").unwrap();
+        assert_eq!(cfg.sparkline_style.unwrap().value, "fancy");
     }
 }

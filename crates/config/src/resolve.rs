@@ -165,6 +165,7 @@ impl Walk<'_> {
                 }
                 Item::Agent(ag) => self.raw.agents.push(ag),
                 Item::Sandbox(sb) => self.raw.sandboxes.push(sb),
+                Item::SparklineStyle(sel) => self.raw.sparkline_styles.push(sel),
                 Item::Include { target, line } => {
                     let resolved = resolve_include(file, Path::new(&target));
                     self.parse_file(&resolved, Origin::Include { line })?;

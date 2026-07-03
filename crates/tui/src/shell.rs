@@ -34,7 +34,7 @@ use crate::infoview::{info_view, InfoView};
 use crate::layout::{list_view, ListView, Row, COLUMN_HEADERS};
 use crate::logview::{log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, RING_CAPACITY_FLOOR};
-use crate::sparkline::{SparkStyle, DEFAULT_SPARK_STYLE};
+use crate::sparkline::SparkStyle;
 
 /// A control the user asked of the shell, handed back to the app.
 ///
@@ -309,9 +309,10 @@ const SERVICE_COL_MAX: u16 = 24;
 const SERVICE_COL_PAD: u16 = 1;
 
 impl Shell {
-    /// Enter raw mode and the alternate screen, restoring on drop. Selects the
-    /// default ([`DEFAULT_SPARK_STYLE`]) high-resolution sparkline style (ADR-0036).
-    pub fn enter() -> io::Result<Self> {
+    /// Enter raw mode and the alternate screen, restoring on drop. Renders its
+    /// sparklines in `style` — the config-selected (or defaulted) glyph style the
+    /// caller resolved (ADR-0036).
+    pub fn enter(style: SparkStyle) -> io::Result<Self> {
         // Install the panic hook before raw mode, so even a panic during `Terminal`
         // construction below restores the terminal and prints visibly.
         let panic_guard = PanicGuard::install();
@@ -321,7 +322,7 @@ impl Shell {
             terminal,
             _guard: guard,
             _panic_guard: panic_guard,
-            style: DEFAULT_SPARK_STYLE,
+            style,
             color: color_enabled(),
             table_state: TableState::default(),
             anchor: Instant::now(),
@@ -1324,6 +1325,9 @@ fn translate_filter_key(key: KeyEvent) -> Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The default style the `list_view` unit tests below render with; the shell's
+    // own `style` now comes from config (see `Shell::enter`), so this is test-only.
+    use crate::sparkline::DEFAULT_SPARK_STYLE;
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -2533,7 +2537,9 @@ mod tests {
         let render_at = |w: u16| {
             let service_w = service_col_width(&m);
             let activity_w = activity_col_width(w, service_w);
-            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+            // Pinned to Braille: this counts the Braille lane's cells, not the
+            // (now Block) default.
+            let view = list_view(&m, now, SparkStyle::Braille, activity_w);
             let mut state = TableState::default();
             let mut terminal = Terminal::new(TestBackend::new(w, 24)).unwrap();
             terminal
@@ -2634,7 +2640,9 @@ mod tests {
         let now = start + Duration::from_secs(cap as u64);
 
         let activity_w = activity_col_width(WIDE, service_w);
-        let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+        // Pinned to Braille: the baseline-pad/full-cell lane behavior asserted below is
+        // a Braille-style property (the default is now Block).
+        let view = list_view(&m, now, SparkStyle::Braille, activity_w);
         let mut state = TableState::default();
         let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
         terminal
@@ -2690,7 +2698,9 @@ mod tests {
         let now = start + Duration::from_secs(3);
 
         let activity_w = activity_col_width(WIDE, service_w);
-        let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+        // Pinned to Braille: the continuous baseline-pad lane asserted below is a
+        // Braille-style property (the default is now Block).
+        let view = list_view(&m, now, SparkStyle::Braille, activity_w);
         let mut state = TableState::default();
         let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
         terminal

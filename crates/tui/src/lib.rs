@@ -54,7 +54,7 @@ pub use model::{
     Badge, CardModel, DashboardModel, Filter, LogScroll, RunState, UiIntent, UiState, ViewMode,
 };
 pub use shell::{Control, Shell};
-pub use sparkline::{sparkline, SparkStyle};
+pub use sparkline::{sparkline, SparkStyle, DEFAULT_SPARK_STYLE};
 
 /// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the
 /// app attaches to the [`Supervisor`](afkd_engine::supervisor::Supervisor) (via

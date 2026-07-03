@@ -48,8 +48,8 @@ mod validate;
 pub use error::ConfigError;
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
-    variant_name, Agent, AgentOverride, Config, EnvBinding, Prompt, Sandbox, Service, Step,
-    Trigger, Workflow,
+    variant_name, Agent, AgentOverride, Config, EnvBinding, Prompt, Sandbox, Service,
+    SparklineStyleSetting, Step, Trigger, Workflow,
 };
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};

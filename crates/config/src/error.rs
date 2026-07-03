@@ -367,6 +367,35 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// The process-global top-level `sparkline_style` directive was declared more
+    /// than once (in one file or across an `include`). A hard error rather than a
+    /// silent override — the style is a single global choice — mirroring
+    /// [`Self::DuplicateDefinition`]'s first + repeat reporting.
+    #[error(
+        "duplicate sparkline_style directive: first at line {first_line}, \
+         repeated at line {second_line}"
+    )]
+    DuplicateSparklineStyle {
+        /// Line of the first (kept) directive.
+        first_line: usize,
+        /// Line of the repeated directive.
+        second_line: usize,
+    },
+
+    /// A top-level `sparkline_style` directive named a token no glyph style serves
+    /// (e.g. `sparkline_style fancy`, or a mis-cased `Block`). Raised by the wiring
+    /// layer (which owns the token↔style mapping), not the grammar: the config
+    /// stores the token opaquely and only the TUI-aware app knows the valid set.
+    /// The message deliberately does **not** enumerate the valid tokens — that list
+    /// lives solely in `SparkStyle::from_token`.
+    #[error("invalid sparkline_style value `{value}` (line {line})")]
+    InvalidSparklineStyle {
+        /// The unrecognized style token as written.
+        value: String,
+        /// Line of the offending directive.
+        line: usize,
+    },
+
     /// A vendor setting failed its provider's validation at wiring time.
     ///
     /// Vendor settings live in a generic settings tree the core never interprets

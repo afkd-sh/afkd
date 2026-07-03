@@ -3,10 +3,11 @@
 //!
 //! **Pure**: a total function from `&[u32]` to a `String`, no TTY, no clock, no
 //! allocation beyond the result. Three glyph styles form a degradation ladder
-//! (ADR-0036): a high-resolution **Braille** style (the hardcoded default — two
-//! sub-columns × four dot-rows per cell, packing two samples per cell), a Unicode block
-//! ramp, and a 4-glyph ASCII fallback. No high-res glyph leaks into the block/ASCII
-//! output and vice-versa, and every style renders one BMP, EAW-narrow cell per glyph.
+//! (ADR-0036): a high-resolution **Braille** style (two sub-columns × four dot-rows
+//! per cell, packing two samples per cell), a **Block** ramp (the hardcoded default —
+//! seven lower-eighth Block Elements), and a 4-glyph ASCII fallback. No high-res glyph
+//! leaks into the block/ASCII output and vice-versa, and every style renders one BMP,
+//! EAW-narrow cell per glyph.
 //!
 //! **Absolute scaling** (ADR-0036): each sample is scaled against a fixed busy ceiling
 //! ([`BUSY_CEILING_MS`]) rather than relative to the window's own min/max — a sample of
@@ -18,7 +19,7 @@
 //!
 //! **Width policy** (ADR-0036): the caller passes the target glyph `width`; the renderer
 //! shows the **newest** samples that fit — `width` cells, consuming `width ×
-//! samples_per_cell` samples (2 for Braille, 1 for Unicode/Ascii), oldest-left. `width ==
+//! samples_per_cell` samples (2 for Braille, 1 for Block/Ascii), oldest-left. `width ==
 //! 0` or empty input ⇒ the empty string.
 //!
 //! **Liveness gate** (ADR-0036): the caller also passes whether the service is `alive`
@@ -36,21 +37,43 @@
 pub enum SparkStyle {
     /// High-resolution Braille (`U+2800`–`U+28FF`): two sub-columns × four dot-rows per
     /// cell, packing **two** samples per cell (the effective resolution above the block
-    /// ramp). The hardcoded default ([`DEFAULT_SPARK_STYLE`]). Single code point, BMP, no
-    /// variation selector, EAW-narrow on non-CJK terminals — width-stable.
+    /// ramp). The higher-resolution opt-in above the default [`Block`](SparkStyle::Block)
+    /// ramp. Single code point, BMP, no variation selector, EAW-narrow on non-CJK
+    /// terminals — width-stable.
     Braille,
-    /// The Unicode block ramp `▁▂▃▄▅▆▇` (seven levels).
-    Unicode,
-    /// The ASCII fallback `.:-=` (four levels) for non-Unicode terminals.
+    /// The lower-eighth Block Elements ramp `▁▂▃▄▅▆▇` (`U+2581`–`U+2587`, seven
+    /// levels). Named by its glyph family — both this and Braille are Unicode, so
+    /// "Block" is what distinguishes it.
+    Block,
+    /// The ASCII fallback `.-+#` (four levels) for terminals with poor Unicode
+    /// coverage.
     Ascii,
 }
 
-/// The unconditional default sparkline style (ADR-0036): the high-resolution
-/// [`Braille`](SparkStyle::Braille) variant. The single source of truth both `layout.rs`
-/// and `shell.rs` reference, so the default lives in exactly one place. No
-/// terminal-capability detection gates it — the default is hardcoded, exactly as the
-/// previous `Unicode` default was.
-pub const DEFAULT_SPARK_STYLE: SparkStyle = SparkStyle::Braille;
+/// The unconditional default sparkline style (ADR-0036): the [`Block`](SparkStyle::Block)
+/// ramp. Block Elements render correctly on essentially any font, so this is the
+/// safe-on-any-terminal default; the higher-resolution [`Braille`](SparkStyle::Braille)
+/// style is an opt-in for terminals with good Braille coverage
+/// (`sparkline_style braille`). The single source of truth both `layout.rs` and
+/// `shell.rs` reference, so the default lives in exactly one place. No
+/// terminal-capability detection gates it — the default is hardcoded.
+pub const DEFAULT_SPARK_STYLE: SparkStyle = SparkStyle::Block;
+
+impl SparkStyle {
+    /// Map a configured `sparkline_style` token to its style, or `None` for any
+    /// unrecognized word. The **sole** place the three token strings live, so the
+    /// enum stays the single source of truth for the value↔style mapping. Bare
+    /// lowercase words, case-sensitive — matching the `parse_bool`/`parse_duration`
+    /// convention (so `Block`/`BLOCK` are invalid, not fuzzy-matched).
+    pub fn from_token(s: &str) -> Option<SparkStyle> {
+        match s {
+            "block" => Some(SparkStyle::Block),
+            "braille" => Some(SparkStyle::Braille),
+            "ascii" => Some(SparkStyle::Ascii),
+            _ => None,
+        }
+    }
+}
 
 /// The per-sample magnitude (ms) that reads as **fully busy** — the top of the absolute
 /// scale (ADR-0036). Fixed to one `SAMPLE_CADENCE` worth of busy time (1000 ms): a
@@ -60,10 +83,11 @@ pub const DEFAULT_SPARK_STYLE: SparkStyle = SparkStyle::Braille;
 /// drift-guard test (shell.rs) fails loudly if it ever diverges from `SAMPLE_CADENCE`.
 pub(crate) const BUSY_CEILING_MS: u32 = 1000;
 
-/// The Unicode block ramp, low → high.
-const UNICODE_RAMP: &[char] = &['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
-/// The ASCII fallback ramp, low → high.
-const ASCII_RAMP: &[char] = &['.', ':', '-', '='];
+/// The Block Elements ramp, low → high.
+const BLOCK_RAMP: &[char] = &['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
+/// The ASCII fallback ramp, low → high — monotonic in both height and ink so a
+/// rising series reads as a ramp (`.` < `-` < `+` < `#`).
+const ASCII_RAMP: &[char] = &['.', '-', '+', '#'];
 
 /// The left Braille sub-column dot bits, bottom → top (dots 7, 3, 2, 1). Lighting the
 /// bottom `h` of these draws a left bar of height `h`.
@@ -76,7 +100,7 @@ const BRAILLE_RIGHT: [u8; 4] = [0x80, 0x20, 0x10, 0x08];
 fn samples_per_cell(style: SparkStyle) -> usize {
     match style {
         SparkStyle::Braille => 2,
-        SparkStyle::Unicode | SparkStyle::Ascii => 1,
+        SparkStyle::Block | SparkStyle::Ascii => 1,
     }
 }
 
@@ -106,7 +130,7 @@ pub fn sparkline(counts: &[u32], style: SparkStyle, width: usize, alive: bool) -
     let tail = &counts[counts.len() - shown..];
     match style {
         SparkStyle::Braille => braille_cells(tail, alive, width),
-        SparkStyle::Unicode => ramp_cells(tail, UNICODE_RAMP),
+        SparkStyle::Block => ramp_cells(tail, BLOCK_RAMP),
         SparkStyle::Ascii => ramp_cells(tail, ASCII_RAMP),
     }
 }
@@ -122,7 +146,7 @@ fn level(ms: u32, levels: usize) -> usize {
     (pos as usize).min(top)
 }
 
-/// Render `samples` onto a one-per-cell glyph `ramp` by absolute scaling (the Unicode and
+/// Render `samples` onto a one-per-cell glyph `ramp` by absolute scaling (the Block and
 /// ASCII styles).
 fn ramp_cells(samples: &[u32], ramp: &[char]) -> String {
     samples
@@ -218,7 +242,7 @@ mod tests {
 
     #[test]
     fn empty_is_empty_string() {
-        for style in [SparkStyle::Braille, SparkStyle::Unicode, SparkStyle::Ascii] {
+        for style in [SparkStyle::Braille, SparkStyle::Block, SparkStyle::Ascii] {
             // Empty input is "" on both liveness paths — an alive lane with a truly empty
             // ring (the pre-first-sample frame) is still blank, not baseline-padded.
             assert_eq!(sparkline(&[], style, 8, false), "");
@@ -228,7 +252,7 @@ mod tests {
 
     #[test]
     fn width_zero_is_empty() {
-        for style in [SparkStyle::Braille, SparkStyle::Unicode, SparkStyle::Ascii] {
+        for style in [SparkStyle::Braille, SparkStyle::Block, SparkStyle::Ascii] {
             assert_eq!(sparkline(&[10, 20, 30], style, 0, false), "");
         }
     }
@@ -245,7 +269,7 @@ mod tests {
             vec![0, CEILING, u32::MAX],
             vec![1, 2, 3, 4, 5, 6, 7],
         ];
-        for style in [SparkStyle::Braille, SparkStyle::Unicode, SparkStyle::Ascii] {
+        for style in [SparkStyle::Braille, SparkStyle::Block, SparkStyle::Ascii] {
             for counts in inputs {
                 for width in 0..=10 {
                     for alive in [false, true] {
@@ -271,7 +295,7 @@ mod tests {
         );
         // The ramps are one sample per cell: ≥ W samples fill exactly W.
         assert_eq!(
-            sparkline(&samples, SparkStyle::Unicode, 8, false)
+            sparkline(&samples, SparkStyle::Block, 8, false)
                 .chars()
                 .count(),
             8
@@ -301,7 +325,7 @@ mod tests {
         );
         // A ramp with n < W samples ⇒ n cells (ramps ignore the liveness gate).
         assert_eq!(
-            sparkline(&[CEILING; 3], SparkStyle::Unicode, 8, false)
+            sparkline(&[CEILING; 3], SparkStyle::Block, 8, false)
                 .chars()
                 .count(),
             3
@@ -333,15 +357,15 @@ mod tests {
     fn width_policy_shows_the_newest_samples() {
         // Oldest-left, newest-fit: a window wider than the column drops the oldest samples.
         // Two ramp cells fit; the two NEWEST (busy) samples win over the older idle ones.
-        let s = sparkline(&[0, 0, CEILING, CEILING], SparkStyle::Unicode, 2, false);
+        let s = sparkline(&[0, 0, CEILING, CEILING], SparkStyle::Block, 2, false);
         assert_eq!(s, "▇▇");
     }
 
     // ---- Higher resolution ---------------------------------------------------
 
     #[test]
-    fn default_style_is_high_res() {
-        assert_eq!(DEFAULT_SPARK_STYLE, SparkStyle::Braille);
+    fn default_style_is_block() {
+        assert_eq!(DEFAULT_SPARK_STYLE, SparkStyle::Block);
     }
 
     #[test]
@@ -366,9 +390,35 @@ mod tests {
     // ---- Degradation ladder + no leak ----------------------------------------
 
     #[test]
-    fn unicode_uses_only_block_ramp() {
-        let s = sparkline(&[0, 250, 500, 750, CEILING], SparkStyle::Unicode, 5, false);
-        assert!(s.chars().all(|c| UNICODE_RAMP.contains(&c)), "got {s:?}");
+    fn block_uses_only_block_ramp() {
+        let s = sparkline(&[0, 250, 500, 750, CEILING], SparkStyle::Block, 5, false);
+        assert!(s.chars().all(|c| BLOCK_RAMP.contains(&c)), "got {s:?}");
+    }
+
+    #[test]
+    fn ascii_ramp_is_the_monotonic_glyphs() {
+        // The fixed fallback ramp is `.-+#` — length 4, exact order, all distinct
+        // (monotonic in both height and ink so a rising series reads as a ramp).
+        assert_eq!(ASCII_RAMP, ['.', '-', '+', '#']);
+        let mut sorted = ASCII_RAMP.to_vec();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            ASCII_RAMP.len(),
+            "every ramp glyph is distinct"
+        );
+    }
+
+    #[test]
+    fn from_token_maps_the_three_tokens() {
+        // The sole token table maps the three bare lowercase words and rejects
+        // anything else — case-sensitive, no fuzzy matching.
+        assert_eq!(SparkStyle::from_token("block"), Some(SparkStyle::Block));
+        assert_eq!(SparkStyle::from_token("braille"), Some(SparkStyle::Braille));
+        assert_eq!(SparkStyle::from_token("ascii"), Some(SparkStyle::Ascii));
+        for bad in ["fancy", "Block", "BLOCK", ""] {
+            assert_eq!(SparkStyle::from_token(bad), None, "{bad:?} is not a token");
+        }
     }
 
     #[test]
@@ -397,7 +447,7 @@ mod tests {
         // Each output char is one BMP scalar (≤ 3 UTF-8 bytes), no combining/variation
         // selector — the width-stability guarantee the table alignment relies on.
         let counts = [0, 250, 500, 750, CEILING];
-        for style in [SparkStyle::Braille, SparkStyle::Unicode, SparkStyle::Ascii] {
+        for style in [SparkStyle::Braille, SparkStyle::Block, SparkStyle::Ascii] {
             for c in sparkline(&counts, style, 8, false).chars() {
                 assert!(c.len_utf8() <= 3, "{c:?} ({style:?}) is a single BMP cell");
             }
@@ -409,10 +459,10 @@ mod tests {
     #[test]
     fn fully_busy_reads_high() {
         // The addendum's core fix: an all-CEILING window must NOT collapse to the lowest
-        // glyph — it reads sustained-high. Asserted on the default (Braille) and on Unicode
+        // glyph — it reads sustained-high. Asserted on the default (Block) and on Braille
         // to prove the ladder shares the absolute rule.
         let busy = [CEILING; 16];
-        let uni = sparkline(&busy, SparkStyle::Unicode, 8, false);
+        let uni = sparkline(&busy, SparkStyle::Block, 8, false);
         assert!(
             uni.chars().all(|c| c == '▇'),
             "fully busy is top block: {uni:?}"
@@ -436,7 +486,7 @@ mod tests {
         // A STOPPED all-idle window reads quiet: the lowest block glyph, or blank Braille
         // cells.
         let idle = [0; 16];
-        let uni = sparkline(&idle, SparkStyle::Unicode, 8, false);
+        let uni = sparkline(&idle, SparkStyle::Block, 8, false);
         assert!(
             uni.chars().all(|c| c == '▁'),
             "idle is the lowest block: {uni:?}"
@@ -452,8 +502,8 @@ mod tests {
     fn idle_to_busy_is_a_rising_edge() {
         // A window spanning idle→busy shows low cells then high cells, left→right.
         let counts = [0, 0, 0, 0, 0, 0, 0, 0, CEILING, CEILING, CEILING, CEILING];
-        // Unicode: the first cells are the lowest glyph, the last the highest.
-        let uni: Vec<char> = sparkline(&counts, SparkStyle::Unicode, 12, false)
+        // Block: the first cells are the lowest glyph, the last the highest.
+        let uni: Vec<char> = sparkline(&counts, SparkStyle::Block, 12, false)
             .chars()
             .collect();
         assert_eq!(uni[0], '▁', "leads low");
@@ -474,8 +524,8 @@ mod tests {
     fn saturation_clamps_above_ceiling() {
         // A magnitude far above the ceiling (a long fire spanning many cadences) saturates
         // the top level without panic or overflow — it does not wrap to a low glyph.
-        assert_eq!(sparkline(&[u32::MAX], SparkStyle::Unicode, 1, false), "▇");
-        assert_eq!(sparkline(&[u32::MAX], SparkStyle::Ascii, 1, false), "=");
+        assert_eq!(sparkline(&[u32::MAX], SparkStyle::Block, 1, false), "▇");
+        assert_eq!(sparkline(&[u32::MAX], SparkStyle::Ascii, 1, false), "#");
         assert_eq!(
             sparkline(&[u32::MAX, u32::MAX], SparkStyle::Braille, 1, false),
             "\u{28FF}"
@@ -673,7 +723,7 @@ mod tests {
     fn a_near_idle_sample_reads_lowest_because_the_magnitude_is_low() {
         // Re-anchored to absolute scaling: a single near-idle sample (42 ms ≪ ceiling) is
         // the lowest glyph because its MAGNITUDE is low — not because "there is no spread".
-        assert_eq!(sparkline(&[42], SparkStyle::Unicode, 1, false), "▁");
+        assert_eq!(sparkline(&[42], SparkStyle::Block, 1, false), "▁");
         assert_eq!(sparkline(&[42], SparkStyle::Ascii, 1, false), ".");
     }
 
@@ -682,13 +732,13 @@ mod tests {
         // Equal LOW samples still read as a flat low baseline — but now because the
         // magnitude is low (absolute), not because the window is uniform. (A uniformly-busy
         // window reads high instead — see `fully_busy_reads_high`.)
-        assert_eq!(sparkline(&[5, 5, 5], SparkStyle::Unicode, 3, false), "▁▁▁");
+        assert_eq!(sparkline(&[5, 5, 5], SparkStyle::Block, 3, false), "▁▁▁");
     }
 
     #[test]
     fn min_and_max_saturate_the_ramp_ends() {
         // Absolute ends: idle is the lowest glyph, the busy ceiling the highest.
-        let s = sparkline(&[0, CEILING], SparkStyle::Unicode, 2, false);
+        let s = sparkline(&[0, CEILING], SparkStyle::Block, 2, false);
         let chars: Vec<char> = s.chars().collect();
         assert_eq!(chars[0], '▁');
         assert_eq!(chars[1], '▇');
@@ -697,12 +747,12 @@ mod tests {
     #[test]
     fn intermediate_values_clamp_into_range() {
         // A mid magnitude lands on a mid glyph, never out of the ramp's index range.
-        let s = sparkline(&[0, CEILING / 2, CEILING], SparkStyle::Unicode, 3, false);
+        let s = sparkline(&[0, CEILING / 2, CEILING], SparkStyle::Block, 3, false);
         let chars: Vec<char> = s.chars().collect();
         assert_eq!(chars.len(), 3);
         assert_eq!(chars[0], '▁');
         assert_eq!(chars[2], '▇');
-        assert!(UNICODE_RAMP.contains(&chars[1]));
+        assert!(BLOCK_RAMP.contains(&chars[1]));
     }
 
     #[test]

@@ -18,7 +18,7 @@ settings tree that the matching provider validates and interprets later.
 
 ## Top-level shape
 
-A config file is a flat list of definitions plus an `include` directive:
+A config file is a flat list of definitions plus a couple of top-level directives:
 
 | Definition          | Purpose                                                        |
 |---------------------|---------------------------------------------------------------|
@@ -27,6 +27,21 @@ A config file is a flat list of definitions plus an `include` directive:
 | `workflow NAME { … }`| a reusable, named sequence of steps                          |
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
 | `include "file"`    | pull in another config file (path relative to the includer)   |
+| `sparkline_style <style>` | the dashboard activity-sparkline glyph style           |
+
+`sparkline_style` is a process-global directive taking one bare word —
+`block` (the default), `braille`, or `ascii`:
+
+```conf
+sparkline_style braille
+```
+
+`block` (a seven-level Block Elements ramp `▁▂▃▄▅▆▇`) renders correctly on
+essentially any font, so it is the safe default. `braille` is a higher-resolution
+opt-in for terminals with good Braille coverage; `ascii` (`.-+#`) is the fallback
+for terminals with poor Unicode support. The value is a case-sensitive bare word
+(so `Block` or a quoted `"block"` is a config error), and declaring the directive
+more than once — in one file or across an `include` — is a hard error.
 
 ---
 

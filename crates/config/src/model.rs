@@ -26,6 +26,27 @@ pub struct Config {
     /// step points at by name (ADR-0008 §3 / ADR-0015 §2). The policy body is a
     /// vendor-blind [`SettingsTree`] the core never interprets.
     pub sandboxes: Vec<Sandbox>,
+    /// The process-global sparkline glyph style declared by the top-level
+    /// `sparkline_style block|braille|ascii` directive; `None` (the default) when
+    /// omitted. **Opaque**: the config stores the raw token as written plus its
+    /// source line and never maps it to a style — exactly as a [`Trigger`] stores
+    /// an opaque `kind` — because the token↔style vocabulary lives solely in the
+    /// TUI layer (`tui` depends on `config`, not the reverse). The wiring layer
+    /// resolves this token to a style and faults on an unrecognized one.
+    pub sparkline_style: Option<SparklineStyleSetting>,
+}
+
+/// A parsed top-level `sparkline_style` directive: the raw style token as written
+/// and its source line. The token is stored opaquely (never validated here) so an
+/// unrecognized value can be reported with its line by the wiring layer that owns
+/// the token↔style mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparklineStyleSetting {
+    /// The style token exactly as written (`block`/`braille`/`ascii`, or an
+    /// unrecognized word the wiring layer rejects).
+    pub value: String,
+    /// Source line of the directive (for the invalid-value diagnostic).
+    pub line: usize,
 }
 
 /// A named, ordered procedure made of [`Step`]s.

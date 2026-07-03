@@ -32,9 +32,9 @@ use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, Ser
 #[cfg(test)]
 use crate::SupervisorBuild;
 use crate::{
-    build_first, build_reload, outcome_of, reconcile, sandbox_registry, uses_in_sandbox,
-    ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor, DAILY_KIND, HOURLY_KIND,
-    INTERVAL_KIND, WATCH_KIND,
+    build_first, build_reload, outcome_of, reconcile, sandbox_registry, spark_style,
+    uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor,
+    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -102,9 +102,16 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     let inbox = Arc::new(InterruptInbox::new());
     forward_sigint(&inbox);
 
+    // Resolve the configured (or defaulted) sparkline style BEFORE entering raw
+    // mode, so an invalid `sparkline_style` value faults with a clean terminal
+    // rather than after the alternate screen is up. (`build_first` →
+    // `build_services` validates it too; this early call is what keeps a bad value
+    // from ever reaching raw mode.)
+    let style = spark_style(&config)?;
+
     // Enter raw mode (RAII-restored on drop/panic). If the terminal cannot be put
     // into raw mode there is no dashboard to drive, so refuse.
-    let mut shell = match Shell::enter() {
+    let mut shell = match Shell::enter(style) {
         Ok(shell) => shell,
         Err(_) => return Ok(Outcome::Failure),
     };

@@ -8,7 +8,7 @@
 //! forward into both stages.
 
 use crate::grammar::{DuplicateBlock, RawService, UnknownProperty};
-use crate::model::{Agent, Sandbox, Workflow};
+use crate::model::{Agent, Sandbox, SparklineStyleSetting, Workflow};
 
 /// The merged, *unvalidated* configuration the include walk assembles: model
 /// definitions spliced in encounter order, with services still carrying an
@@ -30,4 +30,9 @@ pub(crate) struct RawConfig {
     /// Repeated single-instance blocks (`worker`/`trigger`) recorded across every
     /// file, in encounter order, for [`crate::validate`] to reject.
     pub duplicate_blocks: Vec<DuplicateBlock>,
+    /// Every top-level `sparkline_style` directive, in encounter order across all
+    /// files, for [`crate::validate`] to collapse: none ⇒ `None`, one ⇒ that
+    /// setting, two or more ⇒ a `DuplicateSparklineStyle` fault (the process-global
+    /// directive may appear at most once).
+    pub sparkline_styles: Vec<SparklineStyleSetting>,
 }

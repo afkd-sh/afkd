@@ -219,6 +219,12 @@ pub(crate) enum Item {
         /// Line the `include` directive appears on.
         line: usize,
     },
+    /// A top-level `sparkline_style <token>` directive: the process-global TUI
+    /// glyph style, stored opaquely (the raw token + its line, see
+    /// [`SparklineStyleSetting`]). Whether the token names a real style is a wiring
+    /// concern, not the grammar's — mirroring how a `trigger`/`worker` kind is an
+    /// opaque word the wiring layer routes on.
+    SparklineStyle(SparklineStyleSetting),
 }
 
 /// A service as parsed, before semantic validation.
@@ -360,6 +366,34 @@ impl Productions<'_> {
                         self.cur.bump();
                         let sb = self.parse_sandbox_def(tok.line)?;
                         items.push(Item::Sandbox(sb));
+                    }
+                    // A top-level scalar directive: one keyword taking one bare-word
+                    // value (`sparkline_style block`), the same shape as `include`.
+                    // The value must be a bare word — `read_word` matches only
+                    // `TokKind::Word`, so a missing operand (newline/EOF) and a
+                    // *quoted* one (`sparkline_style "block"`, a `Str`) both yield
+                    // `None` and fault immediately as `UnexpectedTopLevel`, exactly as
+                    // a malformed `include` operand does. That makes "must be a bare
+                    // word" a grammar rule; *which* bare word (the token↔style set)
+                    // stays a wiring concern, so an unknown word reaches the app. The
+                    // early `Err` return means the leftover `Str` is never re-entered
+                    // as a dangling top-level token.
+                    "sparkline_style" => {
+                        self.cur.bump();
+                        match read_word(&mut self.cur) {
+                            Some(value) => {
+                                items.push(Item::SparklineStyle(SparklineStyleSetting {
+                                    value,
+                                    line: tok.line,
+                                }))
+                            }
+                            None => {
+                                return Err(ConfigError::UnexpectedTopLevel {
+                                    word: "sparkline_style".to_string(),
+                                    line: tok.line,
+                                })
+                            }
+                        }
                     }
                     _ => return Err(unknown_top_level(&self.cur, &tok)),
                 },
