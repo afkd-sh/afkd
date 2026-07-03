@@ -4216,7 +4216,7 @@ mod tests {
             .collect();
         assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
         assert!(names.iter().any(|n| n == "send_message.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "read_messages.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "list_messages.py"), "{names:?}");
     }
 
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------

@@ -1,7 +1,7 @@
 ---
 name: telegram
 description: Send a Telegram message and read the messages the bot has received. Send to report a meaningful event — a finished plan, a blocker you could not resolve, or a decision that changed the approach (those events only, not routine chatter). Read to check whether a human has messaged the bot before deciding how to proceed.
-allowed-tools: Bash(*/send_message.py *), Bash(*/read_messages.py *), Bash(*/read_messages.py)
+allowed-tools: Bash(*/send_message.py *), Bash(*/list_messages.py *), Bash(*/list_messages.py)
 ---
 
 ## Send a Telegram notification
@@ -18,7 +18,7 @@ retry the chunk).
 
 Run the bundled reader with no argument:
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/telegram/read_messages.py"`
+!`"${CLAUDE_PLUGIN_ROOT}/skills/telegram/list_messages.py"`
 
 It prints the most recent incoming messages (sender, time, text). With nothing
 pending it prints a single `no messages …` line and succeeds.

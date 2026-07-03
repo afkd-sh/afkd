@@ -1602,7 +1602,7 @@ fn list_comments_reports_an_empty_card_as_success() {
 // --- The bundled `telegram` skill helpers (helper behavior) ------------------
 //
 // Direct behavior tests for the `telegram` skill's `send_message.py` and
-// `read_messages.py`. The guard paths run with no network; the network paths
+// `list_messages.py`. The guard paths run with no network; the network paths
 // drive each script against a loopback stub via the `TELEGRAM_API_BASE` testing
 // seam (the shell analogue of `TrelloClient::with_base`), mirroring the
 // `list-comments.sh` block above. The scripts are invoked through `python3`
@@ -1625,9 +1625,9 @@ fn send_message_script() -> PathBuf {
     telegram_script("send_message.py")
 }
 
-/// The repo's bundled `read_messages.py`.
-fn read_messages_script() -> PathBuf {
-    telegram_script("read_messages.py")
+/// The repo's bundled `list_messages.py`.
+fn list_messages_script() -> PathBuf {
+    telegram_script("list_messages.py")
 }
 
 /// Like `serve_once`, but captures the request (head + body) so the test can
@@ -1957,7 +1957,7 @@ fn send_message_honors_retry_after() {
     assert_eq!(requests.len(), 2, "the chunk was retried after the 429");
 }
 
-// --- The bundled `read_messages.py` reader (skill helper behavior) ------------
+// --- The bundled `list_messages.py` reader (skill helper behavior) ------------
 //
 // A getUpdates body the reader parses: two incoming messages, one per chat, in
 // ascending update_id order (Telegram's order). Used across the render/filter/
@@ -2028,15 +2028,15 @@ fn serve_n_capturing_last(
 }
 
 #[test]
-fn read_messages_errors_without_a_token() {
+fn list_messages_errors_without_a_token() {
     // No bot token ⇒ exit 1 with a stderr line naming the missing var, before any
     // network.
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert_eq!(out.status.code(), Some(1), "missing token exits 1");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -2046,17 +2046,17 @@ fn read_messages_errors_without_a_token() {
 }
 
 #[test]
-fn read_messages_errors_on_a_non_numeric_limit() {
+fn list_messages_errors_on_a_non_numeric_limit() {
     // A non-numeric --limit ⇒ argparse's dedicated code 2, before any network.
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .arg("--limit")
         .arg("lots")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert_eq!(out.status.code(), Some(2), "a bad limit exits 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -2066,19 +2066,19 @@ fn read_messages_errors_on_a_non_numeric_limit() {
 }
 
 #[test]
-fn read_messages_renders_recent_messages() {
+fn list_messages_renders_recent_messages() {
     // Happy path: one getUpdates request to /bot<token>/getUpdates with no offset
     // (the non-destructive peek), both messages rendered with sender + text, and
     // the token never leaked to stdout.
     let (base, captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "secrettoken")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(
         out.status.success(),
         "the read succeeded: {:?}",
@@ -2109,18 +2109,18 @@ fn read_messages_renders_recent_messages() {
 }
 
 #[test]
-fn read_messages_filters_to_the_configured_chat() {
+fn list_messages_filters_to_the_configured_chat() {
     // With TELEGRAM_CHAT_ID set, only that chat's messages are shown.
     let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_CHAT_ID", "987654")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(out.status.success(), "the read succeeded");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -2130,12 +2130,12 @@ fn read_messages_filters_to_the_configured_chat() {
 }
 
 #[test]
-fn read_messages_chat_id_flag_filters() {
+fn list_messages_chat_id_flag_filters() {
     // --chat-id filters to a single chat even with no TELEGRAM_CHAT_ID env,
     // proving the flag path (not just the env fallback).
     let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .arg("--chat-id")
         .arg("987654")
         .env_clear()
@@ -2143,7 +2143,7 @@ fn read_messages_chat_id_flag_filters() {
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(out.status.success(), "the read succeeded");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -2153,11 +2153,11 @@ fn read_messages_chat_id_flag_filters() {
 }
 
 #[test]
-fn read_messages_limit_keeps_only_the_most_recent() {
+fn list_messages_limit_keeps_only_the_most_recent() {
     // --limit 1 keeps only the last update in the list.
     let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .arg("--limit")
         .arg("1")
         .env_clear()
@@ -2165,7 +2165,7 @@ fn read_messages_limit_keeps_only_the_most_recent() {
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(out.status.success(), "the read succeeded");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -2175,36 +2175,36 @@ fn read_messages_limit_keeps_only_the_most_recent() {
 }
 
 #[test]
-fn read_messages_empty_is_success() {
+fn list_messages_empty_is_success() {
     // No pending updates ⇒ the dedicated empty line and a zero exit, not an error.
     let (base, _captured) = serve_once_capturing("200 OK", r#"{"ok":true,"result":[]}"#);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(out.status.success(), "an empty queue is success");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("no messages"), "the empty line: {stdout:?}");
 }
 
 #[test]
-fn read_messages_consume_advances_the_offset() {
+fn list_messages_consume_advances_the_offset() {
     // With --consume, after rendering the reader issues a second getUpdates
     // carrying offset = max(update_id) + 1 to drop what it read.
     let (base, captured) = serve_n_capturing_last(2, "200 OK", GET_UPDATES_BODY);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .arg("--consume")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(
         out.status.success(),
         "the consume read succeeded: {:?}",
@@ -2218,18 +2218,18 @@ fn read_messages_consume_advances_the_offset() {
 }
 
 #[test]
-fn read_messages_surfaces_an_http_failure() {
+fn list_messages_surfaces_an_http_failure() {
     // A non-2xx reply (e.g. 409 when a webhook is set) ⇒ the reader exits
     // non-zero with a stderr failure line.
     let (base, _captured) = serve_once_capturing("409 Conflict", r#"{"ok":false}"#);
     let out = StdCommand::new("python3")
-        .arg(read_messages_script())
+        .arg(list_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read_messages.py");
+        .expect("run list_messages.py");
     assert!(!out.status.success(), "a non-2xx reply is a failure");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

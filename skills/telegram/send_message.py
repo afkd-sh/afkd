@@ -2,7 +2,7 @@
 # send_message.py — send a single notification message to Telegram.
 #
 # The send half of the bundled `telegram` skill (its read half is
-# read_messages.py): it posts one message to a Telegram chat via the Bot API, so
+# list_messages.py): it posts one message to a Telegram chat via the Bot API, so
 # the agent can report a finished plan, an unresolved blocker, or a changed
 # approach back to a human. The agent calls it through SKILL.md with the message
 # as the sole argument; on a send failure it exits non-zero so the agent

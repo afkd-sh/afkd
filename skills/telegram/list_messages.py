@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# read_messages.py — read recent messages sent to the Telegram bot.
+# list_messages.py — read recent messages sent to the Telegram bot.
 #
 # The read half of the bundled `telegram` skill: it prints the most recent
 # incoming messages (sender, time, text), so the agent can check whether a human
@@ -111,7 +111,7 @@ def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         print(
-            "read_messages.py: TELEGRAM_BOT_TOKEN must be set in the environment",
+            "list_messages.py: TELEGRAM_BOT_TOKEN must be set in the environment",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -127,7 +127,7 @@ def main():
     #     non-zero exit the agent surfaces. The token is never echoed. ---
     status, body = get_updates(base, token)
     if not 200 <= status < 300:
-        print("read_messages.py: failed to read updates", file=sys.stderr)
+        print("list_messages.py: failed to read updates", file=sys.stderr)
         sys.exit(1)
 
     updates = json.loads(body).get("result", [])
@@ -154,7 +154,7 @@ def main():
         status, _ = get_updates(base, token, advance)
         if not 200 <= status < 300:
             print(
-                "read_messages.py: failed to advance the update offset",
+                "list_messages.py: failed to advance the update offset",
                 file=sys.stderr,
             )
             sys.exit(1)
