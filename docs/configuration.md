@@ -238,8 +238,8 @@ provider trigger; its token stays in the provider layer.
 is required — naming neither or both is rejected. `author_me` is **not** a key
 here; it belongs to `gitea_pr_review`. The lifecycle actions only manage the
 issue's *claim* — its assignee, labels, and state. Opening the PR and posting the
-reply comment are the **agent's** job, done through the bundled `gitea/pr` and
-`gitea/commenting` skills (see [Skills](#skills)), not through lifecycle verbs.
+reply comment are the **agent's** job, done through the bundled `gitea` skill
+(see [Skills](#skills)), not through lifecycle verbs.
 
 The actions inside an `on_start` / `on_finish` / `on_fail` block are a different
 vocabulary from trello's — they act through Gitea's native primitives:
@@ -687,15 +687,14 @@ agent helper {
 }
 ```
 
-**Provider write-back skills.** Two bundled skills let an agent push results back
-to Gitea: **`gitea/pr`** opens a pull request for the branch the run just
-committed (linking `Closes #N` back to the originating issue), and
-**`gitea/commenting`** lists and posts comments on the active issue or PR. List
-them in a worker's `skills` so an agent driven by a `gitea` trigger can complete
-the loop:
+**Provider write-back skill.** One bundled `gitea` skill lets an agent push
+results back to Gitea, exposing three actions: it opens a pull request for the
+branch the run just committed (linking `Closes #N` back to the originating
+issue), and lists and posts comments on the active issue or PR. List it in a
+worker's `skills` so an agent driven by a `gitea` trigger can complete the loop:
 
 ```conf
-worker claude { model sonnet; skills gitea/pr gitea/commenting }
+worker claude { model sonnet; skills gitea }
 ```
 
 See [`examples/gallery/11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf)

@@ -28,7 +28,7 @@ Two kinds of example live here:
 | [`08-service-lifecycle.conf`](gallery/08-service-lifecycle.conf) | `init` / `on_trigger` / `cleanup` — setup once, run per fire, tear down defensively. |
 | [`09-named-agent-override.conf`](gallery/09-named-agent-override.conf) | An `agent` with tool permissions, plus a `run_agent` call that overrides one worker key. |
 | [`10-shared-workflow.conf`](gallery/10-shared-workflow.conf) | One `workflow` invoked by two services via `run_workflow NAME`. |
-| [`11-gitea-workflow.conf`](gallery/11-gitea-workflow.conf) | A `gitea` issue trigger that runs a workflow per issue and opens a PR via the `gitea/pr` and `gitea/commenting` skills. |
+| [`11-gitea-workflow.conf`](gallery/11-gitea-workflow.conf) | A `gitea` issue trigger that runs a workflow per issue and opens a PR via the bundled `gitea` skill. |
 | [`12-include.conf`](gallery/12-include.conf) | `include "file"` — splice shared definitions from another config, resolved relative to this file. |
 | [`13-environment.conf`](gallery/13-environment.conf) | `env { … }` service baseline plus `in_env { … } { … }` — set environment variables and scope them to one region. |
 | [`14-parallel.conf`](gallery/14-parallel.conf) | `in_parallel { … }` with `run_cmd … { timeout … }` — run independent checks concurrently, joining fail-fast. |

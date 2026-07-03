@@ -5,7 +5,7 @@
 //! It polls the bot's own open pull requests through the mockable [`GiteaClient`]
 //! seam, treats a PR as eligible when it carries **feedback newer than the bot's
 //! last word** (the watermark is the newest of the bot's own comments/reviews —
-//! the trigger posts no separate marker; the agent's reply via `gitea/commenting`
+//! the trigger posts no separate marker; the agent's reply via the `gitea` skill
 //! is what advances it), claims one with the same native assignee +
 //! `afkd/claimed` claim as the issue trigger, and drives an address/respond/push
 //! run, looping across polls until a human merges/closes the PR (a closed PR

@@ -145,8 +145,8 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
 
 /// The repo's bundled `skills/` tree, **compiled into the binary** (ADR-0020 §4).
 /// `afkd-app` is `crates/app`, so the repo `skills/` is two levels up; this
-/// captures the bundled `trello/commenting` skill (its `SKILL.md`, `post-comment.sh`,
-/// and `list-comments.sh`)
+/// captures the bundled `trello` skill (its `SKILL.md`, `post_comment.py`,
+/// and `list_comments.py`)
 /// as file *bytes* (not Unix modes — see [`bootstrap_into`]'s chmod fix-up). The
 /// bootstrap unpacks each skill from here into `~/.afkd/skills/` on first run, so
 /// the binary is self-contained: nothing need sit on disk beside it.
@@ -255,8 +255,8 @@ fn bootstrap_into(home: &Path) -> Result<(), BootstrapError> {
 }
 
 /// A bundled skill located in the embed: its path relative to the embed root (e.g.
-/// `trello/commenting`) and every file it carries (each file's path relative to the
-/// skill dir, e.g. `SKILL.md`/`post-comment.sh`, plus its embedded bytes).
+/// `trello`) and every file it carries (each file's path relative to the
+/// skill dir, e.g. `SKILL.md`/`post_comment.py`, plus its embedded bytes).
 struct BundledSkill<'a> {
     relpath: PathBuf,
     files: Vec<BundledFile<'a>>,
@@ -290,7 +290,7 @@ const SKILL_MANIFEST: &str = "SKILL.md";
 /// Recurse into `dir`, appending every skill directory (one holding a `SKILL.md`)
 /// found at or below it. A skill dir's whole subtree is captured as its files; the
 /// walk does not descend *past* a skill into nested sub-skills (skills are leaves in
-/// this tree — the bundled `trello/commenting` has no nested skill).
+/// this tree — the bundled `trello` is a flat leaf, not a nested skill).
 fn collect_bundled_skills<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<BundledSkill<'a>>) {
     let is_skill = dir
         .files()
@@ -337,10 +337,10 @@ fn collect_skill_files<'a>(
 }
 
 /// Write a whole bundled skill subtree to `dest` (ADR-0020 §3), creating parent
-/// directories as needed and re-applying the executable bit to `*.sh` helpers
-/// (ADR-0020 §4 — `include_dir` captures bytes, not modes, so `post-comment.sh` would
-/// otherwise be non-executable and the skill broken). Called only when `dest` is
-/// confirmed absent, so it never overwrites.
+/// directories as needed and re-applying the executable bit to helper scripts
+/// (ADR-0020 §4 — `include_dir` captures bytes, not modes, so a `post_comment.py`
+/// would otherwise be non-executable and the skill broken). Called only when `dest`
+/// is confirmed absent, so it never overwrites.
 fn write_skill(dest: &Path, skill: &BundledSkill) -> Result<(), BootstrapError> {
     for file in &skill.files {
         let target = dest.join(&file.relpath);
@@ -348,17 +348,17 @@ fn write_skill(dest: &Path, skill: &BundledSkill) -> Result<(), BootstrapError> 
             create_dir_all(parent)?;
         }
         write_file(&target, file.contents)?;
-        if is_shell_helper(&target) {
+        if is_executable_helper(&target) {
             set_executable(&target)?;
         }
     }
     Ok(())
 }
 
-/// Whether `path` names a shell helper script (a `*.sh` file) that must carry the
-/// executable bit (ADR-0020 §4). A `SKILL.md` is a normal file and is excluded.
-fn is_shell_helper(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("sh")
+/// Whether `path` names a helper script (a `*.sh` or `*.py` file) that must carry
+/// the executable bit (ADR-0020 §4). A `SKILL.md` is a normal file and is excluded.
+fn is_executable_helper(path: &Path) -> bool {
+    matches!(path.extension().and_then(|e| e.to_str()), Some("sh" | "py"))
 }
 
 /// `create_dir_all`, mapping any I/O fault to a [`BootstrapError::Io`] carrying the
@@ -383,7 +383,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
 /// Set mode `0o755` on `path` (ADR-0020 §4 executable-bit fix-up). On unix — this
 /// workspace's target — it applies the bit via
 /// [`PermissionsExt`](std::os::unix::fs::PermissionsExt), matching how the existing
-/// `fs::copy` paths preserve `post-comment.sh`'s executable bit; on any non-unix target it
+/// `fs::copy` paths preserve a helper script's executable bit; on any non-unix target it
 /// is a no-op (see the shim below), so [`write_skill`]'s call site stays cfg-free and
 /// the crate compiles on every target.
 #[cfg(unix)]
@@ -2272,7 +2272,7 @@ mod tests {
     ///   `delete_file "…" { force true }` idiom and an `if`-guarded `init`
     ///   (ADR-0033 §6).
     /// - `gallery/11-gitea-workflow.conf` pairs a `gitea` issue trigger with the
-    ///   `gitea/pr` / `gitea/commenting` write-back skills (ADR-0031).
+    ///   bundled `gitea` write-back skill (ADR-0031).
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
             file: "afkd.conf",
@@ -3038,66 +3038,59 @@ mod tests {
 
     #[test]
     fn repo_bundled_gitea_skills_are_valid_with_executable_helpers() {
-        // The repo's bundled tree: `gitea/pr/` and `gitea/commenting/` each carry a
-        // SKILL.md with a `description` and executable helper(s) — the same validity
-        // bar the trello skill passes (ADR-0031 AC#9).
+        // The repo's bundled tree: the flat `gitea/` dir carries a SKILL.md with a
+        // `description` and executable `list_comments.py` / `post_comment.py` /
+        // `open_pr.py` helpers — the same validity bar the trello skill passes
+        // (ADR-0031 AC#9).
         use std::os::unix::fs::PermissionsExt;
-        let skills_root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills"));
-        for (rel, helpers) in [
-            ("gitea/pr", &["open-pr.sh"][..]),
-            (
-                "gitea/commenting",
-                &["list-comments.sh", "post-comment.sh"][..],
-            ),
-        ] {
-            let dir = skills_root.join(rel);
-            let manifest =
-                std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md");
-            assert!(
-                manifest.starts_with("---"),
-                "{rel} SKILL.md has frontmatter"
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/gitea"));
+        let manifest =
+            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
+        // Valid skill: YAML frontmatter with a non-empty `description`.
+        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
+        let frontmatter = manifest
+            .trim_start_matches("---")
+            .split("---")
+            .next()
+            .expect("a frontmatter block");
+        assert!(
+            frontmatter.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("description:") && l.trim_end().len() > "description:".len()
+            }),
+            "SKILL.md declares a non-empty description"
+        );
+
+        for helper in ["list_comments.py", "post_comment.py", "open_pr.py"] {
+            let script = dir.join(helper);
+            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
+            assert_ne!(
+                meta.permissions().mode() & 0o111,
+                0,
+                "{helper} is executable"
             );
-            let frontmatter = manifest
-                .trim_start_matches("---")
-                .split("---")
-                .next()
-                .expect("a frontmatter block");
-            assert!(
-                frontmatter.lines().any(|l| {
-                    let l = l.trim_start();
-                    l.starts_with("description:") && l.trim_end().len() > "description:".len()
-                }),
-                "{rel} SKILL.md declares a non-empty description"
-            );
-            for helper in helpers {
-                let script = dir.join(helper);
-                let meta =
-                    std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
-                assert_ne!(
-                    meta.permissions().mode() & 0o111,
-                    0,
-                    "{rel}/{helper} is executable"
-                );
-            }
         }
     }
 
     #[test]
-    fn bundled_skills_enumerates_both_gitea_skills() {
-        // The embed walk reaches the nested `gitea/*` skills with no app change,
-        // exactly as it does `trello/commenting` (ADR-0031 AC#9).
-        let relpaths: Vec<String> = bundled_skills()
+    fn bundled_skills_enumerates_the_gitea_skill() {
+        // The embed walk finds the bundled `gitea` skill by its SKILL.md marker,
+        // at its embed-relative path, with all three helpers captured — proving the
+        // flat reshape needs no embed/bootstrap code change (ADR-0031 AC#9).
+        let skills = bundled_skills();
+        let gitea = skills
             .iter()
-            .map(|s| s.relpath.to_string_lossy().into_owned())
+            .find(|s| s.relpath == Path::new("gitea"))
+            .expect("the bundled gitea skill is enumerated");
+        let names: Vec<_> = gitea
+            .files
+            .iter()
+            .map(|f| f.relpath.to_string_lossy().to_string())
             .collect();
-        assert!(
-            relpaths.iter().any(|p| p == "gitea/pr"),
-            "gitea/pr enumerated: {relpaths:?}"
-        );
-        assert!(
-            relpaths.iter().any(|p| p == "gitea/commenting"),
-            "gitea/commenting enumerated: {relpaths:?}"
-        );
+        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
+        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "open_pr.py"), "{names:?}");
     }
 
     #[test]
@@ -3131,39 +3124,34 @@ mod tests {
         // ADR-0020 §6: with root 3 (exe-relative) gone, a bundled skill reaches the
         // user through root 2 — `~/.afkd/skills` — which the first-run bootstrap
         // populates. Drive the REAL `skill_prep_for` against a temp `$HOME` seeded
-        // with the real bundled `trello/commenting` tree under `~/.afkd/skills`, so
-        // this proves resolution finds it there (not beside the binary).
+        // with the real bundled `trello` tree under `~/.afkd/skills`, so this proves
+        // resolution finds it there (not beside the binary).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
-        let user_skill = tmp
-            .path()
-            .join(".afkd")
-            .join("skills")
-            .join("trello")
-            .join("commenting");
+        let user_skill = tmp.path().join(".afkd").join("skills").join("trello");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
         std::fs::copy(
-            src.join("post-comment.sh"),
-            user_skill.join("post-comment.sh"),
+            src.join("post_comment.py"),
+            user_skill.join("post_comment.py"),
         )
-        .expect("copy post-comment.sh");
+        .expect("copy post_comment.py");
         std::fs::copy(
-            src.join("list-comments.sh"),
-            user_skill.join("list-comments.sh"),
+            src.join("list_comments.py"),
+            user_skill.join("list_comments.py"),
         )
-        .expect("copy list-comments.sh");
+        .expect("copy list_comments.py");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg = load_src(r#"service s { root "/no-project-skills-here" trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello/commenting".into()], &fs);
+        let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
 
         assert_eq!(resolved.len(), 1, "the bundled skill resolves via root 2");
-        assert_eq!(resolved[0].name, "trello/commenting");
+        assert_eq!(resolved[0].name, "trello");
         assert_eq!(resolved[0].dir, user_skill);
     }
 
@@ -3177,31 +3165,26 @@ mod tests {
         let _guard = ENV_LOCK.lock().expect("env lock");
         let afkd_home = tempfile::tempdir().expect("tempdir");
         let other_home = tempfile::tempdir().expect("tempdir");
-        let user_skill = afkd_home
-            .path()
-            .join(".afkd")
-            .join("skills")
-            .join("trello")
-            .join("commenting");
+        let user_skill = afkd_home.path().join(".afkd").join("skills").join("trello");
         std::fs::create_dir_all(&user_skill).expect("seed user skill dir");
         let src = repo_bundled_skill_dir();
         std::fs::copy(src.join("SKILL.md"), user_skill.join("SKILL.md")).expect("copy SKILL.md");
         std::fs::copy(
-            src.join("post-comment.sh"),
-            user_skill.join("post-comment.sh"),
+            src.join("post_comment.py"),
+            user_skill.join("post_comment.py"),
         )
-        .expect("copy post-comment.sh");
+        .expect("copy post_comment.py");
         std::fs::copy(
-            src.join("list-comments.sh"),
-            user_skill.join("list-comments.sh"),
+            src.join("list_comments.py"),
+            user_skill.join("list_comments.py"),
         )
-        .expect("copy list-comments.sh");
+        .expect("copy list_comments.py");
 
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
         let cfg = load_src(r#"service s { root "/no-project-skills-here" trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
-        let resolved = prep.resolve(&["trello/commenting".into()], &fs);
+        let resolved = prep.resolve(&["trello".into()], &fs);
         restore_home(prior);
 
         assert_eq!(resolved.len(), 1, "root 2 derives from $AFKD_HOME");
@@ -3250,12 +3233,12 @@ mod tests {
     }
 
     #[test]
-    fn repo_bundled_trello_commenting_is_a_valid_skill_with_an_executable_helper() {
+    fn repo_bundled_trello_is_a_valid_skill_with_executable_helpers() {
         // The repo's bundled tree (the embed source the bootstrap unpacks into
-        // `~/.afkd/skills`): `trello/commenting/` carries a SKILL.md with a
+        // `~/.afkd/skills`): `trello/` carries a SKILL.md with a
         // `description` (a valid
-        // skill manifest, ADR-0017 §2) and executable `post-comment.sh` +
-        // `list-comments.sh` helpers.
+        // skill manifest, ADR-0017 §2) and executable `post_comment.py` +
+        // `list_comments.py` helpers.
         let dir = repo_bundled_skill_dir();
         let manifest =
             std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
@@ -3275,7 +3258,7 @@ mod tests {
         );
 
         use std::os::unix::fs::PermissionsExt;
-        for helper in ["post-comment.sh", "list-comments.sh"] {
+        for helper in ["post_comment.py", "list_comments.py"] {
             let script = dir.join(helper);
             let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
             assert_ne!(
@@ -3286,14 +3269,11 @@ mod tests {
         }
     }
 
-    /// The repo's bundled `trello/commenting` skill dir (the embed source the
-    /// first-run bootstrap unpacks into the user-home skills root), relative to this
-    /// crate's manifest: `<root>/skills/trello/commenting`.
+    /// The repo's bundled `trello` skill dir (the embed source the first-run
+    /// bootstrap unpacks into the user-home skills root), relative to this crate's
+    /// manifest: `<root>/skills/trello`.
     fn repo_bundled_skill_dir() -> PathBuf {
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../skills/trello/commenting"
-        ))
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/trello"))
     }
 
     #[test]
@@ -3990,7 +3970,7 @@ mod tests {
         let afkd = home.join(".afkd");
         let skills = afkd.join("skills");
         let config = afkd.join("afkd.conf");
-        let skill = skills.join("trello").join("commenting");
+        let skill = skills.join("trello");
         (afkd, skills, config, skill)
     }
 
@@ -4019,7 +3999,7 @@ mod tests {
         // both helper scripts, with each helper carrying the executable bit (§4).
         let manifest = skill.join("SKILL.md");
         assert!(manifest.is_file(), "the skill manifest was seeded");
-        for helper_name in ["post-comment.sh", "list-comments.sh"] {
+        for helper_name in ["post_comment.py", "list_comments.py"] {
             let helper = skill.join(helper_name);
             assert!(helper.is_file(), "the {helper_name} helper was seeded");
             let mode = std::fs::metadata(&helper)
@@ -4181,22 +4161,22 @@ mod tests {
     }
 
     #[test]
-    fn bundled_skills_enumerates_the_commenting_skill() {
-        // The embed walk finds the bundled `trello/commenting` skill by its SKILL.md
+    fn bundled_skills_enumerates_the_trello_skill() {
+        // The embed walk finds the bundled `trello` skill by its SKILL.md
         // marker, at its embed-relative path, with all its files captured.
         let skills = bundled_skills();
-        let commenting = skills
+        let trello = skills
             .iter()
-            .find(|s| s.relpath == Path::new("trello/commenting"))
-            .expect("the bundled trello/commenting skill is enumerated");
-        let names: Vec<_> = commenting
+            .find(|s| s.relpath == Path::new("trello"))
+            .expect("the bundled trello skill is enumerated");
+        let names: Vec<_> = trello
             .files
             .iter()
             .map(|f| f.relpath.to_string_lossy().to_string())
             .collect();
         assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "post-comment.sh"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list-comments.sh"), "{names:?}");
+        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
     }
 
     #[test]
