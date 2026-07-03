@@ -2,6 +2,7 @@
 name: gitlab
 description: Read and post notes on the GitLab issue or merge request this run works on, and open a merge request for the branch it committed. Use it to list what reviewers have already said, to reply once you have addressed feedback (the reply is what marks the round done), and to open an MR linking back to the originating issue — not routine chatter.
 allowed-tools: Bash(*/post_comment.py *), Bash(*/open_mr.py *), Bash(*/list_comments.py)
+requires-executables: [python3, git]
 ---
 
 ## Read the active issue/MR's notes

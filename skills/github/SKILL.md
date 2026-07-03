@@ -2,6 +2,7 @@
 name: github
 description: Read and post comments on the GitHub issue or pull request this run works on, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to reply once you have addressed feedback (the reply is what marks the round done), and to open a PR linking back to the originating issue — not routine chatter.
 allowed-tools: Bash(*/post_comment.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py)
+requires-executables: [python3, git]
 ---
 
 ## Read the active issue/PR's comments

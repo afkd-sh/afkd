@@ -287,6 +287,16 @@ fn bundled_skills() -> Vec<BundledSkill<'static>> {
 /// same manifest convention the engine's resolution does.
 const SKILL_MANIFEST: &str = "SKILL.md";
 
+/// The skill frontmatter key naming a skill's required host executables (ADR-0044),
+/// duplicated here (like [`SKILL_MANIFEST`]) so a malformed value maps onto the
+/// config's own `InvalidSetting` banner under the right key label.
+const SKILL_REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
+
+/// The benign probe arguments a skill-declared executable is verified with
+/// (ADR-0044): `python3`/`git` are resolve-and-run checked via `--version`, reusing
+/// the existing [`HostRequirement::Executable`] semantics — no version floor.
+const SKILL_PROBE_ARG: &str = "--version";
+
 /// Recurse into `dir`, appending every skill directory (one holding a `SKILL.md`)
 /// found at or below it. A skill dir's whole subtree is captured as its files; the
 /// walk does not descend *past* a skill into nested sub-skills (skills are leaves in
@@ -473,7 +483,11 @@ pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
 /// selection — the one part of `run` that probes the environment — is **not**
 /// reached: it lives in `run`, never in `build_services`, so `validate` builds
 /// over a plain (unconfined) [`ChildProcessGroups`] adapter that is constructed
-/// and dropped without ever spawning.
+/// and dropped without ever spawning. The build-time skill-executable collection
+/// (ADR-0044) **reads** each service's resolved skill manifests to fold their
+/// declared host executables into the requirements — read-only (no spawn, no
+/// network, no mutation, no staging), so the "no mutation" contract still holds
+/// (config load already reads the tree).
 ///
 /// The supervisor is never started; the built services are dropped on return.
 ///
@@ -502,7 +516,10 @@ pub fn validate(path: impl AsRef<Path>) -> Result<(), ConfigError> {
 /// the one part of `run` that probes the environment — is **not** reached: it
 /// lives in `run`, never in `build_services`, so this builds over a plain
 /// (unconfined) [`ChildProcessGroups`] adapter that is constructed and dropped
-/// without ever spawning.
+/// without ever spawning. `build_services`'s ADR-0044 skill-executable collection
+/// **reads** the resolved skill manifests (read-only — no spawn, no network, no
+/// mutation, no staging) at build time, so `doctor` sees the declared host
+/// executables while the hermeticity contract is preserved.
 fn load_and_build(path: impl AsRef<Path>) -> Result<Vec<SupervisedService>, ConfigError> {
     let config = load(path)?;
     // A plain, unconfined chokepoint: construction never spawns, so no backend is
@@ -1724,6 +1741,11 @@ fn build_services(
         .max()
         .unwrap_or(0);
 
+    // The real filesystem the per-service build reads skill manifests through
+    // (ADR-0044): constructed once and shared, mirroring how the engine's resolution
+    // takes a `&dyn FileSystem`. Read-only at build time — no staging, no mutation —
+    // so the ADR-0010 hermeticity contract holds.
+    let fs = afkd_system::RealFileSystem::new();
     let shared = ConfigWiring {
         providers: &providers,
         config,
@@ -1732,6 +1754,7 @@ fn build_services(
         worker_requirements: &worker_requirements,
         registry: &registry,
         process_groups,
+        fs: &fs,
         name_width,
         sink_for,
         reporter,
@@ -1762,6 +1785,12 @@ struct ConfigWiring<'a> {
     worker_requirements: &'a [HostRequirement],
     registry: &'a [(String, SandboxPolicy)],
     process_groups: &'a Arc<ChildProcessGroups>,
+    /// The real filesystem seam the per-service build reads skill manifests through
+    /// (ADR-0044): each service resolves its agents' skills and folds their declared
+    /// executables into its host requirements at build time, **read-only** (no
+    /// staging, no mutation), so `doctor` sees them. Borrowed for the whole build,
+    /// the same way the engine's resolution takes a `&dyn FileSystem`.
+    fs: &'a dyn afkd_engine::filesystem::FileSystem,
     /// The column the per-service `[name]` console labels align to: the longest
     /// service name across the config, so each built service's [`LinePrefix`] pads
     /// to a common width.
@@ -1812,6 +1841,7 @@ fn build_service(
         worker_requirements,
         registry,
         process_groups,
+        fs,
         name_width,
         sink_for,
         reporter,
@@ -1887,6 +1917,50 @@ fn build_service(
         }
     }
 
+    // The skill-preparation config this service resolves/stages its agents' skills
+    // with (ADR-0017 §4/§8): computed once here so it drives BOTH the build-time
+    // skill-executable collection below and the runner's `with_skill_prep` (its final
+    // use, below). Its search roots depend on `service.root`, which is why collection
+    // lives per-service in `build_service` rather than hoisted config-wide.
+    let skill_prep = skill_prep_for(service);
+
+    // Fold each skill-declared executable into this service's host requirements
+    // (ADR-0044): resolve every config agent's base skills through the SAME
+    // `SkillPrep` the runner stages with, read each resolved skill's
+    // `requires-executables` frontmatter, and add an `Executable` probe (verified
+    // with `--version`) per program — DEDUPED BY PROGRAM, so the `python3` shared
+    // across several skills collapses to one requirement. This is READ-ONLY: it
+    // resolves and reads manifests, never links or stages, so `validate`/`doctor`
+    // (which reach this via `build_services`) stay hermetic. `doctor` unions +
+    // dedupes across every service, so attributing all agents' skill executables to
+    // each service yields the correct config-wide verdict. A malformed manifest is a
+    // hard load fault (strict-prop), mapped onto the config's own `InvalidSetting` so
+    // it fails cleanly rather than silently mis-declaring.
+    for agent in *agents {
+        for resolved in skill_prep.resolve(&agent.skills, *fs) {
+            let programs =
+                afkd_engine::skills::declared_executables(&resolved.dir, *fs).map_err(|err| {
+                    ConfigError::InvalidSetting {
+                        kind: "skill".to_string(),
+                        key: SKILL_REQUIRES_EXECUTABLES_KEY.to_string(),
+                        line: 0,
+                        problem: format!("{} ({})", err.problem(), err.dir().display()),
+                    }
+                })?;
+            for program in programs {
+                let already = host_requirements.iter().any(|r| {
+                    matches!(r, HostRequirement::Executable { program: p, .. } if *p == program)
+                });
+                if !already {
+                    host_requirements.push(HostRequirement::Executable {
+                        program,
+                        probe_args: vec![SKILL_PROBE_ARG.to_string()],
+                    });
+                }
+            }
+        }
+    }
+
     // The service's line prefix. Headless keeps the `[name]` console label aligned to
     // the config-wide column so every service's message text starts in the same place;
     // the interactive TUI drops the `[service]` segment entirely (its view is already
@@ -1951,8 +2025,9 @@ fn build_service(
     // Inject the skill-preparation config (ADR-0017 §4/§8 Revision §2): the search
     // roots + the providers' `kind → staging-subdir` declarations, the same way the
     // sandbox registry is injected. A config that names no skills is unaffected
-    // (resolution finds nothing, stages nothing).
-    .with_skill_prep(skill_prep_for(service));
+    // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
+    // for the ADR-0044 executable collection — one construction, two consumers.
+    .with_skill_prep(skill_prep);
 
     // The base context the supervisor's `init`/`cleanup` runs (ADR-0012 §2/§4)
     // derive from — built the SAME way the trigger's base is (the service root as
@@ -3848,6 +3923,229 @@ mod tests {
             .filter(|r| matches!(r, HostRequirement::Confinable(_)))
             .count();
         assert_eq!(confinables, 1, "identical stacks de-duplicate");
+    }
+
+    #[test]
+    fn doctor_front_half_gathers_skill_executables_deduped() {
+        // ADR-0044: the app folds each resolved skill's declared executables into the
+        // owning service's requirements, DEDUPED BY PROGRAM. Two skills sharing
+        // `python3` collapse to one requirement; a git-using forge skill also adds
+        // `git`. Driven through the EXACT front-half `doctor` uses (`build_services` →
+        // `gather_host_requirements`), planting under the service's PROJECT root only
+        // (no `$HOME` mutation) so the resolution is deterministic.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skills = tmp.path().join(".afkd").join("skills");
+        for (name, decl) in [("forge", "[python3, git]"), ("other", "[python3]")] {
+            let dir = skills.join(name);
+            std::fs::create_dir_all(&dir).expect("skill dir");
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\nrequires-executables: {decl}\n---\n"),
+            )
+            .expect("write SKILL.md");
+        }
+        let src = format!(
+            r#"
+            agent a {{ worker claude {{ skills forge other }} }}
+            service s {{
+              root "{}"
+              trigger interval {{ }}
+              on_trigger {{ run_agent a {{ prompt "x" }} }}
+            }}
+            "#,
+            tmp.path().display()
+        );
+        let reqs = gather_for(&src);
+        let python3 = reqs
+            .iter()
+            .filter(|r| matches!(r, HostRequirement::Executable { program, .. } if program == "python3"))
+            .count();
+        assert_eq!(python3, 1, "the shared python3 collapses to one: {reqs:?}");
+        assert!(
+            reqs.iter().any(|r| matches!(
+                r,
+                HostRequirement::Executable { program, .. } if program == "git"
+            )),
+            "the forge skill declares git: {reqs:?}"
+        );
+    }
+
+    #[test]
+    fn build_services_rejects_a_malformed_requires_executables() {
+        // Strict-prop (ADR-0044): a present-but-broken `requires-executables` in a
+        // resolved skill's manifest is a hard load fault, mapped onto the config's own
+        // `InvalidSetting` (kind `skill`) — so `validate`/`doctor` fail cleanly rather
+        // than silently mis-declaring. Absent-is-fine is proven by the many configs
+        // that resolve skills without the field; here present-but-broken-is-fatal.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join(".afkd").join("skills").join("broken");
+        std::fs::create_dir_all(&dir).expect("skill dir");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: broken\nrequires-executables: python3\n---\n", // no inline-list brackets
+        )
+        .expect("write SKILL.md");
+        let src = format!(
+            r#"
+            agent a {{ worker claude {{ skills broken }} }}
+            service s {{
+              root "{}"
+              trigger interval {{ }}
+              on_trigger {{ run_agent a {{ prompt "x" }} }}
+            }}
+            "#,
+            tmp.path().display()
+        );
+        let cfg = load_src(&src);
+        let process_groups = ChildProcessGroups::new();
+        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+            panic!("a malformed skill manifest must fail the build");
+        };
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "skill"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn an_absent_skill_executable_makes_doctor_not_ready() {
+        // ADR-0044/0014: a skill-declared executable that does not resolve on PATH
+        // makes the host non-ready. The probe treats every `Executable` identically, so
+        // a guaranteed-absent sentinel faithfully exercises the same absent→NotReady
+        // chain `python3`/`git` flow through (CI hosts HAVE those, and mutating `PATH`
+        // in a parallel test is racy).
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[HostRequirement::Executable {
+                program: "afkd-surely-absent-skill-executable-zzq".to_string(),
+                probe_args: vec![SKILL_PROBE_ARG.to_string()],
+            }],
+            None,
+            &pg,
+        );
+        assert!(
+            !report.is_ready(),
+            "an absent executable is not ready: {report:?}"
+        );
+        assert_eq!(report.findings.len(), 1, "one probe ran");
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+    }
+
+    /// The stdlib modules the bundled skills are allowed to import (ADR-0044),
+    /// seeded from what they actually import across all five skills (top-level names
+    /// only — `http.client` → `http`, `urllib.parse` → `urllib`). A future skill
+    /// importing a new *stdlib* module fails the enforcement test until this list is
+    /// extended — the intended, conscious gate, not a bug.
+    const PY_STDLIB_ALLOWLIST: &[&str] = &[
+        "argparse",
+        "datetime",
+        "http",
+        "json",
+        "os",
+        "subprocess",
+        "sys",
+        "time",
+        "urllib",
+    ];
+
+    /// The top-level module names a Python source imports (ADR-0044 enforcement):
+    /// each `import`/`from` line reduced to its first dotted segment. Handles
+    /// `import a`, `import a.b`, `import a as x`, `import a, b`, `from a import b`,
+    /// and `from a.b import c`. A relative import (`from . import x`) has no
+    /// top-level name and contributes nothing.
+    fn python_top_level_imports(src: &str) -> Vec<String> {
+        let mut modules = Vec::new();
+        let mut push_top = |dotted: &str| {
+            if let Some(top) = dotted.split('.').next() {
+                if !top.is_empty() {
+                    modules.push(top.to_string());
+                }
+            }
+        };
+        for line in src.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("import ") {
+                for item in rest.split(',') {
+                    // Drop any ` as alias` suffix, keep the dotted module path.
+                    let name = item.split_whitespace().next().unwrap_or("");
+                    push_top(name);
+                }
+            } else if let Some(rest) = line.strip_prefix("from ") {
+                let module = rest.split_whitespace().next().unwrap_or("");
+                push_top(module);
+            }
+        }
+        modules
+    }
+
+    /// The imported top-level modules **not** on the allowlist (ADR-0044): empty ⇒
+    /// stdlib-only.
+    fn non_allowlisted_imports(src: &str, allow: &[&str]) -> Vec<String> {
+        python_top_level_imports(src)
+            .into_iter()
+            .filter(|m| !allow.contains(&m.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn python_top_level_imports_parses_the_import_forms() {
+        // The parser reduces every recognised form to its first dotted segment.
+        let src = "\
+import json
+import http.client
+import urllib.parse as up
+import os, sys
+from datetime import timezone
+from urllib.request import urlopen
+from . import helper
+";
+        assert_eq!(
+            python_top_level_imports(src),
+            vec![
+                "json".to_string(),
+                "http".to_string(),
+                "urllib".to_string(),
+                "os".to_string(),
+                "sys".to_string(),
+                "datetime".to_string(),
+                "urllib".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn stdlib_check_flags_a_planted_non_stdlib_import() {
+        // The catches-bad half (ADR-0044): a planted non-stdlib import is
+        // reported. The fixture lives only in this in-memory string — never in a real
+        // skill (their sources are unchanged).
+        assert_eq!(
+            non_allowlisted_imports("import json\nimport requests\n", PY_STDLIB_ALLOWLIST),
+            vec!["requests".to_string()]
+        );
+    }
+
+    #[test]
+    fn bundled_skill_python_is_stdlib_only() {
+        // The passes-clean half (ADR-0044): every `*.py` in the compiled-in
+        // bundled skills imports only allowlisted stdlib modules. Runs over the embed
+        // (`bundled_skills()`), so it needs no on-disk dependency and rides the normal
+        // `cargo test --locked` path.
+        for skill in bundled_skills() {
+            for file in &skill.files {
+                if file.relpath.extension().and_then(|e| e.to_str()) != Some("py") {
+                    continue;
+                }
+                let src = std::str::from_utf8(file.contents).expect("skill .py is UTF-8");
+                let bad = non_allowlisted_imports(src, PY_STDLIB_ALLOWLIST);
+                assert!(
+                    bad.is_empty(),
+                    "{}/{} imports non-stdlib modules {:?}",
+                    skill.relpath.display(),
+                    file.relpath.display(),
+                    bad
+                );
+            }
+        }
     }
 
     #[test]

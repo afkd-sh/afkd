@@ -57,6 +57,12 @@ use crate::filesystem::FileSystem;
 /// (ADR-0017 §2/§5): a hit is `<root>/<name>/SKILL.md`.
 const SKILL_MANIFEST: &str = "SKILL.md";
 
+/// The `SKILL.md` frontmatter key a skill declares its host executables under
+/// (ADR-0044): an inline flow-list of program names, e.g.
+/// `requires-executables: [python3, git]`. Absent ⇒ the skill declares no
+/// executables (silence by omission, mirroring `DeclaresHostNeeds`).
+const REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
+
 /// The flat directory, beneath a worker's staging subdir, that holds the staged
 /// skills (Revision §3). A `--plugin-dir` plugin discovers skills as direct
 /// children of `skills/`, so the staged layout is `<staging-subdir>/skills/<flat>`.
@@ -181,6 +187,118 @@ pub struct ResolvedSkill {
     /// The directory the name resolved to under a search root.
     pub dir: PathBuf,
 }
+
+/// The host executables a resolved skill declares in its `SKILL.md` frontmatter
+/// (ADR-0044): the program names under the [`REQUIRES_EXECUTABLES_KEY`] inline
+/// flow-list, each of which must resolve on `PATH` at run time. Read through the
+/// [`FileSystem`] seam (never `std::fs`), matching this module's vendor-blind /
+/// OS-free discipline, and **read-only** — it stages nothing, so it does not
+/// disturb the hermeticity of a build-time probe.
+///
+/// The frontmatter block is sliced the same way the app slices a bundled skill's
+/// (`---` fence to the next `---`), so the one-line convention is shared, not
+/// reinvented. The value is the pinned inline-list shape `[a, b, c]`; nothing else
+/// is recognised.
+///
+/// - **Absent field ⇒ `Ok(vec![])`** — a skill that needs no executable declares
+///   none. An empty list (`[]`) is likewise no declared executables.
+/// - **Present but unparseable ⇒ `Err(ManifestError)`** (strict-prop stance,
+///   consistent with the DSL): a missing bracket or an empty program token is a
+///   malformed manifest, surfaced with the skill dir and a one-line reason so the
+///   caller can map it onto its own config error.
+pub fn declared_executables(dir: &Path, fs: &dyn FileSystem) -> Result<Vec<String>, ManifestError> {
+    let manifest = dir.join(SKILL_MANIFEST);
+    let text = fs.read(&manifest).map_err(|err| ManifestError {
+        dir: dir.to_path_buf(),
+        problem: format!("could not read {SKILL_MANIFEST}: {err}"),
+    })?;
+    // The value after `requires-executables:` in the frontmatter block, or `None`
+    // when the field is absent (the common case — most skills declare nothing).
+    let Some(value) = frontmatter_block(&text).lines().find_map(|line| {
+        line.trim()
+            .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
+            .strip_prefix(':')
+            .map(str::trim)
+    }) else {
+        return Ok(Vec::new());
+    };
+    parse_inline_list(dir, value)
+}
+
+/// Slice a manifest's leading `---`-fenced frontmatter block (the text between the
+/// opening fence and the next `---`), mirroring the app-side bundled-skill slicing
+/// so the convention is shared. A manifest with no fence yields its text up to the
+/// first `---` (harmless — the key simply will not be found there).
+fn frontmatter_block(text: &str) -> &str {
+    text.trim_start_matches("---")
+        .split("---")
+        .next()
+        .unwrap_or("")
+}
+
+/// Parse a `requires-executables` value as the pinned inline flow-list `[a, b, c]`
+/// into trimmed, non-empty program names (ADR-0044). An empty list (`[]`) is a
+/// valid empty declaration; a missing bracket or an empty comma-token is a
+/// [`ManifestError`] (strict-prop).
+fn parse_inline_list(dir: &Path, value: &str) -> Result<Vec<String>, ManifestError> {
+    let malformed = |problem: String| ManifestError {
+        dir: dir.to_path_buf(),
+        problem,
+    };
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or_else(|| {
+            malformed(format!(
+                "`{REQUIRES_EXECUTABLES_KEY}` must be an inline list like `[python3, git]`, got `{value}`"
+            ))
+        })?;
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut programs = Vec::new();
+    for token in inner.split(',') {
+        let program = token.trim();
+        if program.is_empty() {
+            return Err(malformed(format!(
+                "`{REQUIRES_EXECUTABLES_KEY}` has an empty program name in `{value}`"
+            )));
+        }
+        programs.push(program.to_string());
+    }
+    Ok(programs)
+}
+
+/// A malformed skill manifest (ADR-0044): the `requires-executables` field is
+/// present but its value could not be parsed. Carries the skill `dir` and a
+/// one-line `problem` so the app can map it onto its own config error, naming the
+/// offending skill. A **read** failure of the manifest is reported the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestError {
+    dir: PathBuf,
+    problem: String,
+}
+
+impl ManifestError {
+    /// The skill directory whose manifest was malformed.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The one-line reason the manifest could not be read as declared data.
+    pub fn problem(&self) -> &str {
+        &self.problem
+    }
+}
+
+impl std::fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "skill {}: {}", self.dir.display(), self.problem)
+    }
+}
+
+impl std::error::Error for ManifestError {}
 
 /// The directories a skill-prep step contributes at the `run_agent` chokepoint
 /// (ADR-0017 §6, Revision §1/§2): the resolved skill dirs are each reachable
@@ -602,6 +720,70 @@ mod tests {
         let p = prep(&["/root1"]);
         assert_eq!(p.staging_subdir("w"), Some(Path::new("stage-here")));
         assert_eq!(p.staging_subdir("unknown"), None);
+    }
+
+    /// Plant a `SKILL.md` with the given frontmatter body under `<dir>`.
+    fn plant_manifest(fs: &MockFs, dir: &str, frontmatter: &str) {
+        fs.put(
+            format!("{dir}/SKILL.md"),
+            format!("---\n{frontmatter}\n---\n"),
+        );
+    }
+
+    #[test]
+    fn declared_executables_reads_the_inline_list() {
+        // The pinned inline flow-list is parsed into trimmed program names, in order
+        // (ADR-0044) — the git-using forge shape.
+        let fs = MockFs::new();
+        plant_manifest(&fs, "/skill", "requires-executables: [python3, git]");
+        assert_eq!(
+            declared_executables(Path::new("/skill"), &fs).expect("parses"),
+            vec!["python3".to_string(), "git".to_string()]
+        );
+    }
+
+    #[test]
+    fn declared_executables_absent_field_yields_empty() {
+        // Silence by omission: a manifest without the field declares no executables.
+        let fs = MockFs::new();
+        plant_manifest(&fs, "/skill", "description: a skill with no host deps");
+        assert!(declared_executables(Path::new("/skill"), &fs)
+            .expect("parses")
+            .is_empty());
+    }
+
+    #[test]
+    fn declared_executables_empty_list_yields_empty() {
+        // An explicit empty list is a valid empty declaration, not malformed.
+        let fs = MockFs::new();
+        plant_manifest(&fs, "/skill", "requires-executables: []");
+        assert!(declared_executables(Path::new("/skill"), &fs)
+            .expect("parses")
+            .is_empty());
+    }
+
+    #[test]
+    fn declared_executables_rejects_a_missing_bracket() {
+        // Strict-prop: a present-but-unparseable value (no inline-list brackets) is a
+        // malformed manifest, surfaced with the skill dir and a reason.
+        let fs = MockFs::new();
+        plant_manifest(&fs, "/skill", "requires-executables: python3");
+        let err = declared_executables(Path::new("/skill"), &fs).expect_err("malformed");
+        assert_eq!(err.dir(), Path::new("/skill"));
+        assert!(err.problem().contains("inline list"), "{}", err.problem());
+    }
+
+    #[test]
+    fn declared_executables_rejects_an_empty_token() {
+        // An empty comma-token (a stray `,`) is malformed, distinct from an empty list.
+        let fs = MockFs::new();
+        plant_manifest(&fs, "/skill", "requires-executables: [python3, ]");
+        let err = declared_executables(Path::new("/skill"), &fs).expect_err("malformed");
+        assert!(
+            err.problem().contains("empty program name"),
+            "{}",
+            err.problem()
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 name: trello
 description: Read and post comments on the Trello card this run works on. Use it to list what has already been said on the card, and to report a finished plan, a blocker you could not resolve, or a decision that changed the approach — not routine chatter.
 allowed-tools: Bash(*/post_comment.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py)
+requires-executables: [python3]
 ---
 
 ## Read the active card's comments
