@@ -2162,6 +2162,386 @@ fn gitea_open_pr_errors_without_credentials() {
     );
 }
 
+// --- The bundled `github` skill helpers (helper behavior) --------------------
+//
+// Direct behavior tests for the `github` skill's `list_comments.py`,
+// `post_comment.py`, and `open_pr.py`. The guard paths run with no network; the
+// fetch/post paths drive each script against a loopback stub through the
+// `GITHUB_HOST` seam — the ported `github_api_base` resolves a non-`github.com`
+// host (the loopback `http://127.0.0.1:PORT`) to its GHES `…/api/v3` base, so the
+// stub receives `/api/v3/repos/…` and the request head proves the GitHub-specific
+// divergences from gitea (no `/api/v1`, `Bearer` auth, a `User-Agent`). The scripts
+// are invoked through `python3` explicitly (not by exec bit); they parse JSON with
+// the stdlib `json` module (no jq), so these tests run unconditionally, and
+// `env_clear()` keeps the developer's real creds out of the test. `open_pr.py`'s
+// push shells out to `git` against a token URL with no loopback git remote, so only
+// its no-network guard paths are covered here (the push/create path is left to
+// porting fidelity + review, exactly as gitea's is).
+
+/// The repo's bundled github helper named `script`, relative to this crate's
+/// manifest: `<root>/../../skills/github/<script>`.
+fn github_script(script: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("github")
+        .join(script)
+}
+
+#[test]
+fn github_list_comments_errors_without_credentials() {
+    // No creds in the environment ⇒ a non-zero exit and a stderr message naming
+    // the missing vars, before any network. Run with a cleared env so the
+    // developer's real creds never leak in.
+    let out = StdCommand::new("python3")
+        .arg(github_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "missing creds is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITHUB_TOKEN")
+            && stderr.contains("GITHUB_HOST")
+            && stderr.contains("GITHUB_REPO"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_list_comments_errors_without_a_number() {
+    // Creds present but no issue/PR number (no GITHUB_*_NUMBER, no scratch dir) ⇒ a
+    // non-zero exit with a stderr message.
+    let out = StdCommand::new("python3")
+        .arg(github_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", "http://127.0.0.1:1")
+        .env("GITHUB_REPO", "acme/widgets")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "missing number is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no issue/PR number"),
+        "stderr explains the missing number: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_list_comments_renders_author_time_and_body() {
+    // Happy path through the host seam: the stub serves two comments — one with a
+    // `user.login`, one without — and the reader prints each comment's author
+    // (login where present, `unknown` where not), `updated_at`, and body. Setting
+    // only `GITHUB_ISSUE_NUMBER` proves the number resolution reads it. The token
+    // never lands in stdout.
+    let body = r#"[
+      {"user":{"login":"ada"},"updated_at":"2026-06-26T04:29:11Z","body":"first comment"},
+      {"updated_at":"2026-06-26T05:00:00Z","body":"second comment"}
+    ]"#;
+    let (base, captured) = serve_once_capturing("200 OK", body);
+    let out = StdCommand::new("python3")
+        .arg(github_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "secrettoken")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(
+        out.status.success(),
+        "the fetch succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    // The host resolved through `github_api_base` to its `/api/v3` GHES base,
+    // so the endpoint hangs off `/api/v3/repos/…` — never a stale `/api/v1`.
+    assert!(
+        request.contains("GET /api/v3/repos/acme/widgets/issues/7/comments"),
+        "the request hits the /api/v3 comments endpoint: {request:?}"
+    );
+    assert!(
+        !request.contains("/api/v1"),
+        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
+    );
+    // `Bearer` auth (not gitea's `token <t>`) and a non-empty `User-Agent`.
+    assert!(
+        request.contains("Authorization: Bearer secrettoken"),
+        "the token rides a Bearer Authorization header: {request:?}"
+    );
+    assert!(
+        request.contains("User-Agent: afkd-github-skill"),
+        "a non-empty User-Agent is sent (GitHub REST needs one): {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ada"), "login author: {stdout:?}");
+    assert!(
+        stdout.contains("unknown"),
+        "a missing user floors to `unknown`: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("2026-06-26T04:29:11Z"),
+        "comment time: {stdout:?}"
+    );
+    assert!(stdout.contains("first comment"), "comment body: {stdout:?}");
+    assert!(
+        stdout.contains("second comment"),
+        "second comment body: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn github_list_comments_reports_an_empty_issue_as_success() {
+    // An issue/PR with zero comments is success, not an error: a single
+    // `no comments on <repo>#<number>` line and exit 0.
+    let base = serve_once("[]");
+    let out = StdCommand::new("python3")
+        .arg(github_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(out.status.success(), "an empty issue is success");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("no comments on acme/widgets#7"),
+        "the empty-issue line: {stdout:?}"
+    );
+}
+
+#[test]
+fn github_list_comments_surfaces_an_http_failure() {
+    // A non-2xx reply (e.g. an auth failure) ⇒ the reader exits non-zero and
+    // prints a stderr failure line (fail-loud, no blind retry).
+    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
+    let out = StdCommand::new("python3")
+        .arg(github_script("list_comments.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run list_comments.py");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to read comments"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_post_comment_errors_without_a_message() {
+    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
+    // before any network.
+    let out = StdCommand::new("python3")
+        .arg(github_script("post_comment.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", "http://127.0.0.1:1")
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(2), "missing message exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a comment message is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_post_comment_refuses_the_placeholder() {
+    // The SKILL.md fill-me-in placeholder ⇒ exit 2 with a refusal line, and
+    // NOTHING reaches the stub (posts nothing). The stub is armed but must
+    // record no request.
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":1}"#);
+    let out = StdCommand::new("python3")
+        .arg(github_script("post_comment.py"))
+        .arg("<REPLACE WITH YOUR COMMENT>")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(2), "the placeholder exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("refusing to post the placeholder"),
+        "stderr carries the refusal line: {stderr:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "no request reaches the stub: {:?}",
+        captured.lock().unwrap()
+    );
+}
+
+#[test]
+fn github_post_comment_errors_without_credentials() {
+    // A message is present but no creds are set ⇒ exit 1 with a stderr line naming
+    // the missing vars, before any network.
+    let out = StdCommand::new("python3")
+        .arg(github_script("post_comment.py"))
+        .arg("done")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITHUB_TOKEN")
+            && stderr.contains("GITHUB_HOST")
+            && stderr.contains("GITHUB_REPO"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_post_comment_posts_body_to_the_issue() {
+    // Happy path through the host seam: the script POSTs to the issue's comments
+    // endpoint with a JSON `{"body":…}` payload, exits 0 with its confirmation line,
+    // and never leaks the token to stdout.
+    let (base, captured) = serve_once_capturing("201 Created", r#"{"id":1}"#);
+    let out = StdCommand::new("python3")
+        .arg(github_script("post_comment.py"))
+        .arg("plan finished")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "secrettoken")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert!(
+        out.status.success(),
+        "the post succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    // `/api/v3` base resolution reached the stub; no stale `/api/v1`.
+    assert!(
+        request.contains("POST /api/v3/repos/acme/widgets/issues/7/comments"),
+        "the request hits the /api/v3 comments endpoint: {request:?}"
+    );
+    assert!(
+        !request.contains("/api/v1"),
+        "no gitea `/api/v1` prefix survives the re-point: {request:?}"
+    );
+    // `Bearer` auth and a non-empty `User-Agent`.
+    assert!(
+        request.contains("Authorization: Bearer secrettoken"),
+        "the token rides a Bearer Authorization header: {request:?}"
+    );
+    assert!(
+        request.contains("User-Agent: afkd-github-skill"),
+        "a non-empty User-Agent is sent (GitHub REST needs one): {request:?}"
+    );
+    assert!(
+        request.contains(r#""body""#) && request.contains("plan finished"),
+        "the comment rides a JSON body payload: {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("posted a comment to acme/widgets#7"),
+        "the confirmation line: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn github_post_comment_surfaces_an_http_failure() {
+    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
+    // line (fail-loud, no blind retry).
+    let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"message":"denied"}"#);
+    let out = StdCommand::new("python3")
+        .arg(github_script("post_comment.py"))
+        .arg("blocked")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", base)
+        .env("GITHUB_REPO", "acme/widgets")
+        .env("GITHUB_ISSUE_NUMBER", "7")
+        .output()
+        .expect("run post_comment.py");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to post the comment"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_open_pr_errors_without_a_title() {
+    // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
+    // before any network or push.
+    let out = StdCommand::new("python3")
+        .arg(github_script("open_pr.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_TOKEN", "t")
+        .env("GITHUB_HOST", "http://127.0.0.1:1")
+        .env("GITHUB_REPO", "acme/widgets")
+        .output()
+        .expect("run open_pr.py");
+    assert_eq!(out.status.code(), Some(2), "missing title exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a PR title is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn github_open_pr_errors_without_credentials() {
+    // A title is present but no creds are set ⇒ exit 1 with a stderr line naming
+    // the missing vars, before any push.
+    let out = StdCommand::new("python3")
+        .arg(github_script("open_pr.py"))
+        .arg("Fix the widget")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .expect("run open_pr.py");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("GITHUB_TOKEN")
+            && stderr.contains("GITHUB_HOST")
+            && stderr.contains("GITHUB_REPO"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
 // --- The bundled `telegram` skill helpers (helper behavior) ------------------
 //
 // Direct behavior tests for the `telegram` skill's `send_message.py` and

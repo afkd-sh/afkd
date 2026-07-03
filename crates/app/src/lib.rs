@@ -2273,6 +2273,9 @@ mod tests {
     ///   (ADR-0033 §6).
     /// - `gallery/11-gitea-workflow.conf` pairs a `gitea` issue trigger with the
     ///   bundled `gitea` write-back skill (ADR-0031).
+    /// - `gallery/17-github-workflow.conf` is the GitHub counterpart, pairing a
+    ///   `github` issue + `github_pr_review` trigger with the bundled `github`
+    ///   write-back skill (ADR-0041).
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
             file: "afkd.conf",
@@ -2355,6 +2358,10 @@ mod tests {
         ExpectedConfig {
             file: "gallery/16-control-flow.conf",
             disposition: Disposition::Standalone(&["interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/17-github-workflow.conf",
+            disposition: Disposition::Standalone(&["github", "github_pr_review"]),
         },
     ];
 
@@ -3083,6 +3090,63 @@ mod tests {
             .find(|s| s.relpath == Path::new("gitea"))
             .expect("the bundled gitea skill is enumerated");
         let names: Vec<_> = gitea
+            .files
+            .iter()
+            .map(|f| f.relpath.to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
+        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "open_pr.py"), "{names:?}");
+    }
+
+    #[test]
+    fn repo_bundled_github_skills_are_valid_with_executable_helpers() {
+        // The repo's bundled tree: the flat `github/` dir carries a SKILL.md with a
+        // `description` and executable `list_comments.py` / `post_comment.py` /
+        // `open_pr.py` helpers — the same validity bar the gitea skill passes,
+        // re-pointed at the GitHub REST surface (ADR-0041).
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/github"));
+        let manifest =
+            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
+        // Valid skill: YAML frontmatter with a non-empty `description`.
+        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
+        let frontmatter = manifest
+            .trim_start_matches("---")
+            .split("---")
+            .next()
+            .expect("a frontmatter block");
+        assert!(
+            frontmatter.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("description:") && l.trim_end().len() > "description:".len()
+            }),
+            "SKILL.md declares a non-empty description"
+        );
+
+        for helper in ["list_comments.py", "post_comment.py", "open_pr.py"] {
+            let script = dir.join(helper);
+            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
+            assert_ne!(
+                meta.permissions().mode() & 0o111,
+                0,
+                "{helper} is executable"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_skills_enumerates_the_github_skill() {
+        // The embed walk finds the bundled `github` skill by its SKILL.md marker,
+        // at its embed-relative path, with all three helpers captured — proving the
+        // gitea-mirroring skill needs no embed/bootstrap code change (ADR-0041).
+        let skills = bundled_skills();
+        let github = skills
+            .iter()
+            .find(|s| s.relpath == Path::new("github"))
+            .expect("the bundled github skill is enumerated");
+        let names: Vec<_> = github
             .files
             .iter()
             .map(|f| f.relpath.to_string_lossy().to_string())
