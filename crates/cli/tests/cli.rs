@@ -595,6 +595,91 @@ fn doctor_on_a_ready_host_exits_0() {
         .stdout(predicate::str::contains("readiness: ok"));
 }
 
+/// A controlled home wiring a `claude` agent whose skill `tg` declares
+/// `requires-executables: [python3]` (ADR-0044), rooted at the home itself so the
+/// skill resolves from `<home>/.afkd/skills/tg/`. Only the manifest frontmatter is
+/// planted — `doctor` reads the declaration, no `.py` is needed. Returns the home;
+/// point the binary's `PATH` at a stub bin dir to drive the present/absent verdict.
+fn home_with_skill_declared_python3() -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"
+            agent a {{ worker claude {{ skills tg }} }}
+            service s {{
+              root "{root}"
+              trigger interval {{ }}
+              on_trigger {{ run_agent a {{ prompt "x" }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write default config");
+    let skill = home.path().join(".afkd").join("skills").join("tg");
+    std::fs::create_dir_all(&skill).expect("mk skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tg\nrequires-executables: [python3]\n---\n",
+    )
+    .expect("write SKILL.md");
+    home
+}
+
+/// A fresh bin dir holding a `+x` `#!/bin/sh … exit 0` stub for each `name` — the
+/// probe accepts any exit status as "ran" (ADR-0044), and the `/bin/sh` shebang is
+/// resolved absolutely, so the stub runs under a `PATH` restricted to this dir.
+fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
+    let bin = TempDir::new().expect("tempdir for a stub PATH");
+    for name in names {
+        let path = bin.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    }
+    bin
+}
+
+#[test]
+fn doctor_skill_declared_python3_present_on_path_is_ready() {
+    // ADR-0044 folding proven through the WHOLE binary: a skill-declared `python3`
+    // (beside the worker's own `claude` requirement) is probed, and with BOTH stubbed
+    // on a controlled PATH every probe resolves+runs ⇒ the host is ready, exit 0.
+    // Stubbing `claude` too isolates the skill-declared `python3` as the sole
+    // differentiator from the absent case below.
+    let home = home_with_skill_declared_python3();
+    let bin = bin_dir_with_stubs(&["claude", "python3"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("python3"))
+        .stdout(predicate::str::contains("ready: 2 of 2 checks passed"));
+}
+
+#[test]
+fn doctor_skill_declared_python3_absent_reports_the_gap() {
+    // The absent half: the SAME config/skill, but a PATH holding only `claude` (no
+    // `python3`) ⇒ the skill-declared `python3` probe resolves nothing ⇒ host not
+    // ready, exit 3 naming `python3` as FAILED. The config still constructs (valid),
+    // so this is the host-not-ready exit, distinct from a config fault (exit 1).
+    let home = home_with_skill_declared_python3();
+    let bin = bin_dir_with_stubs(&["claude"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("python3"))
+        .stdout(predicate::str::contains("FAILED"))
+        .stdout(predicate::str::contains("not ready"));
+}
+
 #[test]
 fn doctor_invalid_config_exits_1_without_probing() {
     // An invalid config short-circuits to the ConfigError banner (exit 1) and is

@@ -199,6 +199,41 @@ pub fn git_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `python3` is on PATH (the bundled-skill suite skips loudly if it is
+/// not — the `git_available` idiom, so a python-less CI image stays green).
+pub fn python3_available() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// The absolute path to the first `python3` on `PATH`. A bundled-skill test
+/// invokes the interpreter **by absolute path** so the child's own `PATH` can be
+/// set independently (e.g. a stub `git` present, or an empty dir so `git` is
+/// absent) without disturbing how python itself is located. Panics if none
+/// resolves — callers gate on [`python3_available`] first.
+pub fn python3_path() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("python3"))
+        .find(|candidate| candidate.is_file())
+        .expect("python3 on PATH (gate on python3_available first)")
+}
+
+/// The workspace-root `skills/<rel>` path — `CARGO_MANIFEST_DIR` (the `cli` crate)
+/// joined with `../../skills`. Lets a bundled-skill test run the real skill script
+/// (e.g. `skill_path("gitea/post_comment.py")`). Breaks loudly (file-not-found) if
+/// the skills tree moves, rather than silently passing.
+pub fn skill_path(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills")
+        .join(rel)
+}
+
 /// Turn `dir` into a git repo with one commit, so `HEAD` exists for
 /// `in_worktree HEAD`. Commits whatever already lives in `dir` (the seeded
 /// `afkd.conf` plus a seed file).
