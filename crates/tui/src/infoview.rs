@@ -193,7 +193,7 @@ fn fmt_hm(tod: u32) -> String {
 /// The info-view footer (ADR-0030): `i`/`esc` back to the list, `?` help, `q` quits.
 /// Static — the info view is a detail page with no scroll/follow surface.
 fn footer() -> String {
-    "i/esc back  ? help  q quit".to_string()
+    "[i/esc] back  [?] help  [q] quit".to_string()
 }
 
 #[cfg(test)]
@@ -408,9 +408,13 @@ mod tests {
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
-        // Exact string pins bare keys, the tight `i/esc` join, and the
-        // two-space separators.
-        assert_eq!(v.footer, "i/esc back  ? help  q quit", "got {:?}", v.footer);
+        // Exact string pins the bracketed keys, the tight `[i/esc]` join, and
+        // the two-space separators.
+        assert_eq!(
+            v.footer, "[i/esc] back  [?] help  [q] quit",
+            "got {:?}",
+            v.footer
+        );
     }
 
     // ---- ADR-0034 timing rows: State / Started / Last fire --------------------

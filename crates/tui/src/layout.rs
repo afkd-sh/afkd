@@ -96,6 +96,11 @@ pub struct ListView {
     /// The selection-aware footer line (ADR-0025 §footer): the selected service name +
     /// state and the keybinding hints. While filtering it shows the filter prompt.
     pub footer: String,
+    /// Whether [`footer`](Self::footer) is a **key legend** (the contextual / no-selection
+    /// branches) rather than a dynamic prompt or flash. The shell whitens the bracketed
+    /// keys only when this is `true`, so a `[…]` a user typed into a filter needle — or one
+    /// sitting in a service name or flash message — is never dressed up as a pressable key.
+    pub footer_is_legend: bool,
 }
 
 /// Lay the dashboard out into a neutral [`ListView`]: a header (running state,
@@ -217,11 +222,14 @@ pub fn list_view(
         Some(model.selected_index())
     };
 
+    let (footer, footer_is_legend) = footer(model, &rows, selected, now);
+
     ListView {
         header,
-        footer: footer(model, &rows, selected, now),
         rows,
         selected,
+        footer,
+        footer_is_legend,
     }
 }
 
@@ -286,7 +294,17 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// omitted, not dimmed. `ctrl-r` reloads the config (ADR-0028), `l` opens the log
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
-fn footer(model: &DashboardModel, rows: &[Row], selected: Option<usize>, now: Instant) -> String {
+///
+/// Returns the footer string alongside a `footer_is_legend` flag: `true` only for the
+/// contextual / no-selection branches (precedence 4), which are pure key legends the shell
+/// may whiten; `false` for the drain prompt, the filter-typing prompt, and a live flash
+/// (precedences 1–3), which carry dynamic text that must never be scanned for keys.
+fn footer(
+    model: &DashboardModel,
+    rows: &[Row],
+    selected: Option<usize>,
+    now: Instant,
+) -> (String, bool) {
     // Precedence 1 — quitting owns the footer: the drain prompt reporting how many
     // services are still in flight (the same `in_flight_count()` aggregate the header
     // shows, so the two surfaces agree), pluralized, with a bare `draining…` at zero. A
@@ -297,16 +315,19 @@ fn footer(model: &DashboardModel, rows: &[Row], selected: Option<usize>, now: In
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
-        return format!("Quitting…  {target}   q again to force-kill");
+        return (
+            format!("Quitting…  {target}   q again to force-kill"),
+            false,
+        );
     }
     // Precedence 2 — while typing, the prompt owns the footer.
     if let Filter::Typing(needle) = model.ui.filter() {
-        return format!("/ filter: {needle}_");
+        return (format!("/ filter: {needle}_"), false);
     }
     // Precedence 3 — a live transient flash replaces the contextual footer. Placed before
     // the contextual build so expiry reverts to the byte-for-byte same contextual string.
     if let Some(msg) = model.flash_message(now) {
-        return msg.to_string();
+        return (msg.to_string(), false);
     }
     // Off / Active: the contextual footer, with a compact Esc-clear affordance when
     // Active (kept short to stay near the 74-col target frame).
@@ -321,13 +342,13 @@ fn footer(model: &DashboardModel, rows: &[Row], selected: Option<usize>, now: In
             // leaves exactly the `· {label}   r restart …` 3-space prefix, no gap.
             let mut hints = control_hints(row.badge);
             hints.extend([
-                "r restart",
-                "ctrl-r reload",
-                "l log",
-                "i info",
-                "/ find",
-                "? help",
-                "q quit",
+                "[r] restart",
+                "[ctrl-r] reload",
+                "[l] log",
+                "[i] info",
+                "[/] find",
+                "[?] help",
+                "[q] quit",
             ]);
             // Spell the config-state out for the selected service (the row's compact
             // `*`/`!` sigil has no room for a word). Mutually exclusive, lowercase tag.
@@ -338,42 +359,43 @@ fn footer(model: &DashboardModel, rows: &[Row], selected: Option<usize>, now: In
             } else {
                 row.service.clone()
             };
-            format!(
+            let footer = format!(
                 "▸ {} {} · {}   {}{affordance}",
                 row.index,
                 name,
                 row.badge.label(),
                 hints.join("  "),
-            )
+            );
+            (footer, true)
         }
         // No selection: start/stop/restart need a selection, so they are omitted; the
         // remaining keys are all global.
         None => {
             let globals = [
-                "ctrl-r reload",
-                "l log",
-                "i info",
-                "/ find",
-                "? help",
-                "q quit",
+                "[ctrl-r] reload",
+                "[l] log",
+                "[i] info",
+                "[/] find",
+                "[?] help",
+                "[q] quit",
             ]
             .join("  ");
-            format!("{globals}{affordance}")
+            (format!("{globals}{affordance}"), true)
         }
     }
 }
 
 /// The live `s`/`x` control hints for the selected service's `badge` (ADR-0026 §key
 /// gating): a control key is emitted **only when it applies** and is omitted
-/// otherwise — never rendered as a dimmed hint. `s start` is present only when the
-/// service is stopped/ERR; `x stop` only when idle/busy. Returns 0, 1, or 2 tokens.
+/// otherwise — never rendered as a dimmed hint. `[s] start` is present only when the
+/// service is stopped/ERR; `[x] stop` only when idle/busy. Returns 0, 1, or 2 tokens.
 fn control_hints(badge: Badge) -> Vec<&'static str> {
     let mut hints = Vec::new();
     if badge.can_start() {
-        hints.push("s start");
+        hints.push("[s] start");
     }
     if badge.can_stop() {
-        hints.push("x stop");
+        hints.push("[x] stop");
     }
     hints
 }
@@ -731,18 +753,20 @@ mod tests {
         let m = model();
         let v = view(&m, m.started);
         assert!(v.footer.contains("quit"));
-        assert!(v.footer.contains("ctrl-r reload"), "got {:?}", v.footer);
-        assert!(v.footer.contains("r restart"), "got {:?}", v.footer);
-        // ADR-0030: `i info` rides alongside `l log` in the contextual footer.
-        assert!(v.footer.contains("l log"), "got {:?}", v.footer);
-        assert!(v.footer.contains("i info"), "got {:?}", v.footer);
-        // No key-hint wraps a key in brackets anywhere in the footer.
+        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        // ADR-0030: `[i] info` rides alongside `[l] log` in the contextual footer.
+        assert!(v.footer.contains("[l] log"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
+        // Each hint wraps its key in `[…]` now, and a compound key is one unit
+        // (`[ctrl-r]`, never `[ctrl]-r`).
         assert!(
-            !v.footer.contains('[') && !v.footer.contains(']'),
-            "footer marks keys bare: {:?}",
+            v.footer.contains('['),
+            "footer brackets keys: {:?}",
             v.footer
         );
-        assert!(v.footer.contains("? help"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[ctrl]-r"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[?] help"), "got {:?}", v.footer);
     }
 
     #[test]
@@ -837,12 +861,12 @@ mod tests {
             v.footer
         );
         // Busy → stop is live, start is omitted (not dimmed to `(s)`).
-        assert!(v.footer.contains("x stop"));
-        assert!(!v.footer.contains("s start"));
+        assert!(v.footer.contains("[x] stop"));
+        assert!(!v.footer.contains("[s] start"));
         assert!(!v.footer.contains("(s)"));
-        assert!(v.footer.contains("l log"));
-        assert!(v.footer.contains("/ find"));
-        assert!(v.footer.contains("q quit"));
+        assert!(v.footer.contains("[l] log"));
+        assert!(v.footer.contains("[/] find"));
+        assert!(v.footer.contains("[q] quit"));
     }
 
     #[test]
@@ -856,8 +880,8 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("x stop"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("s start"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[x] stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
     }
@@ -874,8 +898,8 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("s start"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("x stop"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
     }
@@ -887,21 +911,21 @@ mod tests {
         // control segment leaves exactly the 3-space `· Starting   r restart` prefix.
         let m = model();
         let v = view(&m, m.started);
-        assert!(!v.footer.contains("s start"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("x stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
-        assert!(v.footer.contains("r restart"), "got {:?}", v.footer);
-        assert!(v.footer.contains("ctrl-r reload"), "got {:?}", v.footer);
-        assert!(v.footer.contains("q quit"), "got {:?}", v.footer);
-        // The contextual footer marks every key bare (no brackets).
+        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
+        // The contextual footer brackets every key.
         assert!(
-            !v.footer.contains('[') && !v.footer.contains(']'),
-            "footer marks keys bare: {:?}",
+            v.footer.contains('['),
+            "footer brackets keys: {:?}",
             v.footer
         );
         assert!(
-            v.footer.contains("· Starting   r restart"),
+            v.footer.contains("· Starting   [r] restart"),
             "got {:?}",
             v.footer
         );
@@ -943,7 +967,7 @@ mod tests {
             "got {:?}",
             v.footer
         );
-        assert!(v.footer.contains("q quit"));
+        assert!(v.footer.contains("[q] quit"));
         // The active-filter affordance (compact: needle + esc-clear hint) is present.
         assert!(v.footer.contains("/dep"), "got {:?}", v.footer);
         assert!(v.footer.contains("(esc)"), "got {:?}", v.footer);
@@ -965,29 +989,29 @@ mod tests {
         let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
-        assert!(ev.footer.contains("q quit"));
-        // ADR-0030: the no-selection footer also advertises `l log` and `i info`.
-        assert!(ev.footer.contains("l log"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("i info"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("[q] quit"));
+        // ADR-0030: the no-selection footer also advertises `[l] log` and `[i] info`.
+        assert!(ev.footer.contains("[l] log"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("[i] info"), "got {:?}", ev.footer);
         // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
         // stop, and restart all need a selection, so none appear in any form.
         assert!(!ev.footer.contains("(s) start"), "got {:?}", ev.footer);
         assert!(!ev.footer.contains("(x) stop"), "got {:?}", ev.footer);
         assert!(!ev.footer.contains("(r) restart"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("s start"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("x stop"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("r restart"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[s] start"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[x] stop"), "got {:?}", ev.footer);
+        assert!(!ev.footer.contains("[r] restart"), "got {:?}", ev.footer);
         assert!(!ev.footer.contains("(s)"), "got {:?}", ev.footer);
         assert!(!ev.footer.contains("(x)"), "got {:?}", ev.footer);
         assert!(!ev.footer.contains("(r)"), "got {:?}", ev.footer);
         // Still shows the global keys, with clean spacing (no doubled-gap run).
-        assert!(ev.footer.contains("ctrl-r reload"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("/ find"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("? help"), "got {:?}", ev.footer);
-        // No bracketed key hints in the no-selection footer either.
+        assert!(ev.footer.contains("[ctrl-r] reload"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("[/] find"), "got {:?}", ev.footer);
+        assert!(ev.footer.contains("[?] help"), "got {:?}", ev.footer);
+        // The no-selection footer brackets its keys too.
         assert!(
-            !ev.footer.contains('[') && !ev.footer.contains(']'),
-            "footer marks keys bare: {:?}",
+            ev.footer.contains('['),
+            "footer brackets keys: {:?}",
             ev.footer
         );
         assert!(

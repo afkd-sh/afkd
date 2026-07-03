@@ -149,13 +149,15 @@ pub fn scrollbar(total: usize, viewport: usize, top: usize) -> Option<Scrollbar>
 /// when following). The footer is purely the key legend so it stays stable across
 /// states (a fault is already hinted in the title-bar badge).
 fn footer(following: bool) -> String {
+    // Only `f` is the key, so only it sits inside the brackets + white; the live `●`/`○`
+    // follow glyph stays in the label, outside the brackets, free to change with state.
     let follow = if following {
-        "f follow ●"
+        "[f] follow ●"
     } else {
-        "f follow ○"
+        "[f] follow ○"
     };
     format!(
-        "l/esc back  k/j or ↑↓ scroll  ctrl-u/d ½page  pgup/pgdn page  g/G top/bot  {follow}  ? help  q quit"
+        "[l/esc] back  [k/j or ↑↓] scroll  [ctrl-u/d] ½page  [pgup/pgdn] page  [g/G] top/bot  {follow}  [?] help  [q] quit"
     )
 }
 
@@ -667,33 +669,34 @@ mod tests {
         let mut m = model_with_log("svc", 3);
         open_log(&mut m, 10);
         let v = log_view(&m, m.started, 10, 70).unwrap();
-        // The back hint is bare and tight (`l/esc back`, no brackets).
-        assert!(v.footer.contains("l/esc back"), "got {:?}", v.footer);
-        assert!(!v.footer.contains('['), "got {:?}", v.footer);
+        // The back hint brackets its key and joins tightly (`[l/esc] back`).
+        assert!(v.footer.contains("[l/esc] back"), "got {:?}", v.footer);
+        assert!(v.footer.contains('['), "got {:?}", v.footer);
         assert!(v.footer.contains("scroll"));
-        assert!(v.footer.contains("top/bot"));
-        assert!(v.footer.contains("q quit"));
-        // The scroll legend leads with `k/j` now (not the old `i/j` — the headline bug
-        // fix half), and the footer advertises `? help`.
-        assert!(v.footer.contains("k/j"), "got {:?}", v.footer);
-        assert!(v.footer.contains("help"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[g/G] top/bot"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[q] quit"));
+        // The scroll legend leads with `[k/j` now (not the old `i/j` — the headline bug
+        // fix half), and the footer advertises `[?] help`.
+        assert!(v.footer.contains("[k/j"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[?] help"), "got {:?}", v.footer);
         assert!(!v.footer.contains("i/j"), "got {:?}", v.footer);
         // ADR-0032: the paging keys read lowercase, matching the help legend's spelling,
         // and the old capitalized caret form (`^U/^D`) is gone.
-        assert!(v.footer.contains("ctrl-u/d"), "got {:?}", v.footer);
-        assert!(v.footer.contains("pgup/pgdn"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[ctrl-u/d]"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[pgup/pgdn]"), "got {:?}", v.footer);
         assert!(!v.footer.contains("^U"), "got {:?}", v.footer);
         // Hints are separated by exactly two spaces — the `·` sub-group separator is
         // folded away and no 3-space run survives.
         assert!(!v.footer.contains(" · "), "got {:?}", v.footer);
         assert!(!v.footer.contains("½page ·"), "got {:?}", v.footer);
         assert!(!v.footer.contains("   "), "got {:?}", v.footer);
-        // Fresh log follows → lit indicator.
-        assert!(v.footer.contains("f follow ●"), "got {:?}", v.footer);
+        // Only `f` is the key — it is inside the brackets, while the live `●`/`○`
+        // follow glyph stays in the label, outside the brackets. Fresh log follows → lit.
+        assert!(v.footer.contains("[f] follow ●"), "got {:?}", v.footer);
         // Disengage follow → unlit.
         m.apply_intent(UiIntent::LogFollowToggle);
         let v = log_view(&m, m.started, 10, 70).unwrap();
-        assert!(v.footer.contains("f follow ○"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[f] follow ○"), "got {:?}", v.footer);
     }
 
     #[test]

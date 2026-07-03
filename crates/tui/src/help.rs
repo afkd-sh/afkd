@@ -14,38 +14,42 @@ use crate::model::ViewMode;
 /// the current base mode binds, so help in the log view shows the log keys, help in the
 /// info view shows the info keys, and so on.
 pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
+    // Each pressable key is wrapped in `[…]` (the shell whitens the interior); the action
+    // column is re-padded per mode to the widest bracketed key cell + a two-space gap, so
+    // the labels stay aligned. The list-mode `*`/`!` sigil rows are NOT keys — they explain
+    // what the row glyphs mean — so they stay bare (no brackets, never whitened).
     match view {
         ViewMode::List => vec![
-            "↑/k  ↓/j   move selection",
-            "g/G        first / last",
-            "1–9        jump to row",
-            "s          start service",
-            "x          stop service",
-            "r          restart service",
-            "ctrl-r     reload config",
-            "l          log view",
-            "i          info view",
-            "/          find (filter)",
-            "esc        clear filter",
-            "q          quit",
-            "?          close help",
-            "*          stale (drifted from config)",
-            "!          orphan (removed from config)",
+            "[↑/k  ↓/j]  move selection",
+            "[g/G]       first / last",
+            "[1–9]       jump to row",
+            "[s]         start service",
+            "[x]         stop service",
+            "[r]         restart service",
+            "[ctrl-r]    reload config",
+            "[l]         log view",
+            "[i]         info view",
+            "[/]         find (filter)",
+            "[esc]       clear filter",
+            "[q]         quit",
+            "[?]         close help",
+            "*           stale (drifted from config)",
+            "!           orphan (removed from config)",
         ],
         ViewMode::Log { .. } => vec![
-            "k/↑  j/↓   scroll line",
-            "ctrl-u/d   half page up / down",
-            "pgup/pgdn  page up / down",
-            "g/G        top / bottom",
-            "f          toggle follow",
-            "l/esc      back to list",
-            "q          quit",
-            "?          close help",
+            "[k/↑  j/↓]   scroll line",
+            "[ctrl-u/d]   half page up / down",
+            "[pgup/pgdn]  page up / down",
+            "[g/G]        top / bottom",
+            "[f]          toggle follow",
+            "[l/esc]      back to list",
+            "[q]          quit",
+            "[?]          close help",
         ],
         ViewMode::Info { .. } => vec![
-            "i/esc      back to list",
-            "q          quit",
-            "?          close help",
+            "[i/esc]  back to list",
+            "[q]      quit",
+            "[?]      close help",
         ],
     }
 }
@@ -71,6 +75,15 @@ mod tests {
                 list.contains(needle),
                 "list legend names {needle:?}: {list}"
             );
+        }
+        // Every pressable key row is now bracketed, but the `*`/`!` sigil-legend rows are
+        // not keys, so they stay bare (no brackets — never whitened as an affordance).
+        for line in help_lines(&ViewMode::List) {
+            if line.starts_with('*') || line.starts_with('!') {
+                assert!(!line.contains('['), "sigil row stays bare: {line:?}");
+            } else {
+                assert!(line.contains('['), "key row is bracketed: {line:?}");
+            }
         }
 
         let log = joined(&ViewMode::Log {
@@ -137,13 +150,12 @@ mod tests {
 
     #[test]
     fn help_key_cells_have_no_spaced_slash() {
-        // Multi-key joins in the *key cell* are tight (`g/G`, `l/esc`, `i/esc`) with
-        // no brackets — but a spaced ` / ` inside an *action label* (`first / last`,
-        // `top / bottom`, …) is wording and must survive. The key cell is the fixed
-        // action-column region: the action column starts at 0-based col 11 on every line,
-        // before and after this change, so the first 11 chars are exactly the key cell
-        // (plus its padding) and never a split heuristic that would slice `↑/k  ↓/j` or
-        // swallow a 2-space-padded action label.
+        // Every pressable key row wraps its key in `[…]`, and multi-key joins
+        // inside the brackets stay tight (`[g/G]`, `[l/esc]`, `[i/esc]`) — a spaced ` / `
+        // there would be wrong. The `*`/`!` sigil rows are not keys, so they stay bare. A
+        // spaced ` / ` inside an *action label* (`first / last`, `top / bottom`, …) is
+        // wording and must survive — so the check is scoped to the bracketed key cell (up
+        // to and including the first `]`), not the whole line.
         for view in [
             ViewMode::List,
             ViewMode::Log {
@@ -154,15 +166,22 @@ mod tests {
             },
         ] {
             for line in help_lines(&view) {
-                let key_cell: String = line.chars().take(11).collect();
-                assert!(
-                    !key_cell.contains(" / "),
-                    "key cell joins tightly: {line:?}"
-                );
-                assert!(
-                    !key_cell.contains('[') && !key_cell.contains(']'),
-                    "key cell marks keys bare: {line:?}"
-                );
+                match line.split_once(']') {
+                    // A key row: the key cell is `[…]` up to and including the first `]`.
+                    Some((before, _)) if line.starts_with('[') => {
+                        let key_cell = format!("{before}]");
+                        assert!(
+                            !key_cell.contains(" / "),
+                            "key cell joins tightly: {line:?}"
+                        );
+                        assert!(
+                            key_cell.contains('[') && key_cell.contains(']'),
+                            "key cell is bracketed: {line:?}"
+                        );
+                    }
+                    // A sigil row (`*`/`!`): not a pressable key, so it stays bare.
+                    _ => assert!(!line.contains('['), "sigil row stays bare: {line:?}"),
+                }
             }
         }
         let list = help_lines(&ViewMode::List).join("\n");
