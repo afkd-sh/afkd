@@ -1775,8 +1775,9 @@ fn post_comment_posts_text_to_the_card() {
         "the request hits the card's comment endpoint: {request:?}"
     );
     assert!(
-        request.contains("text=plan+finished") || request.contains("text=plan%20finished"),
-        "the comment text is url-encoded in the request: {request:?}"
+        request.contains("text=%5Bafkd-note%5D+plan+finished")
+            || request.contains("text=%5Bafkd-note%5D%20plan%20finished"),
+        "the comment text carries the afkd-note marker, url-encoded: {request:?}"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -1786,6 +1787,35 @@ fn post_comment_posts_text_to_the_card() {
     assert!(
         !stdout.contains("secrettoken"),
         "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn post_comment_prefixes_the_afkd_note_marker() {
+    // The poster tags every comment with the `[afkd-note]` marker so the trigger
+    // can keep the agent's own replies out of the new-human-feedback delta. The
+    // marker is url-encoded (%5B…%5D) and sits immediately after `text=`.
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"id":"comment1"}"#);
+    let out = StdCommand::new("python3")
+        .arg(post_comment_script())
+        .arg("use approach B")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TRELLO_API_KEY", "k")
+        .env("TRELLO_TOKEN", "t")
+        .env("TRELLO_CARD_ID", "card123")
+        .env("TRELLO_API_BASE", base)
+        .output()
+        .expect("run post_comment.py");
+    assert!(
+        out.status.success(),
+        "the post succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("text=%5Bafkd-note%5D"),
+        "the marker is url-encoded immediately after text=: {request:?}"
     );
 }
 
