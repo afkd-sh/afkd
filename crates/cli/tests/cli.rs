@@ -1599,35 +1599,35 @@ fn list_comments_reports_an_empty_card_as_success() {
     );
 }
 
-// --- The bundled `telegram/messaging` skill helpers (helper behavior) --------
+// --- The bundled `telegram` skill helpers (helper behavior) ------------------
 //
-// Direct behavior tests for the `telegram/messaging` skill's `send-message.sh`
-// and `read-messages.sh`. The guard paths run with no network; the network paths
+// Direct behavior tests for the `telegram` skill's `send_message.py` and
+// `read_messages.py`. The guard paths run with no network; the network paths
 // drive each script against a loopback stub via the `TELEGRAM_API_BASE` testing
 // seam (the shell analogue of `TrelloClient::with_base`), mirroring the
-// `list-comments.sh` block above. No live Telegram call is ever made, and
+// `list-comments.sh` block above. The scripts are invoked through `python3`
+// explicitly (not by exec bit); no live Telegram call is ever made, and
 // `env_clear()` keeps the developer's real creds out of the test.
 
 /// The repo's bundled telegram helper named `script`, relative to this crate's
-/// manifest: `<root>/../../skills/telegram/messaging/<script>`.
+/// manifest: `<root>/../../skills/telegram/<script>`.
 fn telegram_script(script: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("skills")
         .join("telegram")
-        .join("messaging")
         .join(script)
 }
 
-/// The repo's bundled `send-message.sh`.
+/// The repo's bundled `send_message.py`.
 fn send_message_script() -> PathBuf {
-    telegram_script("send-message.sh")
+    telegram_script("send_message.py")
 }
 
-/// The repo's bundled `read-messages.sh`.
+/// The repo's bundled `read_messages.py`.
 fn read_messages_script() -> PathBuf {
-    telegram_script("read-messages.sh")
+    telegram_script("read_messages.py")
 }
 
 /// Like `serve_once`, but captures the request (head + body) so the test can
@@ -1684,18 +1684,82 @@ fn serve_once_capturing(
     (format!("http://127.0.0.1:{port}"), captured)
 }
 
+/// Like `serve_once_capturing`, but accepts `responses.len()` sequential
+/// connections, replies to each with its own `(status, body)` in order, and
+/// captures EVERY request. The sender's chunked and 429-retry paths issue more
+/// than one request; this lets a test assert on all of them.
+fn serve_seq_capturing(
+    responses: &[(&'static str, &'static str)],
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    let replies: Vec<(String, String)> = responses
+        .iter()
+        .map(|(s, b)| (s.to_string(), b.to_string()))
+        .collect();
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            // Read the head, then exactly Content-Length bytes of body, so the
+            // full request (including the url-encoded form) is captured.
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            let mut content_length = 0usize;
+            loop {
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf);
+                    for line in head.lines() {
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    break;
+                }
+            }
+            if content_length > 0 {
+                let mut body_buf = vec![0u8; content_length];
+                stream.read_exact(&mut body_buf).ok();
+                buf.extend_from_slice(&body_buf);
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf).into_owned());
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(reply.as_bytes()).ok();
+            stream.flush().ok();
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), captured)
+}
+
 #[test]
 fn send_message_errors_without_a_message() {
     // No argument ⇒ a non-zero exit with the dedicated code 2 and a usage line,
     // before any network.
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(send_message_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_CHAT_ID", "c")
         .output()
-        .expect("run send-message.sh");
+        .expect("run send_message.py");
     assert_eq!(out.status.code(), Some(2), "missing message exits 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1708,13 +1772,13 @@ fn send_message_errors_without_a_message() {
 fn send_message_errors_without_credentials() {
     // A message is present but neither credential is set ⇒ exit 1 with a stderr
     // line naming both missing vars, before any network.
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(send_message_script())
         .arg("done")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .output()
-        .expect("run send-message.sh");
+        .expect("run send_message.py");
     assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1729,7 +1793,7 @@ fn send_message_posts_chat_id_and_text() {
     // with url-encoded chat_id and text, no parse_mode, exits 0 with its
     // confirmation line, and never leaks the token to stdout.
     let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(send_message_script())
         .arg("plan finished")
         .env_clear()
@@ -1738,7 +1802,7 @@ fn send_message_posts_chat_id_and_text() {
         .env("TELEGRAM_CHAT_ID", "987654")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run send-message.sh");
+        .expect("run send_message.py");
     assert!(
         out.status.success(),
         "the send succeeded: {:?}",
@@ -1774,10 +1838,10 @@ fn send_message_posts_chat_id_and_text() {
 
 #[test]
 fn send_message_surfaces_an_http_failure() {
-    // A non-2xx reply ⇒ `curl --fail` yields non-zero; the script exits non-zero
-    // and prints a stderr failure line (fail-loud, no blind retry).
+    // A non-2xx reply ⇒ the script exits non-zero and prints a stderr failure
+    // line (fail-loud, no blind retry).
     let (base, _captured) = serve_once_capturing("403 Forbidden", r#"{"ok":false}"#);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(send_message_script())
         .arg("blocked")
         .env_clear()
@@ -1786,7 +1850,7 @@ fn send_message_surfaces_an_http_failure() {
         .env("TELEGRAM_CHAT_ID", "c")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run send-message.sh");
+        .expect("run send_message.py");
     assert!(!out.status.success(), "a non-2xx reply is a failure");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1795,7 +1859,105 @@ fn send_message_surfaces_an_http_failure() {
     );
 }
 
-// --- The bundled `read-messages.sh` reader (skill helper behavior) ------------
+#[test]
+fn send_message_chat_id_flag_overrides_env() {
+    // --chat-id wins over the TELEGRAM_CHAT_ID env fallback: the captured request
+    // carries the flag value, not the env one.
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_message_script())
+        .arg("hello")
+        .arg("--chat-id")
+        .arg("55555")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "987654")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_message.py");
+    assert!(
+        out.status.success(),
+        "the send succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("chat_id=55555") && !request.contains("chat_id=987654"),
+        "the flag chat id is sent, not the env one: {request:?}"
+    );
+}
+
+#[test]
+fn send_message_splits_a_long_message() {
+    // A message longer than 4096 chars is split into ≤4096-char chunks, each sent
+    // as its own message in order (two requests, each body a chunk).
+    let ok = r#"{"ok":true}"#;
+    let (base, captured) = serve_seq_capturing(&[("200 OK", ok), ("200 OK", ok)]);
+    // 5000 'a' then 100 'b' ⇒ chunk 1 is 4096 'a', chunk 2 is 904 'a' + 100 'b'.
+    let message = format!("{}{}", "a".repeat(5000), "b".repeat(100));
+    let out = StdCommand::new("python3")
+        .arg(send_message_script())
+        .arg(&message)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_message.py");
+    assert!(
+        out.status.success(),
+        "the chunked send succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "a >4096-char message is split in two");
+    // The leading chunk is all 'a' (the b-run lands only in the trailing chunk);
+    // the trailing chunk carries the 'b' tail. Order is preserved.
+    assert!(
+        requests[0].contains("text=aaaa") && !requests[0].contains("bbbb"),
+        "the first chunk is the leading run: {:?}",
+        requests[0]
+    );
+    assert!(
+        requests[1].contains("bbbb"),
+        "the trailing chunk carries the tail: {:?}",
+        requests[1]
+    );
+}
+
+#[test]
+fn send_message_honors_retry_after() {
+    // A 429 carrying retry_after ⇒ the sender waits and retries the same chunk,
+    // ultimately succeeding (two requests: the refused one, then the retry).
+    let (base, captured) = serve_seq_capturing(&[
+        (
+            "429 Too Many Requests",
+            r#"{"ok":false,"parameters":{"retry_after":1}}"#,
+        ),
+        ("200 OK", r#"{"ok":true}"#),
+    ]);
+    let out = StdCommand::new("python3")
+        .arg(send_message_script())
+        .arg("rate limited")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_message.py");
+    assert!(
+        out.status.success(),
+        "the retried send succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "the chunk was retried after the 429");
+}
+
+// --- The bundled `read_messages.py` reader (skill helper behavior) ------------
 //
 // A getUpdates body the reader parses: two incoming messages, one per chat, in
 // ascending update_id order (Telegram's order). Used across the render/filter/
@@ -1869,12 +2031,12 @@ fn serve_n_capturing_last(
 fn read_messages_errors_without_a_token() {
     // No bot token ⇒ exit 1 with a stderr line naming the missing var, before any
     // network.
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert_eq!(out.status.code(), Some(1), "missing token exits 1");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1885,21 +2047,21 @@ fn read_messages_errors_without_a_token() {
 
 #[test]
 fn read_messages_errors_on_a_non_numeric_limit() {
-    // A non-numeric TELEGRAM_MESSAGE_LIMIT ⇒ the dedicated code 2, before any
-    // network.
-    let out = StdCommand::new("sh")
+    // A non-numeric --limit ⇒ argparse's dedicated code 2, before any network.
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
+        .arg("--limit")
+        .arg("lots")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
-        .env("TELEGRAM_MESSAGE_LIMIT", "lots")
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert_eq!(out.status.code(), Some(2), "a bad limit exits 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("TELEGRAM_MESSAGE_LIMIT"),
-        "stderr names the offending var: {stderr:?}"
+        stderr.contains("--limit"),
+        "stderr names the offending flag: {stderr:?}"
     );
 }
 
@@ -1909,14 +2071,14 @@ fn read_messages_renders_recent_messages() {
     // (the non-destructive peek), both messages rendered with sender + text, and
     // the token never leaked to stdout.
     let (base, captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "secrettoken")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert!(
         out.status.success(),
         "the read succeeded: {:?}",
@@ -1950,7 +2112,7 @@ fn read_messages_renders_recent_messages() {
 fn read_messages_filters_to_the_configured_chat() {
     // With TELEGRAM_CHAT_ID set, only that chat's messages are shown.
     let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -1958,7 +2120,7 @@ fn read_messages_filters_to_the_configured_chat() {
         .env("TELEGRAM_CHAT_ID", "987654")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert!(out.status.success(), "the read succeeded");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -1968,18 +2130,42 @@ fn read_messages_filters_to_the_configured_chat() {
 }
 
 #[test]
-fn read_messages_limit_keeps_only_the_most_recent() {
-    // TELEGRAM_MESSAGE_LIMIT=1 keeps only the last update in the list.
+fn read_messages_chat_id_flag_filters() {
+    // --chat-id filters to a single chat even with no TELEGRAM_CHAT_ID env,
+    // proving the flag path (not just the env fallback).
     let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
+        .arg("--chat-id")
+        .arg("987654")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
-        .env("TELEGRAM_MESSAGE_LIMIT", "1")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
+    assert!(out.status.success(), "the read succeeded");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("first reply") && !stdout.contains("other chat"),
+        "only the flagged chat's message is shown: {stdout:?}"
+    );
+}
+
+#[test]
+fn read_messages_limit_keeps_only_the_most_recent() {
+    // --limit 1 keeps only the last update in the list.
+    let (base, _captured) = serve_once_capturing("200 OK", GET_UPDATES_BODY);
+    let out = StdCommand::new("python3")
+        .arg(read_messages_script())
+        .arg("--limit")
+        .arg("1")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run read_messages.py");
     assert!(out.status.success(), "the read succeeded");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -1992,14 +2178,14 @@ fn read_messages_limit_keeps_only_the_most_recent() {
 fn read_messages_empty_is_success() {
     // No pending updates ⇒ the dedicated empty line and a zero exit, not an error.
     let (base, _captured) = serve_once_capturing("200 OK", r#"{"ok":true,"result":[]}"#);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert!(out.status.success(), "an empty queue is success");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("no messages"), "the empty line: {stdout:?}");
@@ -2007,18 +2193,18 @@ fn read_messages_empty_is_success() {
 
 #[test]
 fn read_messages_consume_advances_the_offset() {
-    // With TELEGRAM_CONSUME_UPDATES set, after rendering the reader issues a second
-    // getUpdates carrying offset = max(update_id) + 1 to drop what it read.
+    // With --consume, after rendering the reader issues a second getUpdates
+    // carrying offset = max(update_id) + 1 to drop what it read.
     let (base, captured) = serve_n_capturing_last(2, "200 OK", GET_UPDATES_BODY);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
+        .arg("--consume")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
-        .env("TELEGRAM_CONSUME_UPDATES", "1")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert!(
         out.status.success(),
         "the consume read succeeded: {:?}",
@@ -2033,17 +2219,17 @@ fn read_messages_consume_advances_the_offset() {
 
 #[test]
 fn read_messages_surfaces_an_http_failure() {
-    // A non-2xx reply (e.g. 409 when a webhook is set) ⇒ `curl --fail` yields
-    // non-zero; the reader exits non-zero with a stderr failure line.
+    // A non-2xx reply (e.g. 409 when a webhook is set) ⇒ the reader exits
+    // non-zero with a stderr failure line.
     let (base, _captured) = serve_once_capturing("409 Conflict", r#"{"ok":false}"#);
-    let out = StdCommand::new("sh")
+    let out = StdCommand::new("python3")
         .arg(read_messages_script())
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("TELEGRAM_BOT_TOKEN", "t")
         .env("TELEGRAM_API_BASE", base)
         .output()
-        .expect("run read-messages.sh");
+        .expect("run read_messages.py");
     assert!(!out.status.success(), "a non-2xx reply is a failure");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

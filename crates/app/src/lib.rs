@@ -4200,23 +4200,23 @@ mod tests {
     }
 
     #[test]
-    fn bundled_skills_enumerates_the_telegram_messaging_skill() {
-        // The embed walk finds the bundled `telegram/messaging` skill by its
-        // SKILL.md marker, at its embed-relative path, with both helpers captured —
+    fn bundled_skills_enumerates_the_telegram_skill() {
+        // The embed walk finds the bundled `telegram` skill by its SKILL.md
+        // marker, at its embed-relative path, with both helpers captured —
         // proving discovery with no embed/bootstrap code change.
         let skills = bundled_skills();
-        let messaging = skills
+        let telegram = skills
             .iter()
-            .find(|s| s.relpath == Path::new("telegram/messaging"))
-            .expect("the bundled telegram/messaging skill is enumerated");
-        let names: Vec<_> = messaging
+            .find(|s| s.relpath == Path::new("telegram"))
+            .expect("the bundled telegram skill is enumerated");
+        let names: Vec<_> = telegram
             .files
             .iter()
             .map(|f| f.relpath.to_string_lossy().to_string())
             .collect();
         assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "send-message.sh"), "{names:?}");
-        assert!(names.iter().any(|n| n == "read-messages.sh"), "{names:?}");
+        assert!(names.iter().any(|n| n == "send_message.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "read_messages.py"), "{names:?}");
     }
 
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------
