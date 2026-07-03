@@ -59,6 +59,14 @@ use afkd_tui::{SparkStyle, DEFAULT_SPARK_STYLE};
 mod bootstrap;
 pub use bootstrap::{bootstrap_home, BootstrapError};
 
+mod paths;
+pub use paths::{default_config_path, DefaultConfigPathError};
+// The home/config-path vocabulary moved to the sibling `paths` module; the staying
+// callers (`skill_prep_for`) and `mod tests` keep naming these three by bare name.
+// `CONFIG_FILENAME` is reached only from `paths` and `bootstrap`, so it is not
+// imported here.
+use paths::{home_dir, AFKD_HOME_SUBDIR, SKILLS_SUBDIR_LEAF};
+
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
@@ -80,66 +88,6 @@ pub use afkd_engine::worker;
 // the system side so the binary reaches them through this one façade, the same way
 // it reaches every other domain type (ADR-0006 §6).
 pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
-
-/// afkd's per-user home subdir under `$HOME` — the `.afkd` in
-/// `~/.afkd/...` (ADR-0020 §2). The default config and the user's skills both
-/// live beneath it; this constant centralizes the **home-relative** `.afkd`
-/// spelling so it is not duplicated across those home-anchored paths. The
-/// *project-relative* `.afkd` (in [`PROJECT_SKILLS_SUBDIR`]) is a separate,
-/// intentional namespace (ADR-0019) and is spelled there independently — the two
-/// `.afkd`s name different roots and are deliberately not shared.
-pub(crate) const AFKD_HOME_SUBDIR: &str = ".afkd";
-
-/// The bare filename of the main configuration file (ADR-0020 §2): the
-/// `afkd.conf` in `~/.afkd/afkd.conf`. The fixed name survives from the old
-/// CWD-relative default; only its *location* moved to the `$HOME`-derived home.
-pub(crate) const CONFIG_FILENAME: &str = "afkd.conf";
-
-/// The failure to resolve the default config path because no home anchor is set
-/// (ADR-0020 §7/§9).
-///
-/// The default main config lives at `<home>/.afkd/afkd.conf` (ADR-0020 §2),
-/// where `<home>` is the `home_dir` anchor — `$AFKD_HOME` if set, else `$HOME`
-/// (ADR-0020 §9). When neither is set there is no home to anchor it, so forming the
-/// default is a hard, structured fault rather than a silent fall-back to a relative
-/// path. (Setting `$AFKD_HOME` is the `$HOME`-less escape hatch, ADR-0020 §9; an
-/// explicit `[PATH]` positional only overrides *which* file `run` loads, not whether
-/// a home is required.)
-///
-/// `$HOME`/home-path resolution is an **app** concern, so this fault lives here
-/// beside [`default_config_path`] — not in the `$HOME`-blind config core
-/// (ADR-0020 §7). It is `pub` and implements [`std::error::Error`] so it
-/// propagates through the binary's `anyhow` boundary and the CLI's render layer
-/// can downcast it onto the same config banner (exit 1) the config faults use.
-#[derive(Debug, thiserror::Error)]
-pub enum DefaultConfigPathError {
-    /// No home anchor is set — neither `$AFKD_HOME` nor `$HOME` (ADR-0020 §9) —
-    /// so the `<home>/.afkd/afkd.conf` default cannot be formed. The message
-    /// builds the path literal from the shared `AFKD_HOME_SUBDIR`/`CONFIG_FILENAME`
-    /// constants and names BOTH vars (the default is rooted at `$AFKD_HOME` when
-    /// that override is set, else `$HOME`), so the operator knows what to set.
-    #[error(
-        "neither $AFKD_HOME nor $HOME is set to a non-empty path; cannot resolve the \
-         default config at <home>/{}/{} (where <home> is $AFKD_HOME or $HOME)",
-        AFKD_HOME_SUBDIR,
-        CONFIG_FILENAME
-    )]
-    HomeUnset,
-}
-
-/// The default main-config path, the absolute `<home>/.afkd/afkd.conf`
-/// (ADR-0020 §2), shared by `run`/`validate`/`doctor` when no explicit `[PATH]`
-/// positional (ADR-0018) is given. The `<home>` anchor is resolved at run time via
-/// `home_dir` (`$AFKD_HOME` if set, else `$HOME`, ADR-0020 §9); when neither is
-/// set the default cannot be formed and this returns a
-/// structured [`DefaultConfigPathError::HomeUnset`], so a missing home is a clear
-/// fault (the CLI renders it through the one config banner ⇒ exit 1) rather than a
-/// silent fall-back to a relative path. The CLI carries no `$HOME` or `.afkd`
-/// knowledge — that all lives here (ADR-0020 §7).
-pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
-    let home = home_dir().ok_or(DefaultConfigPathError::HomeUnset)?;
-    Ok(home.join(AFKD_HOME_SUBDIR).join(CONFIG_FILENAME))
-}
 
 // --- ADR-0044: skill host-executable doctor probe ------------------------------
 
@@ -166,14 +114,6 @@ pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 /// (ADR-0019 §4, consistent with §2's read/write split). A call-site constant so
 /// the spelling lives in one place rather than being repeated inline.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
-
-/// The bare `skills` leaf under the user's home — search root 2 (ADR-0017 §5):
-/// the user's personal, machine-local skills, at `~/.afkd/skills`. Joined onto
-/// `$HOME` **beneath** [`AFKD_HOME_SUBDIR`], which holds the lone home-relative
-/// `.afkd` spelling (ADR-0020 §2) — this constant is only the trailing leaf, not
-/// the `.afkd/skills` path. Plain `~/.afkd`, no XDG vocabulary (owner
-/// instruction).
-pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 
 /// The built-in interval trigger's kind (registered against
 /// [`engine::IntervalTrigger`](afkd_engine::trigger::IntervalTrigger) so even
@@ -1386,26 +1326,6 @@ fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
         afkd_claude::skill_staging_subdir().to_path_buf(),
     );
     afkd_engine::skills::SkillPrep::new(roots, staging_subdirs)
-}
-
-/// The afkd home anchor (search root 2's base, ADR-0017 §5; the bootstrap +
-/// default-config root, ADR-0020 §2/§3/§9) — the single place any home/`.afkd`
-/// resolution reads the environment.
-///
-/// Precedence (ADR-0020 §9): `$AFKD_HOME` when set and non-empty (the explicit
-/// override — it wins, so a `$HOME`-less deploy can name its own home), else `$HOME`
-/// when set and non-empty, else `None`. An **empty or whitespace-only** value of
-/// *either* var counts as **unset** (so a stray empty `$HOME` no longer drops a
-/// `.afkd/` tree into the CWD). Plain `$HOME`-style, no XDG vocabulary (owner
-/// instruction). `None` (neither anchor set) makes the user search root omitted and
-/// the bootstrap/default-config a hard `HomeUnset` fault.
-pub(crate) fn home_dir() -> Option<PathBuf> {
-    fn non_empty(var: &str) -> Option<PathBuf> {
-        std::env::var_os(var)
-            .filter(|v| !v.to_string_lossy().trim().is_empty())
-            .map(PathBuf::from)
-    }
-    non_empty("AFKD_HOME").or_else(|| non_empty("HOME"))
 }
 
 /// Assemble the **name → opaque policy** registry the engine resolves an

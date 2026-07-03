@@ -7,11 +7,11 @@
 //! only what is missing**, from those embedded assets. This module owns that one
 //! bootstrap concern; the home-path vocabulary it seeds against (`home_dir`,
 //! `AFKD_HOME_SUBDIR`, `CONFIG_FILENAME`, `SKILLS_SUBDIR_LEAF`) is the separate
-//! config-path concern that stays in the crate root.
+//! config-path concern that lives in the sibling `crate::paths` module.
 
 use std::path::{Path, PathBuf};
 
-use crate::{home_dir, AFKD_HOME_SUBDIR, CONFIG_FILENAME, SKILLS_SUBDIR_LEAF};
+use crate::paths::{home_dir, AFKD_HOME_SUBDIR, CONFIG_FILENAME, SKILLS_SUBDIR_LEAF};
 
 /// The repo's bundled `skills/` tree, **compiled into the binary** (ADR-0020 §4).
 /// `afkd-app` is `crates/app`, so the repo `skills/` is two levels up; this
@@ -37,7 +37,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
 /// load a home it just failed to seed, and an unset home anchor (neither
 /// `$AFKD_HOME` nor `$HOME`, ADR-0020 §9) is likewise a failure (§2).
 ///
-/// Like [`crate::DefaultConfigPathError`], `$HOME`/home-path resolution is an **app**
+/// Like [`crate::paths::DefaultConfigPathError`], `$HOME`/home-path resolution is an **app**
 /// concern, so this fault lives here beside [`bootstrap_home`]. It is `pub` and
 /// implements [`std::error::Error`] so it propagates through the binary's `anyhow`
 /// boundary and the CLI's render layer downcasts it onto the same config banner
@@ -47,7 +47,7 @@ pub enum BootstrapError {
     /// No home anchor is set — neither `$AFKD_HOME` nor `$HOME` (ADR-0020 §9) — so
     /// the `<home>/.afkd` home cannot be located to seed it. The message names BOTH
     /// vars and builds the home literal from the shared `AFKD_HOME_SUBDIR`, rather
-    /// than re-spelling it, mirroring [`crate::DefaultConfigPathError::HomeUnset`].
+    /// than re-spelling it, mirroring [`crate::paths::DefaultConfigPathError::HomeUnset`].
     #[error(
         "neither $AFKD_HOME nor $HOME is set to a non-empty path; cannot locate the \
          afkd home (<home>/{AFKD_HOME_SUBDIR}, where <home> is $AFKD_HOME or $HOME) \
