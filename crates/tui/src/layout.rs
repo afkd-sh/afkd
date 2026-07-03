@@ -65,7 +65,7 @@ pub struct Row {
     /// the full column width; a **stopped/dead** service may render blank or short.
     pub activity: String,
     /// The `elapsed` cell: the time elapsed in the current in-flight fire for a busy
-    /// service, `—` when not busy. It is honestly *elapsed*, not next-fire timing — the
+    /// service, empty when not busy. It is honestly *elapsed*, not next-fire timing — the
     /// seam is clock-free (the front-end owns the clock).
     pub elapsed: String,
     /// The badge this row carries, for the shell's styling.
@@ -185,7 +185,7 @@ pub fn list_view(
             // draining (or not yet confirmed stopped — an idle card whose `Paused(true)`
             // has not landed) and renders `stopping`. Not quitting → the stored badge.
             // `elapsed_cell` is left to key off `in_flight_since`, so a still-draining
-            // busy card keeps its elapsed time and a settled card shows `—`.
+            // busy card keeps its elapsed time and a settled card shows an empty elapsed cell.
             let badge = if model.is_quitting() {
                 match card.badge {
                     Badge::Stopped => Badge::Stopped,
@@ -240,13 +240,13 @@ pub fn list_view(
 }
 
 /// The `elapsed` cell: for a **busy** service, the time elapsed in the current fire
-/// (front-end clock minus the in-flight start). Otherwise a dash — next-fire timing
+/// (front-end clock minus the in-flight start). Otherwise empty — next-fire timing
 /// is a config/scheduler concern not yet surfaced through the seam (ADR-0025 leaves
-/// next-fire for when the scheduler exposes it), so an idle service shows `—`.
+/// next-fire for when the scheduler exposes it), so an idle service shows a blank cell.
 fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.in_flight_since {
         Some(since) => format_elapsed(now.saturating_duration_since(since)),
-        None => "—".to_string(),
+        None => String::new(),
     }
 }
 
@@ -761,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_shows_time_for_a_busy_service_and_a_dash_otherwise() {
+    fn elapsed_shows_time_for_a_busy_service_and_is_blank_otherwise() {
         let mut m = model();
         let t = m.started;
         m.apply(
@@ -775,8 +775,8 @@ mod tests {
         assert_eq!(v.rows[0].badge, Badge::Busy);
         assert_eq!(v.rows[0].badge.label(), "Busy");
         assert_eq!(v.rows[0].elapsed, "2m 14s");
-        // The idle service shows a dash (no in-flight clock).
-        assert_eq!(v.rows[1].elapsed, "—");
+        // The idle service shows an empty elapsed cell (no in-flight clock).
+        assert_eq!(v.rows[1].elapsed, "");
     }
 
     #[test]
@@ -1180,7 +1180,7 @@ mod tests {
         // ADR-0026 quit frame: while quitting, each row renders its REAL drain state, not
         // a uniform quit-drain frame. A still-draining busy card reads `stopping` and keeps
         // its elapsed time; a card the engine has settled (`Paused(true)` → `Stopped`) reads
-        // `stopped` and shows `—`. The header still announces the drain with the in-flight
+        // `stopped` with an empty elapsed cell. The header still announces the drain with the in-flight
         // count.
         let mut m = model();
         // deploy_stage busy (in-flight), nightly_docs armed then idle.
@@ -1212,7 +1212,7 @@ mod tests {
             },
             m.started,
         );
-        // 134s into the busy card's in-flight fire, so its elapsed cell is non-`—`.
+        // 134s into the busy card's in-flight fire, so its elapsed cell is non-empty.
         let now = m.started + Duration::from_secs(134);
         let v = view(&m, now);
 
@@ -1228,10 +1228,10 @@ mod tests {
             "a draining busy card keeps its elapsed"
         );
 
-        // The settled idle card: `stopped`, with `—` (nothing in flight).
+        // The settled idle card: `stopped`, with an empty elapsed cell (nothing in flight).
         let settled = v.rows.iter().find(|r| r.service == "nightly_docs").unwrap();
         assert_eq!(settled.badge, Badge::Stopped, "a settled card is stopped");
-        assert_eq!(settled.elapsed, "—", "a settled card shows no elapsed");
+        assert_eq!(settled.elapsed, "", "a settled card shows no elapsed");
 
         // The header still announces quitting + the one in-flight service. The run-state
         // word is capitalized (ADR-0032); the `draining 1 in-flight` connector clause is
