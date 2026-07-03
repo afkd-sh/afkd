@@ -197,8 +197,11 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
         "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply_body}",
         reply_body.len()
     );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
+    // Record the request before releasing the client (matching this function's
+    // doc contract): the client cannot receive the response until
+    // `write_all`/`flush` runs, which is sequenced after this mutex-guarded push,
+    // so any request whose response the client has seen is guaranteed present in
+    // `captured` by the time `drive()` returns.
     captured
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -207,6 +210,8 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
             target,
             body: String::from_utf8_lossy(&body).into_owned(),
         });
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
 }
 
 impl Loopback {
