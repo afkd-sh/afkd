@@ -2,28 +2,30 @@
 //! looser-nested-in-stricter **widening** validation warning, driven through the
 //! real `afkd` binary (ADR-0015 §2, ADR-0011 §2).
 //!
-//! These exercise the **`validate` subcommand surface**, which is where the
-//! property and the warning are observable host-independently: a service
-//! `sandbox NAME` resolves (exit 0) or faults on an unknown name (exit 1); a
-//! looser-in-stricter config loads (exit 0) and prints a widening warning naming
-//! both scopes and the axis, while a purely-tightening config prints none. All are
-//! load-time facts, provable without spawning a confined process.
+//! Two layers:
 //!
-//! **Why no run-lifecycle confinement test here.** This mirrors the deliberate
-//! split `e2e_sandbox.rs` records: live OS confinement is proven at the **confiner
-//! layer** by `crates/app/tests/live_bwrap_confinement.rs` (it drives the composed
-//! `SandboxStack` → `BwrapConfiner` directly and asserts real deny-outside / network
-//! isolation), *not* through the binary's TUI lifecycle — a confined `run_cmd` body
-//! spawned through `afkd -i` is not observable via on-disk markers here (the same is
-//! true of a hand-written `in_sandbox` body, so it is a property of the lifecycle
-//! spawn path, not of this feature). The service `sandbox` property is **strict
-//! sugar** over an outermost `in_sandbox`: that it wraps `init`/`run`/`cleanup`
-//! identically is proven structurally by
-//! `afkd_app` → `service_sandbox_property_wraps_lifecycle_bodies_outermost`, and the
-//! `in_sandbox` mechanism it desugars to is what the confiner suite enforces. That
-//! split is recorded in `docs/test-coverage-matrix.md`.
+//! - **Hermetic (always-on):** the `validate` subcommand surface — a service
+//!   `sandbox NAME` resolves (exit 0) or faults on an unknown name (exit 1); a
+//!   looser-in-stricter config loads (exit 0) and prints a widening warning naming
+//!   both scopes and the axis, while a purely-tightening config prints none. All are
+//!   load-time facts, provable without spawning a confined process.
+//!
+//! - **Live (gated):** the property genuinely confines `init` / `run` / `cleanup`
+//!   through the production `afkd -i` lifecycle. Gated on `bwrap` + usable
+//!   unprivileged user namespaces (skips loudly otherwise, exactly like
+//!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring
+//!   test (`afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost`)
+//!   plus that confiner suite carry the non-gated proof.
+//!
+//! Note: a confined spawn needs an **absolute** working dir — bwrap can only bind
+//! absolute paths, and `compose` folds `SpawnSpec::working_dir` into the grant as
+//! read-write (ADR-0011 §4.3). A *relative* `work_dir` (or the default `.`) leaves a
+//! confined body with no writable cwd inside the sandbox, so the live test sets an
+//! absolute `work_dir` (as real configs do).
 
 mod common;
+
+use std::time::Duration;
 
 use common::*;
 
@@ -153,4 +155,146 @@ fn a_purely_tightening_nest_prints_no_widening_warning() {
         !stderr.contains("widens"),
         "a tightening nest must print no widening warning; stderr=\n{stderr}"
     );
+}
+
+// ── Live (gated): the property confines init / run / cleanup ─────────────────
+
+/// Skip-or-run gate: `bwrap` present AND unprivileged user namespaces usable here
+/// (a nested sandbox may deny `--unshare-net`/userns). Mirrors
+/// `live_bwrap_confinement::can_run_live` — skips loudly rather than silently
+/// passing or failing when the host cannot confine. The bind set mirrors the real
+/// launch plan (the backend reconstructs the host's usrmerge symlinks over `/usr`).
+fn can_confine() -> bool {
+    let ok = std::process::Command::new("bwrap")
+        .args([
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--unshare-net",
+            "--unshare-user",
+            "/usr/bin/true",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!(
+            "SKIP e2e_service_sandbox live: `bwrap` + unprivileged user namespaces not \
+             usable here. The structural wiring test \
+             (afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost) + the \
+             live confiner suite (live_bwrap_confinement) remain the proof."
+        );
+    }
+    ok
+}
+
+/// The whole-service `sandbox NAME` property confines **init, run, AND cleanup**
+/// behaviourally: each body writes a permitted marker into its (structural,
+/// read-write) working dir and attempts a blocked write to an out-of-grant absolute
+/// path. Under `network none` + `read_only /usr /etc/ssl` the permitted write lands
+/// and the blocked one is denied — proven on-disk for all three lifecycle phases
+///, not asserted structurally.
+///
+/// `work_dir` is **absolute** (a confined spawn needs an absolute cwd to bind — see
+/// the module note), so this test builds its home dir by hand rather than through
+/// `dir_with_config` (which cannot know the temp path in time to bake it into the
+/// config).
+#[test]
+fn service_sandbox_property_confines_init_run_and_cleanup() {
+    if !can_confine() {
+        return;
+    }
+
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = home.path().join(".afkd");
+    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    // The service working dir (granted read-write, structurally) — absolute so the
+    // confiner can bind it.
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("mk work");
+    // An out-of-grant zone: a sibling of the working dir, created on the host so a
+    // leak would be visible, but never named in the policy and not bound — so every
+    // confined write to it must fail.
+    let leak = home.path().join("leakzone");
+    std::fs::create_dir_all(&leak).expect("mk leakzone");
+
+    // Each body writes a permitted marker into the working dir, then attempts a
+    // blocked write to the out-of-grant zone (`|| true` so the run_cmd still exits 0,
+    // isolating the assertion to the on-disk effect). The `run` once-guard keeps the
+    // marker set idempotent across however many times the 200ms interval fires.
+    let config = format!(
+        r#"
+        sandbox confined {{ network none; read_only "/usr" "/etc/ssl" }}
+
+        service worker {{
+          work_dir "{work}"
+          sandbox confined
+
+          init {{
+            run_cmd "touch init.ok; ( touch '{leak}/init.leak' ) 2>/dev/null || true"
+          }}
+
+          trigger interval {{ every 200ms }}
+
+          run {{
+            if run_cmd "test ! -f run.ok" {{
+              run_cmd "touch run.ok; ( touch '{leak}/run.leak' ) 2>/dev/null || true"
+            }}
+          }}
+
+          cleanup {{
+            run_cmd "touch cleanup.ok; ( touch '{leak}/cleanup.leak' ) 2>/dev/null || true"
+          }}
+        }}
+        "#,
+        work = work.display(),
+        leak = leak.display(),
+    );
+    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+
+    // Wait until the on_trigger fire produced `run.ok` (relative to the home cwd, it
+    // lands in the absolute working dir), then quit — the graceful drain runs cleanup.
+    let out = run_observing(home.path(), "work/run.ok");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // `cleanup` runs on the drain; give it a moment to land its marker.
+    assert!(
+        wait_for(&work.join("cleanup.ok"), Duration::from_secs(5)),
+        "cleanup body ran under confinement and wrote its permitted marker"
+    );
+
+    // Each of init / run / cleanup ran and its permitted (structural RW) write landed.
+    for marker in ["init.ok", "run.ok", "cleanup.ok"] {
+        assert!(
+            work.join(marker).exists(),
+            "the confined `{marker}` body ran and its permitted write landed"
+        );
+    }
+
+    // No body's blocked out-of-grant write succeeded — confinement held in all three.
+    for leaked in ["init.leak", "run.leak", "cleanup.leak"] {
+        assert!(
+            !leak.join(leaked).exists(),
+            "an out-of-grant write leaked (`{leaked}`) — confinement breach in a \
+             lifecycle body"
+        );
+    }
 }
