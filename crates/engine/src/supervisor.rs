@@ -575,23 +575,28 @@ fn run_until_interrupt(
 /// `Running` handle this drain actually took:
 ///
 /// - A service already `Stopping` (its control-`Stop` join in flight) carries no handle
-///   here — it was moved into a detached joiner at `Stop` dispatch — so it is **not**
-///   inserted into `remaining` and is never re-joined on this path; that joiner stays
-///   detached and is reaped at process exit (safe: the select loop never blocks on it and
-///   a second interrupt still escalates to [`ProcessGroups::kill_all`]). A `Stopped`
-///   service has already joined and likewise contributes nothing.
-/// - A `Stopped` event for a `name` **not** in `remaining` is a stray late report from
-///   such a pre-quit detached control-`Stop` joiner (the two name sets are disjoint — the
-///   drain only takes `Running` handles, detached joiners belong to `Stopping` services).
-/// - **Vacuous completion**: if `remaining` is empty (every service was already
-///   `Stopping`/`Stopped`, or there were none) no per-service joiner will post a
-///   `Stopped` to wake `rx.recv()` (only the detached interrupt forwarder holds a
-///   sender), so an empty drain would otherwise block forever. A spawned barrier posts a
-///   terminal [`Event::Drained`] — **through the channel, not a synchronous return** — so
-///   the loop still ends gracefully *and* a racing second interrupt can still escalate to
-///   `kill_all`. Force-quit must stay reachable even when the only services left are
-///   draining via detached control-`Stop` joiners on a hung child (P0-A); a synchronous
-///   `Graceful` here would strand it. Mirrors the pre-rewrite empty-handles → `Drained`.
+///   here — it was moved into a detached joiner at `Stop` dispatch — but it **is** adopted
+///   into `remaining` by name with its `report`, so the graceful drain waits for it. That
+///   dispatch-time joiner already posts the terminal [`Event::Stopped(name)`] on this same
+///   channel, so the loop settles its card once and decrements `remaining` uniformly with a
+///   drained `Running` service — no new joiner is spawned for it. A `Stopped` service has
+///   already joined and contributes nothing.
+/// - A `Stopped` event for a `name` **not** in `remaining` is a genuinely late/racing or
+///   unknown report — the two name sets are no longer disjoint (a `Stopping` service's
+///   `Stopped` is now expected and consumed), but a `Stopped` can still arrive for a name
+///   this drain does not track (e.g. one already transitioned via `finish_stop` before the
+///   drain began).
+/// - **Vacuous completion**: `remaining` is empty only when there is genuinely nothing to
+///   wait on — no `Running` and no `Stopping` service (every service already `Stopped`, or
+///   there were none). Then no per-service joiner will post a `Stopped` to wake `rx.recv()`
+///   (only the detached interrupt forwarder holds a sender), so an empty drain would
+///   otherwise block forever. A spawned barrier posts a terminal [`Event::Drained`] —
+///   **through the channel, not a synchronous return** — so the loop still ends gracefully
+///   *and* a racing second interrupt can still escalate to [`ProcessGroups::kill_all`].
+///   Note that force-quit reachability when the only remaining services are `Stopping`
+///   (P0-A) no longer relies on this barrier: those services are now in `remaining`, no
+///   barrier spawns, and the loop stays in `rx.recv()`, so a second interrupt still
+///   escalates to `kill_all`. Mirrors the pre-rewrite empty-handles → `Drained`.
 ///
 /// A second interrupt during this race escalates to `kill_all` — reachable promptly
 /// because the loop is always back in `rx.recv()` (P0-A).
@@ -627,11 +632,15 @@ fn drain_or_force(
             }
             // A control-`Stop` is in flight: its token is already flipped and its handle
             // was off-loaded to a detached joiner thread at dispatch — there is no handle
-            // here to take, and it is deliberately NOT inserted into `remaining`, so
-            // completion never waits on it. That joiner stays detached and is reaped at
-            // process exit. Safe because the select loop never blocks on it and a second
-            // interrupt still escalates to `kill_all` below.
-            ServiceState::Stopping => {}
+            // here to take. Adopt it into `remaining` by name with its `report` so the
+            // graceful drain waits for it: that dispatch-time joiner already posts
+            // `Event::Stopped(name)` on this same channel, so the loop below settles its
+            // card and decrements `remaining` uniformly with the drained `Running`
+            // services. The loop never blocks on the join (only a map entry is added), so
+            // a second interrupt still escalates to `kill_all` below.
+            ServiceState::Stopping => {
+                remaining.insert(name, spec.report.clone());
+            }
             // Already joined via its off-loaded joiner; contributes nothing.
             ServiceState::Stopped => {}
         }
@@ -655,10 +664,11 @@ fn drain_or_force(
 
     loop {
         match rx.recv() {
-            // A drained service's thread joined: settle THIS card now — after its thread
-            // and cleanup have finished, mirroring `finish_stop` — then finish once every
-            // taken handle has reported. A `name` not in `remaining` is a stray late
-            // `Stopped` from a pre-quit detached control-`Stop` joiner: `remove` is `None`
+            // A drained or adopted-`Stopping` service's thread joined: settle THIS card
+            // now — after its thread and cleanup have finished, mirroring `finish_stop` —
+            // then finish once every tracked name has reported. A `name` not in `remaining`
+            // is a genuinely late/racing or unknown `Stopped` (e.g. one already
+            // transitioned via `finish_stop` before the drain began): `remove` is `None`
             // and it is ignored (no decrement, no double settle).
             Ok(Event::Stopped(name)) => {
                 if let Some(report) = remaining.remove(&name) {
@@ -2482,6 +2492,231 @@ mod tests {
             "force-quit must escalate while the control-Stop join is still pending",
         );
         assert!(groups.killed(), "the second interrupt must reach kill_all");
+    }
+
+    #[test]
+    fn single_quit_waits_for_a_service_already_stopping() {
+        // A single graceful `q` must WAIT for a service that
+        // is already `Stopping` (its control-`Stop` join in flight) before completing —
+        // the vacuous-completion barrier must not fire while a stop is still draining.
+        // With no service `Running` at quit time, today's code leaves `remaining` empty
+        // and returns `Graceful` at once (the negative recv_timeout below fails against
+        // it); under the fix the `Stopping` service is adopted into `remaining` and the
+        // drain blocks on its in-flight join.
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let loop_stop = runner.loop_stop();
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            // One Elapsed → one fire (which hangs on the gate). On gate-open the drive
+            // sees the flipped stop on its next tick (UntilStop) and returns.
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        };
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+
+        // The run thread hands its outcome back on an mpsc so the test can probe "not
+        // returned yet" via `recv_timeout` WITHOUT joining (a join would block).
+        let (done_tx, done_rx) = mpsc::channel();
+        let run = thread::spawn(move || {
+            let outcome = supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {});
+            let _ = done_tx.send(outcome);
+        });
+
+        // A fire is in flight and stuck on the gate; read this loop's stop token.
+        wait_flag(&entered);
+        let stop = loop_stop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("the in-flight fire publishes its loop stop before signalling entered");
+
+        // Stop the service: its token flips and its join off-loads to a detached joiner
+        // pending on the hung fire. `await_stop_flip` proves it is provably `Stopping`,
+        // with NO service `Running`.
+        sender.send(ServiceControl::Stop("svc".into()));
+        assert!(
+            await_stop_flip(&stop),
+            "the control-Stop must be dispatched (token flipped) before the single q",
+        );
+
+        // Exactly ONE interrupt: the single graceful `q`. The drain begins with the only
+        // service already `Stopping`.
+        signals.release();
+
+        // NEGATIVE: while the gate is closed the in-flight stop cannot finish,
+        // so the drain must NOT complete. The bounded timeout is only a backstop — the
+        // fixed code is genuinely blocked and never completes; today's buggy code returns
+        // `Graceful` near-instantly and this assertion catches it.
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "single q must NOT return Graceful while a Stopping service's join is pending",
+        );
+
+        // Open the gate: the fire returns, the drive sees the flipped stop and returns,
+        // cleanup runs, the thread joins, the detached joiner posts `Event::Stopped(svc)`,
+        // the drain removes it, settles its card once, `remaining` empties → `Graceful`.
+        set_flag(&gate);
+
+        // POSITIVE: the drain completes gracefully once the pending join finishes
+        // (generous backstop against a wedge).
+        let outcome = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the drain must complete once the pending stop-join finishes");
+        assert_eq!(outcome, Shutdown::Graceful);
+        run.join().unwrap();
+
+        // The adopted `Stopping` service settles exactly once (no double-settle via
+        // `finish_stop`, which does not run during the drain).
+        let seen = events.lock().unwrap();
+        assert_eq!(
+            seen.iter().filter(|e| *e == "paused:svc:true").count(),
+            1,
+            "the drained Stopping service settles exactly once, got {seen:?}",
+        );
+        assert!(!groups.killed(), "single graceful q must not kill");
+    }
+
+    #[test]
+    fn graceful_drain_waits_for_running_and_stopping_before_completing() {
+        // With a mix of `Running` and already-`Stopping` services, the graceful
+        // drain returns `Graceful` only after EVERY one has reported terminal `Stopped` —
+        // not merely after the `Running` ones finish. An already-`Stopped` (parked)
+        // service contributes nothing and never blocks or double-settles.
+        //
+        // A: a `Stopping` service whose control-Stop join hangs on a closed gate.
+        // B: a `Running` service that drains promptly on the graceful broadcast.
+        // C: a parked `Stopped` service (autostart false) — settled once at boot, never
+        //    armed, never in `remaining`.
+        let runner_a = GatedFireRunner::new();
+        let entered_a = runner_a.entered_signal();
+        let gate_a = runner_a.gate();
+        let loop_stop_a = runner_a.loop_stop();
+        let a = SupervisedService {
+            name: "A".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner_a),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        };
+        // B is `Running`: it arms, parks on UntilStop (no fire), and drains when the
+        // graceful broadcast flips its token.
+        let b = recording_service(
+            "B",
+            RecordingRunner::new(),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            SandboxStack::default(),
+        );
+        // C is parked `Stopped` at boot (ADR-0043): it emits `paused:C:true` once and is
+        // never armed.
+        let mut c = recording_service(
+            "C",
+            RecordingRunner::new(),
+            vec![],
+            Vec::new(),
+            Vec::new(),
+            SandboxStack::default(),
+        );
+        c.autostart = false;
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![a, b, c])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let run = thread::spawn(move || {
+            let outcome = supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {});
+            let _ = done_tx.send(outcome);
+        });
+
+        // A's fire is in flight and stuck on the gate; Stop A so it is provably
+        // `Stopping` (join pending) while B is still `Running`.
+        wait_flag(&entered_a);
+        let stop_a = loop_stop_a
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("A's in-flight fire publishes its loop stop before signalling entered");
+        sender.send(ServiceControl::Stop("A".into()));
+        assert!(
+            await_stop_flip(&stop_a),
+            "the control-Stop on A must be dispatched (token flipped) before the single q",
+        );
+
+        // Exactly ONE interrupt: the single graceful `q`.
+        signals.release();
+
+        // B drains fully (it was `Running`): its card settles during the drain.
+        wait_for(&events, "paused:B:true");
+
+        // NEGATIVE: even though every `Running` service (B) is done, the drain has
+        // NOT completed — it still waits for the `Stopping` A. Today's code returns
+        // `Graceful` after B and fails this assertion.
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the drain must keep waiting for the Stopping service A after B has drained",
+        );
+
+        // Release A's gate: its fire returns, the drive returns, cleanup runs, the thread
+        // joins, the detached joiner posts `Event::Stopped(A)`, `remaining` empties.
+        set_flag(&gate_a);
+        let outcome = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the drain must complete once A's pending stop-join finishes");
+        assert_eq!(outcome, Shutdown::Graceful);
+        run.join().unwrap();
+
+        // Each service settled exactly once — A and B during the drain, C once
+        // at boot (never re-settled, never blocking completion).
+        let seen = events.lock().unwrap();
+        for name in ["A", "B", "C"] {
+            let needle = format!("paused:{name}:true");
+            assert_eq!(
+                seen.iter().filter(|e| **e == needle).count(),
+                1,
+                "{name} must settle exactly once, got {seen:?}",
+            );
+        }
+        assert!(!groups.killed(), "a mixed graceful drain must not kill");
     }
 
     #[test]
