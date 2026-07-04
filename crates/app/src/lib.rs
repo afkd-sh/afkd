@@ -768,7 +768,10 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 /// (ADR-0028), each a list of service names:
 /// - `added` — a new id (not in the old config, not running): inserted as Stopped.
 /// - `replaced` — an id present in both: its recipe is replaced.
-/// - `orphaned` — a removed id that is still running: kept running, flagged orphan.
+/// - `orphaned` — a removed id that is **running**: kept running, flagged orphan.
+/// - `dropped` — a removed id that is **not** running: its card is dropped from the
+///   dashboard, counted toward `removed`. `orphaned` and `dropped` are the
+///   mutually-exclusive split of "removed" — the running half vs. the not-running half.
 /// - `adopted` — a returning id (back in the config) that is still running as an
 ///   orphan: re-bound to its running instance, no duplicate.
 /// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and
@@ -783,6 +786,9 @@ pub(crate) struct Reconcile {
     #[allow(dead_code)]
     pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
+    /// A removed id that is **not** running: its stale card is dropped from the
+    /// dashboard synchronously on the reload-apply path and counted toward `removed`.
+    pub dropped: Vec<String>,
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
 }
@@ -821,12 +827,18 @@ pub(crate) fn reconcile(
         }
     }
 
-    // A removed id that is still running is orphaned (kept running, flagged).
+    // A removed id splits on whether it is still running: running → orphaned (kept
+    // running, flagged); not running → dropped (its stale card is removed on apply).
     let mut orphaned = Vec::new();
+    let mut dropped = Vec::new();
     for svc in &old.config.services {
         let name = &svc.name;
-        if !new_names.contains(name.as_str()) && running.contains(name) {
-            orphaned.push(name.clone());
+        if !new_names.contains(name.as_str()) {
+            if running.contains(name) {
+                orphaned.push(name.clone());
+            } else {
+                dropped.push(name.clone());
+            }
         }
     }
 
@@ -854,6 +866,7 @@ pub(crate) fn reconcile(
         added,
         replaced,
         orphaned,
+        dropped,
         adopted,
         stale,
     }
@@ -4193,9 +4206,49 @@ from . import helper
         let r = reconcile(&old, &new, &running(&["a", "b"]));
         assert_eq!(r.orphaned, vec!["b"]);
         assert_eq!(r.replaced, vec!["a"]);
-        // A removed id that is NOT running is simply gone — never orphaned.
+        assert!(r.dropped.is_empty(), "a running removed id is not dropped");
+        // A removed id that is NOT running is `dropped`, never `orphaned` — the two are the
+        // mutually-exclusive split of "removed".
         let r2 = reconcile(&old, &new, &running(&["a"]));
         assert!(r2.orphaned.is_empty());
+        assert_eq!(r2.dropped, vec!["b"]);
+    }
+
+    #[test]
+    fn reconcile_removed_stopped_id_is_dropped() {
+        let old = load_src(
+            r#"
+            service a { trigger interval { } on_trigger { run_cmd "x" } }
+            service b { trigger interval { } on_trigger { run_cmd "y" } }
+            "#,
+        );
+        let old = ConfigOfRecord {
+            config: old,
+            recipes: HashMap::new(),
+        };
+        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let r = reconcile(&old, &new, &running(&["a"]));
+        assert_eq!(r.dropped, vec!["b"]);
+        assert!(
+            r.orphaned.is_empty(),
+            "a not-running removed id is dropped, not orphaned"
+        );
+        assert!(r.added.is_empty());
+    }
+
+    #[test]
+    fn reconcile_transitional_removed_id_is_orphaned_not_dropped() {
+        // A removed service caught mid-transition (Starting/Stopping) is `is_running_badge`,
+        // so it lands in the running set → `orphaned`, never a second `dropped` variant.
+        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let new = load_src(r#"service z { trigger interval { } on_trigger { run_cmd "y" } }"#);
+        // `a` is running (a Starting/Stopping badge is in the running set by membership).
+        let r = reconcile(&old, &new, &running(&["a"]));
+        assert_eq!(r.orphaned, vec!["a"]);
+        assert!(
+            r.dropped.is_empty(),
+            "a transitional removed id is orphaned, not dropped"
+        );
     }
 
     #[test]

@@ -633,6 +633,18 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
                 );
             }
 
+            // Dropped: a removed-and-not-running service. Remove its stale card here,
+            // synchronously on the reload-apply path — the same `retain` primitive the
+            // orphan stop-and-drop uses (`apply_edge_action`), but applied immediately
+            // rather than via `pending_drop`/the stop edge. A dropped service is not
+            // running, so it will never emit the `Paused`/stop edge a deferred drop waits
+            // on; the reload apply is the only moment it can be reliably removed. No
+            // `ServiceControl` is sent — the supervisor's parked `Stopped` entry stays
+            // inert (the Phase-1 limitation above stands).
+            for name in &result.dropped {
+                model.cards.retain(|c| c.name != *name);
+            }
+
             // Build the success summary before `new` is moved into the cor.
             let summary = reload_summary(&result);
 
@@ -659,7 +671,9 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
 ///   1 removed, 1 changed`.
 fn reload_summary(result: &Reconcile) -> String {
     let added = result.added.len();
-    let removed = result.orphaned.len();
+    // `removed` counts outcomes, not mechanisms: both the still-running removed
+    // (`orphaned`) and the not-running removed (`dropped`) fold into the one verb.
+    let removed = result.orphaned.len() + result.dropped.len();
     let changed = result.stale.len() - result.adopted.len();
     let adopted = result.adopted.len();
 
@@ -1849,29 +1863,39 @@ mod tests {
         // The C1 locked table, exact: sentence case, colon separator, no `~`/`+`/`-`.
         // A reconcile from the four category counts (stale = changed + adopted, since the
         // engine folds adopted into stale).
-        let recon = |added: usize, removed: usize, changed: usize, adopted: usize| Reconcile {
-            added: (0..added).map(|i| format!("a{i}")).collect(),
-            replaced: vec![],
-            orphaned: (0..removed).map(|i| format!("o{i}")).collect(),
-            adopted: (0..adopted).map(|i| format!("d{i}")).collect(),
-            // stale carries the changed services AND the adopted ones folded in.
-            stale: (0..changed)
-                .map(|i| format!("c{i}"))
-                .chain((0..adopted).map(|i| format!("d{i}")))
-                .collect(),
-        };
+        // `orphaned` and `dropped` are the two contributors to `removed`; the closure
+        // takes both so cases can prove the summary counts their sum, not either alone.
+        let recon =
+            |added: usize, orphaned: usize, dropped: usize, changed: usize, adopted: usize| {
+                Reconcile {
+                    added: (0..added).map(|i| format!("a{i}")).collect(),
+                    replaced: vec![],
+                    orphaned: (0..orphaned).map(|i| format!("o{i}")).collect(),
+                    dropped: (0..dropped).map(|i| format!("p{i}")).collect(),
+                    adopted: (0..adopted).map(|i| format!("d{i}")).collect(),
+                    // stale carries the changed services AND the adopted ones folded in.
+                    stale: (0..changed)
+                        .map(|i| format!("c{i}"))
+                        .chain((0..adopted).map(|i| format!("d{i}")))
+                        .collect(),
+                }
+            };
 
         let cases: &[(Reconcile, &str)] = &[
-            (recon(0, 0, 0, 0), "Config reloaded: no changes"),
-            (recon(0, 0, 1, 0), "Config reloaded: 1 service changed"),
-            (recon(0, 0, 3, 0), "Config reloaded: 3 services changed"),
-            (recon(2, 0, 0, 0), "Config reloaded: 2 services added"),
-            (recon(0, 1, 0, 0), "Config reloaded: 1 service removed"),
+            (recon(0, 0, 0, 0, 0), "Config reloaded: no changes"),
+            (recon(0, 0, 0, 1, 0), "Config reloaded: 1 service changed"),
+            (recon(0, 0, 0, 3, 0), "Config reloaded: 3 services changed"),
+            (recon(2, 0, 0, 0, 0), "Config reloaded: 2 services added"),
+            (recon(0, 1, 0, 0, 0), "Config reloaded: 1 service removed"),
+            // Dropped-only: a not-running removed service still spells the noun (C3).
+            (recon(0, 0, 1, 0, 0), "Config reloaded: 1 service removed"),
+            // Orphaned + dropped both fold into `removed`: the count is their sum (C4).
+            (recon(0, 1, 1, 0, 0), "Config reloaded: 2 services removed"),
             (
-                recon(2, 1, 1, 0),
+                recon(2, 1, 0, 1, 0),
                 "Config reloaded: 2 added, 1 removed, 1 changed",
             ),
-            (recon(1, 0, 0, 1), "Config reloaded: 1 added, 1 adopted"),
+            (recon(1, 0, 0, 0, 1), "Config reloaded: 1 added, 1 adopted"),
         ];
         for (result, expected) in cases {
             let got = reload_summary(result);
@@ -2180,6 +2204,129 @@ mod tests {
         let b = model.cards.iter().find(|c| c.name == "b").unwrap();
         assert!(b.orphan, "a removed-but-running service is flagged orphan");
         assert_eq!(b.badge, Badge::Idle, "the orphan keeps its running badge");
+    }
+
+    #[test]
+    fn reload_drops_a_removed_stopped_service_card() {
+        // The bug: a service removed from the config while NOT running was silently kept.
+        // Now its card is dropped synchronously on apply, the flash counts it as removed,
+        // and no engine command is emitted — the parked `Stopped` entry stays inert.
+        // `a` sits on line 1 in both the old and new config so its `EffectiveDef` (which
+        // includes the source `line`) is unchanged — only `b` differs, and it is dropped.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-dropped",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }"#,
+        );
+        // `a` runs; settle `b` to `Stopped` (a not-running badge) so removing it is the
+        // dropped case, not orphaned.
+        mark_running(&mut model, &["a"]);
+        model.apply(
+            ServiceEvent::Paused {
+                service: "b".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        // The dropped card is gone; the untouched card remains.
+        assert!(
+            !model.cards.iter().any(|c| c.name == "b"),
+            "the removed-and-stopped card is dropped"
+        );
+        assert!(
+            model.cards.iter().any(|c| c.name == "a"),
+            "the retained service keeps its card"
+        );
+        // No engine command for `b` (nor anything else) — Ctrl-R executes nothing.
+        assert_eq!(classify(&rx), (0, 0, 0), "no Insert/Start/Stop is emitted");
+        // The flash counts it toward `removed`, singular noun spelled — never "no changes".
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a dropping reload flashes");
+        assert_eq!(flash, "Config reloaded: 1 service removed", "got {flash:?}");
+        assert_ne!(flash, "Config reloaded: no changes");
+        // The drop was synchronous, not routed through the deferred stop-edge path.
+        assert!(
+            !rs.pending_drop.contains("b"),
+            "a dropped service is never queued for a stop-edge drop"
+        );
+    }
+
+    #[test]
+    fn reload_multi_category_folds_dropped_into_removed() {
+        // A multi-category reload: `c` added, `b` dropped (removed + stopped), `a` edited
+        // while running (drift → changed). The dropped `b` sources the `removed` count in
+        // the comma-joined summary, proving it folds into `removed` alongside a real join.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-multi-dropped",
+            r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            "#,
+        );
+        mark_running(&mut model, &["a"]);
+        model.apply(
+            ServiceEvent::Paused {
+                service: "b".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // Drop `b`, edit `a`'s body (running → stale/changed), add `c`.
+        std::fs::write(
+            &path,
+            r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }
+            service c { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "z" } }
+            "#,
+        )
+        .unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a multi-category reload flashes");
+        assert_eq!(
+            flash, "Config reloaded: 1 added, 1 removed, 1 changed",
+            "got {flash:?}"
+        );
+        assert!(
+            !model.cards.iter().any(|c| c.name == "b"),
+            "the dropped card is gone"
+        );
+        assert!(
+            model.cards.iter().any(|c| c.name == "c"),
+            "the added card is present"
+        );
+        let a = model.cards.iter().find(|c| c.name == "a").expect("a stays");
+        assert!(a.stale, "the edited running service is marked stale");
     }
 
     #[test]

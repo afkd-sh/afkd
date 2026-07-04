@@ -218,6 +218,64 @@ fn interactive_reload_key_reloads_the_config() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
+/// The dropped-service repro at the PTY level: a service removed from the config while it
+/// is **not running** must leave the dashboard, with the flash reporting it as `removed`
+/// (never `no changes`). `beta` is seeded `autostart false`, which parks it `Stopped`
+/// deterministically — the exact not-running removed case (`dropped`, not `orphaned`).
+#[test]
+fn interactive_reload_drops_a_removed_stopped_service() {
+    let dir = dir_with_config(
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service beta {
+          autostart false
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    // Both rows render, and `beta` has settled to `Stopped` (its `autostart false` seed) —
+    // so removing it is the not-running dropped case, not a running orphan.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("alpha")
+            && s.contains("beta")
+            && s.contains("Stopped")),
+        "alpha + a Stopped beta never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Remove `beta` from the config, then reload.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config with beta removed");
+
+    tui.send(b"\x12");
+    // Both signals in one poll (the flash is transient): `beta`'s row is gone and the
+    // footer flash reports a removal.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| !s.contains("beta")
+            && s.contains("removed")),
+        "beta never dropped with a `removed` flash after Ctrl-R; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
 /// Once the dashboard is up, sending `q` drains the supervisor and the process
 /// **exits 0**.
 #[test]
