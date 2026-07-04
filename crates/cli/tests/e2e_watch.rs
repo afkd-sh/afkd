@@ -48,7 +48,7 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
     let watched = dir.path().join("watched");
     std::fs::create_dir_all(&watched).expect("mk watched dir");
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
 
     // Repeatedly touch a file under the watched path until the marker appears.
     // The guard makes every fire idempotent, so over-writing is harmless and the
@@ -67,7 +67,7 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
         }
     }
 
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
@@ -107,7 +107,7 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
     let file = watched.join("tracked.txt");
     std::fs::write(&file, "initial\n").expect("seed watched file");
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
 
     let marker = dir.path().join(DONE);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -122,7 +122,7 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
         }
     }
 
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
@@ -163,7 +163,7 @@ fn watch_trigger_ignores_changes_outside_the_watched_paths() {
     let outside = dir.path().join("elsewhere");
     std::fs::create_dir_all(&outside).expect("mk outside dir");
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
 
     // Give the watcher time to arm, then repeatedly change a file *outside* the
     // watched root through a bounded window and assert the marker never appears.
@@ -178,7 +178,7 @@ fn watch_trigger_ignores_changes_outside_the_watched_paths() {
     }
     let fired = marker.exists();
 
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(

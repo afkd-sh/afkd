@@ -114,11 +114,11 @@ fn delete_file_force_true_on_a_missing_path_is_a_noop() {
     );
 }
 
-/// A **second** interrupt during the drain forces shutdown (ADR-0009): a fire
-/// wedged in a long awaited `run_cmd "sleep 30"` cannot drain gracefully (the
-/// first interrupt starts no new work but joins the still-running fire), so the
-/// second interrupt escalates to `kill_all` — the process exits **130** (forced),
-/// and the step *after* the sleep never runs (no orphan finished the work).
+/// A **forced** quit during the drain forces shutdown (ADR-0009): a fire wedged in a
+/// long awaited `run_cmd "sleep 30"` cannot drain gracefully (the first `q` starts no
+/// new work but joins the still-running fire), so the force-confirm sequence
+/// (`q`,`q`,`y`) escalates to `kill_all` — the process exits **130** (forced), and the
+/// step *after* the sleep never runs (no orphan finished the work).
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
     let dir = dir_with_config(
@@ -136,17 +136,19 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
         "#,
     );
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
     // Once `started.marker` exists, the fire is inside the 30 s sleep.
     assert!(
         wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
         "the wedged fire started"
     );
-    // First interrupt: graceful drain begins but blocks on the in-flight sleep.
-    interrupt(child.id());
+    // First `q`: graceful drain begins but blocks on the in-flight sleep.
+    pty.write_all(b"q");
     std::thread::sleep(Duration::from_millis(400));
-    // Second interrupt: forced — kill_all tears the sleep's group down.
-    interrupt(child.id());
+    // Second `q` raises the force-confirm modal; `y` confirms → kill_all tears the
+    // sleep's group down (the exit-130 path).
+    pty.write_all(b"q");
+    pty.write_all(b"y");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(
@@ -177,10 +179,10 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
         "#,
     );
 
-    let child = spawn_run(dir.path());
-    // Give the loop a beat to arm and park on its hour-long wait, then interrupt.
+    let (child, pty) = spawn_run(dir.path());
+    // Give the loop a beat to arm and park on its hour-long wait, then quit.
     std::thread::sleep(Duration::from_millis(300));
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(
@@ -220,13 +222,13 @@ fn a_single_interrupt_drains_every_service() {
         "#,
     );
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
     assert!(
         wait_for(&dir.path().join("alpha.done"), Duration::from_secs(10))
             && wait_for(&dir.path().join("beta.done"), Duration::from_secs(10)),
         "both services fired"
     );
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");

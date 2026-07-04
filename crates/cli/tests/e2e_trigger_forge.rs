@@ -106,11 +106,11 @@ const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"ope
 const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt" run_cmd "touch done.marker" }"#;
 
 /// Spawn the service, watch for `marker` to stay **absent** through a bounded
-/// window (proving no fire), then interrupt and assert a clean drain.
+/// window (proving no fire), then quit and assert a clean drain.
 fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
-    let child = spawn_run(dir);
+    let (child, pty) = spawn_run(dir);
     let fired = wait_for(&dir.join(marker), Duration::from_millis(800));
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         !fired,

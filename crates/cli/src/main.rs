@@ -1,8 +1,10 @@
 //! The `afkd` binary: a thin shell over `afkd-app`.
 //!
 //! It parses arguments first (ADR-0003/0029), dispatches to a mode, and renders
-//! any escaping error. Running is the default action: a bare `afkd` (and the
-//! hidden `run` alias), plus the `validate` and `doctor` modes, load configuration
+//! any escaping error. Running now **requires `-i`**: a bare `afkd` (or the hidden
+//! `run` alias) without `-i` prints a usage hint and exits 2 without touching
+//! configuration — the headless streaming run mode has been removed. With `-i`,
+//! the run path (and the `validate`/`doctor` modes) load configuration
 //! (ADR-0010/0014); the version and help paths resolve entirely from the parsed
 //! arguments and the compile-time version string, and never touch the filesystem.
 
@@ -74,7 +76,16 @@ fn run() -> Result<Outcome> {
             if deprecated_alias {
                 render::run_alias_deprecation();
             }
-            run_mode(path, interactive)
+            // Running requires `-i`: without it, print the usage hint and exit 2
+            // (`Outcome::Usage`) — starting nothing. The gate fires HERE, before
+            // `run_mode`, so a bare `afkd` never reaches `bootstrap_home()`/`load()`
+            // and thus seeds no `~/.afkd/` and never falls through to a config-fault
+            // exit 1, whatever the config state (the headless run mode is removed).
+            if !interactive {
+                render::run_requires_interactive();
+                return Ok(Outcome::Usage);
+            }
+            run_mode(path)
         }
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
@@ -127,15 +138,17 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 
 /// The working mode: the only path that loads and validates configuration.
 ///
-/// `run PATH` runs the named file; omitted ⇒ the same `~/.afkd/afkd.conf`
-/// (ADR-0020 §2) that `validate`/`doctor` default to (ADR-0018). The path only
-/// changes *which* file is loaded; everything downstream — planning and
-/// supervising — is unchanged.
-fn run_mode(path: Option<String>, interactive: bool) -> Result<Outcome> {
+/// Reached only with `-i` (the caller gates on it, exiting 2 otherwise): the
+/// headless streaming run mode has been removed, so running always attaches the
+/// interactive TUI dashboard (ADR-0024). `afkd -i PATH` runs the named file;
+/// omitted ⇒ the same `~/.afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor`
+/// default to (ADR-0018). The path only changes *which* file is loaded; everything
+/// downstream — planning and supervising — is unchanged.
+fn run_mode(path: Option<String>) -> Result<Outcome> {
     // ADR-0020 §3: seed `~/.afkd/` (config template + bundled skills) BEFORE
-    // resolving/loading — `run` only (validate/doctor are read-only diagnostics and
+    // resolving/loading — the run only (validate/doctor are read-only diagnostics and
     // do NOT bootstrap). It runs unconditionally, even when an explicit `[PATH]` is
-    // given: the bootstrap fills the home regardless of which file `run` then loads.
+    // given: the bootstrap fills the home regardless of which file the run then loads.
     // A bootstrap I/O failure or unset `$HOME` is a structured `BootstrapError`
     // rendered by `main` through the config banner (exit 1); the CLI keeps zero
     // `$HOME`/asset knowledge (ADR-0020 §7).
@@ -149,20 +162,13 @@ fn run_mode(path: Option<String>, interactive: bool) -> Result<Outcome> {
             render::no_service();
             Ok(Outcome::Failure)
         }
-        RunPlan::Describe(services) => {
-            // The interactive dashboard (ADR-0024) attaches the TUI instead of the
-            // `[name]`-prefixed log stream; the headless path is byte-for-byte
-            // unchanged when `interactive` is false (the systemd/cron story intact).
-            if interactive {
-                return Ok(afkd_app::run_interactive(config, &path)?);
-            }
-            render::service_plan(&services);
-            // Hand off to the supervisor: this validates each agent/trigger
-            // through its provider (a bad vendor setting surfaces as a
-            // structured `ConfigError`, rendered by `main`), then blocks until
-            // shutdown (first interrupt drains gracefully -> Success; a second
-            // forces -> the Interrupted outcome the binary maps to exit 130).
-            Ok(afkd_app::run(config)?)
-        }
+        // The interactive dashboard (ADR-0024) attaches the TUI and supervises until
+        // the user quits: a first `q` drains gracefully -> Success; a forced quit maps
+        // to the Interrupted outcome the binary turns into exit 130. A bad vendor
+        // setting surfaces as a structured `ConfigError` (rendered by `main`) before
+        // the TUI is entered. The former headless (`afkd_app::run`) arm — which printed
+        // the `[name]`-prefixed service plan and streamed logs — has been removed; a
+        // non-interactive invocation never reaches here (it is gated out with exit 2).
+        RunPlan::Describe(_services) => Ok(afkd_app::run_interactive(config, &path)?),
     }
 }

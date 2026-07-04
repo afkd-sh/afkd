@@ -15,8 +15,9 @@
 //! trigger through that provider at wiring time (a bad vendor setting becomes a
 //! [`ConfigError::InvalidSetting`], surfaced through the same banner as a syntax
 //! fault, before any service runs), builds a vendor-blind **worker router** plus
-//! one supervised service per service, and runs the engine [`Supervisor`]. It
-//! only wires — no engine control-flow logic lives here.
+//! one supervised service per service, and runs the engine
+//! [`Supervisor`](afkd_engine::supervisor::Supervisor). It only wires — no engine
+//! control-flow logic lives here.
 //!
 //! **A new vendor in 3 steps** — and *none* of them touches `config` or `engine`
 //! (the one-way DAG physically forbids it):
@@ -44,16 +45,15 @@ use afkd_config::{
     Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::interrupt::SignalSource;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
-use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
+use afkd_engine::supervisor::{Shutdown, SupervisedService};
 use afkd_engine::worker::Worker;
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
     probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceLabels, ServiceRunner,
-    SignalListener, SystemClock, SystemLogClock,
+    SystemClock, SystemLogClock,
 };
 use afkd_tui::{SparkStyle, DEFAULT_SPARK_STYLE};
 
@@ -170,8 +170,8 @@ fn load_returning(path: impl AsRef<Path>) -> Result<(Config, Vec<ConfigWarning>)
 }
 
 /// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
-/// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`,
-/// [`SupervisorBuild::Refused`]). The canonical wording lives in the config layer
+/// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`, a
+/// [`FirstBuild::Refused`] flash). The canonical wording lives in the config layer
 /// ([`ConfigWarning`]'s `Display`); the app only prints it.
 fn emit_config_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
@@ -185,9 +185,9 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 /// router and per-service trigger providers, plus the hermetic sandbox-policy
 /// check) — then **discard** the built runtime and return.
 ///
-/// This is the `run` path **minus the supervisor** (ADR-0010): it reuses the
-/// exact construction [`run`] reaches (`build_services`), so the two stay in
-/// lock-step and a fault the binary would hit at start-up is caught here first —
+/// This is the interactive run path **minus the supervisor** (ADR-0010): it reuses
+/// the exact construction [`run_interactive`] reaches (`build_services`), so the two
+/// stay in lock-step and a fault the binary would hit at start-up is caught here first —
 /// `UnknownKind`, `InvalidSetting`, a bad sandbox key, a missing trigger — all
 /// surfaced as a structured [`ConfigError`].
 ///
@@ -195,8 +195,8 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 /// process spawn, no credential requirement, and no filesystem mutation. It holds
 /// because every provider factory is pure at construction (it validates and
 /// stores settings, deferring all I/O to run-time) and because confinement
-/// selection — the one part of `run` that probes the environment — is **not**
-/// reached: it lives in `run`, never in `build_services`, so `validate` builds
+/// selection — the one part of the run that probes the environment — is **not**
+/// reached: it lives in `build_first`, never in `build_services`, so `validate` builds
 /// over a plain (unconfined) [`ChildProcessGroups`] adapter that is constructed
 /// and dropped without ever spawning. The build-time skill-executable collection
 /// (ADR-0044) **reads** each service's resolved skill manifests to fold their
@@ -206,8 +206,8 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 ///
 /// The supervisor is never started; the built services are dropped on return.
 ///
-/// Named `validate` to mirror the `validate` command word, paired with [`run`]
-/// as the two public command backends (ADR-0010).
+/// Named `validate` to mirror the `validate` command word, paired with
+/// [`run_interactive`] as the two public command backends (ADR-0010).
 ///
 /// Returns the non-fatal [`ConfigWarning`]s the load raised (currently deprecated
 /// `service`-key spellings) **without emitting them** — the CLI's `validate` surface
@@ -239,8 +239,8 @@ pub fn validate(path: impl AsRef<Path>) -> Result<Vec<ConfigWarning>, ConfigErro
 /// spawn, no credential requirement, no filesystem mutation. It holds because
 /// every provider factory is pure at construction (it validates and stores
 /// settings, deferring all I/O to run-time) and because confinement selection —
-/// the one part of `run` that probes the environment — is **not** reached: it
-/// lives in `run`, never in `build_services`, so this builds over a plain
+/// the one part of the run that probes the environment — is **not** reached: it
+/// lives in `build_first`, never in `build_services`, so this builds over a plain
 /// (unconfined) [`ChildProcessGroups`] adapter that is constructed and dropped
 /// without ever spawning. `build_services`'s ADR-0044 skill-executable collection
 /// **reads** the resolved skill manifests (read-only — no spawn, no network, no
@@ -388,105 +388,13 @@ pub fn plan_run(config: &Config) -> RunPlan {
     }
 }
 
-/// Drive the configured services until shutdown, returning the exit intent.
-///
-/// First validates every agent and trigger through its provider (a bad vendor
-/// setting or an unknown kind is a [`ConfigError`], surfaced before any run),
-/// then builds the shared [`ChildProcessGroups`] adapter, installs the SIGINT
-/// [`SignalListener`], assembles one supervised loop per service, and **blocks**
-/// in the engine [`Supervisor`] until the first interrupt drains gracefully (or a
-/// second forces). The caller (the binary) prints the service plan lines and the
-/// no-service refusal *before* calling this; here we only validate, wire, and run.
-pub fn run(config: Config) -> Result<Outcome, ConfigError> {
-    let notify = |message: &str| eprintln!("{message}");
-
-    // Confiner selection + service construction (the shared build path, also used
-    // by the interactive run-loop, ADR-0024 §3).
-    let (supervisor, process_groups) = match build_supervisor(&config)? {
-        SupervisorBuild::Ready {
-            supervisor,
-            process_groups,
-        } => (supervisor, process_groups),
-        // A declared sandbox cannot be honored here: refuse to start the run rather
-        // than run unconfined (ADR-0011 §5 fail-closed). The config is well-formed;
-        // this is a liveness refusal, surfaced to stderr.
-        SupervisorBuild::Refused(why) => {
-            notify(&why);
-            return Ok(Outcome::Failure);
-        }
-    };
-
-    let signals: Arc<dyn SignalSource + Send + Sync> = match SignalListener::install() {
-        Ok(listener) => Arc::new(listener),
-        // The signal handler is essential to graceful/forced shutdown; without
-        // it the run cannot be supervised safely, so refuse rather than run
-        // unstoppable.
-        Err(_) => return Ok(Outcome::Failure),
-    };
-    Ok(outcome_of(supervisor.run(
-        signals,
-        process_groups.as_ref(),
-        &notify,
-    )))
-}
-
 /// A borrowed per-service log-sink factory (ADR-0027): given a service name, mint that
 /// service's [`LogSink`](afkd_engine::log::LogSink) (the interactive front-end's
 /// capturing `ChannelLogSink`). Threaded through the service-build path so the
-/// interactive wiring can route output off the alternate screen; `None` (headless
-/// `run`) leaves every service on the console `StdioSink`.
+/// interactive wiring can route output off the alternate screen; `None` (the hermetic
+/// `validate`/`doctor` build) leaves every service on the console `StdioSink`, which is
+/// constructed and dropped without ever emitting.
 pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
-
-/// The outcome of the shared confiner-selection + service-construction path
-/// ([`build_supervisor`]).
-pub(crate) enum SupervisorBuild {
-    /// The supervisor and the chokepoint it spawns through were built.
-    Ready {
-        /// The unstarted supervisor (one supervised loop per service).
-        supervisor: Supervisor,
-        /// The shared process-group chokepoint the supervisor spawns through.
-        process_groups: Arc<ChildProcessGroups>,
-    },
-    /// A declared sandbox cannot be honored on this host (ADR-0011 §5): the message
-    /// to surface. The caller decides how (stderr for `run`, a pinned footer flash
-    /// for the interactive dashboard).
-    Refused(String),
-}
-
-/// The shared build path both [`run`] and [`run_interactive`] take, verbatim, so
-/// the two never drift: select the platform confinement backend at RUN time (never
-/// in the hermetic `build_services`, ADR-0010), construct one supervised loop per
-/// service through it, and return the unstarted [`Supervisor`] paired with the
-/// chokepoint — or a [`SupervisorBuild::Refused`] message when a declared sandbox
-/// cannot be honored. A `ConfigError` (an unknown kind, a bad vendor setting) still
-/// short-circuits exactly as before.
-pub(crate) fn build_supervisor(config: &Config) -> Result<SupervisorBuild, ConfigError> {
-    build_supervisor_with_sink(config, None, None)
-}
-
-/// [`build_supervisor`] with an optional per-service log-sink factory (ADR-0027): the
-/// interactive front-end passes `Some(f)` so every service's `run_cmd` output and the
-/// supervisor's init/cleanup-fault diagnostics route into that service's capturing
-/// sink (off the alternate screen); headless `run` passes `None` for the default
-/// `StdioSink`. Either way the emitted line is timestamp-prefixed by the `StampingSink`
-/// the build wraps around the inner sink (only the inner `StdioSink`'s own bytes are
-/// unchanged). The build path is otherwise identical, so the two never drift.
-pub(crate) fn build_supervisor_with_sink(
-    config: &Config,
-    sink_for: Option<SinkFor>,
-    reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
-) -> Result<SupervisorBuild, ConfigError> {
-    match build_first(config, sink_for, reporter)? {
-        FirstBuild::Ready {
-            process_groups,
-            services,
-        } => Ok(SupervisorBuild::Ready {
-            supervisor: Supervisor::new(services),
-            process_groups,
-        }),
-        FirstBuild::Refused(why) => Ok(SupervisorBuild::Refused(why)),
-    }
-}
 
 /// The first-build outcome (ADR-0028): the selected chokepoint paired with the
 /// constructed services (so the interactive front-end can retain a recipe map for cold
@@ -508,7 +416,8 @@ pub(crate) enum FirstBuild {
 /// Select the chokepoint for `config` and construct its services through it
 /// (ADR-0028), returning **both** so the interactive front-end can keep a recipe map
 /// for cold reload. This is the chokepoint-selection + `build_services` core that
-/// [`build_supervisor_with_sink`] (and thus headless `run`) reaches, factored so the
+/// [`run_interactive`] reaches at start-up (with a real capturing sink) and that the
+/// hermetic `validate`/`doctor` build reaches with a `None` sink, factored so the
 /// reload retention and the start-up build cannot drift.
 pub(crate) fn build_first(
     config: &Config,
@@ -1059,7 +968,8 @@ struct ConfigWiring<'a> {
     name_width: usize,
     /// The optional per-service log-sink factory (ADR-0027): `Some(f)` mints a
     /// capturing sink per service name (the interactive front-end's `ChannelLogSink`);
-    /// `None` (headless `run`) leaves every service on the default console
+    /// `None` (the hermetic `validate`/`doctor` build, constructed and dropped) leaves
+    /// every service on the default console
     /// [`StdioSink`](afkd_engine::log::StdioSink). This chooses only the *inner*
     /// sink — both branches are then wrapped in the `yymmdd hh:mm:ss.sss`
     /// stamping decorator, so on either surface the service's console stream is
@@ -1078,9 +988,11 @@ struct ConfigWiring<'a> {
 
 /// The per-surface line prefix (ADR-0042): the **interactive** TUI path renders a
 /// truly empty prefix (the `[service]` segment is dropped — the view is per-service and
-/// its header carries the name), while the **headless** path keeps the aligned
-/// `[service]` label padded to the config-wide `width`. A small pure seam so the
-/// per-surface choice is unit-testable without exercising the whole `build_service`.
+/// its header carries the name), while the **non-interactive** (`None`-sink) path keeps
+/// the aligned `[service]` label padded to the config-wide `width`. That console path is
+/// now only reached by the hermetic `validate`/`doctor` build (constructed and dropped,
+/// never emitting). A small pure seam so the per-surface choice is unit-testable without
+/// exercising the whole `build_service`.
 fn service_prefix(interactive: bool, name: &str, width: usize) -> LinePrefix {
     if interactive {
         LinePrefix::empty()
@@ -1121,18 +1033,20 @@ fn build_service(
     // The service's log sink (ADR-0027), minted ONCE here so the same `Arc` reaches
     // every consumer: the trigger (its drive-path diagnostics, e.g. a failed watch
     // arm), the command runner, and the supervisor's init/cleanup fault path. The
-    // interactive front-end's `sink_for` builds a capturing `ChannelLogSink`; headless
-    // `run` (`None`) falls back to the default console `StdioSink`. Minting one sink —
-    // not one per consumer — keeps a service's whole output (child stdout/stderr,
-    // trigger faults, lifecycle faults) flowing into the one scrollback ring.
+    // interactive front-end's `sink_for` builds a capturing `ChannelLogSink`; the
+    // `None`-sink build (the hermetic `validate`/`doctor` construct-and-drop) falls back
+    // to the default console `StdioSink`. Minting one sink — not one per consumer —
+    // keeps a service's whole output (child stdout/stderr, trigger faults, lifecycle
+    // faults) flowing into the one scrollback ring.
     // The per-surface divergence lives here (ADR-0042 §"Where the divergence lives"):
     //  - **Interactive** (`sink_for` is `Some`): the clock-aware `ChannelLogSink`
     //    captures each line already stamped with a structured `StampTime`; it is **not**
     //    wrapped in `StampingSink`, so no `yymmdd hh:mm:ss.sss` date string is baked onto
     //    the TUI path — the pure view renders a time-only stamp from the structured value.
-    //  - **Headless** (`None`): the console `StdioSink` wrapped in the stamping decorator,
-    //    byte-for-byte as before (the headless date + `[service]` label are unchanged).
-    // `stamp_clock` is therefore consumed only on the headless branch.
+    //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator,
+    //    byte-for-byte as before (the date + `[service]` label are unchanged). This
+    //    branch is constructed by `validate`/`doctor` and dropped without emitting.
+    // `stamp_clock` is therefore consumed only on the `None`-sink branch.
     let interactive = sink_for.is_some();
     let sink: Arc<dyn afkd_engine::log::LogSink> = match sink_for {
         Some(make) => make(&service.name),
@@ -1145,8 +1059,8 @@ fn build_service(
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
     // service name the supervisor binds for fire events — so a trigger's own non-fire
     // diagnostics land on the right card without double-counting fires. The no-op handle
-    // headless (`reporter` is `None`), where the trigger's diagnostics stay on the
-    // console via its default `StdioSink`.
+    // is used by the `None`-reporter build (`validate`/`doctor`), where the trigger's
+    // diagnostics would stay on the console via its default `StdioSink`.
     let report = match reporter {
         Some(r) => afkd_engine::report::ReportHandle::new(Arc::clone(r), &service.name),
         None => afkd_engine::report::ReportHandle::noop(),
@@ -1223,30 +1137,31 @@ fn build_service(
         }
     }
 
-    // The service's line prefix. Headless keeps the `[name]` console label aligned to
-    // the config-wide column so every service's message text starts in the same place;
-    // the interactive TUI drops the `[service]` segment entirely (its view is already
-    // per-service and the header carries the name, ADR-0042). The `[source]`/narration
-    // tags survive either way — they are appended *after* this prefix.
+    // The service's line prefix. The `None`-sink (console) build keeps the `[name]`
+    // label aligned to the config-wide column so every service's message text starts in
+    // the same place; the interactive TUI drops the `[service]` segment entirely (its
+    // view is already per-service and the header carries the name, ADR-0042). The
+    // `[source]`/narration tags survive either way — they are appended *after* this
+    // prefix.
     let prefix = service_prefix(interactive, &service.name, *name_width);
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
     // SAME `Arc` sink minted above plus the service's rendered prefix bytes, so an
     // agent's child stdout/stderr streams into the very ring the `run_cmd` path uses,
     // byte-aligned. `Some` only in the interactive front-end (`sink_for` is `Some`
-    // only under `run -i`); `None` headless ⇒ the worker drains its pipes as before.
+    // only under `-i`); a `None` sink ⇒ the worker drains its pipes as before.
     let captured_output = sink_for.as_ref().map(|_| afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
     });
 
     // The per-service NARRATION channel (the service-log overhaul) — the same `Arc`
-    // sink plus the service's prefix, built **unconditionally** (both modes). Unlike
-    // `captured_output` (interactive-only, so headless never echoes agent child
-    // output), narration must appear on BOTH surfaces: the stamped sink is the console
-    // `StdioSink` headless and the capturing `ChannelLogSink` interactive, so the
-    // interpreter's tagged step lines reach the console under `afkd run` and the
-    // scrollback under the TUI alike.
+    // sink plus the service's prefix, built **unconditionally** (both branches). Unlike
+    // `captured_output` (interactive-only, so the `None`-sink build never echoes agent
+    // child output), narration is wired on BOTH branches: the stamped sink is the console
+    // `StdioSink` on the `None`-sink build and the capturing `ChannelLogSink`
+    // interactive, so the interpreter's tagged step lines would reach the console and do
+    // reach the scrollback under the TUI alike.
     let narration = afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
@@ -1304,15 +1219,15 @@ fn build_service(
     // Route the command runner's prefixed `run_cmd` output through the SAME sink minted
     // above (ADR-0027). One sink per service (not one per consumer): the runner, the
     // supervisor fault path, and the trigger drive path all share this `Arc`, so a
-    // service's whole output lands in one scrollback. Headless `run` shares the default
-    // console `StdioSink`, but this `sink` is the stamping decorator wrapping it, so the
-    // service's `run_cmd` output is timestamp-prefixed on both surfaces (only the inner
-    // `StdioSink` bytes are unchanged).
+    // service's whole output lands in one scrollback. The `None`-sink build shares the
+    // default console `StdioSink`, but this `sink` is the stamping decorator wrapping it,
+    // so the service's `run_cmd` output is timestamp-prefixed on both surfaces (only the
+    // inner `StdioSink` bytes are unchanged).
     let runner = runner
         .with_sink(Arc::clone(&sink))
         // Stamp the per-fire captured-output payload so a `run_agent` worker streams
-        // its child output into the same scrollback as `run_cmd` (ADR-0027). `None`
-        // headless ⇒ no streaming, but the streamed lines that do flow share the same
+        // its child output into the same scrollback as `run_cmd` (ADR-0027). A `None`
+        // sink ⇒ no streaming, but the streamed lines that do flow share the same
         // timestamp-prefixed sink (only the inner `StdioSink` bytes are unchanged).
         .with_worker_capture(captured_output)
         // Stamp the per-service narration channel (the service-log overhaul), shared
@@ -1551,9 +1466,10 @@ mod tests {
     use crate::bootstrap::{bootstrap_into, bundled_skills, CONFIG_TEMPLATE};
 
     /// ADR-0042: the interactive surface drops the `[service]` segment (an empty
-    /// prefix, so the `[source]`/tag that follows starts at column 0), while the headless
-    /// surface keeps the aligned `[service]` label padded to the config-wide width. The
-    /// named seam that makes the per-surface choice provable without the whole builder.
+    /// prefix, so the `[source]`/tag that follows starts at column 0), while the
+    /// non-interactive (`None`-sink) surface keeps the aligned `[service]` label padded
+    /// to the config-wide width. The named seam that makes the per-surface choice
+    /// provable without the whole builder.
     #[test]
     fn service_prefix_diverges_by_surface() {
         assert_eq!(service_prefix(true, "svc", 8).as_bytes(), b"");

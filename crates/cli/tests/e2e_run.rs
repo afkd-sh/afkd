@@ -226,12 +226,12 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
         "#,
     );
 
-    let child = spawn_run(dir.path());
+    let (child, pty) = spawn_run(dir.path());
     // Let the first fire begin and park in the long sleep.
     std::thread::sleep(Duration::from_millis(500));
 
     let start = Instant::now();
-    interrupt(child.id());
+    pty.write_all(b"q");
     let out = wait_or_kill(child, Duration::from_secs(10));
     let elapsed = start.elapsed();
 

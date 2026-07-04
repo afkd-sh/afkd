@@ -29,8 +29,6 @@ use afkd_engine::wallclock::WallClock;
 use afkd_system::{ChildProcessGroups, SignalListener, SystemLogClock, SystemWallClock};
 use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, ServiceEvent, Shell};
 
-#[cfg(test)]
-use crate::SupervisorBuild;
 use crate::{
     build_first, build_reload, outcome_of, reconcile, sandbox_registry, spark_style,
     uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor,
@@ -73,17 +71,18 @@ struct ReloadState<'a> {
 /// a background thread, drive the shell on the main thread until the user quits, then
 /// drain and map the outcome. Once the shell is entered its RAII guard restores the
 /// terminal on **every** exit path — a clean quit, an `?`-propagated [`ConfigError`] (a
-/// bad vendor setting still surfaces through the same path `run` uses), or a panic
-/// unwind — so the terminal is never left in raw mode.
+/// bad vendor setting still surfaces through the same `build_first` path the hermetic
+/// `validate` build uses), or a panic unwind — so the terminal is never left in raw
+/// mode.
 pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, ConfigError> {
     // coverage: Category-A effectful exclusion — this body and the `drive_shell`
     // scaffold below need a real raw-mode TTY (`Shell::enter`) and a live supervisor
-    // thread (`build_supervisor_with_sink` + `thread::spawn`/`join`), so they are not
-    // hermetically testable. The liftable decision logic is in `dispatch_control`
-    // (unit-tested) and the seed/control/gating free fns; the `cli` e2e suite covers
-    // the non-interactive run path. The dashboard observer (an `Arc<dyn Reporter>`) and
-    // the channel the shell drains; the model seeded once from config (names, trigger
-    // labels, sandbox indicator).
+    // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`), so they are
+    // not hermetically testable. The liftable decision logic is in `dispatch_control`
+    // (unit-tested) and the seed/control/gating free fns; the `cli` e2e suite covers the
+    // interactive run path end-to-end (a PTY-driven `afkd -i`). The dashboard observer
+    // (an `Arc<dyn Reporter>`) and the channel the shell drains; the model seeded once
+    // from config (names, trigger labels, sandbox indicator).
     let (observer, events) = afkd_tui::observer();
     // The SEPARATE log-capture channel (ADR-0027): a per-service sink factory plus the
     // receiver the shell drains into each service's `LogRing`. Distinct from the
@@ -1682,15 +1681,16 @@ mod tests {
     }
 
     #[test]
-    fn build_supervisor_is_ready_for_a_well_formed_config() {
-        // `build_supervisor` parity with `run`'s path: a well-formed config builds a
-        // ready supervisor (the same construction `run` reaches).
+    fn build_first_is_ready_for_a_well_formed_config() {
+        // `build_first` parity with `run_interactive`'s start-up path: a well-formed
+        // config builds ready services (the same construction the interactive run
+        // reaches, with a `None` sink here — the hermetic build-and-drop shape).
         let config = load_src(
             r#"service s { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
-        match crate::build_supervisor(&config).expect("builds") {
-            SupervisorBuild::Ready { .. } => {}
-            SupervisorBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        match crate::build_first(&config, None, None).expect("builds") {
+            FirstBuild::Ready { .. } => {}
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
     }
 

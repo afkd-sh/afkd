@@ -22,15 +22,17 @@ pub enum Route {
     Help,
     /// Print the bare version string; exit success.
     Version,
-    /// The working mode, now the **default action** (ADR-0029): load + validate
-    /// config, then describe and supervise services. Reached by a bare `afkd`
-    /// (optionally with a `[PATH]` and/or `-i`) and by the hidden, deprecated
+    /// The working mode, the **default action** (ADR-0029): load + validate config,
+    /// then supervise services in the interactive TUI dashboard. Reached by a bare
+    /// `afkd` (optionally with a `[PATH]` and/or `-i`) and by the hidden, deprecated
     /// `run` alias. Takes the same optional positional `PATH` as `validate`/
     /// `doctor` (`None` ⇒ the default `afkd.conf`) plus the `-i`/`--interactive`
-    /// flag (ADR-0024): when set, attach the interactive TUI dashboard instead of
-    /// streaming `[name]`-prefixed logs. The flag composes with the positional in
-    /// any order and is valid with the implicit run and the `run` alias, but is
-    /// unrecognized with `validate`/`doctor`.
+    /// flag (ADR-0024). The parser stays a pure classifier: it records `interactive`
+    /// but does not gate on it. Dispatch **requires** `-i` to actually run now that the
+    /// headless streaming mode is removed — a run without `-i` prints a usage hint and
+    /// exits 2, starting nothing. The flag composes with the positional in any order
+    /// and is valid with the implicit run and the `run` alias, but is unrecognized with
+    /// `validate`/`doctor`.
     Run {
         /// The optional positional config path.
         path: Option<String>,
@@ -176,9 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn no_args_runs_default_headless() {
-        // ADR-0029: a bare `afkd` is the implicit run with no path, no TUI, and not
-        // the deprecated alias.
+    fn no_args_routes_bare_run_non_interactive() {
+        // ADR-0029: a bare `afkd` classifies as the implicit run with no path, no `-i`,
+        // and not the deprecated alias. The parser stays a pure classifier; the
+        // `-i`-absent gate fires later in dispatch (exit 2), so this route is unchanged.
         assert_eq!(
             route(&[]),
             Route::Run {
