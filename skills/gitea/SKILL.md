@@ -1,7 +1,7 @@
 ---
 name: gitea
-description: Read and post comments on the Gitea issue or pull request this run works on, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to reply once you have addressed feedback (the reply is what marks the round done), and to open a PR linking back to the originating issue — not routine chatter.
-allowed-tools: Bash(*/post_comment.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py)
+description: Read and post comments on the Gitea issue or pull request this run works on, read and post attachments on it, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to fetch a file a human attached (that is where a pasted screenshot or log lives, not in the comment text) so you can look at it, to reply once you have addressed feedback (the reply is what marks the round done), to attach an artifact back onto the issue/PR, and to open a PR linking back to the originating issue — not routine chatter.
+allowed-tools: Bash(*/post_comment.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_attachment.py *)
 requires-executables: [python3, git]
 ---
 
@@ -12,7 +12,8 @@ Run the bundled reader yourself through the Bash tool, with no argument:
 !`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/list_comments.py"`
 
 It prints each comment's author, time, and body. An issue/PR with no comments
-prints a single `no comments on …` line and succeeds.
+prints a single `no comments on …` line and succeeds. Pass `--issue N` to read a
+different issue/PR than the active one.
 
 ## Post a comment to the active issue/PR
 
@@ -21,6 +22,36 @@ message** for the placeholder. Never run it with the placeholder text — the he
 rejects it and exits non-zero.
 
 !`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
+
+Pass `--issue N` to post to a different issue/PR than the active one.
+
+## Attachments
+
+A file a human attached to the issue/PR — a screenshot, a log — is stored by Gitea
+as a structured **asset**, not as comment text, so `list_comments.py` will not show
+it. To see it, list the assets on the issue/PR **and its comments**, fetch the one
+you want, and `Read` the downloaded file:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/list_attachments.py"`
+
+It prints one `id  name  size  browser_download_url` line per asset. An issue/PR
+with none prints a single `no attachments on …` line and succeeds.
+
+Then fetch a single asset by its id:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/fetch_attachment.py" "<ASSET-ID>"`
+
+It downloads that asset into `$AFKD_SCRATCH_DIR/attachments/` and prints the
+written path — open it with the `Read` tool to view an image.
+
+To hand an artifact back — an annotated screenshot, a rendered diff, a report —
+attach a local file to the active issue/PR:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/post_attachment.py" "/path/to/file"`
+
+Pass `--name "text"` to give the asset a display name (it defaults to the file's
+basename). Gitea's upload size limit is server-configured; an over-limit file is
+rejected by the server and surfaces as a non-zero exit.
 
 ## Open a pull request
 
@@ -35,8 +66,8 @@ when the originating issue number is known, so merging the PR auto-closes it.
 
 ## Required environment
 
-All three helpers read the issue/PR number and credentials from the environment
-afkd already merged into this run; you do not pass them (the path is passed on the
+Every helper reads the issue/PR number and credentials from the environment afkd
+already merged into this run; you do not pass them (the path is passed on the
 command line — `CLAUDE_PLUGIN_ROOT` is not exported into Bash subprocesses,
 ADR-0017):
 
@@ -44,8 +75,12 @@ ADR-0017):
   repo, required by every helper.
 - The active issue/PR number — `GITEA_PR_NUMBER`, then `GITEA_ISSUE_NUMBER`,
   falling back to the number under `$AFKD_SCRATCH_DIR/pr/number` or
-  `$AFKD_SCRATCH_DIR/issue/number` (read/post use both; the PR helper's `Closes #N`
-  linkage uses `GITEA_ISSUE_NUMBER` then `$AFKD_SCRATCH_DIR/issue/number`).
+  `$AFKD_SCRATCH_DIR/issue/number` (the comment and attachment helpers use both;
+  the PR helper's `Closes #N` linkage uses `GITEA_ISSUE_NUMBER` then
+  `$AFKD_SCRATCH_DIR/issue/number`). `list_comments.py`/`post_comment.py` accept
+  `--issue N` to override it for a different issue/PR.
+- `AFKD_SCRATCH_DIR` — additionally required by `fetch_attachment.py` (the
+  download destination).
 - `GITEA_PR_BASE` — the PR base branch, defaulting to `main`.
 
 ## Failure handling

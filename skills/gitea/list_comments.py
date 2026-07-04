@@ -23,6 +23,7 @@
 # already routes all API traffic through it and the trigger tests point it at a
 # loopback host, so no separate test-only base override is needed.
 
+import argparse
 import http.client
 import json
 import os
@@ -85,6 +86,13 @@ def render(comment):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--issue",
+        help="issue/PR number to read (defaults to the active issue/PR)",
+    )
+    args = parser.parse_args()
+
     # --- Credentials + repo: required, from the inherited environment. Name what
     #     is missing so the config author knows which var to wire (ADR-0023). ---
     token = os.environ.get("GITEA_TOKEN")
@@ -106,9 +114,9 @@ def main():
         )
         sys.exit(1)
 
-    # --- The issue/PR number: GITEA_PR_NUMBER, then GITEA_ISSUE_NUMBER, then
-    #     the scratch file fallbacks. ---
-    number = issue_number()
+    # --- The issue/PR number: --issue if given, else GITEA_PR_NUMBER, then
+    #     GITEA_ISSUE_NUMBER, then the scratch file fallbacks. ---
+    number = args.issue or issue_number()
     if not number:
         print(
             "list_comments.py: no issue/PR number (set GITEA_PR_NUMBER or "

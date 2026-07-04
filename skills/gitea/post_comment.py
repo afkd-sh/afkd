@@ -84,6 +84,10 @@ def main():
     # nargs="?" so argparse does not emit its own error on a missing message;
     # the hand-rolled guard below preserves the sh's exact wording and exit code.
     parser.add_argument("message", nargs="?")
+    parser.add_argument(
+        "--issue",
+        help="issue/PR number to post to (defaults to the active issue/PR)",
+    )
     args = parser.parse_args()
 
     # --- The message: the single argument. ---
@@ -124,9 +128,9 @@ def main():
         )
         sys.exit(1)
 
-    # --- The issue/PR number: GITEA_PR_NUMBER, then GITEA_ISSUE_NUMBER, then
-    #     the scratch file fallbacks. ---
-    number = issue_number()
+    # --- The issue/PR number: --issue if given, else GITEA_PR_NUMBER, then
+    #     GITEA_ISSUE_NUMBER, then the scratch file fallbacks. ---
+    number = args.issue or issue_number()
     if not number:
         print(
             "post_comment.py: no issue/PR number (set GITEA_PR_NUMBER or "

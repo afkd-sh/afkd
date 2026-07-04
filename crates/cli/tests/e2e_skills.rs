@@ -230,6 +230,359 @@ fn gitea_open_pr_without_git_on_path_fails_observably() {
     );
 }
 
+/// `list_attachments.py` enumerates the issue/PR's assets AND each comment's
+/// assets — asserted by both asset ids/names on stdout and the comment-assets GET
+/// the loopback saw (proving comment assets are fetched, not just the issue's).
+#[test]
+fn gitea_list_attachments_lists_issue_and_comment_assets() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v1/repos/acme/widgets/issues/7/assets",
+            r#"[{"id":1,"name":"log.txt","size":12,"browser_download_url":"{{BASE}}/x/1"}]"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/issues/7/comments",
+            r#"[{"id":100}]"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/issues/comments/100/assets",
+            r#"[{"id":2,"name":"shot.png","size":34,"browser_download_url":"{{BASE}}/x/2"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/list_attachments.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("log.txt") && stdout.contains("shot.png"),
+        "both the issue and the comment asset are listed; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw("GET", "/issues/7/assets"),
+        "the issue's own assets were read"
+    );
+    assert!(
+        forge.saw("GET", "/issues/comments/100/assets"),
+        "each comment's assets were read too"
+    );
+}
+
+/// An issue/PR with no assets and no comments is success, not an error:
+/// `list_attachments.py` prints a single `no attachments on …` line and exits 0.
+#[test]
+fn gitea_list_attachments_empty_is_success() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/api/v1/repos/acme/widgets/issues/7/assets", "[]")
+        .get("/api/v1/repos/acme/widgets/issues/7/comments", "[]")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/list_attachments.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("no attachments on acme/widgets#7"),
+        "the empty case is a clean success line; stdout=\n{}",
+        stdout_of(&out)
+    );
+}
+
+/// A non-2xx on the assets read is a non-zero exit — and the token value never
+/// appears on stdout/stderr (it rides only the Authorization header).
+#[test]
+fn gitea_list_attachments_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route(
+            "GET",
+            "/api/v1/repos/acme/widgets/issues/7/assets",
+            401,
+            "{}",
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/list_attachments.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "supersecret"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &[],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 401 must fail the read");
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// `fetch_attachment.py` re-enumerates the assets, locates the id, and downloads
+/// its `browser_download_url` with the same `token` Authorization header (single
+/// auth shape) — asserted by the file landing under `attachments/` with the served
+/// bytes (its name basenamed, so a crafted `sub/…` cannot escape) and the header.
+#[test]
+fn gitea_fetch_attachment_downloads_into_scratch() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v1/repos/acme/widgets/issues/7/assets",
+            r#"[{"id":1,"name":"sub/log.txt","size":12,"browser_download_url":"{{BASE}}/attachments/uuid"}]"#,
+        )
+        .get("/api/v1/repos/acme/widgets/issues/7/comments", "[]")
+        .get("/attachments/uuid", "the log bytes")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "gitea/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &["1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    // The name `sub/log.txt` is basenamed, so it lands directly under attachments/.
+    let dest = scratch.path().join("attachments").join("log.txt");
+    assert!(
+        stdout_of(&out).contains("attachments/log.txt"),
+        "the written path is reported; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dest).expect("the asset was written"),
+        "the log bytes"
+    );
+    assert!(
+        forge.saw_header("GET", "/attachments", "Authorization", "token"),
+        "the download authenticates with the same token header (single auth shape)"
+    );
+}
+
+/// A missing asset id is the argparse-style non-zero exit BEFORE any network —
+/// nothing is fetched (mirrors `trello_list_cards_requires_a_list_id_and_reads_it`).
+#[test]
+fn gitea_fetch_attachment_requires_an_asset_id() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/api/v1/repos/acme/widgets/issues/7/assets", "[]")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "gitea/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a missing asset id must not fetch"
+    );
+    assert!(
+        !forge.saw("GET", "/issues/7/assets"),
+        "argparse rejects the missing id before any network"
+    );
+}
+
+/// `post_attachment.py` uploads a `multipart/form-data` body with the file bytes
+/// in the `attachment` field (Gitea's field) and the display name in the `?name=`
+/// query param — asserted by `saw_body`, the captured body's field name, and the
+/// captured target's query.
+#[test]
+fn gitea_post_attachment_uploads_attachment_field() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post(
+            "/api/v1/repos/acme/widgets/issues/7/assets",
+            r#"{"id":5,"name":"shot.png"}"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let fixture = tempfile::TempDir::new().expect("tempdir for the fixture");
+    let path = fixture.path().join("shot.png");
+    std::fs::write(&path, "the artifact bytes").expect("write fixture");
+
+    let out = run_skill(
+        "gitea/post_attachment.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &[path.to_str().expect("utf-8 path"), "--name", "shot.png"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("posted shot.png to acme/widgets#7"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/7/assets", "the artifact bytes"),
+        "the upload carried the file bytes in a multipart body"
+    );
+    let upload = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/issues/7/assets"))
+        .expect("the upload request was captured");
+    assert!(
+        upload.body.contains(r#"name="attachment""#),
+        "the file rides Gitea's `attachment` field: {}",
+        upload.body
+    );
+    assert!(
+        upload.target.contains("name="),
+        "the display name rides the `?name=` query param: {}",
+        upload.target
+    );
+}
+
+/// `post_comment.py --issue 9` posts to the OVERRIDE issue, not the env-resolved
+/// `GITEA_PR_NUMBER=7` — pinning the `--issue` > env precedence.
+#[test]
+fn gitea_post_comment_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues/9/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/post_comment.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &["looks good", "--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/issues/9/comments"),
+        "the comment targeted the --issue override"
+    );
+    assert!(
+        !forge.saw("POST", "/issues/7/comments"),
+        "the env number was not used when --issue overrides it"
+    );
+}
+
+/// `list_comments.py --issue 9` reads the OVERRIDE issue, not the env-resolved
+/// `GITEA_PR_NUMBER=7`.
+#[test]
+fn gitea_list_comments_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v1/repos/acme/widgets/issues/9/comments",
+            r#"[{"user":{"login":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/list_comments.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_PR_NUMBER", "7"),
+        ],
+        &["--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("GET", "/issues/9/comments"),
+        "the thread read targeted the --issue override"
+    );
+    assert!(
+        !forge.saw("GET", "/issues/7/comments"),
+        "the env number was not used when --issue overrides it"
+    );
+}
+
 // --- telegram write-back -----------------------------------------------------
 
 /// `send_message.py` POSTs the message to the Bot API's `sendMessage` — asserted
