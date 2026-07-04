@@ -16,6 +16,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
@@ -876,37 +877,68 @@ impl PtyMaster {
     }
 }
 
-/// Spawn `afkd -i` with `HOME`/CWD at `home` on a **pseudo-terminal**: the PTY slave is
-/// the child's stdin only (a TTY, so crossterm's raw mode + key reads succeed with no
-/// controlling terminal — CI-safe), while stdout/stderr stay ordinary pipes. Returns
-/// the child and the master to drive keystrokes. Keeping stdout off the slave prevents
-/// the deadlock — the TUI's alternate-screen paint lands on a drained pipe.
+/// Spawn `afkd -i` with `HOME`/CWD at `home` on a **pseudo-terminal**. The child owns
+/// its PTY slave as a **controlling terminal with a known non-zero size**: the slave is
+/// opened with a real 40×100 window, and a `pre_exec` hook runs `setsid` then
+/// `TIOCSCTTY` on the slave so the fresh session claims it. That is what lets
+/// crossterm's `size()` / `/dev/tty` path resolve on a runner with no ambient
+/// controlling tty and no `$TERM` — so `Shell::enter` succeeds and the supervisor is
+/// built, exactly as in a real `afkd -i` session. The slave is the child's stdin only;
+/// stdout/stderr stay ordinary pipes, so the TUI's alternate-screen paint lands on a
+/// drained pipe and never back-pressures. Returns the child and the master to drive
+/// keystrokes.
 fn spawn_run_i(home: &TempDir) -> (std::process::Child, PtyMaster) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
+    // A real, fixed window (40×100) rather than a null winsize, so the dashboard has a
+    // non-zero area to lay out and crossterm's size() path reads back a usable geometry.
+    let winsize = libc::winsize {
+        ws_row: 40,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
             &mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null(),
-            std::ptr::null(),
+            &winsize,
         )
     };
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
     // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
     let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
     let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
-    let child = StdCommand::new(bin_path())
-        .current_dir(home.path())
+    // The raw slave fd, captured before `slave` is moved into `Stdio`; the child
+    // (post-fork) still sees this fd number and makes it its controlling terminal.
+    let slave_raw = slave.as_raw_fd();
+    let mut cmd = StdCommand::new(bin_path());
+    cmd.current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
         .arg("-i")
         .stdin(Stdio::from(slave))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd -i");
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs post-`fork`, pre-`exec`, and calls only async-signal-safe
+    // libc functions (`setsid`, `ioctl`) with no allocation. `setsid` starts a fresh
+    // session with no controlling terminal (a `Command` child is never a group leader),
+    // then `TIOCSCTTY` claims the unowned PTY slave as this session's controlling
+    // terminal — so crossterm can open `/dev/tty` with no ambient tty or `$TERM`.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(slave_raw, libc::TIOCSCTTY, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().expect("spawn afkd -i");
     (child, PtyMaster { fd: master })
 }
 

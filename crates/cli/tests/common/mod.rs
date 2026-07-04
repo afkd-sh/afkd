@@ -12,11 +12,14 @@
 //! child is the interactive TUI. crossterm reads key events from **stdin when
 //! stdin is a TTY** and paints frames to `io::stdout()`, so the harness gives the
 //! child a **pseudo-terminal slave as its stdin only** ([`spawn_pty`]) and leaves
-//! stdout/stderr as ordinary pipes. Raw mode and key reads succeed against the PTY
-//! stdin (CI-safe — no controlling terminal needed); the alternate-screen paint
-//! just lands on the drained stdout pipe, so it never back-pressures. Tests drive
-//! the run by writing keystrokes to the master ([`PtyMaster::write_all`]): `q`
-//! quits gracefully (drain → exit 0), and `q`,`q`,`y` forces a quit (exit 130).
+//! stdout/stderr as ordinary pipes. The child also makes that slave its
+//! **controlling terminal** (a `setsid` + `TIOCSCTTY` `pre_exec` hook) and opens it
+//! with a known non-zero size, so crossterm's `size()` / `/dev/tty` path resolves even
+//! on a CI runner with no ambient controlling tty and no `$TERM` — exactly the terminal
+//! a real `afkd -i` session owns. The alternate-screen paint just lands on the drained
+//! stdout pipe, so it never back-pressures. Tests drive the run by writing keystrokes
+//! to the master ([`PtyMaster::write_all`]): `q` quits gracefully (drain → exit 0), and
+//! `q`,`q`,`y` forces a quit (exit 130).
 //!
 //! ## Beating interval non-determinism
 //!
@@ -40,6 +43,7 @@
 pub mod loopback;
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -131,9 +135,11 @@ impl PtyMaster {
 }
 
 /// Open a fresh pseudo-terminal, returning the owned `(master, slave)` fds. `winsize`
-/// sizes the terminal (`Some` for the frame-capturing harness, which needs the columns
-/// to render every list cell in full); `None` opens a null window — the historic
-/// behaviour the stdin-only [`spawn_pty_with_env`] path relies on. Factored so both the
+/// sizes the terminal: both spawn paths now pass `Some(...)` — the frame-capturing
+/// harness needs the columns to render every list cell in full, and the stdin-only
+/// [`spawn_pty_with_env`] path needs a non-zero geometry because its child makes the
+/// slave a controlling terminal that crossterm's `size()` reads back. `None` opens a
+/// null window — retained as the seam's neutral default. Factored so both the
 /// on-disk-sentinel harness and the frame-capturing one share **one** `openpty` call.
 fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let mut master_fd: libc::c_int = -1;
@@ -158,9 +164,10 @@ fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
 }
 
 /// Spawn `afkd` with explicit `args` in `dir` on a **pseudo-terminal**: the PTY
-/// slave is the child's **stdin only** (a TTY, so crossterm's raw mode + key reads
-/// succeed with no controlling terminal — CI-safe), while stdout/stderr stay ordinary
-/// pipes drained by [`wait_or_kill`]. Keeping stdout off the slave is what prevents
+/// slave is the child's **stdin only** (a TTY, which the child makes its controlling
+/// terminal so crossterm's `size()` / `/dev/tty` path resolves with no ambient tty or
+/// `$TERM` — see [`spawn_pty_with_env`]), while stdout/stderr stay ordinary pipes
+/// drained by [`wait_or_kill`]. Keeping stdout off the slave is what prevents
 /// the deadlock: the TUI's alternate-screen paint lands on a drained pipe, so it never
 /// back-pressures against an unread master mid-`draw()`. Returns the child and the
 /// master fd wrapper. `HOME` is pinned to `dir` so a no-`[PATH]` invocation resolves
@@ -179,21 +186,47 @@ pub fn spawn_pty_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> (Child, PtyMaster) {
-    // A default (null) window; these callers do not depend on the terminal dimensions.
-    let (master, slave) = open_pty(None);
-    let child = Command::new(bin_path())
-        .current_dir(dir)
+    // A real, fixed window (the frame-capturing geometry): the child makes its slave a
+    // controlling terminal below, so it must report a non-zero size for crossterm's
+    // size() path to lay out the dashboard on a runner with no ambient tty or `$TERM`.
+    let winsize = libc::winsize {
+        ws_row: CAPTURE_ROWS,
+        ws_col: CAPTURE_COLS,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (master, slave) = open_pty(Some(winsize));
+    // The raw slave fd, captured before `slave` is moved into `Stdio`; the child
+    // (post-fork) still sees this fd number and makes it its controlling terminal.
+    let slave_raw = slave.as_raw_fd();
+    let mut cmd = Command::new(bin_path());
+    cmd.current_dir(dir)
         .env("HOME", dir)
         .envs(extra_env.iter().copied())
         .args(args)
         // The child's stdin is the PTY slave (a TTY); stdout/stderr stay pipes.
         .stdin(Stdio::from(slave))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd");
+        .stderr(Stdio::piped());
+    // SAFETY: the closure runs post-`fork`, pre-`exec`, and calls only async-signal-safe
+    // libc functions (`setsid`, `ioctl`) with no allocation. `setsid` starts a fresh
+    // session with no controlling terminal (a `Command` child is never a group leader),
+    // then `TIOCSCTTY` claims the unowned PTY slave as this session's controlling
+    // terminal — so crossterm can open `/dev/tty` with no ambient tty or `$TERM`.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(slave_raw, libc::TIOCSCTTY, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().expect("spawn afkd");
     // The parent's `slave` copy is closed when the `Command` (holding it) drops at the
-    // end of this statement, leaving the child as the only writer of the slave.
+    // end of this function, leaving the child as the only writer of the slave.
     (child, PtyMaster { fd: master })
 }
 
