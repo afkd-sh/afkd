@@ -9,7 +9,10 @@
 //! `afkd-engine`. Every config uses the sentinel-guard idiom documented in
 //! `common`, so assertions are invariant to how many times the interval fires.
 //!
-//! Scope: `interval`, `run_cmd`, `times`, `if`, `break`, `in_parallel`, `sleep`
+//! Scope: `interval`, `run_cmd`, `times`, `if`, `break`, `in_parallel`, `sleep`,
+//! the `daily`/`hourly` wall-clock triggers (fired deterministically via the
+//! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
+//! `in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested together**
 //! (no `run_agent`, no `trello`).
 
 mod common;
@@ -239,5 +242,180 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
     assert!(
         elapsed < Duration::from_secs(5),
         "sleep woke via the stop token in {elapsed:?}, not after the full 3600s"
+    );
+}
+
+/// A `daily` trigger fires on its scheduled day boundary, driven end-to-end
+/// through the whole binary. The `AFKD_FAKE_NOW` seam pins the civil "now" to
+/// `2026-06-24T12:59:59Z` — one second before the `13:00` UTC target (minute-of-day
+/// 779, 59s in; target 780 ⇒ `reaching(1s)`, verified against `schedule.rs`). The
+/// drive loop waits ~1s on the *real* monotonic clock, then fires, so the fire is
+/// driven by the overridden civil time landing on the daily `at` boundary with zero
+/// dependence on the suite's real time-of-day. `2026-06-24` is a Wednesday (in
+/// `all_days`) and `UTC` is DST-free, so the fire instant is unambiguous everywhere.
+#[test]
+fn daily_trigger_fires_on_the_scheduled_day_boundary() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger daily { at "13:00"; timezone "UTC" }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+}
+
+/// An `hourly` trigger fires on the top-of-hour boundary, driven end-to-end
+/// through the binary. Same `AFKD_FAKE_NOW` override (`2026-06-24T12:59:59Z`):
+/// `at ":00"` expands to every hour's :00, so the next target strictly after
+/// minute-of-day 779 is 780 (13:00) ⇒ `reaching(1s)` ⇒ a fire on the top-of-hour
+/// boundary. Per interpretation R4, this proves an `hourly` fire lands on **an**
+/// hour/`at`-minute boundary deterministically (paralleling the daily test); a
+/// multi-boundary advance would need an advanceable override, out of scope here.
+#[test]
+fn hourly_trigger_fires_on_each_hour_boundary() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger hourly { at ":00"; timezone "UTC" }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+}
+
+/// A `break` placed **partway through** a `times` body (a `run_cmd` follows it)
+/// stops the loop mid-iteration. Distinct from
+/// `break_exits_the_loop_after_one_iteration` (break at the body's end): here the
+/// first iteration runs `pre`, the always-true `if` breaks, and `post` — the step
+/// *after* the break in the *same* iteration — is skipped, with no 2nd–5th
+/// iteration.
+#[test]
+fn times_loop_breaks_early_mid_iteration() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              times 5 {
+                run_cmd "echo pre >> pre.txt"
+                if run_cmd "true" { break }
+                run_cmd "echo post >> post.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0));
+    // Exactly one line: the step before the break ran, and no later iteration did
+    // (else `pre.txt` would have > 1 line).
+    let pre_lines = read_trimmed(dir.path(), "pre.txt").lines().count();
+    assert_eq!(pre_lines, 1, "the step before the break ran exactly once");
+    // The step after the break in the same iteration never ran.
+    assert!(
+        !dir.path().join("post.txt").exists(),
+        "the step after the break in the breaking iteration did not run"
+    );
+}
+
+/// `in_worktree`, `in_sandbox`, and `in_parallel` **nested together** in one
+/// `on_trigger` body run through the binary to completion. Gated (loud-skip, in this
+/// order) on `git_available` (worktree needs `HEAD`), `bwrap_available`, and the
+/// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
+/// but user namespaces are denied), so a git-less / bwrap-less / userns-denied host
+/// stays green — the deterministic engine + `afkd-sandbox`/`afkd-bwrap` suites remain
+/// the proof there.
+///
+/// Nesting order is deliberate: **worktree outer** (cutting the copy — a git spawn —
+/// is not itself confined), **sandbox middle**, **parallel inner**. This exercises
+/// the nesting/scoping path, not `bwrap` semantics (that is
+/// `live_bwrap_confinement.rs`'s job).
+#[test]
+fn worktree_sandbox_and_parallel_nest_together() {
+    if !git_available() {
+        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
+        return;
+    }
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none; read_only "/usr" "/etc" }
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo outside > outside.txt"
+              in_worktree HEAD {
+                in_sandbox locked {
+                  in_parallel {
+                    run_cmd "echo a > a.txt"
+                    run_cmd "echo b > b.txt"
+                  }
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+    git_init_repo(dir.path());
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    // The on_trigger ran at the outer level.
+    assert_eq!(read_trimmed(dir.path(), "outside.txt"), "outside");
+    // The marker is `run_observing`'s sentinel: its presence proves `in_worktree`
+    // returned — the copy was created, the sandbox was entered, `in_parallel` ran
+    // and joined, and every scope unwound without fault (a faulted confined spawn
+    // would have stopped the sequence before `touch`).
+    assert!(
+        dir.path().join(DONE).exists(),
+        "every nested scope completed"
+    );
+    // The parallel writes landed inside the throwaway worktree copy (torn down), not
+    // the main checkout — proving worktree wrapped sandbox wrapped parallel.
+    assert!(
+        !dir.path().join("a.txt").exists(),
+        "`a.txt` stayed inside the worktree copy, absent from the main checkout"
+    );
+    assert!(
+        !dir.path().join("b.txt").exists(),
+        "`b.txt` stayed inside the worktree copy, absent from the main checkout"
     );
 }

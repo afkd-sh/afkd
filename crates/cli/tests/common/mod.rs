@@ -137,6 +137,19 @@ impl PtyMaster {
 /// master fd wrapper. `HOME` is pinned to `dir` so a no-`[PATH]` invocation resolves
 /// the ADR-0020 §2 default to `<dir>/.afkd/afkd.conf` ([`dir_with_config`]).
 pub fn spawn_pty(dir: &Path, args: &[&str]) -> (Child, PtyMaster) {
+    spawn_pty_with_env(dir, args, &[])
+}
+
+/// Like [`spawn_pty`], but sets each `(name, value)` in `extra_env` on the child in
+/// addition to the pinned `HOME`. The only new spawn axis the scheduled-trigger
+/// tests need: they pass `AFKD_FAKE_NOW=<instant>` so the binary's civil "now" is
+/// pinned at/just-before a boundary. [`spawn_pty`] delegates here with an empty
+/// slice, so existing callers are byte-identical.
+pub fn spawn_pty_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> (Child, PtyMaster) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
     // A default window; the tests do not depend on the terminal dimensions.
@@ -156,6 +169,7 @@ pub fn spawn_pty(dir: &Path, args: &[&str]) -> (Child, PtyMaster) {
     let child = Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
+        .envs(extra_env.iter().copied())
         .args(args)
         // The child's stdin is the PTY slave (a TTY); stdout/stderr stay pipes.
         .stdin(Stdio::from(slave))
@@ -240,6 +254,28 @@ pub fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
     run_observing_with_args(dir, &[], sentinel)
 }
 
+/// The bare `afkd -i` run/observe/quit cycle with the civil "now" **pinned** to
+/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. This is the
+/// only new spawn path the scheduled (`daily`/`hourly`) tests need: it positions the
+/// binary's calendar just before a boundary so a wall-clock trigger fires
+/// deterministically without real time passing (the seam in
+/// `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends `q`, and
+/// asserts the exit-0 drain plus that the sentinel appeared — the same contract as
+/// [`run_observing_pty`], with the pinned-clock env added.
+pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
+    let (child, master) = spawn_pty_with_env(dir, &["-i"], &[("AFKD_FAKE_NOW", fake_now)]);
+    let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
+    // `q` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
+    master.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        appeared,
+        "sentinel `{sentinel}` never appeared; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
 /// The run/observe/quit cycle with explicit `args` — e.g. `run PATH` (ADR-0018).
 ///
 /// Running requires `-i` now (the headless mode is gone), so this maps the historic
@@ -292,6 +328,50 @@ pub fn git_available() -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// Whether `bwrap` is on PATH (the sandbox-nesting suite skips loudly if it is
+/// not — the `git_available` idiom, so a `bwrap`-less host stays green). Only a
+/// cheap PATH probe; whether a confined run can actually *execute* here (userns may
+/// be denied) is the stronger [`sandbox_confinement_usable`] gate.
+pub fn bwrap_available() -> bool {
+    Command::new("bwrap")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// A **preflight probe**: can a confined run actually execute on this host? Spawns
+/// the real binary against a minimal `in_sandbox { … }` config (network none,
+/// `read_only "/usr" "/etc"`) whose guarded body touches a marker, and returns
+/// whether the marker appears within a short budget, then quits. Unlike
+/// [`bwrap_available`] (a mere PATH probe), this is the honest gate for the
+/// nesting test: it also skips when `bwrap` is *present* but unprivileged user
+/// namespaces are denied (the nested-sandbox CI case `live_bwrap_confinement.rs`
+/// guards). Non-panicking — it returns a bool and does not use `run_observing`'s
+/// asserts, so a denied-userns host degrades to a loud skip, not a failure.
+pub fn sandbox_confinement_usable() -> bool {
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none; read_only "/usr" "/etc" }
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_sandbox locked { run_cmd "touch done.marker" }
+            }
+          }
+        }
+        "#,
+    );
+    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(5));
+    master.write_all(b"q");
+    let _ = wait_or_kill(child, Duration::from_secs(10));
+    appeared
 }
 
 /// Whether `python3` is on PATH (the bundled-skill suite skips loudly if it is

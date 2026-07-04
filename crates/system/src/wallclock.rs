@@ -18,11 +18,27 @@
 //! The pure projection (a [`jiff::Timestamp`] + a resolved [`jiff::tz::TimeZone`] →
 //! a [`CivilTime`]) is factored out so it is unit-tested against a fixed instant and
 //! a fixed zone, with no dependence on the real wall clock.
+//!
+//! The instant *source* is likewise a seam: [`now_instant`] normally reads the real
+//! clock, but honours the [`FAKE_NOW_ENV`] override (see its doc) so an e2e test can
+//! pin the binary's civil "now" without real wall time passing.
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 use afkd_engine::wallclock::{CivilTime, WallClock, Weekday};
+
+/// The environment variable that overrides the wall-clock instant. This is a
+/// **test affordance**, not a user-facing feature: it exists solely so the
+/// `daily`/`hourly` end-to-end tests (`crates/cli/tests/e2e_run.rs`) can pin the
+/// spawned binary's civil "now" at/just-before a scheduled boundary, making a
+/// scheduled fire deterministic and fast without waiting real wall-clock hours.
+///
+/// It stays an ordinary env read (never `#[cfg(test)]`) so the normally-built
+/// binary the e2e harness spawns honours it — the precedent is the binary already
+/// reading `AFKD_HOME`/`NO_COLOR`. A missing/empty/unparseable value falls back to
+/// the real clock (fail-safe: an errant value never panics the running binary).
+const FAKE_NOW_ENV: &str = "AFKD_FAKE_NOW";
 
 /// A [`WallClock`] reading the real OS clock and resolving zones against jiff's
 /// bundled IANA database.
@@ -38,8 +54,28 @@ impl SystemWallClock {
 
 impl WallClock for SystemWallClock {
     fn civil_now(&self, tz: &str) -> CivilTime {
-        civil_at(Timestamp::now(), &resolve_zone(tz))
+        civil_at(now_instant(), &resolve_zone(tz))
     }
+}
+
+/// The instant source for [`SystemWallClock`] — the **thin impure shell** around
+/// the pure [`fake_now`] decision. Reads the [`FAKE_NOW_ENV`] override and, when it
+/// carries a valid instant, returns that; otherwise reads the real clock. The read
+/// happens per `civil_now` call (once per drive-loop wake — negligible), keeping
+/// the adapter a stateless ZST.
+fn now_instant() -> Timestamp {
+    fake_now(std::env::var(FAKE_NOW_ENV).ok().as_deref()).unwrap_or_else(Timestamp::now)
+}
+
+/// The **pure core** of the instant override (mirrors the
+/// `select_confiner`/`decide_confiner` split in `app/src/confinement.rs`): map the
+/// raw [`FAKE_NOW_ENV`] value to an optional pinned instant. `None`/empty/unparseable
+/// ⇒ `None` (use the real clock); a valid RFC-3339 instant ⇒ `Some(ts)` (jiff's
+/// [`Timestamp`]`: FromStr`, exactly the form the `ts(..)` test helper parses). Kept
+/// pure — it reads no process env itself — so it is unit-testable without ever
+/// touching a process-global variable.
+fn fake_now(value: Option<&str>) -> Option<Timestamp> {
+    value?.parse().ok()
 }
 
 /// Resolve an IANA zone name to a [`TimeZone`], falling back to the system-local
@@ -158,6 +194,33 @@ mod tests {
         let zone = resolve_zone("UTC");
         let civil = civil_at(ts("2026-06-24T08:00:00Z"), &zone);
         assert_eq!(civil.hour, 8);
+    }
+
+    #[test]
+    fn fake_now_ignores_absent_empty_and_malformed_values() {
+        // The override decision is pure: any value that is not a valid instant means
+        // "use the real clock" (`None`), so an errant env var never steers or panics
+        // the running binary.
+        assert_eq!(fake_now(None), None);
+        assert_eq!(fake_now(Some("")), None);
+        assert_eq!(fake_now(Some("not-a-timestamp")), None);
+        assert_eq!(fake_now(Some("2026-06-24")), None); // a date, not an instant
+    }
+
+    #[test]
+    fn fake_now_parses_a_valid_rfc3339_instant_and_projects() {
+        // A valid RFC-3339 instant is pinned, and projecting it via `civil_at` yields
+        // the expected civil time — the exact path the e2e override drives.
+        let pinned = fake_now(Some("2026-06-24T12:59:59Z")).expect("a valid instant");
+        let zone = TimeZone::get("UTC").expect("UTC");
+        let civil = civil_at(pinned, &zone);
+        assert_eq!(civil.year, 2026);
+        assert_eq!(civil.month, 6);
+        assert_eq!(civil.day, 24);
+        assert_eq!(civil.hour, 12);
+        assert_eq!(civil.minute, 59);
+        assert_eq!(civil.second, 59);
+        assert_eq!(civil.weekday, Weekday::Wed);
     }
 
     #[test]
