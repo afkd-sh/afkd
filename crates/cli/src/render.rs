@@ -910,6 +910,22 @@ mod tests {
     }
 
     #[test]
+    fn the_stderr_notice_entry_points_emit_without_faulting() {
+        // The bare-stderr notices (`refusal`/`no_service`/`run_alias_deprecation`/
+        // `run_requires_interactive`) are the operator-facing lines main.rs prints on
+        // its refusal/usage paths. Drive each so its body is not dead; the exact
+        // wording is pinned by the `_notice`/`_hint` helpers above and end-to-end in
+        // the CLI integration tests. Each writes the string its helper composed.
+        refusal(&["--frob".to_string(), "bar".to_string()]);
+        no_service();
+        run_alias_deprecation();
+        run_requires_interactive();
+        // The composed strings the notices print are stable and non-empty.
+        assert!(run_alias_deprecation_notice().contains("deprecated"));
+        assert!(run_requires_interactive_hint().contains("requires -i"));
+    }
+
+    #[test]
     fn run_requires_interactive_hint_matches_the_card_verbatim() {
         assert_eq!(
             run_requires_interactive_hint(),

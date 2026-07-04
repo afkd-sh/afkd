@@ -1307,6 +1307,25 @@ mod parse_tests {
     }
 
     #[test]
+    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
+        // An out-of-range clock field (hour 24) is refused.
+        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
+        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
+        // A civil time before the Unix epoch has no representation here.
+        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
+        // A positive offset that pushes a near-epoch time below zero is refused.
+        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
+    }
+
+    #[test]
+    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
+        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC), the
+        // `split_offset` fall-through arm.
+        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
+        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+    }
+
+    #[test]
     fn parse_issues_reads_number_state_labels_and_assignees() {
         let body = r#"[
             {"number":4,"title":"Fix","body":"do it","state":"open",

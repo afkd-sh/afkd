@@ -769,6 +769,22 @@ mod tests {
     }
 
     #[test]
+    fn a_valueless_sandbox_path_key_contributes_no_atoms() {
+        // A `read_only`/`read_write` written as a bare flag (no value) carries no path
+        // atoms, so the absolute-path ban has nothing to check and the config loads —
+        // the `entry_atoms` no-value arm. (A flag policy is inert; the point here is
+        // that it is not mistaken for a relative path.)
+        let cfg = load(
+            r#"
+            sandbox repo-only { network none; read_only }
+            workflow w { in_sandbox repo-only { run_cmd "true" } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sandboxes.len(), 1);
+    }
+
+    #[test]
     fn duplicate_sandbox_name_is_rejected() {
         // A sandbox shares the one flat top-level namespace: a repeated name is a
         // duplicate definition, exactly like any other kind (ADR-0008 §3).

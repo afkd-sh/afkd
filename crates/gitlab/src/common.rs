@@ -211,6 +211,15 @@ mod tests {
     }
 
     #[test]
+    fn panic_message_renders_string_and_non_string_payloads() {
+        // The `&str` and `String` payloads are rendered verbatim; anything else
+        // (a caught panic with a typed payload) falls back to the generic note.
+        assert_eq!(panic_message(&"boom"), "boom");
+        assert_eq!(panic_message(&"boom".to_string()), "boom");
+        assert_eq!(panic_message(&42i32), "non-string panic payload");
+    }
+
+    #[test]
     fn won_claim_requires_us_and_no_rival() {
         let mk = |ids: &[u64]| {
             ids.iter()

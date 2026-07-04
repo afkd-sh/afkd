@@ -880,6 +880,64 @@ mod tests {
     }
 
     #[test]
+    fn an_unparseable_repo_claims_nothing() {
+        // A `repo` with no `owner/name` shape resolves to no repos: a poll claims
+        // nothing (rather than panicking).
+        let h = Harness::new(cfg("not-a-repo", 1, 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+    }
+
+    #[test]
+    fn an_on_pick_failure_is_logged_but_the_issue_is_still_taken_on() {
+        // `on_pick` runs after a won claim; a failure there is logged and swallowed,
+        // and the unit is still returned. Use a `close` on_pick the claim itself does
+        // not perform and fail that stage.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                1,
+                vec![LifecycleAction::Close],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.fail("set state");
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&in_flight, "me").expect("claimed anyway");
+        assert_eq!(unit.number, 1);
+        assert!(h
+            .events()
+            .iter()
+            .any(|e| e.starts_with("service_error:svc:")));
+    }
+
+    #[test]
+    fn a_bodyless_issue_briefs_with_just_the_title() {
+        // An issue whose body is blank writes the title alone as the brief.
+        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let bare = Unit {
+            repo: repo(),
+            number: 9,
+            title: "Just a title".into(),
+            body: "   ".into(),
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &bare, 1);
+        let base = &runner.seen()[0];
+        assert_eq!(
+            std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
+            "Just a title"
+        );
+    }
+
+    #[test]
     fn drive_with_an_unresolvable_user_claims_nothing() {
         // If `current_user` fails, the claim identity never resolves, so the loop
         // polls nothing and drains cleanly (no panic, no claim).

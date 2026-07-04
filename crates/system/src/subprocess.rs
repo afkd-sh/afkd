@@ -729,6 +729,42 @@ mod tests {
         );
     }
 
+    /// The confiner's launch-plan **env additions** are folded into the child's
+    /// environment at the chokepoint (ADR-0008 §7 — the one place a `Command` is
+    /// born): a plan carrying `env` but an empty launcher still exports its vars, so
+    /// the spawned program observes them. Proven by having the program write the
+    /// plan-supplied var to a file and reading it back.
+    #[test]
+    fn spawn_in_group_applies_the_launch_plan_env() {
+        struct EnvConfiner;
+        impl Confiner for EnvConfiner {
+            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                Ok(LaunchPlan {
+                    launcher: Vec::new(),
+                    env: vec![("AFKD_PLAN_ENV".into(), "applied".into())],
+                })
+            }
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = dir.path().join("plan-env");
+        let process_groups = ChildProcessGroups::with_confiner(Box::new(EnvConfiner));
+        let spec = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "printf %s \"$AFKD_PLAN_ENV\" > '{}'",
+                out.display()
+            ))
+            .stdio(SpawnStdio::PipedCapture);
+        process_groups
+            .run_tracked("run-e", &spec, &sandboxed_stack())
+            .expect("ran under plan env");
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "applied",
+            "the launch plan's env addition reached the child"
+        );
+    }
+
     /// An **empty** stack composes to `None` ⇒ unconfined: no launcher is
     /// prepended even with a backend installed, so the program runs exactly as
     /// configured (byte-for-byte the no-sandbox behavior — no regression).
@@ -899,6 +935,24 @@ mod tests {
             ]
         );
         assert_eq!(graces.iter().sum::<Duration>(), Duration::from_secs(7));
+    }
+
+    /// A group already gone *before the first signal* sends nothing at all — the
+    /// `present()` probe at the top of the loop short-circuits the ladder, so no
+    /// signal and no grace is ever recorded (`gone_after: Some(0)` reports the fake
+    /// group absent from the very first probe).
+    #[test]
+    fn escalation_sends_nothing_when_the_group_is_already_gone() {
+        let ops = FakeOps::new(Some(0));
+        run_escalation(&ops);
+        assert!(
+            ops.signals().is_empty(),
+            "an already-gone group is never signalled"
+        );
+        assert!(
+            ops.graces().is_empty(),
+            "an already-gone group is never waited on"
+        );
     }
 
     /// Escalation stops the instant the group is gone — a group that exits on

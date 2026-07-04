@@ -3214,6 +3214,98 @@ mod tests {
     }
 
     #[test]
+    fn work_dir_after_root_conflicts() {
+        // Both spellings of the working-location pair lower to the same field, so
+        // naming `root` *then* `work_dir` is the ambiguous eager fault (the mirror
+        // of the already-covered `root`-after-`work_dir` direction).
+        let err =
+            load("service s {\n  root /a\n  work_dir /b\n  trigger interval { }\n}\n").unwrap_err();
+        match err {
+            ConfigError::ConflictingServiceKeys {
+                service,
+                preferred,
+                deprecated,
+                line,
+            } => {
+                assert_eq!(service, "s");
+                assert_eq!(preferred, "work_dir");
+                assert_eq!(deprecated, "root");
+                assert_eq!(line, 3);
+            }
+            other => panic!("expected conflicting-service-keys, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_after_on_trigger_conflicts() {
+        // `run` and `on_trigger` both lower to the per-fire body, so naming
+        // `on_trigger` then `run` is the ambiguous eager fault.
+        let err =
+            load("service s {\n  trigger interval { }\n  on_trigger { run_cmd \"a\" }\n  run { run_cmd \"b\" }\n}\n")
+                .unwrap_err();
+        match err {
+            ConfigError::ConflictingServiceKeys {
+                preferred,
+                deprecated,
+                line,
+                ..
+            } => {
+                assert_eq!(preferred, "run");
+                assert_eq!(deprecated, "on_trigger");
+                assert_eq!(line, 4);
+            }
+            other => panic!("expected conflicting-service-keys, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unclosed_env_block_reports_its_opening_line() {
+        // The `env { … }` sub-parser has its own unclosed-block arm keyed on the
+        // block's opening line (not the outer service block's).
+        let err = load("service s {\n  trigger interval { }\n  env {\n    FOO bar\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnclosedBlock { line: 3 }));
+    }
+
+    #[test]
+    fn a_stray_comma_in_an_env_block_is_rejected() {
+        let err =
+            load("service s {\n  trigger interval { }\n  env {\n    ,\n  }\n}\n").unwrap_err();
+        assert!(matches!(err, ConfigError::StrayComma { line: 4 }));
+    }
+
+    #[test]
+    fn a_stray_brace_in_an_env_block_is_unexpected() {
+        let err =
+            load("service s {\n  trigger interval { }\n  env {\n    { }\n  }\n}\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnexpectedBrace { line: 4 }));
+    }
+
+    #[test]
+    fn unclosed_run_cmd_prop_bag_reports_its_opening_line() {
+        let err = load("workflow w {\n  run_cmd \"x\" {\n    timeout 5s\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnclosedBlock { line: 2 }));
+    }
+
+    #[test]
+    fn a_stray_token_in_a_run_cmd_prop_bag_is_unexpected() {
+        let err = load("workflow w {\n  run_cmd \"x\" {\n    ,\n  }\n}\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnexpectedBrace { line: 3 }));
+    }
+
+    #[test]
+    fn unclosed_bool_prop_bag_reports_its_opening_line() {
+        // `delete_dir`'s boolean prop bag (`force`) has its own unclosed-block arm.
+        let err = load("workflow w {\n  delete_dir \"d\" {\n    force true\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnclosedBlock { line: 2 }));
+    }
+
+    #[test]
+    fn a_stray_token_in_a_bool_prop_bag_is_unexpected() {
+        let err = load("workflow w {\n  delete_dir \"d\" {\n    ,\n  }\n}\n").unwrap_err();
+        assert!(matches!(err, ConfigError::UnexpectedBrace { line: 3 }));
+    }
+
+    #[test]
     fn unknown_definition_kind_is_reported() {
         let err = load("gadget thing {\n  foo bar\n}\n").unwrap_err();
         match err {

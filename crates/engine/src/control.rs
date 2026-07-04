@@ -99,6 +99,62 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ServiceCon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::{RunContext, RunToken};
+    use crate::testutil::{CountingRunner, FakeClock};
+    use crate::trigger::IntervalTrigger;
+    use std::sync::Arc;
+
+    /// A minimal parked service named `name`, enough to construct the control
+    /// variants; the recipe fields are opaque to the seam.
+    fn svc(name: &str) -> Box<SupervisedService> {
+        let base = RunContext::new("/work", "/scratch/run1", RunToken::new("run1"));
+        Box::new(SupervisedService {
+            name: name.to_string(),
+            autostart: false,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base.clone())),
+            runner: Arc::new(CountingRunner::new()),
+            clock: Arc::new(FakeClock::new(Vec::new())),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base,
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        })
+    }
+
+    #[test]
+    fn debug_names_the_variant_and_service_and_elides_the_recipe() {
+        // The hand-written `Debug` prints the variant + service name and renders the
+        // opaque recipe as the literal `"<recipe>"` (never dumping the trait objects).
+        let stop = format!("{:?}", ServiceControl::Stop("web".into()));
+        assert_eq!(stop, r#"Stop("web")"#);
+
+        let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
+        assert_eq!(insert, r#"Insert("db")"#);
+
+        // `recipe: None` re-arms from the retained spec — the map yields `None`.
+        let rearm = format!(
+            "{:?}",
+            ServiceControl::Start {
+                name: "web".into(),
+                recipe: None,
+            }
+        );
+        assert_eq!(rearm, r#"Start { name: "web", recipe: None }"#);
+
+        // `recipe: Some(_)` replaces the spec — the opaque recipe collapses to a marker.
+        let replace = format!(
+            "{:?}",
+            ServiceControl::Start {
+                name: "web".into(),
+                recipe: Some(svc("web")),
+            }
+        );
+        assert_eq!(
+            replace,
+            r#"Start { name: "web", recipe: Some("<recipe>") }"#
+        );
+    }
 
     #[test]
     fn a_sent_command_arrives_on_the_receiver() {

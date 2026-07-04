@@ -478,6 +478,33 @@ mod tests {
         Mutex::new(HashSet::new())
     }
 
+    /// A capturing [`LogSink`] recording the trigger's own diagnostics, so the
+    /// `log_err`/`diagnose` arms can be asserted by the line they emit.
+    #[derive(Clone, Default)]
+    struct CaptureSink(Arc<Mutex<Vec<String>>>);
+    impl LogSink for CaptureSink {
+        fn write_line(&self, _stream: LogStream, line: &[u8]) {
+            lock(&self.0).push(String::from_utf8_lossy(line).into_owned());
+        }
+    }
+    impl CaptureSink {
+        fn joined(&self) -> String {
+            lock(&self.0).join("")
+        }
+    }
+
+    /// A runner that panics on its first fire — the slot-stranding vector the
+    /// `run_unit` catch-and-diagnose arm must contain.
+    struct PanickyRunner;
+    impl StepsRunner for PanickyRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            panic!("boom in the unit body");
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
     fn repo() -> Repo {
         Repo {
             owner: "acme".into(),
@@ -695,5 +722,171 @@ mod tests {
 
         h.trigger.drive(&runner, &clock, &stop);
         assert_eq!(runner.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_not_me_pr_is_skipped_without_claiming() {
+        // Only a foreign-authored PR is open: the `author_me` filter skips it, so
+        // the poll walks the whole list and claims nothing (no assign/label posted).
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(8, "other", "feature/y");
+        h.client.add_comment(8, 2, "human", 100);
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(
+            h.client.actions().is_empty(),
+            "a filtered-out PR is never claimed"
+        );
+    }
+
+    #[test]
+    fn a_pr_already_in_flight_is_skipped() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert(unit_key(&repo(), 7));
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(
+            h.client.actions().is_empty(),
+            "an in-flight PR is not re-claimed"
+        );
+    }
+
+    #[test]
+    fn a_lost_claim_releases_and_claims_no_unit() {
+        // A rival overwrites our assignee between the claim PATCH and the re-read, so
+        // `claim_issue` loses the race: the poll returns no unit and the claim is
+        // released (the `afkd/claimed` label is removed by id — the Unlabel action).
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        h.client.rival_claims_next("rival");
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(!lock(&in_flight).contains(&unit_key(&repo(), 7)));
+        assert!(
+            h.client
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::Unlabel { .. })),
+            "a lost claim releases the claimed label by id"
+        );
+    }
+
+    #[test]
+    fn an_on_pick_failure_is_logged_but_the_claim_proceeds() {
+        // `on_pick` runs after a won claim; a failure there is logged and swallowed —
+        // the unit is still taken on. Use an `on_pick` the claim itself does not
+        // perform (`close`) and fail that stage.
+        let mut cfg = cfg("acme/widgets");
+        cfg.on_pick = vec![LifecycleAction::Close];
+        let mut h = Harness::new(cfg, "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        h.client.fail("set state");
+        let in_flight = empty_in_flight();
+
+        let unit = h.trigger.poll(&in_flight, "me").expect("claimed anyway");
+        assert_eq!(unit.number, 7);
+        assert!(
+            sink.joined().contains("mock failure"),
+            "the on_pick failure was diagnosed"
+        );
+    }
+
+    #[test]
+    fn a_forge_error_during_poll_is_logged_and_swallowed() {
+        let mut h = Harness::new(cfg("acme/widgets"), "me");
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        h.client.fail("list pulls");
+        let in_flight = empty_in_flight();
+
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(
+            sink.joined().contains("list pulls"),
+            "the forge error names its stage"
+        );
+    }
+
+    #[test]
+    fn resolve_me_failure_skips_the_poll() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        h.client.fail("current user");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+        assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no fire");
+    }
+
+    #[test]
+    fn an_unresolvable_repo_claims_nothing() {
+        // A `repo` with no `owner/name` shape resolves to no repos, so a poll claims
+        // nothing rather than panicking.
+        let h = Harness::new(cfg("not-a-repo"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let in_flight = empty_in_flight();
+        assert!(h.trigger.poll(&in_flight, "me").is_none());
+    }
+
+    #[test]
+    fn a_panicking_unit_is_caught_and_releases_its_slot() {
+        let mut h = Harness::new(cfg("acme/widgets"), "me");
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert(unit_key(&repo(), 7));
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec![],
+        };
+
+        h.trigger
+            .run_unit(&PanickyRunner, &StopToken::new(), &unit, &in_flight, "me");
+
+        assert!(
+            !lock(&in_flight).contains(&unit_key(&repo(), 7)),
+            "a panicking unit still releases its slot"
+        );
+        assert!(
+            sink.joined().contains("panicked"),
+            "the panic was diagnosed, not propagated"
+        );
+    }
+
+    #[test]
+    fn a_terminal_lifecycle_failure_is_logged() {
+        let mut h = Harness::new(cfg("acme/widgets"), "me");
+        h.client.add_pull(7, "me", "feature/x");
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        let runner = ScriptRunner::new([Signal::Fault("nope".into())]);
+        let in_flight = empty_in_flight();
+        lock(&in_flight).insert(unit_key(&repo(), 7));
+        // GitHub's unassign is the dedicated `remove assignees` endpoint.
+        h.client.fail("remove assignees");
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec![],
+        };
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, "me");
+        assert!(
+            sink.joined().contains("remove assignees"),
+            "the on_fail failure names its stage"
+        );
     }
 }

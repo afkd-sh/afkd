@@ -1337,6 +1337,23 @@ mod parse_tests {
     }
 
     #[test]
+    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
+        // An out-of-range clock field (hour 24) is refused.
+        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
+        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
+        // A civil time before the Unix epoch has no representation here.
+        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
+        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
+    }
+
+    #[test]
+    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
+        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC).
+        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
+        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+    }
+
+    #[test]
     fn parse_issues_reads_iid_state_labels_and_assignees() {
         let body = r#"[
             {"iid":4,"title":"Fix","description":"do it","state":"opened",
@@ -1351,6 +1368,25 @@ mod parse_tests {
         assert!(issues[0].has_label("afkd::ready"));
         assert_eq!(issues[0].assignees[0].id, 8);
         assert_eq!(issues[0].assignees[0].username, "bot");
+    }
+
+    #[test]
+    fn parse_issues_reads_labels_given_as_objects() {
+        // GitLab returns labels as bare strings *or* as `{ "name": … }` objects
+        // (the `with_labels_details` shape). The object form resolves through the
+        // `name` field; a label that is neither a string nor a named object is
+        // dropped rather than faulting the parse.
+        let body = r#"[
+            {"iid":4,"title":"Fix","description":"","state":"opened",
+             "labels":[{"id":9,"name":"afkd::ready"}, 12],
+             "assignees":[]}
+        ]"#;
+        let issues = parse_issues("list issues", body).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert!(
+            issues[0].has_label("afkd::ready"),
+            "the object-form label resolves through its `name`"
+        );
     }
 
     #[test]

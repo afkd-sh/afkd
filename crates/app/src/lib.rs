@@ -4081,4 +4081,61 @@ from . import helper
             "an unchanged running service is not stale"
         );
     }
+
+    #[test]
+    fn effective_def_walks_every_nested_body_and_breaks_run_workflow_cycles() {
+        // A service that reaches shared resources through every body-bearing step —
+        // `in_sandbox`, both arms of an `if`/`else`, a `times` loop, `in_worktree`,
+        // `in_env`, `in_parallel`, and a `run_workflow` whose target self-references
+        // (a cycle the walk must break) — collects each distinct name exactly once.
+        let config = load_src(
+            r#"
+            agent coder { }
+            sandbox restricted { network none }
+            workflow shared { run_agent coder }
+            workflow looper { run_workflow looper }
+            service svc {
+              trigger interval { }
+              init { in_sandbox restricted { run_workflow shared } }
+              run {
+                if run_cmd "true" {
+                  times 3 { run_agent coder }
+                } else {
+                  run_workflow looper
+                }
+              }
+              cleanup {
+                in_worktree origin/main {
+                  in_env { LOG "1" } { in_parallel { run_agent coder } }
+                }
+              }
+            }
+            "#,
+        );
+        let svc = config
+            .services
+            .iter()
+            .find(|s| s.name == "svc")
+            .expect("service svc");
+        let def = effective_def(&config, svc);
+
+        // The sandbox reached inside `init`'s `in_sandbox` body.
+        assert_eq!(
+            def.sandboxes.iter().map(|s| &s.name).collect::<Vec<_>>(),
+            vec!["restricted"]
+        );
+        // `coder` is referenced several times (the `times` body, the `in_parallel`
+        // body, and transitively through `shared`) but appears once, resolved.
+        assert_eq!(
+            def.agents.iter().map(|a| &a.name).collect::<Vec<_>>(),
+            vec!["coder"]
+        );
+        // Both `shared` (from `init`) and `looper` (from the `else` arm) are reached;
+        // `looper`'s self-referential `run_workflow` is cycle-broken, so the walk
+        // terminates and each workflow is listed once (sorted by name).
+        assert_eq!(
+            def.workflows.iter().map(|w| &w.name).collect::<Vec<_>>(),
+            vec!["looper", "shared"]
+        );
+    }
 }
