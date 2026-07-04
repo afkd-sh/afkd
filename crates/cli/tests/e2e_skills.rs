@@ -1002,6 +1002,130 @@ fn github_post_comment_honours_issue_override() {
     );
 }
 
+/// `post_comment.py` POSTs the comment to the GHES issue/PR comments endpoint on
+/// the env-resolved number (`GITHUB_PR_NUMBER=7`, no `--issue`) and reports it —
+/// asserted by the request the loopback received (the comment body) plus the
+/// skill's stdout marker.
+#[test]
+fn github_post_comment_posts_the_comment_to_the_forge() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v3/repos/acme/widgets/issues/7/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "github/post_comment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+        ],
+        &["looks good"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("posted a comment to acme/widgets#7"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/7/comments", "looks good"),
+        "the forge received the comment body"
+    );
+}
+
+/// `list_comments.py` GETs the env-resolved thread and renders each comment
+/// (github reads `user.login`) — asserted by the comment body appearing on stdout
+/// and the read request the loopback received.
+#[test]
+fn github_list_comments_prints_the_thread() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7/comments",
+            r#"[{"user":{"login":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "github/list_comments.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("ship it"),
+        "the rendered thread carries the comment body; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw("GET", "/issues/7/comments"),
+        "the forge was read for the thread"
+    );
+}
+
+/// `open_pr.py` resolves the branch and pushes (both via a stub `git`), then POSTs
+/// the pull request against the GHES `/pulls` endpoint — asserted by the create
+/// request carrying the title and the `Closes #N` issue link the skill embeds. The
+/// push is neutralised by the stub; its real git-smart-HTTP half is flagged future
+/// work in the matrix.
+#[test]
+fn github_open_pr_opens_a_pull_request() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v3/repos/acme/widgets/pulls", r#"{"number":9}"#)
+        .start();
+    let bin = bin_with_stub_git();
+
+    let out = run_skill(
+        "github/open_pr.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_ISSUE_NUMBER", "7"),
+        ],
+        &["Fix the bug"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("opened a pull request for acme/widgets (feature-branch → main)"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/pulls", "Fix the bug"),
+        "the PR was opened with the title"
+    );
+    assert!(
+        forge.saw_body("POST", "/pulls", "Closes #7"),
+        "the PR body links back to the originating issue"
+    );
+}
+
 // --- gitlab write-back -------------------------------------------------------
 
 /// `fetch_attachment.py` scans the active MR's **description** and its **notes**
@@ -1442,6 +1566,129 @@ fn gitlab_list_issues_lists_open_issues() {
     assert!(
         forge.saw("GET", "/projects/42/issues"),
         "the open-issues list was read"
+    );
+}
+
+/// `post_comment.py` POSTs the note to the env-resolved MR's notes endpoint
+/// (`GITLAB_MR_NUMBER=7`, no `--mr`) and reports it — asserted by the request the
+/// loopback received (the note body) plus the skill's stdout marker.
+#[test]
+fn gitlab_post_comment_posts_the_note_to_the_forge() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v4/projects/42/merge_requests/7/notes", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/post_comment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_MR_NUMBER", "7"),
+        ],
+        &["looks good"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("posted a comment to 42#7"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/merge_requests/7/notes", "looks good"),
+        "the forge received the note body"
+    );
+}
+
+/// `list_comments.py` GETs the env-resolved MR thread and renders each note
+/// (gitlab reads `author.username`) — asserted by the note body appearing on
+/// stdout and the read request the loopback received.
+#[test]
+fn gitlab_list_comments_prints_the_notes() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v4/projects/42/merge_requests/7/notes",
+            r#"[{"author":{"username":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/list_comments.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_MR_NUMBER", "7"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("ship it"),
+        "the rendered thread carries the note body; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw("GET", "/merge_requests/7/notes"),
+        "the forge was read for the thread"
+    );
+}
+
+/// `open_mr.py` resolves the branch and pushes (both via a stub `git`), then POSTs
+/// the merge request against the `/merge_requests` create endpoint — asserted by
+/// the create request carrying the title and the `Closes #N` issue link the skill
+/// embeds. The push is neutralised by the stub; its real git-smart-HTTP half is
+/// flagged future work in the matrix.
+#[test]
+fn gitlab_open_mr_opens_a_merge_request() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v4/projects/42/merge_requests", r#"{"iid":9}"#)
+        .start();
+    let bin = bin_with_stub_git();
+
+    let out = run_skill(
+        "gitlab/open_mr.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+        ],
+        &["Fix the bug"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("opened the merge request for 42 (feature-branch → main)"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/merge_requests", "Fix the bug"),
+        "the MR was opened with the title"
+    );
+    assert!(
+        forge.saw_body("POST", "/merge_requests", "Closes #7"),
+        "the MR description links back to the originating issue"
     );
 }
 
