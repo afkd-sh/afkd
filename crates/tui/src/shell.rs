@@ -341,8 +341,14 @@ impl Shell {
         // sparklines keep advancing even while the log view is open. The model gets
         // `now` as data; the cadence gate (a pure decision) lives here in the shell.
         if bucket_due(self.anchor, now, self.sampled_bucket, SAMPLE_CADENCE) {
-            model.sample_activity(now);
-            self.sampled_bucket = sample_bucket(self.anchor, now, SAMPLE_CADENCE);
+            // Quantize the sampled instant onto the cadence grid: hand the model the
+            // canonical bucket boundary, not the jittered loop `now`, so a continuously
+            // busy service measures exactly `SAMPLE_CADENCE` per interval (ADR-0036). The
+            // recorded bucket and the boundary instant come from the *same* index so they
+            // stay in lockstep for the next `bucket_due` check.
+            let bucket = sample_bucket(self.anchor, now, SAMPLE_CADENCE);
+            model.sample_activity(bucket_boundary(self.anchor, bucket, SAMPLE_CADENCE));
+            self.sampled_bucket = bucket;
         }
         // Deepen every card's sparkline ring to the live Activity width (a high-water grow,
         // ADR-0036). Symmetric with the sampling above: the shell owns the terminal and hands
@@ -1140,6 +1146,16 @@ fn sample_bucket(anchor: Instant, now: Instant, cadence: Duration) -> u64 {
 /// supplied by the shell).
 fn bucket_due(anchor: Instant, now: Instant, sampled: u64, cadence: Duration) -> bool {
     sample_bucket(anchor, now, cadence) > sampled
+}
+
+/// The canonical grid `Instant` for `bucket`: `anchor + bucket × cadence`, the inverse of
+/// [`sample_bucket`] (`sample_bucket(anchor, bucket_boundary(anchor, b, c), c) == b`). A
+/// **pure** function like its neighbours — never reads a live clock — so the cadence gate
+/// can quantize the sampled instant onto the grid and cancel draw-instant jitter between
+/// consecutive samples (ADR-0036). For any `now` inside the fired bucket the boundary is
+/// `≤ now`, so the model's `saturating_duration_since` stays non-negative.
+fn bucket_boundary(anchor: Instant, bucket: u64, cadence: Duration) -> Instant {
+    anchor + Duration::from_millis(bucket.saturating_mul(cadence.as_millis() as u64))
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
@@ -2477,6 +2493,194 @@ mod tests {
             SAMPLE_CADENCE.as_millis() as u32,
             crate::sparkline::BUSY_CEILING_MS,
         );
+    }
+
+    #[test]
+    fn bucket_boundary_is_the_inverse_of_sample_bucket() {
+        // AC #1: the instant the gate hands the model is the canonical grid instant for a
+        // bucket — the inverse of `sample_bucket` — and is never later than a `now` inside
+        // that bucket (so the model's `saturating_duration_since` stays non-negative).
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        for bucket in [0u64, 1, 5] {
+            assert_eq!(
+                sample_bucket(anchor, bucket_boundary(anchor, bucket, cad), cad),
+                bucket,
+                "bucket_boundary is the inverse of sample_bucket at {bucket}"
+            );
+        }
+        // Bucket 0's boundary is the anchor itself.
+        assert_eq!(bucket_boundary(anchor, 0, cad), anchor);
+        // For any jittered `now` inside a fired bucket, the boundary is ≤ now.
+        for jitter_ms in [0u64, 137, 500, 999] {
+            let now = anchor + Duration::from_millis(3000 + jitter_ms);
+            let bucket = sample_bucket(anchor, now, cad);
+            assert!(
+                bucket_boundary(anchor, bucket, cad) <= now,
+                "boundary is ≤ now for jitter {jitter_ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn continuous_busy_pushes_flat_ceiling_despite_jitter() {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+
+        // AC #3 (regression lock): a service busy across every cadence interval must push
+        // `delta == SAMPLE_CADENCE` on *every* sample and render a flat top row (`▇`), even
+        // though the drive loop wakes at jittered off-grid instants. This mirrors the exact
+        // gate→boundary→sample sequence `Shell::draw` runs (draw itself needs a live
+        // Terminal, so it can't be unit-tested directly — the same approach as the
+        // `heartbeat_*` tests).
+        let cad = SAMPLE_CADENCE;
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let anchor = m.started;
+        // A fire held open across every interval, so each interval accrues a full cadence.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            anchor,
+        );
+
+        // Off-grid draw jitter per bucket (ms into the bucket): chosen so the *raw* `now`
+        // deltas (`1000 + jitter_k − jitter_{k-1}`) dip below a Block band on several
+        // intervals — the fix must erase those dips, so a grid-exact test can't pass
+        // vacuously (the single most important design point of this test).
+        let jitter_ms = [120u64, 20, 130, 30, 150, 10, 160, 40];
+
+        // Drive the gate exactly as `draw` does, but sampling at the quantized boundary.
+        let mut sampled_bucket = 0u64;
+        for (k, &j) in jitter_ms.iter().enumerate() {
+            let bucket = k as u64 + 1;
+            let now = anchor + Duration::from_millis(bucket * 1000 + j);
+            assert!(
+                bucket_due(anchor, now, sampled_bucket, cad),
+                "the gate is due for bucket {bucket}"
+            );
+            let due = sample_bucket(anchor, now, cad);
+            m.sample_activity(bucket_boundary(anchor, due, cad));
+            sampled_bucket = due;
+        }
+
+        let vals: Vec<u32> = m
+            .cards
+            .iter()
+            .find(|c| c.name == "svc")
+            .unwrap()
+            .ring
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(vals.len(), jitter_ms.len(), "one sample per busy interval");
+        assert!(
+            vals.iter().all(|&v| v == 1000),
+            "every busy interval measures exactly one cadence: {vals:?}"
+        );
+
+        // The Block sparkline is a flat top row — every cell is the top ramp glyph, no dip.
+        let width = vals.len();
+        let bar: Vec<char> = crate::sparkline::sparkline(&vals, SparkStyle::Block, width, true)
+            .chars()
+            .collect();
+        assert!(
+            bar.iter().all(|&c| c == '▇'),
+            "continuous busy reads a flat top row: {bar:?}"
+        );
+
+        // Guard against a vacuous pass: the raw draw instants (the pre-fix behaviour) would
+        // have pushed sub-cadence deltas that dip a band, so the injected jitter genuinely
+        // distinguishes the fixed path from the buggy one.
+        let mut raw_vals = Vec::with_capacity(jitter_ms.len());
+        let mut prev = 0u64;
+        for (k, &j) in jitter_ms.iter().enumerate() {
+            let elapsed = (k as u64 + 1) * 1000 + j;
+            raw_vals.push((elapsed - prev) as u32);
+            prev = elapsed;
+        }
+        let raw_bar: Vec<char> =
+            crate::sparkline::sparkline(&raw_vals, SparkStyle::Block, width, true)
+                .chars()
+                .collect();
+        assert!(
+            raw_bar.iter().any(|&c| c != '▇'),
+            "the raw jittered instants would have dipped a band: {raw_bar:?}"
+        );
+    }
+
+    #[test]
+    fn multi_bucket_skip_pushes_one_sample_covering_the_gap() {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+
+        // AC #4: when the loop stalls across several buckets, the single sample still covers
+        // the whole elapsed gap (no lost/duplicated buckets), and `sampled_bucket` advances
+        // to the current bucket so the next gate check stays correct.
+        let cad = SAMPLE_CADENCE;
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let anchor = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            anchor,
+        );
+
+        let ring_len =
+            |m: &DashboardModel| m.cards.iter().find(|c| c.name == "svc").unwrap().ring.len();
+        let last_delta = |m: &DashboardModel| {
+            m.cards
+                .iter()
+                .find(|c| c.name == "svc")
+                .unwrap()
+                .ring
+                .iter()
+                .last()
+                .copied()
+        };
+
+        // Establish a baseline sample at bucket 1 (busy_sampled = 1000 ms).
+        let mut sampled_bucket = 0u64;
+        let now1 = anchor + Duration::from_millis(1000);
+        assert!(bucket_due(anchor, now1, sampled_bucket, cad));
+        let b1 = sample_bucket(anchor, now1, cad);
+        m.sample_activity(bucket_boundary(anchor, b1, cad));
+        sampled_bucket = b1;
+        assert_eq!(sampled_bucket, 1);
+        let before = ring_len(&m);
+
+        // The loop then stalls: the next draw lands deep inside bucket 4 (4300 ms).
+        let now2 = anchor + Duration::from_millis(4300);
+        assert!(bucket_due(anchor, now2, sampled_bucket, cad));
+        let b2 = sample_bucket(anchor, now2, cad);
+        assert_eq!(b2, 4, "the newest due bucket is 4");
+        m.sample_activity(bucket_boundary(anchor, b2, cad));
+        sampled_bucket = b2;
+
+        // Exactly ONE push covered the stall, and its delta is the full gap from the
+        // bucket-1 baseline to the bucket-4 boundary: (4 − 1) cadences = 3000 ms.
+        assert_eq!(
+            ring_len(&m),
+            before + 1,
+            "the multi-bucket stall pushed one sample"
+        );
+        assert_eq!(
+            last_delta(&m),
+            Some(3000),
+            "delta covers the whole 3-cadence gap"
+        );
+        // `sampled_bucket` advanced to the current bucket, so the next gate is correct.
+        assert_eq!(sampled_bucket, 4);
+        assert!(!bucket_due(anchor, now2, sampled_bucket, cad));
     }
 
     #[test]
