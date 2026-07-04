@@ -27,6 +27,31 @@ pub struct Card {
     pub title: String,
     /// The card's longer description (the task-text body; empty when absent).
     pub description: String,
+    /// The card's checklists (its acceptance contract), in board order. Empty
+    /// when the card carries none; the trigger folds them into the brief so the
+    /// agent sees each item and its checkItem id.
+    pub checklists: Vec<Checklist>,
+}
+
+/// One checklist on a card: a named group of check items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checklist {
+    /// The checklist's display name.
+    pub name: String,
+    /// Its items, in board order.
+    pub items: Vec<CheckItem>,
+}
+
+/// One item within a checklist: the handle (`id`) the agent ticks, its text, and
+/// whether it is currently complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckItem {
+    /// The item's stable checkItem identity (the id the tick skill acts on).
+    pub id: String,
+    /// The item's text.
+    pub name: String,
+    /// Whether the item is marked complete.
+    pub complete: bool,
 }
 
 /// A comment on a card: the trigger's claims and attempt markers are comments,
@@ -189,6 +214,7 @@ mod mock {
     struct CardState {
         title: String,
         description: String,
+        checklists: Vec<Checklist>,
         comments: Vec<Comment>,
         complete: bool,
         archived: bool,
@@ -271,6 +297,27 @@ mod mock {
                     ..CardState::default()
                 },
             );
+        }
+
+        /// Seed a checklist named `name` on a card, its items given as
+        /// `(id, name, complete)` triples — mirroring `add_card`/`seed_comment`,
+        /// so a test can attach the acceptance contract the trigger renders.
+        pub fn seed_checklist(&self, card: &str, name: &str, items: &[(&str, &str, bool)]) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .checklists
+                .push(Checklist {
+                    name: name.to_string(),
+                    items: items
+                        .iter()
+                        .map(|(id, text, complete)| CheckItem {
+                            id: id.to_string(),
+                            name: text.to_string(),
+                            complete: *complete,
+                        })
+                        .collect(),
+                });
         }
 
         /// Seed a pre-existing comment on a card, posted `secs` seconds after the
@@ -366,6 +413,7 @@ mod mock {
                         id: id.clone(),
                         title: c.title.clone(),
                         description: c.description.clone(),
+                        checklists: c.checklists.clone(),
                     })
                 })
                 .collect())
@@ -491,6 +539,38 @@ mod mock {
                 .map(|c| c.id.clone())
                 .collect::<Vec<_>>(),
             vec!["c2"]
+        );
+    }
+
+    #[test]
+    fn seed_checklist_surfaces_in_list_cards() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.seed_checklist("c1", "Acceptance", &[("i1", "does the thing", true)]);
+        board.seed_checklist("c1", "Follow-up", &[("i2", "later", false)]);
+        let cards = board.list_cards("src").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].checklists,
+            vec![
+                Checklist {
+                    name: "Acceptance".into(),
+                    items: vec![CheckItem {
+                        id: "i1".into(),
+                        name: "does the thing".into(),
+                        complete: true,
+                    }],
+                },
+                Checklist {
+                    name: "Follow-up".into(),
+                    items: vec![CheckItem {
+                        id: "i2".into(),
+                        name: "later".into(),
+                        complete: false,
+                    }],
+                },
+            ]
         );
     }
 

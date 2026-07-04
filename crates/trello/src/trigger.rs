@@ -32,7 +32,7 @@ use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::Trigger;
 
-use crate::board::{BoardClient, BoardError, Card, Comment};
+use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, LifecycleAction, ListPosition};
 
 /// Marker prefix on a claim comment (the lightweight lock).
@@ -641,6 +641,37 @@ fn task_text(card: &Card) -> String {
     }
 }
 
+/// Each checklist is a `### <name> (<done>/<total>)` header — `done`/`total`
+/// computed locally from the parsed items — followed by one line per item: `- [x]
+/// <text> · id: <id>` when complete, `- [ ]` when not. The `·` is U+00B7; the `·
+/// id: <id>` is load-bearing (the handle the tick skill needs) and appears on
+/// every item line. An empty checklist still emits its `(0/0)` header with no
+/// item lines. Item text is rendered verbatim (checkItem names are short
+/// single-line strings).
+fn render_checklists(card: &Card) -> String {
+    if card.checklists.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("## Checklists");
+    for list in &card.checklists {
+        s.push_str(&render_checklist(list));
+    }
+    s
+}
+
+/// One checklist rendered as its blank-line-separated `### <name> (done/total)`
+/// header and item lines (leading `\n\n` so checklists are separated).
+fn render_checklist(list: &Checklist) -> String {
+    let done = list.items.iter().filter(|i| i.complete).count();
+    let total = list.items.len();
+    let mut s = format!("\n\n### {} ({done}/{total})", list.name);
+    for item in &list.items {
+        let box_glyph = if item.complete { "[x]" } else { "[ ]" };
+        s.push_str(&format!("\n- {box_glyph} {} · id: {}", item.name, item.id));
+    }
+    s
+}
+
 /// Text of the run-end watermark comment: the marker, `owner` (for
 /// debuggability; only the prefix is matched), and the delivery boundary
 /// `upto=<epoch-seconds>` the next run measures its delta from. The boundary is
@@ -779,6 +810,14 @@ fn render_comment(c: &Comment) -> String {
 /// oldest-first so the back-and-forth reads chronologically.
 fn brief_text(card: &Card, comments: &[Comment]) -> String {
     let mut s = task_text(card);
+    // The checklist section (if any) sits between the task text and the comment
+    // thread. The empty-string return + guarded push keeps the no-checklist brief
+    // byte-for-byte unchanged.
+    let checklists = render_checklists(card);
+    if !checklists.is_empty() {
+        s.push_str("\n\n");
+        s.push_str(&checklists);
+    }
     let new = feedback_comments(comments);
     let new_ids: HashSet<&str> = new.iter().map(|c| c.id.as_str()).collect();
     let mut prior: Vec<&Comment> = comments
@@ -968,12 +1007,14 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "  ".into(),
+            checklists: Vec::new(),
         };
         assert_eq!(task_text(&titled), "Fix");
         let full = Card {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         assert_eq!(task_text(&full), "Fix\n\ndo x");
     }
@@ -1215,6 +1256,7 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         // With no comments the brief is exactly the task text — no section.
         assert_eq!(brief_text(&card, &[]), task_text(&card));
@@ -1231,6 +1273,72 @@ mod tests {
     }
 
     #[test]
+    fn brief_text_renders_checklists_section() {
+        // A card carrying two checklists (via MockBoard, proving the
+        // mock path too) renders a `## Checklists` section — grouped, `(done/total)`
+        // counts, `[x]`/`[ ]` states, `· id:` on every item line — placed after the
+        // description and before the comment thread. An empty checklist keeps its
+        // `(0/0)` header with no item lines.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "Fix", "do x");
+        board.seed_checklist(
+            "c1",
+            "Acceptance",
+            &[("i1", "done thing", true), ("i2", "todo thing", false)],
+        );
+        board.seed_checklist("c1", "Empty", &[]);
+        let card = board
+            .list_cards("src")
+            .unwrap()
+            .pop()
+            .expect("the seeded card");
+
+        let comments = [comment("h1", "a note", 100)];
+        let brief = brief_text(&card, &comments);
+
+        // The exact section shape (grouping, counts, glyphs, `· id:` on each line).
+        let section = "## Checklists\n\n### Acceptance (1/2)\n- [x] done thing · id: i1\n- [ ] todo thing · id: i2\n\n### Empty (0/0)";
+        assert!(brief.contains(section), "section shape: {brief:?}");
+        // Placement: after the description, before the comment thread.
+        let desc = brief.find("do x").expect("description shown");
+        let checklists = brief.find("## Checklists").expect("checklist heading");
+        let comments_at = brief.find("## New comments").expect("comments heading");
+        assert!(
+            desc < checklists && checklists < comments_at,
+            "checklists sit between the description and the thread: {brief:?}"
+        );
+    }
+
+    #[test]
+    fn brief_text_without_checklists_is_unchanged() {
+        // A card with no checklists renders byte-for-byte
+        // as before — no `## Checklists` header, no extra blank line (reusing the
+        // exact literal from `brief_text_appends_feedback_after_description`).
+        let card = Card {
+            id: "1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+            checklists: Vec::new(),
+        };
+        let comments = [
+            comment("h1", "also handle empty input", 100),
+            comment("h2", "rename the flag", 200),
+        ];
+        let brief = brief_text(&card, &comments);
+        assert_eq!(
+            brief,
+            "Fix\n\ndo x\n\n## New comments\n\n**human:** also handle empty input\n\n**human:** rename the flag\n"
+        );
+        assert!(
+            !brief.contains("## Checklists"),
+            "no checklist section for a checklist-free card: {brief:?}"
+        );
+        // With no comments either, the brief is exactly the task text.
+        assert_eq!(brief_text(&card, &[]), task_text(&card));
+    }
+
+    #[test]
     fn brief_text_shows_prior_and_new() {
         // The brief carries the FULL thread — a delivered human
         // comment (before the watermark) under `## Earlier conversation`, and a
@@ -1241,6 +1349,7 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let comments = [
             comment("h1", "old note", 100),
@@ -1274,6 +1383,7 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -1308,6 +1418,7 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let comments = [
             comment("claim1", &claim_text("me"), 100),
@@ -1369,6 +1480,7 @@ mod tests {
             id: "1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let brief = brief_text(&card, &comments);
         assert!(
@@ -1557,6 +1669,7 @@ mod tests {
                 id: id.into(),
                 title: "T".into(),
                 description: "B".into(),
+                checklists: Vec::new(),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -1775,6 +1888,7 @@ mod tests {
             id: "card1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let signal = h
             .trigger
@@ -1815,6 +1929,7 @@ mod tests {
             id: "card1".into(),
             title: "Fix".into(),
             description: "do x".into(),
+            checklists: Vec::new(),
         };
         let comments = [comment("h1", "also handle empty input", 100)];
         h.trigger
@@ -1990,6 +2105,7 @@ mod tests {
             id: "card1".into(),
             title: "Fix the bug".into(),
             description: "B".into(),
+            checklists: Vec::new(),
         };
 
         assert!(h.trigger.apply_actions(
@@ -2021,6 +2137,7 @@ mod tests {
             id: "card1".into(),
             title: "Ship it".into(),
             description: "B".into(),
+            checklists: Vec::new(),
         };
 
         assert!(h
@@ -2042,6 +2159,7 @@ mod tests {
             id: "card1".into(),
             title: "Old card".into(),
             description: "B".into(),
+            checklists: Vec::new(),
         };
 
         assert!(h.trigger.apply_actions(&[LifecycleAction::Archive], &card));
@@ -2066,6 +2184,7 @@ mod tests {
             id: "card1".into(),
             title: "T".into(),
             description: "B".into(),
+            checklists: Vec::new(),
         };
 
         assert!(!h.trigger.apply_actions(&[move_to("In Progress")], &card));
@@ -2118,6 +2237,7 @@ mod tests {
                 id: "card1".into(),
                 title: "Ship it".into(),
                 description: "B".into(),
+                checklists: Vec::new(),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -2317,6 +2437,7 @@ mod tests {
             id: "card1".into(),
             title: "T".into(),
             description: "B".into(),
+            checklists: Vec::new(),
         };
 
         h.trigger

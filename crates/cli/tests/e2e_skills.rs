@@ -2122,3 +2122,237 @@ fn trello_post_comment_honours_card_override() {
         "the env card id was not used when --card overrides it"
     );
 }
+
+/// `list_checklists.py` GETs the card's checklists and prints each grouped — one
+/// line per item carrying the checkItemId and its `[x]`/`[ ]` state — asserted by
+/// both item ids and their states on stdout and the read request the loopback saw.
+#[test]
+fn trello_list_checklists_prints_items_with_ids_and_state() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/1/cards/CARD/checklists",
+            r#"[{"name":"Acceptance","checkItems":[
+                {"id":"i1","name":"done thing","state":"complete"},
+                {"id":"i2","name":"todo thing","state":"incomplete"}]},
+                {"name":"Follow-up","checkItems":[
+                {"id":"i3","name":"later","state":"incomplete"}]}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_checklists.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("i1  [x]") && stdout.contains("i2  [ ]") && stdout.contains("i3  [ ]"),
+        "each item is listed with its id and state; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw("GET", "/checklists"),
+        "the card's checklists were read"
+    );
+}
+
+/// A card with no checklists is success, not an error: `list_checklists.py` prints
+/// a single `no checklists on …` line and exits 0.
+#[test]
+fn trello_list_checklists_empty_is_success() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD/checklists", "[]")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_checklists.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("no checklists on card CARD"),
+        "the empty case is a clean success line; stdout=\n{}",
+        stdout_of(&out)
+    );
+}
+
+/// `check_item.py ITEM` PUTs `state=complete` to the item's checkItem endpoint —
+/// asserted by the request the loopback received (path + the state query param)
+/// and the skill's stdout marker.
+#[test]
+fn trello_check_item_puts_state_complete() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .put("/1/cards/CARD/checkItem/ITEM", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/check_item.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["ITEM"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("marked ITEM complete on card CARD"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw("PUT", "/checkItem/ITEM"),
+        "the item's state was set via a PUT to its checkItem endpoint"
+    );
+    let put = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "PUT" && c.path().contains("/checkItem/ITEM"))
+        .expect("the PUT request was captured");
+    assert!(
+        put.target.contains("state=complete"),
+        "the PUT carries state=complete: {}",
+        put.target
+    );
+}
+
+/// `check_item.py ITEM --uncheck` PUTs `state=incomplete` instead — asserted by
+/// the state query param on the captured request.
+#[test]
+fn trello_check_item_uncheck_puts_state_incomplete() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .put("/1/cards/CARD/checkItem/ITEM", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/check_item.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["ITEM", "--uncheck"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let put = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "PUT" && c.path().contains("/checkItem/ITEM"))
+        .expect("the PUT request was captured");
+    assert!(
+        put.target.contains("state=incomplete"),
+        "--uncheck sends state=incomplete: {}",
+        put.target
+    );
+}
+
+/// `check_item.py ITEM --card OTHER` targets the OVERRIDE card's checkItem, not
+/// `$TRELLO_CARD_ID` — pinning the `--card` > env precedence.
+#[test]
+fn trello_check_item_honours_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .put("/1/cards/OTHER/checkItem/ITEM", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/check_item.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["ITEM", "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("PUT", "/cards/OTHER/checkItem/ITEM"),
+        "the tick targeted the --card override"
+    );
+    assert!(
+        !forge.saw("PUT", "/cards/CARD/checkItem"),
+        "the env card id was not used when --card overrides it"
+    );
+}
+
+/// A bad id / API failure exits non-zero: a non-2xx on the PUT surfaces as a
+/// failed run (and the token value is never echoed).
+#[test]
+fn trello_check_item_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("PUT", "/1/cards/CARD/checkItem/BAD", 400, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/check_item.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["BAD"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 400 must fail the tick");
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}

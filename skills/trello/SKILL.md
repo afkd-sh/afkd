@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Navigate and work the Trello card this run works on — read and post comments, browse the board's lists and cards, and handle attachments. List the comments already on the card; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; or attach an artifact back onto the card. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *)
+description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, and handle attachments. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; or attach an artifact back onto the card. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *)
 requires-executables: [python3]
 ---
 
@@ -28,6 +28,32 @@ rejects it and exits non-zero.
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
 Pass `--card ID` to post to a different card (overrides `$TRELLO_CARD_ID`).
+
+## Checklists
+
+A card's checklist is its **acceptance contract**, not a scratchpad — the brief
+already shows each checklist's items and their checkItem ids under `## Checklists`.
+When you have **genuinely completed** an item, tick it by its id:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/check_item.py" "<CHECK-ITEM-ID>"`
+
+Tick only what you truly finished; do not tick an item just to clear the box. Pass
+`--uncheck` to mark an item incomplete again. Re-running the same tick is
+idempotent (setting an already-set state is not an error).
+
+To re-read the current checklist state on demand (the brief is the primary read
+path), list the card's checklists:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/list_checklists.py"`
+
+It prints each checklist grouped, one line per item as `<checkItemId>  [x]  <name>`
+(`[ ]` when incomplete). A card with no checklists prints a single
+`no checklists on card …` line and succeeds.
+
+Both take `--card ID` to work a different card (overrides `$TRELLO_CARD_ID`).
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a
+`check_item.py --card` can tick items on **any** card the token reaches — use the
+override deliberately; the default (no flag) stays scoped to this run's card.
 
 ## Navigate the board
 

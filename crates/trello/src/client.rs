@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::board::{BoardClient, BoardError, Card, Comment};
+use crate::board::{BoardClient, BoardError, Card, CheckItem, Checklist, Comment};
 use crate::settings::ListPosition;
 
 /// The Trello REST base (`https://api.trello.com/1`).
@@ -161,7 +161,18 @@ impl BoardClient for TrelloClient {
 
     fn list_cards(&self, list_id: &str) -> Result<Vec<Card>, BoardError> {
         let stage = "list cards";
-        let body = self.get(stage, &format!("/lists/{list_id}/cards"))?;
+        // Nest each card's checklists + items in the one fetch (no per-card
+        // fan-out): `checklists=all&checkItems=all` folds them into each card
+        // object, which `parse_cards` reads. Built inline (the `get` helper only
+        // carries key/token), mirroring `card_comments`.
+        let req = self
+            .agent
+            .get(&format!("{}/lists/{list_id}/cards", self.base))
+            .query("checklists", "all")
+            .query("checkItems", "all")
+            .query("key", &self.key)
+            .query("token", &self.token);
+        let body = body(stage, req.call())?;
         parse_cards(stage, &body)
     }
 
@@ -291,9 +302,45 @@ pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardEr
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                checklists: parse_checklists(c),
             })
         })
         .collect())
+}
+
+/// Parse a card object's nested `checklists` array (from the
+/// `checklists=all&checkItems=all` fetch). An absent or non-array field yields an
+/// empty vec; checklists are kept in fetch order.
+pub fn parse_checklists(card: &Value) -> Vec<Checklist> {
+    card.get("checklists")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(parse_checklist).collect())
+        .unwrap_or_default()
+}
+
+/// One checklist object → a [`Checklist`] (`name`, defaulting to empty, and its
+/// `checkItems` in fetch order). An absent `checkItems` array yields no items.
+fn parse_checklist(v: &Value) -> Option<Checklist> {
+    let name = v
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let items = v
+        .get("checkItems")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(parse_check_item).collect())
+        .unwrap_or_default();
+    Some(Checklist { name, items })
+}
+
+/// One checkItem object → a [`CheckItem`]. Requires an `id` and `name`; the
+/// `complete` flag is `state == "complete"` (any other or absent state ⇒ false).
+fn parse_check_item(v: &Value) -> Option<CheckItem> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let name = v.get("name")?.as_str()?.to_string();
+    let complete = v.get("state").and_then(Value::as_str) == Some("complete");
+    Some(CheckItem { id, name, complete })
 }
 
 /// Parse a card's comment-action array into [`Comment`]s.
@@ -571,6 +618,59 @@ mod tests {
         let req = stub.captured();
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/lists/L9/cards");
+    }
+
+    #[test]
+    fn list_cards_parses_checklists_items_and_state() {
+        // The nested-fetch shape: each card object carries a `checklists` array,
+        // each checklist a `checkItems` array with a per-item `state`.
+        let body = r#"[{"id":"c1","name":"Fix","desc":"do it","checklists":[
+            {"name":"Acceptance","checkItems":[
+                {"id":"i1","name":"first","state":"complete"},
+                {"id":"i2","name":"second","state":"incomplete"}]},
+            {"name":"Empty","checkItems":[]}]}]"#;
+        let stub = Stub::serve(ok_json(body));
+        let client = stub.client("k", "t");
+
+        let cards = client.list_cards("L9").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].checklists,
+            vec![
+                Checklist {
+                    name: "Acceptance".into(),
+                    items: vec![
+                        CheckItem {
+                            id: "i1".into(),
+                            name: "first".into(),
+                            complete: true,
+                        },
+                        CheckItem {
+                            id: "i2".into(),
+                            name: "second".into(),
+                            complete: false,
+                        },
+                    ],
+                },
+                Checklist {
+                    name: "Empty".into(),
+                    items: Vec::new(),
+                },
+            ]
+        );
+
+        // The fetch asks the board to nest the checklists and their items.
+        let req = stub.captured();
+        assert!(
+            req.has_query("checklists", "all"),
+            "query: {:?}",
+            req.query()
+        );
+        assert!(
+            req.has_query("checkItems", "all"),
+            "query: {:?}",
+            req.query()
+        );
     }
 
     #[test]
@@ -927,6 +1027,28 @@ mod tests {
         assert_eq!(cards[0].title, "Fix bug");
         assert_eq!(cards[0].description, "steps here");
         assert_eq!(cards[1].description, "");
+        // A card with no `checklists` key parses to an empty vec, not a panic.
+        assert!(cards[0].checklists.is_empty());
+    }
+
+    #[test]
+    fn parse_check_item_reads_state_and_defaults_incomplete() {
+        // `state:"complete"` ⇒ complete; anything else (here "incomplete", and an
+        // absent state) ⇒ false.
+        let done = serde_json::json!({"id":"i1","name":"a","state":"complete"});
+        let open = serde_json::json!({"id":"i2","name":"b","state":"incomplete"});
+        let bare = serde_json::json!({"id":"i3","name":"c"});
+        assert!(parse_check_item(&done).unwrap().complete);
+        assert!(!parse_check_item(&open).unwrap().complete);
+        assert!(!parse_check_item(&bare).unwrap().complete);
+        // An item missing its id (or name) is skipped rather than parsed.
+        assert!(parse_check_item(&serde_json::json!({"name":"no id"})).is_none());
+    }
+
+    #[test]
+    fn parse_checklists_absent_field_is_empty() {
+        // A card object with no `checklists` key yields an empty vec.
+        assert!(parse_checklists(&serde_json::json!({"id":"c1","name":"x"})).is_empty());
     }
 
     #[test]
