@@ -8,7 +8,7 @@
 //! the same native assignee + `afkd::claimed` claim as the issue trigger, and drives
 //! an address/respond/push run, looping across polls until a human merges/closes the
 //! MR (a closed MR leaves the `state=opened` set and drops out — no special "until
-//! closed" case). There is **no `on_finish close`** — the human's merge ends the
+//! closed" case). There is **no `on_done close`** — the human's merge ends the
 //! loop.
 //!
 //! GitLab has no Gitea-style review list, so MR feedback is **notes** only. The
@@ -56,8 +56,8 @@ pub struct GitlabMrReviewTrigger {
     poll_interval: Duration,
     max_in_flight: usize,
     max_attempts: u32,
-    on_start: Vec<LifecycleAction>,
-    on_finish: Vec<LifecycleAction>,
+    on_pick: Vec<LifecycleAction>,
+    on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     scratch_root: PathBuf,
     working_dir: PathBuf,
@@ -81,8 +81,8 @@ impl GitlabMrReviewTrigger {
             poll_interval: cfg.poll_interval,
             max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
-            on_start: cfg.on_start.clone(),
-            on_finish: cfg.on_finish.clone(),
+            on_pick: cfg.on_pick.clone(),
+            on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
@@ -171,7 +171,7 @@ impl GitlabMrReviewTrigger {
                     &self.project,
                     ItemKind::MergeRequest,
                     mr.iid,
-                    &self.on_start,
+                    &self.on_pick,
                     me,
                 ) {
                     self.log_err(&e);
@@ -215,7 +215,7 @@ impl GitlabMrReviewTrigger {
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle. There is no `on_finish close` here — a human's merge ends the
+    /// lifecycle. There is no `on_done close` here — a human's merge ends the
     /// loop by dropping the MR from the `state=opened` set.
     fn run_unit_inner(
         &self,
@@ -225,11 +225,7 @@ impl GitlabMrReviewTrigger {
         me: &User,
     ) {
         let clean = self.run_attempts(runner, stop, unit);
-        let actions = if clean {
-            &self.on_finish
-        } else {
-            &self.on_fail
-        };
+        let actions = if clean { &self.on_done } else { &self.on_fail };
         if let Err(e) = apply_actions(
             &*self.client,
             &self.project,
@@ -443,11 +439,11 @@ mod tests {
             max_in_flight: 1,
             max_attempts: 1,
             poll_interval: Duration::from_secs(60),
-            on_start: vec![
+            on_pick: vec![
                 LifecycleAction::AssignMe,
                 LifecycleAction::LabelAdd("afkd::claimed".into()),
             ],
-            on_finish: vec![],
+            on_done: vec![],
             on_fail: vec![LifecycleAction::Unassign],
         }
     }
@@ -573,7 +569,7 @@ mod tests {
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
         assert!(lock(&in_flight).contains(&unit_key(&project(), 7)));
-        // The claim assigned us + labelled (on_start), on the MR path.
+        // The claim assigned us + labelled (on_pick), on the MR path.
         assert!(h.client.actions().iter().any(|a| matches!(
             a,
             Action::Label { kind: ItemKind::MergeRequest, name, .. } if name == "afkd::claimed"
@@ -643,8 +639,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_run_emits_no_on_finish_close() {
-        // The MR-review service configures no `on_finish` — a human's merge ends
+    fn a_clean_run_emits_no_on_done_close() {
+        // The MR-review service configures no `on_done` — a human's merge ends
         // the loop — so a clean run records no state change (no `close`).
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");

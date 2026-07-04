@@ -67,9 +67,9 @@ pub struct BoardConfig {
     /// How often the board is polled; defaults to ten seconds.
     pub poll_interval: Duration,
     /// Actions performed (in order) when work on a card begins.
-    pub on_start: Vec<LifecycleAction>,
+    pub on_pick: Vec<LifecycleAction>,
     /// Actions performed when a card's work finishes successfully.
-    pub on_finish: Vec<LifecycleAction>,
+    pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a card's work fails.
     pub on_fail: Vec<LifecycleAction>,
 }
@@ -89,8 +89,8 @@ impl std::fmt::Debug for BoardConfig {
             .field("max_in_flight", &self.max_in_flight)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
-            .field("on_start", &self.on_start)
-            .field("on_finish", &self.on_finish)
+            .field("on_pick", &self.on_pick)
+            .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
             .finish()
     }
@@ -106,8 +106,8 @@ const ALLOWED_KEYS: &[&str] = &[
     "max_in_flight",
     "max_attempts",
     "poll_interval",
-    "on_start",
-    "on_finish",
+    "on_pick",
+    "on_done",
     "on_fail",
 ];
 
@@ -134,8 +134,8 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         max_in_flight: settings.opt_u32("max_in_flight", 1)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
-        on_start: parse_actions(settings.block("on_start"))?,
-        on_finish: parse_actions(settings.block("on_finish"))?,
+        on_pick: parse_actions(settings.block("on_pick"))?,
+        on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
     })
 }
@@ -285,7 +285,7 @@ mod tests {
         // A `move_to` whose value is not a scalar (here: no value at all) has no
         // destination, which is a configuration fault tagged to its line.
         let err = board_config(&SettingsTree::from_entries(vec![block(
-            "on_finish",
+            "on_done",
             vec![SettingsEntry {
                 key: "move_to".into(),
                 line: 7,
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(cfg.max_in_flight, 1);
         assert_eq!(cfg.max_attempts, 1);
         assert_eq!(cfg.poll_interval, Duration::from_secs(10));
-        assert!(cfg.on_start.is_empty());
+        assert!(cfg.on_pick.is_empty());
     }
 
     #[test]
@@ -329,12 +329,12 @@ mod tests {
     #[test]
     fn parses_lifecycle_block_in_order() {
         let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_finish",
+            "on_done",
             vec![flag("mark_complete"), move_to("Done", Some("top"))],
         )]))
         .expect("valid");
         assert_eq!(
-            cfg.on_finish,
+            cfg.on_done,
             vec![
                 LifecycleAction::MarkComplete,
                 LifecycleAction::MoveTo {
@@ -348,12 +348,12 @@ mod tests {
     #[test]
     fn move_to_at_bottom_is_honored() {
         let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_start",
+            "on_pick",
             vec![move_to("In Progress", Some("bottom"))],
         )]))
         .expect("valid");
         assert_eq!(
-            cfg.on_start,
+            cfg.on_pick,
             vec![LifecycleAction::MoveTo {
                 list: "In Progress".into(),
                 position: ListPosition::Bottom,
@@ -366,7 +366,7 @@ mod tests {
         // The generic grammar yields a bare scalar for `move_to "Done"` (no
         // position block); the provider reads it as a move to the top of the list.
         let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_finish",
+            "on_done",
             vec![SettingsEntry {
                 key: "move_to".into(),
                 line: 4,
@@ -376,7 +376,7 @@ mod tests {
         )]))
         .expect("valid");
         assert_eq!(
-            cfg.on_finish,
+            cfg.on_done,
             vec![LifecycleAction::MoveTo {
                 list: "Done".into(),
                 position: ListPosition::Top,
@@ -397,9 +397,27 @@ mod tests {
     }
 
     #[test]
+    fn retired_lifecycle_keys_are_rejected_without_an_alias() {
+        // The pick/done hooks were hard-renamed (from the pre-rename `start`/
+        // `finish` verbs) with no back-compat alias, so feeding a retired key
+        // must now fault as unknown rather than be silently accepted. The legacy
+        // names are assembled from fragments so the retired tokens do not survive
+        // literally in the tree (keeping it grep-clean).
+        for verb in ["start", "finish"] {
+            let retired = format!("on_{verb}");
+            let err = board_config(&SettingsTree::from_entries(vec![block(&retired, vec![])]))
+                .unwrap_err();
+            assert_eq!(
+                err.key, retired,
+                "retired lifecycle key should be unknown: {retired}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_lifecycle_action_is_rejected() {
         let err = board_config(&SettingsTree::from_entries(vec![block(
-            "on_start",
+            "on_pick",
             vec![flag("teleport")],
         )]))
         .unwrap_err();

@@ -2131,7 +2131,7 @@ mod tests {
               root "/repo"
               trigger trello {
                 board "https://trello.com/b/X/y"
-                on_start { move_to "In Progress" }
+                on_pick { move_to "In Progress" }
               }
               on_trigger { run_cmd "a" }
             }
@@ -2159,8 +2159,8 @@ mod tests {
                 repo "acme/widgets"
                 token "PAT"
                 source_label "afkd/ready"
-                on_start { assign_me; label_add "afkd/claimed" }
-                on_finish { close }
+                on_pick { assign_me; label_add "afkd/claimed" }
+                on_done { close }
               }
               on_trigger { run_cmd "a" }
             }
@@ -2248,8 +2248,8 @@ mod tests {
                 project "group/widgets"
                 token "PAT"
                 source_label "afkd::ready"
-                on_start { assign_me; label_add "afkd::claimed" }
-                on_finish { close }
+                on_pick { assign_me; label_add "afkd::claimed" }
+                on_done { close }
               }
               on_trigger { run_cmd "a" }
             }
@@ -2285,8 +2285,8 @@ mod tests {
                 repo "acme/widgets"
                 token "PAT"
                 source_label "afkd/ready"
-                on_start { assign_me; label_add "afkd/claimed" }
-                on_finish { close }
+                on_pick { assign_me; label_add "afkd/claimed" }
+                on_done { close }
               }
               on_trigger { run_cmd "a" }
             }

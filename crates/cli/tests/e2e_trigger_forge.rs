@@ -25,7 +25,7 @@ use common::*;
 
 /// The base config for a gitea-triggered service rooted at `dir`, polling the
 /// loopback `forge` every 100 ms for `afkd/ready` issues, with the given
-/// `on_start`/`on_finish`/`on_fail` blocks and `on_trigger` body.
+/// `on_pick`/`on_done`/`on_fail` blocks and `on_trigger` body.
 fn gitea_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str) -> String {
     format!(
         r#"
@@ -126,7 +126,7 @@ fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
 #[test]
 fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = forge_with(ELIGIBLE);
-    let dir = dir_for_gitea(&forge, r#"on_start { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitea(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
 
     let out = run_observing(dir.path(), DONE);
 
@@ -142,15 +142,15 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
     );
 }
 
-/// Move-on-start: the `on_start { label_add }` claim reflection posts the claimed
+/// Move-on-start: the `on_pick { label_add }` claim reflection posts the claimed
 /// label to the issue before the steps run — observed as a captured `POST` to the
 /// issue's labels endpoint, alongside the produced marker.
 #[test]
-fn gitea_on_start_labels_the_issue_before_the_steps_run() {
+fn gitea_on_pick_labels_the_issue_before_the_steps_run() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(
         &forge,
-        r#"on_start { assign_me; label_add "afkd/claimed" }"#,
+        r#"on_pick { assign_me; label_add "afkd/claimed" }"#,
         GUARDED_BODY,
     );
 
@@ -159,16 +159,16 @@ fn gitea_on_start_labels_the_issue_before_the_steps_run() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
-        "on_start added the claimed label to the issue"
+        "on_pick added the claimed label to the issue"
     );
 }
 
-/// Finish: a clean run applies `on_finish { close }`, captured as a `PATCH` that
+/// Finish: a clean run applies `on_done { close }`, captured as a `PATCH` that
 /// sets the issue state to `closed`.
 #[test]
-fn gitea_clean_run_closes_the_issue_on_finish() {
+fn gitea_clean_run_closes_the_issue_on_done() {
     let forge = forge_with(ELIGIBLE);
-    let dir = dir_for_gitea(&forge, r#"on_finish { close }"#, GUARDED_BODY);
+    let dir = dir_for_gitea(&forge, r#"on_done { close }"#, GUARDED_BODY);
 
     let out = run_observing(dir.path(), DONE);
 
@@ -179,7 +179,7 @@ fn gitea_clean_run_closes_the_issue_on_finish() {
     );
     assert!(
         forge.saw_body("PATCH", "/issues/1", "closed"),
-        "on_finish set the issue state to closed"
+        "on_done set the issue state to closed"
     );
 }
 
@@ -258,13 +258,13 @@ fn gitea_already_claimed_issue_is_skipped() {
 /// labels/1`** (the claimed-label removal; no other lifecycle block emits it). A bare
 /// `"assignees":[]` PATCH would *not* discriminate — the `on_fail { unassign }` test
 /// above asserts that identical body. So this test pins: marker **absent** (a lost claim
-/// returns `false`, so no `on_start`/`on_trigger` runs) **and** the release DELETE seen
+/// returns `false`, so no `on_pick`/`on_trigger` runs) **and** the release DELETE seen
 /// **and** the claim was attempted (PATCH `bot`) then re-read (GET) — proving it reached
 /// and lost the race, not that nothing ran.
 #[test]
 fn gitea_lost_claim_releases_and_does_not_fire() {
     let forge = forge_reread(ELIGIBLE, RIVAL_REREAD);
-    let dir = dir_for_gitea(&forge, r#"on_start { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitea(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
 
     // A lost claim never fires, so the guarded marker stays absent through the window.
     let out = expect_no_fire(dir.path(), DONE);

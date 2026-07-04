@@ -112,8 +112,8 @@ pub struct TrelloTrigger {
     claim_lifetime: Duration,
     max_in_flight: usize,
     max_attempts: u32,
-    on_start: Vec<LifecycleAction>,
-    on_finish: Vec<LifecycleAction>,
+    on_pick: Vec<LifecycleAction>,
+    on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     /// This process's claim owner identity.
     owner: String,
@@ -160,8 +160,8 @@ impl TrelloTrigger {
             claim_lifetime: CLAIM_LIFETIME,
             max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
-            on_start: cfg.on_start.clone(),
-            on_finish: cfg.on_finish.clone(),
+            on_pick: cfg.on_pick.clone(),
+            on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             owner: owner.into(),
             scratch_root: scratch_root.into(),
@@ -259,10 +259,10 @@ impl TrelloTrigger {
             }
         };
         if wins_claim(&comments, &claim.id, self.claim_lifetime) {
-            // First claim of this card: narrate the win, then the on_start
+            // First claim of this card: narrate the win, then the on_pick
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
-            self.apply_actions(&self.on_start, &card);
+            self.apply_actions(&self.on_pick, &card);
             lock(in_flight).insert(card.id.clone());
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
@@ -337,11 +337,7 @@ impl TrelloTrigger {
         let clean = self.run_attempts(runner, stop, unit);
         // Terminal lifecycle: run the moment's actions; release the lease only
         // if they all succeeded (else leave the claim to age out).
-        let actions = if clean {
-            &self.on_finish
-        } else {
-            &self.on_fail
-        };
+        let actions = if clean { &self.on_done } else { &self.on_fail };
         if self.apply_actions(actions, &unit.card) {
             // Release the lease; narrate it only when the delete actually
             // succeeds (mirroring the success-only contract of the action lines).
@@ -922,8 +918,8 @@ mod tests {
     fn cfg(
         max_in_flight: u32,
         max_attempts: u32,
-        on_start: Vec<LifecycleAction>,
-        on_finish: Vec<LifecycleAction>,
+        on_pick: Vec<LifecycleAction>,
+        on_done: Vec<LifecycleAction>,
         on_fail: Vec<LifecycleAction>,
     ) -> BoardConfig {
         BoardConfig {
@@ -935,8 +931,8 @@ mod tests {
             max_in_flight,
             max_attempts,
             poll_interval: Duration::from_secs(10),
-            on_start,
-            on_finish,
+            on_pick,
+            on_done,
             on_fail,
         }
     }
@@ -1414,7 +1410,7 @@ mod tests {
     }
 
     #[test]
-    fn claim_wins_runs_on_start_and_tracks_in_flight() {
+    fn claim_wins_runs_on_pick_and_tracks_in_flight() {
         let h = Harness::new(
             cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
             "me",
@@ -1429,7 +1425,7 @@ mod tests {
         assert_eq!(unit.card.id, "card1");
         assert!(!unit.claim_id.is_empty());
         assert!(lock(&in_flight).contains("card1"));
-        // on_start moved the card into In Progress.
+        // on_pick moved the card into In Progress.
         assert!(h
             .board
             .actions()
@@ -1601,7 +1597,7 @@ mod tests {
             .filter(|c| c.text.trim_start().starts_with(ATTEMPT_MARKER))
             .count();
         assert_eq!(markers, 1);
-        // on_finish moved to Review, then the lease (claim comment) was released.
+        // on_done moved to Review, then the lease (claim comment) was released.
         let acts = h.board.actions();
         assert!(acts
             .iter()
@@ -1641,9 +1637,9 @@ mod tests {
     }
 
     #[test]
-    fn on_finish_move_to_applies_the_configured_list_position_to_the_board() {
+    fn on_done_move_to_applies_the_configured_list_position_to_the_board() {
         // The configured `position` on a card-lifecycle `move_to` is threaded through
-        // to the board call, not just the list. A clean run's on_finish moves the card
+        // to the board call, not just the list. A clean run's on_done moves the card
         // to a list at the BOTTOM, and the recorded board action carries
         // `position: Bottom`. Every other lifecycle test pins the destination list but
         // defaults the position to `Top`; this is the one that pins `position`.
@@ -1671,13 +1667,13 @@ mod tests {
             &in_flight,
         );
 
-        // The clean run reached on_finish and moved the card to Review at the bottom.
+        // The clean run reached on_done and moved the card to Review at the bottom.
         assert!(
             h.board.actions().iter().any(|a| matches!(
                 a,
                 Action::Move { list, position: ListPosition::Bottom, .. } if list == "Review"
             )),
-            "on_finish must apply the configured list AND position, saw {:?}",
+            "on_done must apply the configured list AND position, saw {:?}",
             h.board.actions(),
         );
     }
@@ -1688,7 +1684,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
-        h.board.fail("move card"); // the on_finish move fails
+        h.board.fail("move card"); // the on_done move fails
         let runner = ScriptRunner::new([Signal::Proceed]);
         let in_flight = empty_in_flight();
         lock(&in_flight).insert("card1".into());
@@ -2101,7 +2097,7 @@ mod tests {
     #[test]
     fn a_won_claim_logs_a_friendly_line() {
         // Stretch: a won claim narrates a tagged line naming the card title,
-        // routed through the same sink, with no error signal. `on_start` is empty
+        // routed through the same sink, with no error signal. `on_pick` is empty
         // here so the claim line is the only narration.
         let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1"); // title "Title"
@@ -2120,7 +2116,7 @@ mod tests {
     #[test]
     fn releasing_the_lease_logs_a_friendly_line() {
         // Stretch: releasing the lease narrates a tagged line naming the card
-        // title. `on_finish` is empty, so the only narration is the release line.
+        // title. `on_done` is empty, so the only narration is the release line.
         let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
@@ -2158,7 +2154,7 @@ mod tests {
 
     #[test]
     fn a_unit_panic_in_wind_down_releases_the_slot_and_surfaces_a_service_error() {
-        // `on_start` moves the claimed card out of the pick list so the next poll
+        // `on_pick` moves the claimed card out of the pick list so the next poll
         // unambiguously claims `card2`.
         let h = DiagHarness::new(
             cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
@@ -2192,7 +2188,7 @@ mod tests {
         assert_eq!(next.card.id, "card2");
 
         // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
-        // panic message; no `fire_failed`. The on_start success lines narrate on
+        // panic message; no `fire_failed`. The on_pick success lines narrate on
         // Stdout, so we count only the Stderr stream this test exercises.
         let errs = stderr_lines(&h);
         assert_eq!(errs.len(), 1);
@@ -2264,7 +2260,7 @@ mod tests {
             .expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
-        // Filter to the diagnostic stream this test is about: the claimed/on_start
+        // Filter to the diagnostic stream this test is about: the claimed/on_pick
         // success lines correctly narrate on Stdout (one per claim), so we count
         // only the single `afkd:` Stderr diagnostic the wind-down error produces.
         let errs = stderr_lines(&h);

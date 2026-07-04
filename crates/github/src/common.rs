@@ -170,7 +170,7 @@ pub fn won_claim(issue: &Issue, me: &str) -> bool {
 /// `afkd/claimed` label, then re-read and decide via [`won_claim`]. Returns whether
 /// we won. On a lost race the claim is released (remove the label by name + remove
 /// the bot from the assignees) so the rival keeps it. The claim runs in the drive
-/// loop **before** `on_start`.
+/// loop **before** `on_pick`.
 pub fn claim_issue(
     client: &dyn GithubClient,
     repo: &Repo,

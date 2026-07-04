@@ -2969,10 +2969,10 @@ mod tests {
                 source "addr"
                 batch 2
                 gap 45s
-                on_start {
+                on_pick {
                   place "In Progress" { at top }
                 }
-                on_finish {
+                on_done {
                   mark_done
                   place "Review" { at bottom }
                 }
@@ -2989,17 +2989,17 @@ mod tests {
 
         // A nested block whose entry carries a scalar value AND a block, kept as
         // separate parts (ADR-0007 §2.3 — no `to` fold).
-        let on_start = t.settings.block("on_start").expect("on_start is a block");
-        assert_eq!(on_start.scalar("place").unwrap(), "In Progress");
-        let place = on_start.block("place").expect("place carries a block");
+        let on_pick = t.settings.block("on_pick").expect("on_pick is a block");
+        assert_eq!(on_pick.scalar("place").unwrap(), "In Progress");
+        let place = on_pick.block("place").expect("place carries a block");
         assert!(place.opt_scalar("to").is_none());
         assert_eq!(place.scalar("at").unwrap(), "top");
 
         // A block carrying a bare flag plus a second value+block entry.
-        let on_finish = t.settings.block("on_finish").expect("on_finish is a block");
-        assert!(on_finish.flag("mark_done"));
-        assert_eq!(on_finish.scalar("place").unwrap(), "Review");
-        let place2 = on_finish.block("place").expect("place carries a block");
+        let on_done = t.settings.block("on_done").expect("on_done is a block");
+        assert!(on_done.flag("mark_done"));
+        assert_eq!(on_done.scalar("place").unwrap(), "Review");
+        let place2 = on_done.block("place").expect("place carries a block");
         assert!(place2.opt_scalar("to").is_none());
         assert_eq!(place2.scalar("at").unwrap(), "bottom");
     }
@@ -3118,16 +3118,15 @@ mod tests {
     fn value_and_block_coexist_without_a_fold() {
         // `move_to "Done" { at top }` keeps its scalar value AND its block as
         // separate parts — the old `to` fold is gone (ADR-0007 §2.3).
-        let cfg =
-            load(r#"service s { trigger ticker { on_finish { move_to "Done" { at top } } } }"#)
-                .unwrap();
-        let on_finish = cfg.services[0]
+        let cfg = load(r#"service s { trigger ticker { on_done { move_to "Done" { at top } } } }"#)
+            .unwrap();
+        let on_done = cfg.services[0]
             .trigger
             .settings
-            .block("on_finish")
-            .expect("on_finish is a block");
-        assert_eq!(on_finish.scalar("move_to").unwrap(), "Done");
-        let pos = on_finish.block("move_to").expect("move_to carries a block");
+            .block("on_done")
+            .expect("on_done is a block");
+        assert_eq!(on_done.scalar("move_to").unwrap(), "Done");
+        let pos = on_done.block("move_to").expect("move_to carries a block");
         assert!(pos.opt_scalar("to").is_none(), "no `to` key is folded in");
         assert_eq!(pos.scalar("at").unwrap(), "top");
     }
@@ -4894,16 +4893,16 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 actions.push_str(&format!("place \"{}\" {{ at {} }}\n", esc(d), pos));
             }
             // Entries are newline-separated (ADR-0007 §2.2): `source` sits on its
-            // own line so its value is the lone `"b"`, not `"b" on_finish` as a list.
+            // own line so its value is the lone `"b"`, not `"b" on_done` as a list.
             let src = format!(
-                "service s {{ trigger ticker {{\nsource \"b\"\non_finish {{\n{actions}}} }} }}\n"
+                "service s {{ trigger ticker {{\nsource \"b\"\non_done {{\n{actions}}} }} }}\n"
             );
             let cfg = load(&src).expect("generated trigger config parses");
             let block = cfg.services[0]
                 .trigger
                 .settings
-                .block("on_finish")
-                .expect("on_finish is a block");
+                .block("on_done")
+                .expect("on_done is a block");
             prop_assert_eq!(block.flag("mark_done"), mark);
             prop_assert_eq!(block.flag("archive"), archive);
             match &dest {

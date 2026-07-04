@@ -59,9 +59,9 @@ pub struct GitlabConfig {
     /// How often the forge is polled; defaults to thirty seconds.
     pub poll_interval: Duration,
     /// Actions performed (in order) when work on a unit begins.
-    pub on_start: Vec<LifecycleAction>,
+    pub on_pick: Vec<LifecycleAction>,
     /// Actions performed when a unit's work finishes successfully.
-    pub on_finish: Vec<LifecycleAction>,
+    pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a unit's work fails.
     pub on_fail: Vec<LifecycleAction>,
 }
@@ -80,8 +80,8 @@ impl std::fmt::Debug for GitlabConfig {
             .field("max_in_flight", &self.max_in_flight)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
-            .field("on_start", &self.on_start)
-            .field("on_finish", &self.on_finish)
+            .field("on_pick", &self.on_pick)
+            .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
             .finish()
     }
@@ -96,8 +96,8 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "max_in_flight",
     "max_attempts",
     "poll_interval",
-    "on_start",
-    "on_finish",
+    "on_pick",
+    "on_done",
     "on_fail",
 ];
 
@@ -111,8 +111,8 @@ const ALLOWED_MR_KEYS: &[&str] = &[
     "max_in_flight",
     "max_attempts",
     "poll_interval",
-    "on_start",
-    "on_finish",
+    "on_pick",
+    "on_done",
     "on_fail",
 ];
 
@@ -168,8 +168,8 @@ fn shared_config(settings: &SettingsTree) -> Result<GitlabConfig, SettingsError>
         max_in_flight: settings.opt_u32("max_in_flight", 1)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(30))?,
-        on_start: parse_actions(settings.block("on_start"))?,
-        on_finish: parse_actions(settings.block("on_finish"))?,
+        on_pick: parse_actions(settings.block("on_pick"))?,
+        on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
     })
 }
@@ -354,18 +354,18 @@ mod tests {
         let cfg = issue_config(&tree(vec![
             scalar("project", "group/widgets"),
             block(
-                "on_start",
+                "on_pick",
                 vec![flag("assign_me"), scalar("label_add", "afkd::claimed")],
             ),
             block(
                 "on_fail",
                 vec![scalar("label_remove", "afkd::claimed"), flag("unassign")],
             ),
-            block("on_finish", vec![flag("close")]),
+            block("on_done", vec![flag("close")]),
         ]))
         .expect("valid");
         assert_eq!(
-            cfg.on_start,
+            cfg.on_pick,
             vec![
                 LifecycleAction::AssignMe,
                 LifecycleAction::LabelAdd("afkd::claimed".into()),
@@ -378,14 +378,14 @@ mod tests {
                 LifecycleAction::Unassign,
             ]
         );
-        assert_eq!(cfg.on_finish, vec![LifecycleAction::Close]);
+        assert_eq!(cfg.on_done, vec![LifecycleAction::Close]);
     }
 
     #[test]
     fn label_add_without_a_name_faults() {
         let err = issue_config(&tree(vec![
             scalar("project", "group/widgets"),
-            block("on_start", vec![flag("label_add")]),
+            block("on_pick", vec![flag("label_add")]),
         ]))
         .unwrap_err();
         assert_eq!(err.key, "label_add");
@@ -396,7 +396,7 @@ mod tests {
     fn unknown_lifecycle_action_is_rejected() {
         let err = issue_config(&tree(vec![
             scalar("project", "group/widgets"),
-            block("on_start", vec![flag("teleport")]),
+            block("on_pick", vec![flag("teleport")]),
         ]))
         .unwrap_err();
         assert_eq!(err.key, "teleport");

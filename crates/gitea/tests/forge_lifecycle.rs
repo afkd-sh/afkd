@@ -52,8 +52,8 @@ fn forge_with(issue_list: &str) -> Forge {
 /// lifecycle actions and `max_attempts`.
 fn cfg(
     forge: &Forge,
-    on_start: Vec<LifecycleAction>,
-    on_finish: Vec<LifecycleAction>,
+    on_pick: Vec<LifecycleAction>,
+    on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     max_attempts: u32,
 ) -> GiteaConfig {
@@ -67,8 +67,8 @@ fn cfg(
         max_in_flight: 1,
         max_attempts,
         poll_interval: Duration::from_millis(1),
-        on_start,
-        on_finish,
+        on_pick,
+        on_done,
         on_fail,
     }
 }
@@ -124,7 +124,7 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
 }
 
 #[test]
-fn on_start_posts_the_assignee_and_the_claimed_label() {
+fn on_pick_posts_the_assignee_and_the_claimed_label() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(
         &forge,
@@ -143,11 +143,11 @@ fn on_start_posts_the_assignee_and_the_claimed_label() {
 
     assert!(
         forge.saw_body("PATCH", "/issues/1", "bot"),
-        "on_start assigned the bot"
+        "on_pick assigned the bot"
     );
     assert!(
         forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
-        "on_start posted the claimed label"
+        "on_pick posted the claimed label"
     );
 }
 
@@ -177,7 +177,7 @@ fn a_won_claim_runs_the_unit_with_repo_and_number_and_creds_in_env() {
 }
 
 #[test]
-fn a_clean_run_closes_the_issue_on_finish() {
+fn a_clean_run_closes_the_issue_on_done() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 1);
     let runner = ScriptRunner::proceeding();
@@ -187,7 +187,7 @@ fn a_clean_run_closes_the_issue_on_finish() {
 
     assert!(
         forge.saw_body("PATCH", "/issues/1", "closed"),
-        "on_finish PATCHed the state to closed"
+        "on_done PATCHed the state to closed"
     );
 }
 
@@ -358,7 +358,7 @@ fn org_wide_polling_lists_repos_then_claims() {
 fn max_attempts_retries_a_faulting_run_then_finishes() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 2);
-    // First attempt faults, second proceeds → two runs, then on_finish close.
+    // First attempt faults, second proceeds → two runs, then on_done close.
     let runner = ScriptRunner::new([Signal::Fault("first".into()), Signal::Proceed]);
     let rec = RecordingReporter::new();
 
@@ -367,6 +367,6 @@ fn max_attempts_retries_a_faulting_run_then_finishes() {
     assert_eq!(runner.seen().len(), 2, "the faulting attempt was retried");
     assert!(
         forge.saw_body("PATCH", "/issues/1", "closed"),
-        "the clean retry closed the issue on_finish"
+        "the clean retry closed the issue on_done"
     );
 }

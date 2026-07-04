@@ -49,8 +49,8 @@ fn forge_with(issue_list: &str) -> Forge {
 
 fn cfg(
     forge: &Forge,
-    on_start: Vec<LifecycleAction>,
-    on_finish: Vec<LifecycleAction>,
+    on_pick: Vec<LifecycleAction>,
+    on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     max_attempts: u32,
 ) -> GithubConfig {
@@ -63,8 +63,8 @@ fn cfg(
         max_in_flight: 1,
         max_attempts,
         poll_interval: Duration::from_millis(1),
-        on_start,
-        on_finish,
+        on_pick,
+        on_done,
         on_fail,
     }
 }
@@ -114,7 +114,7 @@ fn host_resolves_to_the_ghes_api_v3_base_and_claims() {
 }
 
 #[test]
-fn on_start_adds_the_assignee_and_the_claimed_label() {
+fn on_pick_adds_the_assignee_and_the_claimed_label() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(
         &forge,
@@ -133,11 +133,11 @@ fn on_start_adds_the_assignee_and_the_claimed_label() {
 
     assert!(
         forge.saw_body("POST", "/issues/1/assignees", "bot"),
-        "on_start added the bot as assignee"
+        "on_pick added the bot as assignee"
     );
     assert!(
         forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
-        "on_start added the claimed label"
+        "on_pick added the claimed label"
     );
 }
 
@@ -166,7 +166,7 @@ fn a_won_claim_runs_the_unit_with_repo_number_and_creds_in_env() {
 }
 
 #[test]
-fn a_clean_run_closes_the_issue_on_finish() {
+fn a_clean_run_closes_the_issue_on_done() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 1);
     let runner = ScriptRunner::proceeding();
@@ -176,7 +176,7 @@ fn a_clean_run_closes_the_issue_on_finish() {
 
     assert!(
         forge.saw_body("PATCH", "/issues/1", "closed"),
-        "on_finish PATCHed the state to closed"
+        "on_done PATCHed the state to closed"
     );
 }
 

@@ -4,7 +4,7 @@
 //! It polls a repository through the mockable [`GithubClient`] seam for issues that
 //! are **open** and carry the configured **source label**, claims one via the
 //! native assignee + `afkd/claimed`-label claim (the race-detecting add + re-read
-//! runs here, before `on_start`), and launches it as a tracked background unit. Its
+//! runs here, before `on_pick`), and launches it as a tracked background unit. Its
 //! logic — eligibility, the claim, lifecycle reflection, the in-flight set — is
 //! unit-tested with **no network** by driving it against
 //! [`MockClient`](crate::client::MockClient) and a fake clock.
@@ -56,8 +56,8 @@ pub struct GithubIssueTrigger {
     poll_interval: Duration,
     max_in_flight: usize,
     max_attempts: u32,
-    on_start: Vec<LifecycleAction>,
-    on_finish: Vec<LifecycleAction>,
+    on_pick: Vec<LifecycleAction>,
+    on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     /// Root the per-unit-attempt scratch directories are created under.
     scratch_root: PathBuf,
@@ -91,8 +91,8 @@ impl GithubIssueTrigger {
             poll_interval: cfg.poll_interval,
             max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
-            on_start: cfg.on_start.clone(),
-            on_finish: cfg.on_finish.clone(),
+            on_pick: cfg.on_pick.clone(),
+            on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
@@ -176,9 +176,9 @@ impl GithubIssueTrigger {
                     continue;
                 }
                 if claim_issue(&*self.client, &repo, issue.number, me)? {
-                    // First claim of this issue: on_start runs now.
+                    // First claim of this issue: on_pick runs now.
                     if let Err(e) =
-                        apply_actions(&*self.client, &repo, issue.number, &self.on_start, me)
+                        apply_actions(&*self.client, &repo, issue.number, &self.on_pick, me)
                     {
                         self.log_err(&e);
                     }
@@ -238,7 +238,7 @@ impl GithubIssueTrigger {
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle (`on_finish` clean, `on_fail` otherwise). Slot release is the
+    /// lifecycle (`on_done` clean, `on_fail` otherwise). Slot release is the
     /// caller's [`SlotGuard`]'s job, so this never touches `in_flight`.
     fn run_unit_inner(
         &self,
@@ -248,11 +248,7 @@ impl GithubIssueTrigger {
         me: &str,
     ) {
         let clean = self.run_attempts(runner, stop, unit);
-        let actions = if clean {
-            &self.on_finish
-        } else {
-            &self.on_fail
-        };
+        let actions = if clean { &self.on_done } else { &self.on_fail };
         if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
             self.log_err(&e);
         }
@@ -461,8 +457,8 @@ mod tests {
         repo: &str,
         max_in_flight: u32,
         max_attempts: u32,
-        on_start: Vec<LifecycleAction>,
-        on_finish: Vec<LifecycleAction>,
+        on_pick: Vec<LifecycleAction>,
+        on_done: Vec<LifecycleAction>,
         on_fail: Vec<LifecycleAction>,
     ) -> GithubConfig {
         GithubConfig {
@@ -474,8 +470,8 @@ mod tests {
             max_in_flight,
             max_attempts,
             poll_interval: Duration::from_secs(30),
-            on_start,
-            on_finish,
+            on_pick,
+            on_done,
             on_fail,
         }
     }
@@ -565,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn claim_runs_on_start_assign_and_label() {
+    fn claim_runs_on_pick_assign_and_label() {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
@@ -633,7 +629,7 @@ mod tests {
     // --- Lifecycle on terminal outcomes (run_unit) ---
 
     #[test]
-    fn clean_run_applies_on_finish_close() {
+    fn clean_run_applies_on_done_close() {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
@@ -721,7 +717,7 @@ mod tests {
 
         h.trigger
             .run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
-        // Two attempts ran (fault, then clean), then on_finish closed.
+        // Two attempts ran (fault, then clean), then on_done closed.
         assert_eq!(runner.seen().len(), 2);
         assert!(h
             .client
@@ -738,7 +734,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         let in_flight = empty_in_flight();
         lock(&in_flight).insert(unit_key(&repo(), 1));
-        // A forge call panics mid-wind-down (the on_finish close), after the run.
+        // A forge call panics mid-wind-down (the on_done close), after the run.
         h.client.panic_on("set state");
         let cfg_close = cfg(
             "acme/widgets",
@@ -748,7 +744,7 @@ mod tests {
             vec![LifecycleAction::Close],
             vec![],
         );
-        // Rebuild the trigger with an on_finish that will hit the panicking stage.
+        // Rebuild the trigger with an on_done that will hit the panicking stage.
         let trigger = GithubIssueTrigger::new(
             Box::new(Arc::clone(&h.client)),
             &cfg_close,

@@ -171,8 +171,8 @@ fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
             repo "acme/widgets"
             token "PAT"
             source_label "afkd/ready"
-            on_start { assign_me; label_add "afkd/claimed" }
-            on_finish { close }
+            on_pick { assign_me; label_add "afkd/claimed" }
+            on_done { close }
           }
           on_trigger {
             in_sandbox locked { run_cmd "true" }

@@ -171,7 +171,7 @@ pub fn won_claim(assignees: &[User], me: &User) -> bool {
 /// label, then re-read the assignees and decide via [`won_claim`]. Returns whether
 /// we won. On a lost race the claim is released (remove the label by name + clear
 /// assignees) so the rival keeps it. The claim runs in the drive loop **before**
-/// `on_start`.
+/// `on_pick`.
 pub fn claim_item(
     client: &dyn GitlabClient,
     project: &Project,
