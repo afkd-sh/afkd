@@ -13,9 +13,11 @@
 //! the `daily`/`hourly` wall-clock triggers (fired deterministically via the
 //! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
 //! `in_env`/`in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested
-//! together** and each proven **wrapped in a `times` loop** (so the per-iteration
-//! scope setup/teardown is re-entered every pass, not only once) (no `run_agent`,
-//! no `trello`).
+//! together**, each proven **wrapped in a `times` loop** (so the per-iteration
+//! scope setup/teardown is re-entered every pass, not only once), and — the inverse —
+//! `in_parallel` proven **holding container steps as its branches** (each branch's
+//! per-branch scope set up, run, and torn down independently while the block joins)
+//! (no `run_agent`, no `trello`).
 
 mod common;
 
@@ -860,5 +862,211 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
     assert!(
         !leak.join("x.leak").exists(),
         "an out-of-grant write leaked — the sandbox was not active on some iteration"
+    );
+}
+
+/// T-E — **`in_parallel` holding a `times` loop per branch**: the inverse of
+/// `times_loop_wraps_in_parallel_each_iteration`. Each of two branches is its own
+/// `times 3 { … }` loop appending to its **own** file (`a.txt` / `b.txt`), so the
+/// two loops re-enter their bodies concurrently without racing on a shared
+/// observable. Two files of **exactly 3** lines each prove *both* per-branch loops
+/// re-entered three times and ran in parallel; `DONE` (touched after the block)
+/// proves the `in_parallel` **joined** before the sequence continued — a
+/// non-joining or faulting branch would stop the run before `touch`, `DONE` would
+/// never appear, and `run_observing` would panic on the sentinel timeout. Separate
+/// files (not one shared `count.txt`) make the counts deterministic without leaning
+/// on `O_APPEND` atomicity. Ungated — no git/bwrap needed.
+#[test]
+fn in_parallel_branches_are_times_loops() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_parallel {
+                times 3 { run_cmd "echo a >> a.txt" }
+                times 3 { run_cmd "echo b >> b.txt" }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    let a_lines = read_trimmed(dir.path(), "a.txt").lines().count();
+    let b_lines = read_trimmed(dir.path(), "b.txt").lines().count();
+    assert_eq!(
+        a_lines, 3,
+        "branch a's `times 3` loop re-entered its body 3 times"
+    );
+    assert_eq!(
+        b_lines, 3,
+        "branch b's `times 3` loop re-entered its body 3 times"
+    );
+}
+
+/// T-F — **`in_parallel` holding an `in_sandbox` per branch, two *distinct*
+/// policies**: each branch is confined under its **own** policy, granting a
+/// **different** absolute writable zone. This is the first e2e case pushing *two*
+/// confinements concurrently (existing sandbox tests push at most one at a time), so
+/// it also proves the per-branch confinement setup is thread-safe.
+///
+/// Each branch does a **permitted** write into *its own* granted zone
+/// (`{zone_x}/own_x.ok`) and a **leak probe** into the *other* policy's zone
+/// (`{zone_y}/cross_x.leak`, each `… 2>/dev/null || true` so the `run_cmd` still
+/// exits 0 — isolating the assertion to the on-disk effect, not the exit status).
+/// The discriminator rules out **both** counterfactuals the interpretation names:
+///
+/// - Both `own_*.ok` present ⇒ each branch ran under a policy that grants *its own*
+///   path — impossible under a single **shared** policy (one zone would be ungranted).
+/// - Both `cross_*.leak` absent ⇒ confinement was active per-policy — impossible
+///   for an **unconfined** run (branch a would reach b's zone and vice versa).
+///
+/// A confined spawn binds only **absolute** paths, so this test hand-builds its home
+/// with an absolute `work_dir` (a relative/default one silently no-ops under
+/// confinement) and absolute grant zones — the shape of
+/// `in_sandbox_confines_commands_two_run_workflow_levels_deep` (`run {}` body, 200ms
+/// interval, config via `format!`). Gated (loud-skip, in this order) on
+/// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
+/// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
+/// there is no worktree here — so a bwrap-less / userns-denied host stays green.
+#[test]
+fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = home.path().join(".afkd");
+    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    // The service working dir — absolute so the confiner can bind it, and the cwd
+    // where the post-block `done.marker` lands.
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("mk work");
+    // Each policy grants exactly one of these absolute zones read-write. A branch's
+    // permitted write must land in its **own** zone; its leak probe into the **other**
+    // zone must fail because that zone is granted only to the sibling's policy.
+    let zone_a = home.path().join("zone_a");
+    std::fs::create_dir_all(&zone_a).expect("mk zone_a");
+    let zone_b = home.path().join("zone_b");
+    std::fs::create_dir_all(&zone_b).expect("mk zone_b");
+
+    // The `run` once-guard keeps the marker set idempotent across however many times
+    // the 200ms interval fires: only the first fire enters the parallel sandbox nest.
+    let config = format!(
+        r#"
+        sandbox pol_a {{ network none; read_only "/usr" "/etc"; read_write "{zone_a}" }}
+        sandbox pol_b {{ network none; read_only "/usr" "/etc"; read_write "{zone_b}" }}
+
+        service worker {{
+          work_dir "{work}"
+          trigger interval {{ every 200ms }}
+          run {{
+            if run_cmd "test ! -f done.marker" {{
+              in_parallel {{
+                in_sandbox pol_a {{
+                  run_cmd "touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true"
+                }}
+                in_sandbox pol_b {{
+                  run_cmd "touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true"
+                }}
+              }}
+              run_cmd "touch done.marker"
+            }}
+          }}
+        }}
+        "#,
+        work = work.display(),
+        zone_a = zone_a.display(),
+        zone_b = zone_b.display(),
+    );
+    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+
+    // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker` relative
+    // to the home cwd); its appearance means both confined branches joined and unwound.
+    let out = run_observing(home.path(), "work/done.marker");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Each branch's permitted write into its **own** granted zone landed → each ran
+    // under a policy granting *its* path (impossible under one shared policy).
+    assert!(
+        zone_a.join("own_a.ok").exists(),
+        "branch a's permitted write into its own granted zone landed"
+    );
+    assert!(
+        zone_b.join("own_b.ok").exists(),
+        "branch b's permitted write into its own granted zone landed"
+    );
+    // Neither branch's cross-probe into the *other* policy's zone landed → confinement
+    // was active per-policy (an unconfined run *would* reach across).
+    assert!(
+        !zone_b.join("cross_a.leak").exists(),
+        "branch a leaked into branch b's zone — it was not confined to pol_a"
+    );
+    assert!(
+        !zone_a.join("cross_b.leak").exists(),
+        "branch b leaked into branch a's zone — it was not confined to pol_b"
+    );
+}
+
+/// T-G — **`in_parallel` holding an `in_env` per branch, distinct bindings**: each
+/// branch pushes its **own** binding (`K "v"` vs `K "w"`) and its inner `run_cmd`
+/// gates on *its* expected value. The proof is behavioural (mirrors
+/// `times_loop_wraps_in_env_each_iteration`): if a branch's binding were absent,
+/// wrong, or *leaked from the sibling branch*, `test` exits non-zero, `&&`
+/// short-circuits, the `run_cmd` faults, the join never completes, `DONE` is never
+/// touched, and `run_observing` panics on the sentinel timeout. A clean drain plus
+/// both files therefore proves each branch pushed and saw **its own** binding,
+/// independently. Distinct values `v`/`w` (not a shared `v`) also catch
+/// cross-branch binding leakage, not merely absence. Separate output files
+/// (`a.txt` / `b.txt`) keep the branches from racing on a shared observable.
+/// Ungated — a pure binding push, no spawn/worktree.
+#[test]
+fn in_parallel_branches_are_env_scopes() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_parallel {
+                in_env { K "v" } { run_cmd "test \"$K\" = v && echo a > a.txt" }
+                in_env { K "w" } { run_cmd "test \"$K\" = w && echo b > b.txt" }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "a.txt"),
+        "a",
+        "branch a saw its own binding K=v"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "b.txt"),
+        "b",
+        "branch b saw its own binding K=w"
     );
 }
