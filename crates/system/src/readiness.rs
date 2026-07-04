@@ -86,8 +86,14 @@ impl ProbeOutcome {
 /// wording polish is Slice C.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeFinding {
-    /// A short label naming what was probed (e.g. the program name, or `sandbox`).
+    /// A short label naming the *kind* of what was probed: the program name for an
+    /// executable probe, the constant `sandbox` for a confinement probe.
     pub label: String,
+    /// The specific target the check certifies, when there is one to disambiguate:
+    /// `Some(policy_name)` for a sandbox probe (the `in_sandbox NAME`), `None` for an
+    /// executable probe (whose `label` already is its identity). The renderer uses it
+    /// to name each sandbox row and derive the `sandbox/<name>` summary identity.
+    pub target: Option<String>,
     /// Whether the host satisfied it.
     pub outcome: ProbeOutcome,
     /// A human-readable reason — the success detail for a ready probe, or the gap
@@ -148,16 +154,23 @@ fn probe_one(
     process_groups: &Arc<ChildProcessGroups>,
 ) -> ProbeFinding {
     let label = label_of(req);
+    // The target disambiguates a sandbox row (its policy name); an executable row's
+    // `label` already is its identity, so it carries no target.
+    let target = match req {
+        HostRequirement::Confinable { name, .. } => Some(name.clone()),
+        HostRequirement::Executable { .. } => None,
+    };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
         HostRequirement::Executable {
             program,
             probe_args,
         } => probe_executable(program, probe_args, process_groups),
-        HostRequirement::Confinable(stack) => probe_confinable(stack, confiner),
+        HostRequirement::Confinable { stack, .. } => probe_confinable(stack, confiner),
     }));
     match caught {
         Ok((outcome, reason)) => ProbeFinding {
             label,
+            target,
             outcome,
             reason,
         },
@@ -165,6 +178,7 @@ fn probe_one(
         // (ADR-0014 §6: robustness is reporting cleanly, not passing leniently).
         Err(_) => ProbeFinding {
             label,
+            target,
             outcome: ProbeOutcome::Indeterminate,
             reason: "the readiness probe panicked and could not complete".to_string(),
         },
@@ -176,7 +190,7 @@ fn probe_one(
 fn label_of(req: &HostRequirement) -> String {
     match req {
         HostRequirement::Executable { program, .. } => program.clone(),
-        HostRequirement::Confinable(_) => "sandbox".to_string(),
+        HostRequirement::Confinable { .. } => "sandbox".to_string(),
     }
 }
 
@@ -210,7 +224,7 @@ fn probe_executable(
     match run_bounded(process_groups, &spec) {
         Ok(()) => (
             ProbeOutcome::Ready,
-            format!("resolved at {} and runnable", resolved.display()),
+            format!("resolved at {}, runnable", resolved.display()),
         ),
         Err(BoundedError::SpawnFailed(why)) => (
             ProbeOutcome::Indeterminate,
@@ -263,10 +277,7 @@ fn probe_confinable(
     match confiner {
         // A backend can produce a plan ⇒ it can confine this policy here.
         Some(confiner) => match confiner.confine(&resolved) {
-            Ok(_plan) => (
-                ProbeOutcome::Ready,
-                "a confinement backend can confine this policy on this host".to_string(),
-            ),
+            Ok(_plan) => (ProbeOutcome::Ready, "confinable on this host".to_string()),
             Err(err) => (
                 ProbeOutcome::NotReady,
                 format!("the confinement backend cannot confine this policy here: {err}"),
@@ -276,7 +287,7 @@ fn probe_confinable(
         // the ADR-0011 §5 fail-closed condition, surfaced ahead of the run.
         None => (
             ProbeOutcome::NotReady,
-            "no confinement backend is available to confine this policy on this host".to_string(),
+            "no confinement backend on this host".to_string(),
         ),
     }
 }
@@ -406,6 +417,13 @@ mod tests {
         }
     }
 
+    fn confinable(name: &str, stack: SandboxStack) -> HostRequirement {
+        HostRequirement::Confinable {
+            name: name.to_string(),
+            stack,
+        }
+    }
+
     #[test]
     fn outcome_gate_only_ready_passes() {
         assert!(ProbeOutcome::Ready.is_ready());
@@ -530,11 +548,13 @@ mod tests {
     fn confinable_ready_when_a_backend_confines() {
         let pg = ChildProcessGroups::new();
         let report = probe_host(
-            &[HostRequirement::Confinable(sandboxed_stack())],
+            &[confinable("repo-only", sandboxed_stack())],
             Some(&AlwaysConfines),
             &pg,
         );
         assert_eq!(report.findings[0].label, "sandbox");
+        // The confinable finding carries its policy name as the target.
+        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
         assert!(report.is_ready());
     }
@@ -542,8 +562,9 @@ mod tests {
     #[test]
     fn confinable_not_ready_when_no_backend() {
         let pg = ChildProcessGroups::new();
-        let report = probe_host(&[HostRequirement::Confinable(sandboxed_stack())], None, &pg);
+        let report = probe_host(&[confinable("repo-only", sandboxed_stack())], None, &pg);
         assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
         assert!(report.findings[0].reason.contains("no confinement backend"));
         assert!(!report.is_ready());
     }
@@ -552,7 +573,7 @@ mod tests {
     fn confinable_not_ready_when_backend_rejects() {
         let pg = ChildProcessGroups::new();
         let report = probe_host(
-            &[HostRequirement::Confinable(sandboxed_stack())],
+            &[confinable("repo-only", sandboxed_stack())],
             Some(&AlwaysRejects),
             &pg,
         );
@@ -573,11 +594,7 @@ mod tests {
             },
         ]))]);
         let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[HostRequirement::Confinable(bad)],
-            Some(&AlwaysConfines),
-            &pg,
-        );
+        let report = probe_host(&[confinable("repo-only", bad)], Some(&AlwaysConfines), &pg);
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
     }
 
@@ -590,7 +607,7 @@ mod tests {
             &[
                 exe("true", &[]),
                 exe("definitely-not-a-real-binary-xyz", &[]),
-                HostRequirement::Confinable(sandboxed_stack()),
+                confinable("repo-only", sandboxed_stack()),
             ],
             None,
             &pg,
@@ -599,6 +616,10 @@ mod tests {
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
         assert_eq!(report.findings[1].outcome, ProbeOutcome::NotReady);
         assert_eq!(report.findings[2].outcome, ProbeOutcome::NotReady);
+        // Executable findings carry no target; the sandbox finding names its policy.
+        assert_eq!(report.findings[0].target, None);
+        assert_eq!(report.findings[1].target, None);
+        assert_eq!(report.findings[2].target.as_deref(), Some("repo-only"));
         assert!(!report.is_ready());
     }
 
@@ -614,11 +635,13 @@ mod tests {
         }
         let pg = ChildProcessGroups::new();
         let report = probe_host(
-            &[HostRequirement::Confinable(sandboxed_stack())],
+            &[confinable("repo-only", sandboxed_stack())],
             Some(&Panics),
             &pg,
         );
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
+        // A caught panic still carries the target it was probing.
+        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
         assert!(report.findings[0].reason.contains("panicked"));
     }
 

@@ -1172,8 +1172,8 @@ fn build_service(
     // naming any construct by kind. `doctor` walks the built graph reading this
     // field; the supervisor ignores it.
     let mut host_requirements: Vec<HostRequirement> = worker_requirements.to_vec();
-    for stack in confinable_stacks(config, service, registry) {
-        let req = HostRequirement::Confinable(stack);
+    for (name, stack) in confinable_stacks(config, service, registry) {
+        let req = HostRequirement::Confinable { name, stack };
         if !host_requirements.contains(&req) {
             host_requirements.push(req);
         }
@@ -1413,11 +1413,16 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
 /// retuning walks do. Each named policy resolves through the *opaque* registry — no
 /// intent key is read here (that is the `afkd-sandbox` algebra's job, ADR-0011
 /// §6); the system-side probe asks the backend for a dry-run.
+///
+/// Each yielded stack is paired with the `in_sandbox NAME` that selected it, so the
+/// policy name rides the `Confinable` requirement through to `doctor` (which names
+/// each sandbox check by its policy). Callers that only need a yes/no
+/// ([`uses_in_sandbox`]) just test emptiness.
 fn confinable_stacks(
     config: &Config,
     service: &Service,
     registry: &[(String, SandboxPolicy)],
-) -> Vec<SandboxStack> {
+) -> Vec<(String, SandboxStack)> {
     let mut names: Vec<String> = Vec::new();
     let mut seen_workflows: Vec<&str> = Vec::new();
     for body in [&service.init, &service.on_trigger, &service.cleanup] {
@@ -1429,7 +1434,7 @@ fn confinable_stacks(
             registry
                 .iter()
                 .find(|(n, _)| n == &name)
-                .map(|(_, policy)| SandboxStack(vec![policy.clone()]))
+                .map(|(_, policy)| (name, SandboxStack(vec![policy.clone()])))
         })
         .collect()
 }
@@ -3095,7 +3100,7 @@ mod tests {
         // No sandbox declared ⇒ no Confinable requirement.
         assert!(!reqs
             .iter()
-            .any(|r| matches!(r, HostRequirement::Confinable(_))));
+            .any(|r| matches!(r, HostRequirement::Confinable { .. })));
     }
 
     #[test]
@@ -3115,9 +3120,15 @@ mod tests {
         );
         let confinables: Vec<_> = reqs
             .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable(_)))
+            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
             .collect();
         assert_eq!(confinables.len(), 1, "one applied sandbox ⇒ one probe");
+        // The requirement carries the applied policy NAME (`in_sandbox repo-only`),
+        // threaded through for `doctor` to name the sandbox check by its policy.
+        assert!(
+            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "repo-only"),
+            "the confinable requirement names its policy: {confinables:?}"
+        );
     }
 
     #[test]
@@ -3134,7 +3145,7 @@ mod tests {
         assert!(
             !reqs
                 .iter()
-                .any(|r| matches!(r, HostRequirement::Confinable(_))),
+                .any(|r| matches!(r, HostRequirement::Confinable { .. })),
             "an unused sandbox declares no probe: {reqs:?}"
         );
     }
@@ -3173,7 +3184,7 @@ mod tests {
         );
         let confinables = reqs
             .iter()
-            .filter(|r| matches!(r, HostRequirement::Confinable(_)))
+            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
             .count();
         assert_eq!(confinables, 1, "identical stacks de-duplicate");
     }

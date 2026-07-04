@@ -495,8 +495,8 @@ fn doctor_on_a_valid_config_succeeds_with_readiness_summary() {
     .assert()
     .code(0)
     .stdout(predicate::str::contains("afkd.conf"))
-    .stdout(predicate::str::contains("valid"))
-    .stdout(predicate::str::contains("readiness: ok"));
+    .stdout(predicate::str::contains("afkd.conf: valid"))
+    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 #[test]
@@ -510,8 +510,8 @@ fn doctor_with_an_explicit_path_diagnoses_that_file() {
     .arg("other.conf")
     .assert()
     .code(0)
-    .stdout(predicate::str::contains("other.conf: valid"))
-    .stdout(predicate::str::contains("readiness: ok"));
+    .stdout(predicate::str::contains("✓ other.conf: valid"))
+    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 #[test]
@@ -525,7 +525,10 @@ fn doctor_short_circuits_an_invalid_config_through_the_banner() {
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
         .stderr(predicate::str::contains("unknown trigger kind"))
-        .stdout(predicate::str::contains("readiness").not());
+        // An invalid config short-circuits at exit 1 with no readiness block —
+        // no check glyph and no `ready` verdict reach stdout (it prints nothing).
+        .stdout(predicate::str::contains("ready").not())
+        .stdout(predicate::str::contains('✓').not());
 }
 
 #[test]
@@ -572,9 +575,10 @@ fn doctor_exits_3_when_a_needed_tool_is_absent() {
     .assert()
     .code(3)
     .stdout(predicate::str::contains("afkd.conf: valid"))
-    .stdout(predicate::str::contains("claude"))
-    .stdout(predicate::str::contains("FAILED"))
-    .stdout(predicate::str::contains("not ready"));
+    // The absent `claude` probe fails: its row flips to `✗` and the readiness line
+    // says not ready (exit 3), naming the failing check.
+    .stdout(predicate::str::contains("✗ claude"))
+    .stdout(predicate::str::contains("✗ not ready"));
 }
 
 #[test]
@@ -604,15 +608,13 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
         .assert()
         .code(3)
         .stdout(predicate::str::contains("afkd.conf: valid"))
-        .stdout(predicate::str::contains("claude"))
-        // Slice C (ADR-0014 §12): a probe that COULD NOT RUN renders as UNKNOWN, not
-        // FAILED — distinct wording for "investigate the probe" vs "provision a tool".
-        // Both still gate exit 3 (asserted by `.code(3)` above), and the summary
-        // flags that some checks could not be determined.
-        .stdout(predicate::str::contains("UNKNOWN"))
-        .stdout(predicate::str::contains("FAILED").not())
+        // Slice C (ADR-0014 §12): a probe that COULD NOT RUN still fails the gate
+        // (its row flips to `✗`), but the readiness line keeps the distinct "could
+        // not be determined" caveat — "investigate the probe" vs "provision a tool".
+        // Both gate exit 3 (asserted by `.code(3)` above).
+        .stdout(predicate::str::contains("✗ claude"))
         .stdout(predicate::str::contains("could not be determined"))
-        .stdout(predicate::str::contains("not ready"));
+        .stdout(predicate::str::contains("✗ not ready"));
 }
 
 #[test]
@@ -625,7 +627,7 @@ fn doctor_on_a_ready_host_exits_0() {
         .assert()
         .code(0)
         .stdout(predicate::str::contains("afkd.conf: valid"))
-        .stdout(predicate::str::contains("readiness: ok"));
+        .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 /// A controlled home wiring a `claude` agent whose skill `tg` declares
@@ -691,7 +693,7 @@ fn doctor_skill_declared_python3_present_on_path_is_ready() {
         .code(0)
         .stdout(predicate::str::contains("afkd.conf: valid"))
         .stdout(predicate::str::contains("python3"))
-        .stdout(predicate::str::contains("ready: 2 of 2 checks passed"));
+        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
 }
 
 #[test]
@@ -708,9 +710,10 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
         .assert()
         .code(3)
         .stdout(predicate::str::contains("afkd.conf: valid"))
-        .stdout(predicate::str::contains("python3"))
-        .stdout(predicate::str::contains("FAILED"))
-        .stdout(predicate::str::contains("not ready"));
+        // The absent `python3` probe fails: its row flips to `✗` and the readiness
+        // line says not ready (exit 3).
+        .stdout(predicate::str::contains("✗ python3"))
+        .stdout(predicate::str::contains("✗ not ready"));
 }
 
 #[test]
@@ -725,7 +728,10 @@ fn doctor_invalid_config_exits_1_without_probing() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
-        .stdout(predicate::str::contains("readiness").not());
+        // Exit 1 (config) ≠ exit 3 (host) — no readiness block reaches stdout
+        // (no check glyph, no `ready` verdict); exit 1 prints nothing to stdout.
+        .stdout(predicate::str::contains("ready").not())
+        .stdout(predicate::str::contains('✓').not());
 }
 
 #[test]

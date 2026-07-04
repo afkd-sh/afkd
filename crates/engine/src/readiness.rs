@@ -45,7 +45,8 @@
 //!   a tool names it here; the core never spells the tool (the word `claude` lives
 //!   only in `afkd-claude`).
 //! - [`HostRequirement::Confinable`] — a composed sandbox [`SandboxStack`] that a
-//!   `Confiner` backend must be able to confine on this host. Expressed against the
+//!   `Confiner` backend must be able to confine on this host, named by the sandbox
+//!   policy (`in_sandbox NAME`) it was resolved from. Expressed against the
 //!   **existing** confinement carriage ([`SandboxStack`]); the system-side probe
 //!   asks the platform-selected `Confiner` for a dry-run (ADR-0014 §7), reusing the
 //!   ADR-0011 §5 fail-closed check without spawning the workload. A policy needing
@@ -74,12 +75,21 @@ pub enum HostRequirement {
         probe_args: Vec<String>,
     },
     /// A composed sandbox [`SandboxStack`] a `Confiner` backend must be able to
-    /// **confine on this host** (ADR-0014 §3/§7). Carried as the existing OS-free
-    /// confinement carriage, not a parallel mechanism; the system-side probe asks
-    /// the platform-selected `Confiner` for a dry-run (the ADR-0011 §5 fail-closed
+    /// **confine on this host** (ADR-0014 §3/§7), named by the sandbox policy
+    /// (`in_sandbox NAME`) the stack was resolved from so `doctor` can tell N
+    /// distinct policy checks apart. Carried as the existing OS-free confinement
+    /// carriage, not a parallel mechanism; the system-side probe asks the
+    /// platform-selected `Confiner` for a dry-run (the ADR-0011 §5 fail-closed
     /// check, without spawning the workload). Only a **non-empty** stack (a policy
     /// that actually needs confinement) is ever declared.
-    Confinable(SandboxStack),
+    Confinable {
+        /// The sandbox policy name (`in_sandbox NAME`) the stack was resolved from —
+        /// the identifier the confinable check keys on and the target `doctor`
+        /// renders per row so repeated sandbox checks are individually named.
+        name: String,
+        /// The composed policy stack the backend must be able to confine.
+        stack: SandboxStack,
+    },
 }
 
 /// The OS-free **declaration** port (ADR-0014 §7): a construct yields the host
@@ -134,10 +144,28 @@ mod tests {
     #[test]
     fn a_confinable_requirement_carries_the_stack() {
         let stack = SandboxStack(vec![SandboxPolicy::new(SettingsTree::default())]);
-        // Round-trips by value: the variant carries the stack unchanged.
+        // Round-trips by value: the variant carries the name and stack unchanged.
         assert_eq!(
-            HostRequirement::Confinable(stack.clone()),
-            HostRequirement::Confinable(stack)
+            HostRequirement::Confinable {
+                name: "repo-only".to_string(),
+                stack: stack.clone(),
+            },
+            HostRequirement::Confinable {
+                name: "repo-only".to_string(),
+                stack: stack.clone(),
+            }
+        );
+        // The name is part of the requirement's identity: same stack, different
+        // policy name ⇒ distinct requirements (the dedup key `doctor` relies on).
+        assert_ne!(
+            HostRequirement::Confinable {
+                name: "repo-only".to_string(),
+                stack: stack.clone(),
+            },
+            HostRequirement::Confinable {
+                name: "web-net".to_string(),
+                stack,
+            }
         );
     }
 

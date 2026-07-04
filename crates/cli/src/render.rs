@@ -237,90 +237,133 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
 
 /// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
 /// not-ready verdicts. The caller derives the exit code from the report's own
-/// `is_ready()` (0 / 3) and hands the same report here; this renderer derives the
-/// per-row wording and the summary line from the findings, so there is **one**
-/// presentation path rather than two near-identical entry points.
+/// `is_ready()` (0 / 3) and hands the same report here; this renderer derives every
+/// row's glyph/columns and the two summary lines from the findings, so there is
+/// **one** presentation path rather than two near-identical entry points.
 ///
-/// The output is (ADR-0014 §8 shape): the `validate` confirmation line that the
-/// config is well-formed (a not-ready verdict means the *host* is the problem, not
-/// the config), the per-probe `readiness:` block, and a final summary. An empty
-/// probe set (no construct declared a host need) renders `readiness: ok
-/// (0 checks)` — truthful about the *empty* set rather than claiming checks passed.
+/// The shape mirrors the sibling `validate` reformat (`55055ad`, "option D"): a
+/// fixed-position glyph column (`✓`/`✗`), a per-check label (and, for a sandbox
+/// check, its policy name in its own aligned column), an aligned detail strip, and
+/// a two-line trailing summary — the config-verdict line `✓ <path>: valid` (a
+/// not-ready verdict means the *host* is the problem, not the config) followed by
+/// the readiness line. An empty probe set (no construct declared a host need) drops
+/// straight to those two summary lines with a `✓ ready — 0 of 0 checks passed`
+/// readiness line — truthful about the *empty* set rather than claiming checks
+/// passed.
 ///
-/// Slice C distinction (ADR-0014 §12): the two failing outcomes render with
-/// **different markers and different prose** because the operator's next action
-/// differs. [`ProbeOutcome::NotReady`] (the tool/backend is absent or cannot
-/// confine) shows `FAILED` — *install/provision it*. [`ProbeOutcome::Indeterminate`]
-/// (the probe itself could not run) shows `UNKNOWN` — *investigate why the probe
-/// could not run*. Both still gate exit 3 (the marker is the only difference, not
-/// the verdict). When any probe is indeterminate, the summary line adds a note
-/// that some checks could not be determined.
+/// Slice C distinction (ADR-0014 §12) is preserved in the readiness line rather
+/// than a per-row marker: both failing outcomes flip the row glyph to `✗` and gate
+/// exit 3, but a [`ProbeOutcome::Indeterminate`] probe (the probe itself could not
+/// run) still adds a "could not be determined" caveat to the summary — so the
+/// operator knows part of the gap is "investigate the probe", not "provision a
+/// tool".
 pub fn report(path: &str, report: &ReadinessReport) {
     let _ = write_report(&mut io::stdout(), path, report);
 }
 
 /// Render a readiness report to any sink (ADR-0014 §8) — the implementation behind
-/// [`report`], split out so the prose and markers are testable against an
-/// in-memory buffer. Derives ready/not-ready and every row's wording from the
-/// findings; carries no verdict argument of its own.
+/// [`report`], split out so the prose and glyphs are testable against an in-memory
+/// buffer. Composes the aligned check rows ([`readiness_rows`]), a blank separator
+/// when any row was written, then the two summary lines: `✓ <path>: valid` and the
+/// readiness line ([`readiness_line`]). The empty-probe-set case writes no rows and
+/// no separator, dropping straight to the two summary lines.
 fn write_report(out: &mut dyn Write, path: &str, report: &ReadinessReport) -> io::Result<()> {
-    writeln!(out, "{path}: valid")?;
-    if report.findings.is_empty() {
-        // An empty probe set: truthful about the empty set, not a passed-checks
-        // claim (ADR-0014 §11).
-        return writeln!(out, "readiness: ok (0 checks)");
+    let rows = readiness_rows(&report.findings);
+    for row in &rows {
+        writeln!(out, "{row}")?;
     }
-    writeln!(out, "readiness:")?;
-    for finding in &report.findings {
-        write_probe_row(out, finding)?;
+    if !rows.is_empty() {
+        writeln!(out)?;
     }
-    write_summary(out, &report.findings)
+    writeln!(out, "{}", valid_verdict(path))?;
+    writeln!(out, "{}", readiness_line(&report.findings))
 }
 
-/// The final summary line (ADR-0014 §8/§12). A ready report says all checks
-/// passed; a not-ready report says how many failed. When ≥1 probe was
-/// *indeterminate*, the not-ready line appends a note that some checks could not be
-/// determined — so the operator knows part of the gap is "investigate the probe",
-/// not "provision a tool", even though both count toward the same exit 3.
-fn write_summary(out: &mut dyn Write, findings: &[ProbeFinding]) -> io::Result<()> {
+/// The aligned readiness check rows — one `  {glyph} {label}  [{target}  → ]{detail}`
+/// line per finding, returning strings so a unit test pins them exactly (mirrors
+/// [`deprecation_lines`]). Empty input renders no lines.
+///
+/// The glyph is `✓` when the check passed the gate (`is_ready()`) and `✗` otherwise
+/// — the fixed-position left column a reader scans for faults. The `label` column is
+/// padded to the widest label; a sandbox finding then names its policy in a second
+/// column (padded to the widest target across the sandbox rows) and leads its detail
+/// with `→`. An executable finding carries no target, so its detail follows the
+/// label column directly — no spurious empty target column that would misalign it.
+/// The aligned "detail strip" is therefore the `→`/detail alignment **across the
+/// sandbox rows**; widths are measured with `.chars().count()` so the multi-byte
+/// glyphs never skew the columns.
+pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
+    let label_w = findings
+        .iter()
+        .map(|f| f.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let target_w = findings
+        .iter()
+        .filter_map(|f| f.target.as_deref())
+        .map(|t| t.chars().count())
+        .max()
+        .unwrap_or(0);
+    findings
+        .iter()
+        .map(|f| {
+            let glyph = if f.outcome.is_ready() { '✓' } else { '✗' };
+            match &f.target {
+                Some(target) => format!(
+                    "  {glyph} {label:<label_w$}  {target:<target_w$}  → {reason}",
+                    label = f.label,
+                    reason = f.reason,
+                ),
+                None => format!(
+                    "  {glyph} {label:<label_w$}  {reason}",
+                    label = f.label,
+                    reason = f.reason,
+                ),
+            }
+        })
+        .collect()
+}
+
+/// The readiness summary line (ADR-0014 §8/§12), the second of the two trailing
+/// lines. A ready report (no failing check) says `✓ ready — N of M checks passed`
+/// (covering the empty set as `✓ ready — 0 of 0 checks passed`). A not-ready report
+/// says `✗ not ready — K of M checks passed (J failed: <names>)`, where `<names>`
+/// lists each failing check's identity ([`finding_id`]) in finding order so the
+/// operator knows which one(s) to act on. When ≥1 probe was *indeterminate*, the
+/// parenthetical appends `; N could not be determined` — preserving the Slice C
+/// caveat that part of the gap is "investigate the probe", not "provision a tool",
+/// even though both count toward the same exit 3.
+pub(crate) fn readiness_line(findings: &[ProbeFinding]) -> String {
     let total = findings.len();
-    let failed = findings.iter().filter(|f| !f.outcome.is_ready()).count();
+    let passed = findings.iter().filter(|f| f.outcome.is_ready()).count();
+    let failed = total - passed;
     if failed == 0 {
-        return writeln!(out, "ready: {total} of {total} checks passed");
+        return format!("✓ ready — {passed} of {total} checks passed");
     }
+    let names: Vec<String> = findings
+        .iter()
+        .filter(|f| !f.outcome.is_ready())
+        .map(finding_id)
+        .collect();
+    let mut detail = format!("{failed} failed: {}", names.join(", "));
     let indeterminate = findings
         .iter()
         .filter(|f| matches!(f.outcome, ProbeOutcome::Indeterminate))
         .count();
-    if indeterminate == 0 {
-        writeln!(out, "not ready: {failed} of {total} checks failed")
-    } else {
-        writeln!(
-            out,
-            "not ready: {failed} of {total} checks failed \
-             ({indeterminate} could not be determined)"
-        )
+    if indeterminate > 0 {
+        detail.push_str(&format!("; {indeterminate} could not be determined"));
     }
+    format!("✗ not ready — {passed} of {total} checks passed ({detail})")
 }
 
-/// One `readiness:` block row: the probe label, its status marker, and its reason
-/// (ADR-0014 §8 example shape). The three outcomes map to three honest markers
-/// (ADR-0014 §12): a ready probe shows `ok`; a not-ready probe (tool absent /
-/// cannot confine) shows `FAILED`; an indeterminate probe (the probe itself could
-/// not run) shows `UNKNOWN`. Both failing markers gate exit 3 alike (ADR-0014 §6) —
-/// the marker only tells the operator *which* action the row calls for. The reason
-/// string already carries the specific detail; it is surfaced verbatim.
-fn write_probe_row(out: &mut dyn Write, finding: &ProbeFinding) -> io::Result<()> {
-    let status = match finding.outcome {
-        ProbeOutcome::Ready => "ok",
-        ProbeOutcome::NotReady => "FAILED",
-        ProbeOutcome::Indeterminate => "UNKNOWN",
-    };
-    writeln!(
-        out,
-        "  {:<10} {:<8} ({})",
-        finding.label, status, finding.reason
-    )
+/// One failing check's identity for the readiness-line name list, sharing the row's
+/// `label`/`target` pair: `sandbox/<policy>` for a sandbox finding, the bare tool
+/// name for an executable.
+fn finding_id(finding: &ProbeFinding) -> String {
+    match &finding.target {
+        Some(target) => format!("{}/{}", finding.label, target),
+        None => finding.label.clone(),
+    }
 }
 
 /// One descriptive line per configured service (name, trigger kind, working
@@ -503,102 +546,213 @@ mod tests {
         String::from_utf8(buf).expect("utf-8")
     }
 
+    /// An executable finding (no target — its label is its identity).
     fn finding(label: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
         ProbeFinding {
             label: label.to_string(),
+            target: None,
             outcome,
             reason: reason.to_string(),
         }
     }
 
+    /// A sandbox finding, labelled `sandbox` and naming its policy as the target.
+    fn sandbox(policy: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
+        ProbeFinding {
+            label: "sandbox".to_string(),
+            target: Some(policy.to_string()),
+            outcome,
+            reason: reason.to_string(),
+        }
+    }
+
+    /// The byte offset of the (multi-byte) glyph on a rendered row — the fixed
+    /// left column both `✓` and `✗` occupy. `find` on either finds the first, and a
+    /// row carries exactly one, so this is the glyph's column.
+    fn glyph_offset(row: &str) -> usize {
+        row.find(['✓', '✗']).expect("each row carries a glyph")
+    }
+
     #[test]
-    fn ready_report_with_no_probes_says_zero_checks() {
+    fn ready_report_with_no_probes_shows_the_two_line_zero_check_summary() {
+        // An interval-only config declares no host need. The report
+        // drops straight to the two summary lines — no rows, no leading blank — with
+        // a zero-count readiness line (vacuously ready, exit 0).
         let report = ReadinessReport { findings: vec![] };
         let text = report_to_string("afkd.conf", &report);
-        assert!(text.contains("afkd.conf: valid"));
-        assert!(text.contains("readiness: ok (0 checks)"));
+        assert_eq!(text, "✓ afkd.conf: valid\n✓ ready — 0 of 0 checks passed\n");
     }
 
     #[test]
-    fn ready_report_with_probes_lists_each_ok_and_a_passed_summary() {
-        let report = ReadinessReport {
-            findings: vec![finding(
+    fn rows_share_a_fixed_glyph_column_regardless_of_label_or_target_width() {
+        // Every row begins (after indentation) with `✓`/`✗` in a fixed column,
+        // even with wildly unequal label and target widths.
+        let rows = readiness_rows(&[
+            finding("x", ProbeOutcome::Ready, "resolved at /x, runnable"),
+            sandbox(
+                "a-much-longer-policy-name",
+                ProbeOutcome::NotReady,
+                "no confinement backend on this host",
+            ),
+        ]);
+        assert!(rows[0].contains('✓'));
+        assert!(rows[1].contains('✗'), "a failing row flips its glyph");
+        assert_eq!(
+            glyph_offset(&rows[0]),
+            glyph_offset(&rows[1]),
+            "the glyph column is shared across the set: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn each_sandbox_row_names_its_own_policy() {
+        // Two sandbox checks for two different policies render as two distinct
+        // rows, each naming its policy — never collapsing into identical text.
+        let rows = readiness_rows(&[
+            sandbox(
+                "afkd_selfdev",
+                ProbeOutcome::Ready,
+                "confinable on this host",
+            ),
+            sandbox(
+                "lunchbox_dev",
+                ProbeOutcome::Ready,
+                "confinable on this host",
+            ),
+        ]);
+        assert!(rows[0].contains("afkd_selfdev"), "{}", rows[0]);
+        assert!(rows[1].contains("lunchbox_dev"), "{}", rows[1]);
+        assert_ne!(rows[0], rows[1]);
+    }
+
+    #[test]
+    fn executable_rows_carry_no_target_column() {
+        // An executable row keeps its tool name as label and its detail follows
+        // the label column directly — it is not pushed out to the sandbox detail
+        // column (no spurious empty target padding).
+        let rows = readiness_rows(&[
+            finding(
                 "claude",
                 ProbeOutcome::Ready,
-                "resolved and runnable",
-            )],
-        };
-        let text = report_to_string("afkd.conf", &report);
-        assert!(text.contains("readiness:\n"));
-        assert!(text.contains("claude"));
-        assert!(text.contains("ok"));
-        assert!(text.contains("resolved and runnable"));
-        assert!(text.contains("ready: 1 of 1 checks passed"));
+                "resolved at /usr/bin/claude, runnable",
+            ),
+            sandbox(
+                "afkd_selfdev",
+                ProbeOutcome::Ready,
+                "confinable on this host",
+            ),
+        ]);
+        // The exec detail starts at the target-column position (right after the label
+        // column), strictly before where the sandbox row's `→` detail begins.
+        let exec_detail = rows[0].find("resolved").expect("exec detail present");
+        let arrow = rows[1].find('→').expect("sandbox arrow present");
+        assert!(
+            exec_detail < arrow,
+            "exec detail not pushed to the sandbox detail column: {rows:?}"
+        );
     }
 
     #[test]
-    fn not_ready_distinguishes_failed_from_unknown_and_counts_both() {
-        // A mixed report: one ready, one not-ready, one indeterminate. Slice C
-        // (ADR-0014 §12): the not-ready row shows FAILED and the indeterminate row
-        // shows UNKNOWN — distinct markers, because the operator's next action
-        // differs (provision the tool vs. investigate the probe). Both still count
-        // toward the failure total, and the summary notes the indeterminate one.
+    fn the_arrow_aligns_across_sandbox_rows() {
+        // With unequal target widths, the `→` starts at the same offset on every
+        // sandbox row (the detail reads as a vertical strip).
+        let rows = readiness_rows(&[
+            sandbox("x", ProbeOutcome::Ready, "confinable on this host"),
+            sandbox(
+                "a-much-longer-policy-name",
+                ProbeOutcome::NotReady,
+                "no confinement backend on this host",
+            ),
+        ]);
+        let arrows: Vec<usize> = rows
+            .iter()
+            .map(|r| r.find('→').expect("each sandbox row has an arrow"))
+            .collect();
+        assert_eq!(
+            arrows[0], arrows[1],
+            "the `→` column is shared across the sandbox rows: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_full_ready_report_ends_with_exactly_two_summary_lines() {
+        // A passing report ends with the config-verdict line then the ready
+        // readiness line, and only those two summary lines (the `✓`/`✗` glyph appears
+        // once per check row plus once per summary line — never a stray third).
         let report = ReadinessReport {
             findings: vec![
-                finding("true", ProbeOutcome::Ready, "ran"),
-                finding("claude", ProbeOutcome::NotReady, "not found on PATH"),
+                finding("claude", ProbeOutcome::Ready, "resolved at /c, runnable"),
+                sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
+            ],
+        };
+        let text = report_to_string("~/.afkd/afkd.conf", &report);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        let last_two = &lines[lines.len() - 2..];
+        assert_eq!(last_two[0], "✓ ~/.afkd/afkd.conf: valid");
+        assert_eq!(last_two[1], "✓ ready — 2 of 2 checks passed");
+    }
+
+    #[test]
+    fn readiness_line_reports_all_passed_when_ready() {
+        // An all-pass report's readiness line is `✓ ready — N of M` with N == M.
+        let findings = vec![
+            finding("claude", ProbeOutcome::Ready, "runnable"),
+            sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
+        ];
+        assert_eq!(readiness_line(&findings), "✓ ready — 2 of 2 checks passed");
+    }
+
+    #[test]
+    fn not_ready_line_names_each_failing_check() {
+        // A report with a failing sandbox row and a failing executable ends with
+        // `✗ not ready — K of M checks passed (J failed: <names>)`, where `<names>`
+        // is `sandbox/<policy>` and the bare tool name, comma-joined in finding order.
+        let report = ReadinessReport {
+            findings: vec![
+                finding("true", ProbeOutcome::Ready, "resolved at /t, runnable"),
+                sandbox(
+                    "afkd_selfdev",
+                    ProbeOutcome::NotReady,
+                    "no confinement backend on this host",
+                ),
                 finding(
-                    "sandbox",
-                    ProbeOutcome::Indeterminate,
-                    "probe spawn timed out",
+                    "claude",
+                    ProbeOutcome::NotReady,
+                    "`claude` was not found on PATH",
                 ),
             ],
         };
         let text = report_to_string("afkd.conf", &report);
-        assert!(text.contains("afkd.conf: valid"));
-        // The ready row, the not-ready marker, and the indeterminate marker each
-        // appear exactly once — the two failing outcomes are visually distinct.
-        assert_eq!(
-            text.matches("FAILED").count(),
-            1,
-            "the not-ready row marker"
+        // The failing sandbox row shows `✗` and states its cause.
+        assert!(text.contains("✗ sandbox"), "{text}");
+        assert!(
+            text.contains("→ no confinement backend on this host"),
+            "{text}"
         );
-        assert_eq!(
-            text.matches("UNKNOWN").count(),
-            1,
-            "the indeterminate marker"
+        // The readiness line names both failing checks, comma-joined, in order.
+        assert!(
+            text.contains(
+                "✗ not ready — 1 of 3 checks passed (2 failed: sandbox/afkd_selfdev, claude)"
+            ),
+            "{text}"
         );
-        // Each row surfaces its own reason verbatim.
-        assert!(text.contains("not found on PATH"));
-        assert!(text.contains("probe spawn timed out"));
-        // Both gaps count toward exit 3, and the summary flags the indeterminate one.
-        assert!(text.contains("not ready: 2 of 3 checks failed"));
-        assert!(text.contains("could not be determined"));
-        assert!(text.contains("(1 could not be determined)"));
+        // No indeterminate probe ⇒ no "could not be determined" note.
+        assert!(!text.contains("could not be determined"), "{text}");
     }
 
     #[test]
-    fn not_ready_with_only_determinate_failures_omits_the_indeterminate_note() {
-        // When nothing is indeterminate, the summary is the plain failure count with
-        // no "could not be determined" note — that note is reserved for the
-        // investigate-the-probe case (ADR-0014 §12).
-        let report = ReadinessReport {
-            findings: vec![
-                finding("claude", ProbeOutcome::NotReady, "not found on PATH"),
-                finding("sandbox", ProbeOutcome::NotReady, "no backend can confine"),
-            ],
-        };
-        let text = report_to_string("afkd.conf", &report);
+    fn not_ready_line_appends_the_indeterminate_caveat() {
+        // An indeterminate check still counts as a failure (`✗`) but its
+        // "could not be determined" note is appended inside the parenthetical, so the
+        // operator knows part of the gap is "investigate the probe" (ADR-0014 §12).
+        let findings = vec![
+            finding("claude", ProbeOutcome::NotReady, "not found on PATH"),
+            finding("git", ProbeOutcome::Indeterminate, "could not be run"),
+        ];
         assert_eq!(
-            text.matches("FAILED").count(),
-            2,
-            "both are determinate gaps"
-        );
-        assert!(!text.contains("UNKNOWN"));
-        assert!(text.contains("not ready: 2 of 2 checks failed"));
-        assert!(
-            !text.contains("could not be determined"),
-            "no indeterminate probe ⇒ no note"
+            readiness_line(&findings),
+            "✗ not ready — 0 of 2 checks passed \
+             (2 failed: claude, git; 1 could not be determined)"
         );
     }
 
