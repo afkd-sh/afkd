@@ -2,7 +2,7 @@
 //! `ConfigError` banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
-use afkd_app::afkd_config::ConfigError;
+use afkd_app::afkd_config::{ConfigError, ConfigWarning};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
     ServiceDescription,
@@ -153,11 +153,86 @@ pub fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
-/// The `validate` success line (ADR-0010): a single confirmation to stdout that
-/// the named config parsed, resolved, and constructed cleanly. The caller exits
-/// with success.
-pub fn valid(path: &str) {
-    println!("{path}: valid");
+/// Render the full `validate` report: the deprecation-warning card (one aligned
+/// `⚠ path:line … → use` line per occurrence) to **stderr**, then the `✓ path: valid`
+/// verdict to **stdout**, then — when any warning is present — the `⚠ N deprecated
+/// keys (…)` caveat to **stderr**. Warnings and caveat share the stderr block so the
+/// column alignment is computed and printed together; the verdict rides stdout, the
+/// established "notices to stderr, verdict to stdout" split.
+///
+/// The `⚠`/`✓` glyphs and the column alignment live **here** (the layer that owns
+/// terminal presentation); the *wording* is composed from [`ConfigWarning`]'s own
+/// accessors, never re-phrased.
+pub fn validate_report(path: &str, warnings: &[ConfigWarning]) {
+    for line in deprecation_lines(warnings) {
+        eprintln!("{line}");
+    }
+    println!("{}", valid_verdict(path));
+    if let Some(caveat) = deprecation_caveat(warnings) {
+        eprintln!("{caveat}");
+    }
+}
+
+/// The `✓ <path>: valid` verdict line — the single confirmation that the named config
+/// parsed, resolved, and constructed cleanly (ADR-0010). Split out so its exact text
+/// is assertable without capturing process stdout.
+pub(crate) fn valid_verdict(path: &str) -> String {
+    format!("✓ {path}: valid")
+}
+
+/// Render the deprecation warnings as an aligned card: one `⚠ <path:line>  <deprecated
+/// key … in …>  → use <preferred>` line per occurrence, with the `path:line` and the
+/// `deprecated key` body each padded into a column so the `→ use` fixes line up
+/// vertically across the **whole set**. Empty input renders no lines.
+///
+/// Alignment is a set-level property (the columns are the max widths over every
+/// warning), which is why this takes the whole slice rather than formatting one
+/// warning at a time. The wording is [`ConfigWarning`]'s to phrase (via its
+/// accessors); this only measures, pads, and prefixes the glyph.
+pub(crate) fn deprecation_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    let w1 = warnings
+        .iter()
+        .map(|w| w.location().chars().count())
+        .max()
+        .unwrap_or(0);
+    let w2 = warnings
+        .iter()
+        .map(|w| w.deprecation_note().chars().count())
+        .max()
+        .unwrap_or(0);
+    warnings
+        .iter()
+        .map(|w| {
+            format!(
+                "  ⚠ {loc:<w1$}  {note:<w2$}  → {fix}",
+                loc = w.location(),
+                note = w.deprecation_note(),
+                fix = w.fix_note(),
+            )
+        })
+        .collect()
+}
+
+/// The `⚠ N deprecated keys (<distinct mappings>)` caveat summarizing the warnings:
+/// `N` is the total count and the parenthetical lists the distinct
+/// deprecated→preferred mappings actually present, deduplicated in first-encounter
+/// order. `None` when there are no warnings (the caveat only appears when N ≥ 1).
+pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    let mut mappings: Vec<String> = Vec::new();
+    for w in warnings {
+        let mapping = w.mapping();
+        if !mappings.contains(&mapping) {
+            mappings.push(mapping);
+        }
+    }
+    Some(format!(
+        "⚠ {} deprecated keys ({})",
+        warnings.len(),
+        mappings.join(", ")
+    ))
 }
 
 /// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
@@ -570,6 +645,130 @@ mod tests {
             !line.contains('—'),
             "no em dash in the service line: {line:?}"
         );
+    }
+
+    /// A `DeprecatedServiceKey` warning fixture for the card renderers.
+    fn dep(
+        file: &str,
+        line: usize,
+        deprecated: &'static str,
+        preferred: &'static str,
+        service: &str,
+    ) -> ConfigWarning {
+        ConfigWarning::DeprecatedServiceKey {
+            deprecated,
+            preferred,
+            service: service.to_string(),
+            line,
+            file: std::path::PathBuf::from(file),
+        }
+    }
+
+    #[test]
+    fn deprecation_lines_pins_the_card_layout() {
+        // The exact per-occurrence line shape — `⚠`, `path:line`, the
+        // `deprecated key … in …` body, and the `→ use …` fix.
+        let warnings = vec![
+            dep("a.conf", 3, "root", "work_dir", "web"),
+            dep("b.conf", 12, "on_trigger", "run", "worker"),
+        ];
+        let lines = deprecation_lines(&warnings);
+        assert_eq!(
+            lines,
+            vec![
+                "  ⚠ a.conf:3   deprecated key `root` in `web`           → use `work_dir`"
+                    .to_string(),
+                "  ⚠ b.conf:12  deprecated key `on_trigger` in `worker`  → use `run`".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn deprecation_lines_disambiguate_same_line_in_different_files() {
+        // Two occurrences on the SAME per-file line but in DIFFERENT files
+        // render with DISTINCT `path:line` prefixes — the bug being fixed.
+        let warnings = vec![
+            dep("a.conf", 1, "root", "work_dir", "sa"),
+            dep("b.conf", 1, "root", "work_dir", "sb"),
+        ];
+        let lines = deprecation_lines(&warnings);
+        assert!(lines[0].contains("a.conf:1"), "{}", lines[0]);
+        assert!(lines[1].contains("b.conf:1"), "{}", lines[1]);
+        assert_ne!(lines[0], lines[1]);
+    }
+
+    #[test]
+    fn deprecation_lines_align_the_arrow_and_body_columns() {
+        // With deliberately unequal `path:line` and service-name widths, the
+        // `→` and the body column start at the same byte offset on every line.
+        let warnings = vec![
+            dep("short.conf", 1, "root", "work_dir", "x"),
+            dep(
+                "a-much-longer-file.conf",
+                200,
+                "on_trigger",
+                "run",
+                "a-long-service-name",
+            ),
+        ];
+        let lines = deprecation_lines(&warnings);
+        let arrow_offsets: Vec<usize> = lines
+            .iter()
+            .map(|l| l.find('→').expect("each line has an arrow"))
+            .collect();
+        assert_eq!(
+            arrow_offsets[0], arrow_offsets[1],
+            "the `→` column is shared across the set: {lines:?}"
+        );
+        // The body column (after the `⚠ path:line  ` prefix) also aligns: the
+        // "deprecated key" body starts at the same offset on every line.
+        let body_offsets: Vec<usize> = lines
+            .iter()
+            .map(|l| l.find("deprecated key").expect("each line names the key"))
+            .collect();
+        assert_eq!(body_offsets[0], body_offsets[1], "{lines:?}");
+    }
+
+    #[test]
+    fn a_single_warning_still_renders_sensibly() {
+        // An isolated warning aligns to its own widths (no panic, no padding
+        // artifacts) and still carries the glyph, body, and fix.
+        let lines = deprecation_lines(&[dep("only.conf", 9, "root", "work_dir", "svc")]);
+        assert_eq!(
+            lines,
+            vec!["  ⚠ only.conf:9  deprecated key `root` in `svc`  → use `work_dir`".to_string()]
+        );
+    }
+
+    #[test]
+    fn valid_verdict_carries_the_check_glyph_and_path() {
+        // The verdict line is `✓ <path>: valid`.
+        assert_eq!(valid_verdict("other.conf"), "✓ other.conf: valid");
+    }
+
+    #[test]
+    fn deprecation_caveat_lists_distinct_deduped_mappings_in_encounter_order() {
+        // `N` is the total count; the parenthetical lists the DISTINCT
+        // deprecated→preferred mappings in first-encounter order, deduplicated even
+        // though `root` appears twice.
+        let warnings = vec![
+            dep("a.conf", 1, "root", "work_dir", "sa"),
+            dep("a.conf", 5, "on_trigger", "run", "sa"),
+            dep("b.conf", 1, "root", "work_dir", "sb"),
+        ];
+        assert_eq!(
+            deprecation_caveat(&warnings),
+            Some("⚠ 3 deprecated keys (root→work_dir, on_trigger→run)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_clean_config_renders_no_card_and_no_caveat() {
+        // Empty warnings ⇒ no `⚠` lines and no caveat (the caveat only appears
+        // when N ≥ 1); the verdict is still produced by its own helper.
+        assert!(deprecation_lines(&[]).is_empty());
+        assert_eq!(deprecation_caveat(&[]), None);
+        assert_eq!(valid_verdict("clean.conf"), "✓ clean.conf: valid");
     }
 
     #[test]

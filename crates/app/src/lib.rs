@@ -139,19 +139,34 @@ const WATCH_KIND: &str = "watch";
 /// A missing or unreadable main file surfaces as a structured
 /// [`ConfigError::ReadMainConfig`] (ADR-0002/0003), not as a generic error.
 ///
-/// This is the **single chokepoint** every config-loading command funnels through
-/// — the run path (`cli::run_mode → load`) and the diagnostics
-/// (`validate`/`doctor → load_and_build → load`) — so any non-fatal
-/// [`ConfigWarning`] the load raises (currently deprecated `service`-key spellings)
-/// is emitted to stderr **here**, reaching every surface with no CLI wiring churn.
-/// The warning is non-fatal by construction: it is emitted only on the `Ok` path,
-/// then the `Config` is returned unchanged.
+/// The run/reload chokepoint (`cli::run_mode → load`, `build_reload → load`): it
+/// pairs the shared [`load_returning`] body with [`emit_config_warnings`], so any
+/// non-fatal [`ConfigWarning`] the load raises (currently deprecated `service`-key
+/// spellings) is printed to stderr **here** as a plain per-warning line. The
+/// diagnostics surfaces load through the same body but choose their own presentation:
+/// `validate` **returns** the warnings for the CLI to *card*, and `doctor` emits them
+/// itself — so this `load` stays the emitting path for `run`/reload without
+/// double-printing on `validate`. The warning is non-fatal by construction: it rides
+/// only the `Ok` path, then the `Config` is returned unchanged.
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
-    let (config, warnings) = ConfigLoader::builder()
-        .root(path.as_ref().to_path_buf())
-        .load_with_warnings()?;
+    let (config, warnings) = load_returning(path)?;
     emit_config_warnings(&warnings);
     Ok(config)
+}
+
+/// Load and validate the configuration at `path`, **returning** any non-fatal
+/// [`ConfigWarning`]s the load raised rather than emitting them.
+///
+/// The one load body [`load`] and [`load_and_build`] share. [`load`] pairs it with
+/// [`emit_config_warnings`] (the run/reload chokepoint's stderr behaviour, unchanged);
+/// the `validate` surface returns the warnings so the CLI can *card* them without a
+/// double print, and `doctor` emits them itself. Splitting emission from loading is
+/// what keeps a single load path while letting each surface choose how to surface a
+/// warning.
+fn load_returning(path: impl AsRef<Path>) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    ConfigLoader::builder()
+        .root(path.as_ref().to_path_buf())
+        .load_with_warnings()
 }
 
 /// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
@@ -193,19 +208,30 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 ///
 /// Named `validate` to mirror the `validate` command word, paired with [`run`]
 /// as the two public command backends (ADR-0010).
-pub fn validate(path: impl AsRef<Path>) -> Result<(), ConfigError> {
-    load_and_build(path)?;
-    Ok(())
+///
+/// Returns the non-fatal [`ConfigWarning`]s the load raised (currently deprecated
+/// `service`-key spellings) **without emitting them** — the CLI's `validate` surface
+/// *cards* them (glyph, `path:line` column alignment, and a verdict/caveat summary),
+/// so emitting here too would double-print. Callers that only care whether the config
+/// is well-formed can discard the `Ok` value.
+pub fn validate(path: impl AsRef<Path>) -> Result<Vec<ConfigWarning>, ConfigError> {
+    let (_services, warnings) = load_and_build(path)?;
+    Ok(warnings)
 }
 
 /// The shared front-half both [`validate`] and [`doctor`] drive: load the config
-/// and construct it through `build_services`, returning the built services on
-/// success (or the structured [`ConfigError`] the first failing layer raises).
+/// (via [`load_returning`], **without** emitting warnings) and construct it through
+/// `build_services`, returning the built services paired with the load's non-fatal
+/// [`ConfigWarning`]s (or the structured [`ConfigError`] the first failing layer
+/// raises).
 ///
 /// Factored out so `validate` and `doctor` reuse the ADR-0010 load + construct
 /// path **verbatim** — there is one construction path, not two copies that could
-/// drift, and `doctor` builds the graph exactly **once**. `validate` discards the
-/// result; `doctor` walks the returned graph reading each node's stored
+/// drift, and `doctor` builds the graph exactly **once**. Both surfaces get the
+/// warnings back so each chooses its own presentation (`validate` cards them, `doctor`
+/// emits them); neither double-prints, because this front-half does not emit.
+/// `validate` discards the services; `doctor` walks the returned graph reading each
+/// node's stored
 /// host-readiness requirement data (ADR-0014 §3/§7) before the construction is
 /// dropped.
 ///
@@ -220,13 +246,19 @@ pub fn validate(path: impl AsRef<Path>) -> Result<(), ConfigError> {
 /// **reads** the resolved skill manifests (read-only — no spawn, no network, no
 /// mutation, no staging) at build time, so `doctor` sees the declared host
 /// executables while the hermeticity contract is preserved.
-fn load_and_build(path: impl AsRef<Path>) -> Result<Vec<SupervisedService>, ConfigError> {
-    let config = load(path)?;
+fn load_and_build(
+    path: impl AsRef<Path>,
+) -> Result<(Vec<SupervisedService>, Vec<ConfigWarning>), ConfigError> {
+    // Load **without** emitting warnings: `validate` returns them for the CLI to card
+    // and `doctor` emits them itself, so this shared front-half must not print (a
+    // `load` here would double-print on both surfaces).
+    let (config, warnings) = load_returning(path)?;
     // A plain, unconfined chokepoint: construction never spawns, so no backend is
     // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
     let process_groups = ChildProcessGroups::new();
-    // Drive both validation layers and return the built services.
-    build_services(&config, &process_groups, None, None)
+    // Drive both validation layers and return the built services with the warnings.
+    let services = build_services(&config, &process_groups, None, None)?;
+    Ok((services, warnings))
 }
 
 /// Host-readiness diagnosis (ADR-0014): `doctor` is **`validate` plus a readiness
@@ -258,7 +290,10 @@ pub fn doctor(path: impl AsRef<Path>) -> Result<ReadinessReport, ConfigError> {
     // ConfigError and the host is never probed (ADR-0014 §3). Then walk the built
     // graph, reading each node's stored host-requirement DATA (gathered at build
     // time from the standalone `DeclaresHostNeeds` impls + composed sandbox stacks).
-    let services = load_and_build(path)?;
+    let (services, warnings) = load_and_build(path)?;
+    // `load_and_build` no longer emits warnings (so `validate` can card them); `doctor`
+    // keeps today's plain per-warning stderr behaviour by emitting them itself here.
+    emit_config_warnings(&warnings);
     let requirements = gather_host_requirements(&services);
     // Readiness pass: select the platform backend the sandbox probe dry-runs
     // against, then drive the system-side executor over every declaration. A fresh

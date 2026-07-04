@@ -204,6 +204,13 @@ pub(crate) struct DeprecatedKey {
     pub service: String,
     /// Line the deprecated key appears on.
     pub line: usize,
+    /// The source file the deprecated key was written in. A `PathBuf::new()`
+    /// placeholder at parse time (the grammar sees no file identity), always
+    /// overwritten by [`crate::resolve::Walk::splice`] — the sole parse→raw path,
+    /// the same seam `stamp_fail_file` stamps [`Step::Fail`] at — with the actual
+    /// including file, so a deprecation in an `include`d file carries that file's
+    /// path (mirroring `Step::Fail`'s file slot).
+    pub file: PathBuf,
 }
 
 /// A repeated single-instance block recorded by the grammar for
@@ -529,6 +536,8 @@ impl Productions<'_> {
                             preferred: "work_dir",
                             service: name.clone(),
                             line: tok.line,
+                            // Overwritten with the including file in `splice`.
+                            file: PathBuf::new(),
                         });
                     }
                     "trigger" => {
@@ -591,6 +600,8 @@ impl Productions<'_> {
                             preferred: "run",
                             service: name.clone(),
                             line: tok.line,
+                            // Overwritten with the including file in `splice`.
+                            file: PathBuf::new(),
                         });
                     }
                     "init" => {
@@ -4955,7 +4966,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
 
     /// A `root`-only service raises exactly one `DeprecatedServiceKey`
     /// (`root` → `work_dir`), and an `on_trigger`-only service one (`on_trigger` →
-    /// `run`); each rendered message says "is deprecated" and names both keys. The
+    /// `run`); each rendered message says "deprecated key" and names both keys. The
     /// config still loads (non-fatal).
     #[test]
     fn each_deprecated_alias_records_one_specific_warning() {
@@ -4968,10 +4979,13 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 preferred: "work_dir",
                 service: "s".to_string(),
                 line: 1,
+                // The MemoryLoader root the test helper loads (`splice` stamps it).
+                file: std::path::PathBuf::from("afkd.conf"),
             }]
         );
         let rendered = warnings[0].to_string();
-        assert!(rendered.contains("is deprecated"), "{rendered}");
+        assert!(rendered.contains("deprecated key"), "{rendered}");
+        assert!(rendered.contains("use `work_dir`"), "{rendered}");
         assert!(
             rendered.contains("root") && rendered.contains("work_dir"),
             "{rendered}"
@@ -4988,6 +5002,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 preferred: "run",
                 service: "s".to_string(),
                 line: 1,
+                file: std::path::PathBuf::from("afkd.conf"),
             }]
         );
     }
@@ -5045,6 +5060,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 preferred: "run",
                 service: "s".to_string(),
                 line: 1,
+                file: std::path::PathBuf::from("afkd.conf"),
             }]
         );
     }

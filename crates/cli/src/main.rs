@@ -94,8 +94,8 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
     // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
     // `.afkd` knowledge here).
     let path = resolve_config_path(path)?;
-    afkd_app::validate(&path)?;
-    render::valid(&path.display().to_string());
+    let warnings = afkd_app::validate(&path)?;
+    render::validate_report(&path.display().to_string(), &warnings);
     Ok(Outcome::Success)
 }
 

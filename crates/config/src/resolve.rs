@@ -168,7 +168,14 @@ impl Walk<'_> {
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) -> Result<(), ConfigError> {
         self.raw.unknown_props.extend(parsed.unknown_props);
         self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
-        self.raw.deprecations.extend(parsed.deprecations);
+        // Stamp each deprecation with the including file before pushing — the same
+        // seam `stamp_fail_file` fills `Step::Fail`'s file slot at, and the only
+        // place the file identity is available. `deprecations` is a flat list, so a
+        // straight loop suffices (no recursion into step bodies).
+        for mut dep in parsed.deprecations {
+            dep.file = file.to_path_buf();
+            self.raw.deprecations.push(dep);
+        }
         for item in parsed.items {
             match item {
                 Item::Workflow(mut wf) => {
@@ -284,6 +291,41 @@ mod tests {
                 assert_eq!(file.as_deref(), Some(std::path::Path::new("sub.conf")));
             }
             other => panic!("expected a stamped fail, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn splice_stamps_deprecations_with_the_including_file() {
+        // Two services using the deprecated `root` key on the SAME
+        // per-file line (line 1) but in DIFFERENT included files must carry
+        // different `file`s — the flat per-file line number alone hides which file
+        // to edit. `splice` stamps each deprecation with its including file.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", r#"service sa { trigger interval { } root "/a" }"#)
+            .with("b.conf", r#"service sb { trigger interval { } root "/b" }"#);
+        let (_, warnings) = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_with_warnings()
+            .unwrap();
+        assert_eq!(warnings.len(), 2, "one per deprecated occurrence");
+        match (&warnings[0], &warnings[1]) {
+            (
+                ConfigWarning::DeprecatedServiceKey {
+                    line: la, file: fa, ..
+                },
+                ConfigWarning::DeprecatedServiceKey {
+                    line: lb, file: fb, ..
+                },
+            ) => {
+                // Same per-file line, different source files — the disambiguation.
+                assert_eq!(*la, 1);
+                assert_eq!(*lb, 1);
+                assert_eq!(fa, std::path::Path::new("a.conf"));
+                assert_eq!(fb, std::path::Path::new("b.conf"));
+                assert_ne!(fa, fb);
+            }
         }
     }
 

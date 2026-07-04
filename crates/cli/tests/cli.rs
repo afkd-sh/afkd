@@ -336,15 +336,18 @@ fn help_succeeds_even_with_a_broken_config_present() {
 #[test]
 fn validate_on_a_valid_config_succeeds_with_confirmation() {
     // No `[PATH]` ⇒ the ADR-0020 §2 default: the binary resolves
-    // `<HOME>/.afkd/afkd.conf`, which `home_with_config` seeded.
+    // `<HOME>/.afkd/afkd.conf`, which `home_with_config` seeded. The service uses the
+    // PREFERRED `run` spelling so the config is genuinely clean.
     cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
     ))
     .arg("validate")
     .assert()
     .code(0)
     .stdout(predicate::str::contains("afkd.conf"))
-    .stdout(predicate::str::contains("valid"));
+    .stdout(predicate::str::contains("valid"))
+    // A clean config prints the verdict with no deprecation card.
+    .stderr(predicate::str::contains("⚠").not());
 }
 
 #[test]
@@ -358,7 +361,9 @@ fn validate_with_an_explicit_path_validates_that_file() {
     .arg("other.conf")
     .assert()
     .code(0)
-    .stdout(predicate::str::contains("other.conf: valid"));
+    .stdout(predicate::str::contains("other.conf: valid"))
+    // No deprecation card for a config with no deprecated keys.
+    .stderr(predicate::str::contains("⚠").not());
 }
 
 #[test]
@@ -448,20 +453,29 @@ fn validate_returns_immediately_without_polling() {
 #[test]
 fn validate_surfaces_config_deprecation_warnings_to_stderr() {
     // A config using the deprecated `root`/`on_trigger`
-    // aliases still validates (exit 0) — the warning is non-fatal — and the specific
-    // deprecation lines reach stderr, naming both the deprecated key and its
-    // preferred replacement (not a bare "is deprecated" substring).
+    // aliases still validates (exit 0) — the warning is non-fatal — and the reformatted
+    // card reaches stderr: the `⚠` glyph, the `deprecated key … → use …` body naming
+    // both keys and both replacements, and the `⚠ N deprecated keys (…)` caveat. The
+    // `✓ … valid` verdict rides stdout. The old "is deprecated" wording is gone.
     cmd_with_home(&home_with_config(
         r#"service watcher { trigger interval { every 1s } root "/tmp" on_trigger { run_cmd "true" } }"#,
     ))
     .arg("validate")
     .assert()
     .code(0)
+    .stdout(predicate::str::contains("✓"))
+    .stdout(predicate::str::contains("afkd.conf: valid"))
+    .stderr(predicate::str::contains("⚠"))
+    .stderr(predicate::str::contains("deprecated key"))
     .stderr(predicate::str::contains("`on_trigger`"))
     .stderr(predicate::str::contains("`run`"))
     .stderr(predicate::str::contains("`root`"))
     .stderr(predicate::str::contains("`work_dir`"))
-    .stderr(predicate::str::contains("is deprecated"));
+    .stderr(predicate::str::contains("→ use"))
+    .stderr(predicate::str::contains(
+        "2 deprecated keys (root→work_dir, on_trigger→run)",
+    ))
+    .stderr(predicate::str::contains("is deprecated").not());
 }
 
 // --- doctor mode (ADR-0014 Slice A): validate + an (empty) readiness pass --
@@ -855,10 +869,10 @@ fn run_describes_services_then_drains_gracefully_on_interrupt() {
 fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
     // The config-deprecation warning must reach the normal
     // load path, not just `validate`. Invoke the IMPLICIT run form (bare `afkd`, no
-    // `run` verb) so no `run`-alias deprecation notice is printed (ADR-0029) — the
-    // only possible "is deprecated" line is the config warning — and assert the
-    // SPECIFIC config-warning text (naming `on_trigger`/`run`), which discriminates
-    // it from the alias notice even if both were present. A short-lived interval
+    // `run` verb) so no `run`-alias deprecation notice is printed (ADR-0029) — and
+    // assert the SPECIFIC config-warning text (naming `on_trigger`/`run` in the
+    // reworded `deprecated key … → use …` form), which discriminates it from the
+    // alias notice even if both were present. A short-lived interval
     // service using the deprecated `on_trigger` alias, interrupted once, drains
     // gracefully (exit 0).
     let home = home_with_config(
@@ -883,10 +897,12 @@ fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
         Some(0),
         "graceful drain exits 0; stderr={stderr}"
     );
-    // The specific config-warning text reached the load path.
+    // The specific config-warning text reached the load path, in the shared reworded
+    // form (the same `Display` the run/load surface prints — proving the wording is
+    // centralized, not validate-only).
     assert!(stderr.contains("`on_trigger`"), "stderr={stderr}");
-    assert!(stderr.contains("`run`"), "stderr={stderr}");
-    assert!(stderr.contains("is deprecated"), "stderr={stderr}");
+    assert!(stderr.contains("use `run`"), "stderr={stderr}");
+    assert!(stderr.contains("deprecated key"), "stderr={stderr}");
 }
 
 #[test]

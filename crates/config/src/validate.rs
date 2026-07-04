@@ -73,6 +73,7 @@ fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
         preferred: dep.preferred,
         service: dep.service,
         line: dep.line,
+        file: dep.file,
     }
 }
 
