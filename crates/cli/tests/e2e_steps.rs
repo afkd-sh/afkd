@@ -1,7 +1,9 @@
 //! End-to-end **step-language** tests through the real binary for constructs
-//! whose dispatch was previously only pinned at the engine seam: `run_workflow`
-//! and `in_env`. Plus `run_agent` name *resolution* via `validate` (load-time),
-//! which proves routing without ever invoking the real `claude` binary.
+//! whose dispatch was previously only pinned at the engine seam: `run_workflow`,
+//! `in_env`, the `else` branch and `not` prefix on `if`, the terminal `fail`
+//! step, and the `detached true` prop on `run_cmd`. Plus `run_agent` name
+//! *resolution* via `validate` (load-time), which proves routing without ever
+//! invoking the real `claude` binary.
 //!
 //! The run-firing tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval fires.
@@ -302,5 +304,249 @@ fn run_agent_referencing_an_undefined_agent_is_deferred_to_runtime_not_load() {
         "run_agent reference validation is deferred to runtime (validate.rs TODO phase-2); \
          stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `if … { A } else { B }` with a **false** guard runs the `else` branch and not
+/// the `then` branch (ADR-0039). The guard is `file_exists "absent.txt"` on a path
+/// nothing seeds, which collapses to a clean false, so the interpreter descends
+/// `else_body`. Asserting `else.txt` is present **and** `then.txt` is absent pins
+/// exactly-one-branch: the false guard took the else, never the then.
+#[test]
+fn if_else_runs_the_else_branch_when_the_guard_is_false() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if file_exists "absent.txt" {
+                run_cmd "echo then > then.txt"
+              } else {
+                run_cmd "echo else > else.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "else.txt"),
+        "else",
+        "the false guard ran the else branch"
+    );
+    assert!(
+        !dir.path().join("then.txt").exists(),
+        "the then branch must not run when the guard is false (exactly one branch)"
+    );
+}
+
+/// `if not <guard> { … }` flips the guard's collapsed truthiness (ADR-0039), so
+/// the body runs exactly when the guard did **not** cleanly succeed. `init` seeds
+/// `present.txt`; two negated conditionals then pin both directions in one fire:
+/// `not file_exists "absent.txt"` is a clean-false guard, so its negation is true
+/// and `negated.txt` is written; `not file_exists "present.txt"` is a true guard,
+/// so its negation is false and `converse.txt` is skipped. The blessed `file_exists`
+/// predicate is used (not `if not run_cmd`) to sidestep the clean-false/error
+/// collapse ADR-0039 flags.
+#[test]
+fn if_not_negates_the_guard() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          init { run_cmd "echo seed > present.txt" }
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if not file_exists "absent.txt" {
+                run_cmd "echo ran > negated.txt"
+              }
+              if not file_exists "present.txt" {
+                run_cmd "echo no > converse.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "negated.txt"),
+        "ran",
+        "not on a clean-false guard ran the body the bare form would skip"
+    );
+    assert!(
+        !dir.path().join("converse.txt").exists(),
+        "not on a true guard skipped the body the bare form would run"
+    );
+}
+
+/// A `fail "reason"` step is terminal (ADR-0039): it yields `Signal::Fault` and
+/// aborts the enclosing sequence, so **no step after it in the same body runs**.
+/// Because nothing after `fail` executes, there is no trailing sentinel inside the
+/// faulting branch; instead the timeout-test liveness idiom is reused — the first
+/// fire does the fail-work under the guard, and `alive.marker` (touched *outside*
+/// the guard, reached only on the next serial fire) is the observable "the faulting
+/// fire completed" signal. Asserting `after.marker` absent proves the abort, while
+/// `before.marker` present proves the pre-`fail` step ran. The `fail "boom"` form
+/// exercises the reason-carrying path; the reason text is not e2e-observable (it
+/// routes to the drained TUI scrollback), so it is not asserted.
+#[test]
+fn fail_step_aborts_the_run_with_its_reason() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f before.marker" {
+              run_cmd "touch before.marker"
+              fail "boom"
+              run_cmd "touch after.marker"
+            }
+            run_cmd "touch alive.marker"
+          }
+        }
+        "#,
+    );
+
+    // `alive.marker` only appears on the fire AFTER the faulting one, so observing
+    // it proves the faulting fire already completed.
+    let out = run_observing(dir.path(), "alive.marker");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("before.marker").exists(),
+        "the step before `fail` ran"
+    );
+    assert!(
+        !dir.path().join("after.marker").exists(),
+        "the step after `fail` must not run (the run faulted)"
+    );
+}
+
+/// A `fail` inside a workflow invoked via `run_workflow` propagates *out of the
+/// workflow* and faults the fire (ADR-0039), so a step placed after the
+/// `run_workflow` call in `on_trigger` does not run — the distinguishing behaviour
+/// vs. the in-line `fail` test: here the fault crosses the `run_workflow` boundary.
+/// Same liveness idiom as the in-line case: `wf_before.marker` (touched by the
+/// workflow before its `fail`) both proves the pre-`fail` work ran and gates the
+/// first fire; `alive.marker` outside the guard, on the next serial fire, is the
+/// completion sentinel. Asserting `after_call.marker` absent proves the fault
+/// aborted `on_trigger` after crossing the boundary.
+#[test]
+fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
+    let dir = dir_with_config(
+        r#"
+        workflow boom {
+          run_cmd "touch wf_before.marker"
+          fail "kaboom"
+          run_cmd "touch wf_after.marker"
+        }
+
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f wf_before.marker" {
+              run_workflow boom
+              run_cmd "touch after_call.marker"
+            }
+            run_cmd "touch alive.marker"
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), "alive.marker");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("wf_before.marker").exists(),
+        "the workflow's step before `fail` ran"
+    );
+    assert!(
+        !dir.path().join("after_call.marker").exists(),
+        "the step after `run_workflow` must not run (the fail crossed the workflow boundary)"
+    );
+}
+
+/// A `run_cmd "…" { detached true }` step launches the child and returns
+/// immediately (ADR-0040), so the sequence does not block on it. The detached
+/// child busy-waits on `release.marker`, which the sequence touches only *after* a
+/// later step has already written `after.marker`. `after.marker` therefore lands
+/// while the child is still blocked — proof the sequence did not wait for the
+/// child. Synchronisation is purely file-based (never `sleep`); the sentinel is the
+/// child's own `child.marker`, so by quit time the child has finished and nothing
+/// lingers. Were `detached` to block, the fire would wait on a child that waits on
+/// a `release.marker` the fire never reaches → deadlock → `wait_or_kill` fails the
+/// test loudly.
+#[test]
+fn run_cmd_detached_does_not_block_the_sequence() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "until test -f release.marker; do :; done; touch child.marker" { detached true }
+              run_cmd "touch after.marker"
+              run_cmd "touch release.marker"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    // `child.marker` is the child's own artifact: observing it proves the child ran
+    // to completion, so no detached process lingers at graceful quit.
+    let out = run_observing(dir.path(), "child.marker");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("after.marker").exists(),
+        "the step after the detached run_cmd ran while the child was still blocked (non-blocking)"
+    );
+}
+
+/// A `run_cmd "…" { detached true }` child keeps running past the step's return
+/// and produces its own observable artifact independently (ADR-0040). The child
+/// blocks on `gate.marker`, which the sequence touches in the step *after* the
+/// detached `run_cmd` returned; the child can only write `child.marker` once the
+/// gate exists. `child.marker` appearing therefore proves the child was still alive
+/// and doing work after the detached step returned — a file-based happens-after
+/// edge, never a `sleep`. The child self-terminates (write marker, exit) and its
+/// marker is the sentinel, so it has finished before the graceful `q` drains.
+#[test]
+fn run_cmd_detached_child_outlives_the_step() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "until test -f gate.marker; do :; done; touch child.marker" { detached true }
+              run_cmd "touch gate.marker"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), "child.marker");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("child.marker").exists(),
+        "the detached child produced its artifact after the step returned (outlives the step)"
     );
 }
