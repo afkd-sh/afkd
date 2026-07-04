@@ -3303,6 +3303,7 @@ mod tests {
     const PY_STDLIB_ALLOWLIST: &[&str] = &[
         "argparse",
         "datetime",
+        "hashlib",
         "http",
         "json",
         "os",

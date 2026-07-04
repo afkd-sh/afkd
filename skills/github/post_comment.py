@@ -122,6 +122,10 @@ def main():
     # nargs="?" so argparse does not emit its own error on a missing message;
     # the hand-rolled guard below preserves the gitea wording and exit code.
     parser.add_argument("message", nargs="?")
+    parser.add_argument(
+        "--issue",
+        help="issue/PR number to post to (defaults to the active issue/PR)",
+    )
     args = parser.parse_args()
 
     # --- The message: the single argument. ---
@@ -163,9 +167,9 @@ def main():
         sys.exit(1)
     api_base = github_api_base(host)
 
-    # --- The issue/PR number: GITHUB_PR_NUMBER, then GITHUB_ISSUE_NUMBER, then
-    #     the scratch file fallbacks. ---
-    number = issue_number()
+    # --- The issue/PR number: --issue if given, else GITHUB_PR_NUMBER, then
+    #     GITHUB_ISSUE_NUMBER, then the scratch file fallbacks. ---
+    number = args.issue or issue_number()
     if not number:
         print(
             "post_comment.py: no issue/PR number (set GITHUB_PR_NUMBER or "

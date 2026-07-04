@@ -24,6 +24,7 @@
 # base with NO /api/v1 prefix; auth is `Bearer <token>` (not Gitea's `token <t>`);
 # and every request carries a non-empty User-Agent (GitHub REST 403s without one).
 
+import argparse
 import http.client
 import json
 import os
@@ -125,6 +126,13 @@ def render(comment):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--issue",
+        help="issue/PR number to read (defaults to the active issue/PR)",
+    )
+    args = parser.parse_args()
+
     # --- Credentials + repo: required, from the inherited environment. Name what
     #     is missing so the config author knows which var to wire (ADR-0023). ---
     token = os.environ.get("GITHUB_TOKEN")
@@ -147,9 +155,9 @@ def main():
         sys.exit(1)
     api_base = github_api_base(host)
 
-    # --- The issue/PR number: GITHUB_PR_NUMBER, then GITHUB_ISSUE_NUMBER, then
-    #     the scratch file fallbacks. ---
-    number = issue_number()
+    # --- The issue/PR number: --issue if given, else GITHUB_PR_NUMBER, then
+    #     GITHUB_ISSUE_NUMBER, then the scratch file fallbacks. ---
+    number = args.issue or issue_number()
     if not number:
         print(
             "list_comments.py: no issue/PR number (set GITHUB_PR_NUMBER or "

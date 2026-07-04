@@ -583,6 +583,425 @@ fn gitea_list_comments_honours_issue_override() {
     );
 }
 
+// --- github write-back -------------------------------------------------------
+
+/// `fetch_attachment.py` scans the active issue/PR's **body** and its **comments**
+/// for GitHub's two embedded-image URL shapes (`user-images.githubusercontent.com`
+/// in the body, `user-attachments/assets/<uuid>` in a comment) and downloads each
+/// from the matched URL's own host with the `Authorization: Bearer` header —
+/// asserted by both files landing under `attachments/` with the served bytes, the
+/// download's token header (the private-repo path), and the token never echoed.
+#[test]
+fn github_fetch_attachment_downloads_body_and_comment_images() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7",
+            r#"{"body":"see {{BASE}}/user-images.githubusercontent.com/42/shot.png"}"#,
+        )
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7/comments",
+            r#"[{"body":"and {{BASE}}/user-attachments/assets/11111111-1111-1111-1111-111111111111 too"}]"#,
+        )
+        .get("/user-images.githubusercontent.com/42/shot.png", "shot bytes")
+        .get(
+            "/user-attachments/assets/11111111-1111-1111-1111-111111111111",
+            "uuid bytes",
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "ghtoken-secret"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    // Each printed line is a written path; both land under attachments/ with the
+    // served bytes (the uuid shape's extension is header-derived — `.bin` here,
+    // since the loopback always answers application/json — so read by path).
+    let written: Vec<String> = stdout
+        .lines()
+        .filter(|l| l.contains("/attachments/"))
+        .map(|l| std::fs::read_to_string(l).expect("a written path is readable"))
+        .collect();
+    assert!(
+        written.iter().any(|c| c == "shot bytes") && written.iter().any(|c| c == "uuid bytes"),
+        "both the body image and the comment image were downloaded; stdout=\n{stdout}"
+    );
+    // The renderable-basename half: the user-images shape keeps its `.png`.
+    assert!(
+        stdout.lines().any(|l| l.ends_with("shot.png")),
+        "the user-images download keeps a renderable name; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw_header("GET", "/user-images", "Authorization", "Bearer"),
+        "the download carries the token (so private-repo images succeed)"
+    );
+    assert!(
+        !stdout.contains("ghtoken-secret") && !stderr_of(&out).contains("ghtoken-secret"),
+        "the token value is never echoed; stdout=\n{stdout}\nstderr=\n{}",
+        stderr_of(&out)
+    );
+}
+
+/// The same URL referenced twice downloads once, and two distinct URLs that share
+/// a basename land at two distinct paths (the hashed `<token>` namespace) — neither
+/// clobbers the other. Asserted by a single download GET for the repeated URL and
+/// two coexisting files.
+#[test]
+fn github_fetch_attachment_dedups_and_namespaces() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7",
+            r#"{"body":"{{BASE}}/user-images.githubusercontent.com/42/shot.png then {{BASE}}/user-images.githubusercontent.com/42/shot.png again and {{BASE}}/user-images.githubusercontent.com/99/shot.png"}"#,
+        )
+        .get("/api/v3/repos/acme/widgets/issues/7/comments", "[]")
+        .get(
+            "/user-images.githubusercontent.com/42/shot.png",
+            "first bytes",
+        )
+        .get(
+            "/user-images.githubusercontent.com/99/shot.png",
+            "second bytes",
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let repeated = forge
+        .captured()
+        .into_iter()
+        .filter(|c| {
+            c.method == "GET" && c.path() == "/user-images.githubusercontent.com/42/shot.png"
+        })
+        .count();
+    assert_eq!(repeated, 1, "the repeated URL is downloaded exactly once");
+
+    let stdout = stdout_of(&out);
+    let paths: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.contains("/attachments/"))
+        .collect();
+    assert_eq!(
+        paths.len(),
+        2,
+        "two distinct URLs write two files; stdout=\n{stdout}"
+    );
+    // The same basename under two distinct hashed namespaces — distinct parents.
+    let parent = |p: &str| Path::new(p).parent().expect("a parent dir").to_path_buf();
+    assert_ne!(
+        parent(paths[0]),
+        parent(paths[1]),
+        "distinct URLs land under distinct hashed namespaces (no clobber)"
+    );
+    let mut contents: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("a written path is readable"))
+        .collect();
+    contents.sort();
+    assert_eq!(
+        contents,
+        vec!["first bytes".to_string(), "second bytes".to_string()],
+        "both distinct URLs' bytes coexist on disk"
+    );
+}
+
+/// A crafted `…/user-attachments/assets/<uuid>/../../etc/passwd` cannot escape:
+/// the `<basename>` is basenamed (`passwd`) and the `<token>` namespace has no
+/// separator, so the write stays under `attachments/` and nothing lands at
+/// `scratch/etc/passwd`.
+#[test]
+fn github_fetch_attachment_is_traversal_safe() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7",
+            r#"{"body":"crafted {{BASE}}/user-attachments/assets/11111111-1111-1111-1111-111111111111/../../etc/passwd"}"#,
+        )
+        .get("/api/v3/repos/acme/widgets/issues/7/comments", "[]")
+        .get(
+            "/user-attachments/assets/11111111-1111-1111-1111-111111111111/../../etc/passwd",
+            "trav bytes",
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        !scratch.path().join("etc").exists(),
+        "the crafted `../../etc` component never becomes a real path"
+    );
+    let stdout = stdout_of(&out);
+    let printed = stdout
+        .lines()
+        .find(|l| l.contains("/attachments/"))
+        .expect("the write is reported");
+    let written = std::fs::canonicalize(printed).expect("the written path resolves");
+    let attachments = std::fs::canonicalize(scratch.path().join("attachments"))
+        .expect("the attachments dir exists");
+    assert!(
+        written.starts_with(&attachments),
+        "the write stays under attachments/: {}",
+        written.display()
+    );
+    assert!(
+        printed.ends_with("passwd.bin"),
+        "the crafted path is basenamed to `passwd`; stdout=\n{stdout}"
+    );
+}
+
+/// An issue/PR whose body and comments carry only a plain, non-matching link is a
+/// clean success: `no attachments on …` on stdout, exit 0, and no `attachments/`
+/// dir — the recognition does not over-match an ordinary URL.
+#[test]
+fn github_fetch_attachment_empty_is_success() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7",
+            r#"{"body":"see https://example.com/page for details"}"#,
+        )
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7/comments",
+            r#"[{"body":"nothing embedded here"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("no attachments on acme/widgets#7"),
+        "the empty case is a clean success line; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !scratch.path().join("attachments").exists(),
+        "no attachments dir is created when nothing matches"
+    );
+}
+
+/// Both failure reads exit non-zero with no token leak: a non-2xx on the issue
+/// read, and a non-2xx on a matched image's download.
+#[test]
+fn github_fetch_attachment_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    // (a) The issue read itself fails.
+    let read_fail = Loopback::builder()
+        .route("GET", "/api/v3/repos/acme/widgets/issues/7", 500, "{}")
+        .start();
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", read_fail.base_url()),
+            ("GITHUB_TOKEN", "supersecret"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a 500 on the issue read must fail"
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stderr=\n{}",
+        stderr_of(&out)
+    );
+
+    // (b) The reads succeed but a matched image's download is non-2xx.
+    let download_fail = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/7",
+            r#"{"body":"{{BASE}}/user-images.githubusercontent.com/42/shot.png"}"#,
+        )
+        .get("/api/v3/repos/acme/widgets/issues/7/comments", "[]")
+        .route(
+            "GET",
+            "/user-images.githubusercontent.com/42/shot.png",
+            404,
+            "nope",
+        )
+        .start();
+    let out = run_skill(
+        "github/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", download_fail.base_url()),
+            ("GITHUB_TOKEN", "supersecret"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a 404 on the download must fail the run"
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stderr=\n{}",
+        stderr_of(&out)
+    );
+}
+
+/// `list_comments.py --issue 9` reads the OVERRIDE issue, not the env-resolved
+/// `GITHUB_PR_NUMBER=7`.
+#[test]
+fn github_list_comments_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v3/repos/acme/widgets/issues/9/comments",
+            r#"[{"user":{"login":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "github/list_comments.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+        ],
+        &["--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("GET", "/issues/9/comments"),
+        "the thread read targeted the --issue override"
+    );
+    assert!(
+        !forge.saw("GET", "/issues/7/comments"),
+        "the env number was not used when --issue overrides it"
+    );
+}
+
+/// `post_comment.py --issue 9` posts to the OVERRIDE issue, not the env-resolved
+/// `GITHUB_PR_NUMBER=7`.
+#[test]
+fn github_post_comment_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v3/repos/acme/widgets/issues/9/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "github/post_comment.py",
+        bin.path(),
+        &[
+            ("GITHUB_HOST", forge.base_url()),
+            ("GITHUB_TOKEN", "PAT"),
+            ("GITHUB_REPO", "acme/widgets"),
+            ("GITHUB_PR_NUMBER", "7"),
+        ],
+        &["looks good", "--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/issues/9/comments"),
+        "the comment targeted the --issue override"
+    );
+    assert!(
+        !forge.saw("POST", "/issues/7/comments"),
+        "the env number was not used when --issue overrides it"
+    );
+}
+
 // --- gitlab write-back -------------------------------------------------------
 
 /// `fetch_attachment.py` scans the active MR's **description** and its **notes**
