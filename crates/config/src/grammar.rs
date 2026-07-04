@@ -108,9 +108,14 @@ const COMMAND_KEYWORDS: &[&str] = &[
 /// match arms in [`Productions::parse_service_def`] (each recording a
 /// [`DeprecatedKey`]), so they are deliberately **absent** from this candidate
 /// list. `steps` is **removed** — a config still using it is rejected as an unknown
-/// service key (ADR-0012 §3, a hard break). The service-level `sandbox` property is
-/// **removed** (ADR-0015 §3): confinement is applied only by wrapping a region in
-/// `in_sandbox`, so a `sandbox` line here now faults as an unknown service key.
+/// service key (ADR-0012 §3, a hard break). The service-level `sandbox NAME`
+/// property is re-added as **strict sugar over an outermost `in_sandbox NAME`**
+/// wrapped around each lifecycle body (see the ADR-0015 amendment note): it
+/// introduces no new confinement semantics and composes via the meet, so at runtime
+/// there is still only the `in_sandbox` mechanism — `sandbox` (top-level) still
+/// *defines* a policy, `in_sandbox` (and now the service property, its sugar)
+/// *applies* it. The property is re-added at the **service level only**; `agent`/
+/// `run_agent`/`run_cmd` stay removed (ADR-0015 §3).
 const SERVICE_KEYS: &[&str] = &[
     "work_dir",
     "trigger",
@@ -119,6 +124,7 @@ const SERVICE_KEYS: &[&str] = &[
     "cleanup",
     "env",
     "autostart",
+    "sandbox",
 ];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
@@ -281,6 +287,10 @@ pub(crate) struct RawService {
     /// The service-level environment baseline (`env { … }`, ADR-0023); empty by
     /// default.
     pub env: Vec<EnvBinding>,
+    /// The whole-service confinement policy (`sandbox NAME`, ADR-0015 §2), or `None`
+    /// when the service names none; strict sugar over an outermost `in_sandbox NAME`
+    /// desugared by the app layer.
+    pub sandbox: Option<String>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
     /// The body run each time the trigger fires. Declared with the preferred key
@@ -479,6 +489,11 @@ impl Productions<'_> {
         let mut cleanup: Vec<Step> = Vec::new();
         // ADR-0043: absent ⇒ `true`, byte-for-byte today's always-armed service.
         let mut autostart = true;
+        // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
+        // second `sandbox` line is an unambiguous duplicate service key, recorded
+        // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
+        let mut sandbox: Option<String> = None;
+        let mut saw_sandbox: Option<usize> = None;
 
         // The preferred/deprecated key pairs are independent: `work_dir`↔`root` sets
         // the same `root` field, `run`↔`on_trigger` the same `on_trigger` body.
@@ -642,6 +657,33 @@ impl Productions<'_> {
                             }
                         }
                     }
+                    // ADR-0015 §2: the whole-service `sandbox NAME` sugar — a bare
+                    // NAME read through `read_word`. A quoted value lexes as `Str` (so
+                    // `read_word` yields `None`) and a missing value are both rejected
+                    // the same way — a hard `InvalidServiceProp`, matching the
+                    // `autostart` scalar idiom. A second `sandbox` line is recorded as
+                    // a duplicate (like a repeated `trigger`), turned into a
+                    // `DuplicateBlock` by `validate`'s `reject_duplicate_blocks`.
+                    "sandbox" => {
+                        self.cur.bump();
+                        let raw = read_word(&mut self.cur);
+                        let Some(value) = raw else {
+                            return Err(ConfigError::InvalidServiceProp {
+                                prop: "sandbox",
+                                value: String::new(),
+                                line: tok.line,
+                            });
+                        };
+                        match saw_sandbox {
+                            None => {
+                                sandbox = Some(value);
+                                saw_sandbox = Some(tok.line);
+                            }
+                            Some(first_line) => self.record_duplicate(
+                                "sandbox", "service", &name, first_line, tok.line,
+                            ),
+                        }
+                    }
                     other => {
                         let key = other.to_string();
                         self.cur.bump();
@@ -659,6 +701,7 @@ impl Productions<'_> {
             trigger,
             autostart,
             env,
+            sandbox,
             init,
             on_trigger,
             cleanup,
@@ -681,7 +724,14 @@ impl Productions<'_> {
         let name = expect_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
         let policy = self.parse_settings_block(open)?;
-        Ok(Sandbox { name, line, policy })
+        // `file` is stamped with the including file's path at splice (the only place
+        // file identity is available), like a deprecated-key warning's `file`.
+        Ok(Sandbox {
+            name,
+            line,
+            file: PathBuf::new(),
+            policy,
+        })
     }
 
     /// Parse a `trigger <kind> { <generic settings> }` into a vendor-blind
@@ -3175,11 +3225,13 @@ mod tests {
     }
 
     #[test]
-    fn service_sandbox_property_is_now_an_unknown_service_key() {
-        // ADR-0015 §3 removed the service-level `sandbox` property: confinement is
-        // applied only by an `in_sandbox` scoping step, so a `sandbox` line inside a
-        // service body is recorded as an unknown property and rejected by validate.
-        let err = load(
+    fn service_sandbox_property_is_a_known_service_key() {
+        // The ADR-0015 amendment re-adds the service-level `sandbox NAME` property as
+        // strict sugar over an outermost `in_sandbox` (superseding §3's removal): a
+        // `sandbox` line inside a service body is a KNOWN key that lowers onto the
+        // service, not an unknown property. (The full parse/dup/malformed matrix lives
+        // in `service_sandbox_property`.)
+        let cfg = load(
             r#"
             sandbox repo-only { network none }
             service s {
@@ -3189,14 +3241,8 @@ mod tests {
             }
             "#,
         )
-        .unwrap_err();
-        match err {
-            ConfigError::UnknownProperty { key, context, .. } => {
-                assert_eq!(key, "sandbox");
-                assert_eq!(context, "service");
-            }
-            other => panic!("expected unknown-property, got {other:?}"),
-        }
+        .unwrap();
+        assert_eq!(cfg.services[0].sandbox.as_deref(), Some("repo-only"));
     }
 
     // --- structural parse faults (one per oracle category) ---------------------
@@ -4335,6 +4381,46 @@ workflow w { in_sandbox s { break } }"#,
         ));
         assert!(matches!(
             load("service s { trigger interval { every 1h } autostart \"true\" }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+    }
+
+    /// The service-level `sandbox NAME` property (ADR-0015 §2, strict sugar over an
+    /// outermost `in_sandbox`) parses to `Some(name)`, defaults to `None` when absent,
+    /// is rejected as a duplicate like other single-value service keys, and rejects a
+    /// missing/quoted value as a malformed scalar prop (mirrors `autostart`, J99).
+    #[test]
+    fn service_sandbox_property() {
+        let cfg = load(
+            "sandbox locked { network none }\n\
+             service s { trigger interval { } sandbox locked }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].sandbox.as_deref(), Some("locked"));
+
+        // Absent ⇒ None (byte-for-byte today's service).
+        let cfg = load("service s { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].sandbox, None);
+
+        // A second `sandbox` line is a duplicate service key (like a repeated trigger);
+        // both names are defined so the duplicate — not an unknown-ref — is the fault.
+        assert!(matches!(
+            load(
+                "sandbox a { network none }\n\
+                 sandbox b { network host }\n\
+                 service s { trigger interval { } sandbox a sandbox b }"
+            )
+            .unwrap_err(),
+            ConfigError::DuplicateBlock { .. }
+        ));
+
+        // A missing value, or a quoted (non-word) value, is a malformed scalar prop.
+        assert!(matches!(
+            load("service s { trigger interval { } sandbox }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+        assert!(matches!(
+            load(r#"service s { trigger interval { } sandbox "locked" }"#).unwrap_err(),
             ConfigError::InvalidServiceProp { .. }
         ));
     }

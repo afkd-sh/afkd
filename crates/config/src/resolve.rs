@@ -190,7 +190,13 @@ impl Walk<'_> {
                     self.raw.services.push(svc);
                 }
                 Item::Agent(ag) => self.raw.agents.push(ag),
-                Item::Sandbox(sb) => self.raw.sandboxes.push(sb),
+                Item::Sandbox(mut sb) => {
+                    // Stamp the including file, like a deprecation, so a diagnostic
+                    // pointing at the sandbox def (the widening warning) renders a
+                    // usable `path:line` even across includes.
+                    sb.file = file.to_path_buf();
+                    self.raw.sandboxes.push(sb);
+                }
                 Item::SparklineStyle(sel) => self.raw.sparkline_styles.push(sel),
                 Item::Include { target, line } => {
                     let resolved = resolve_include(file, Path::new(&target));
@@ -326,6 +332,7 @@ mod tests {
                 assert_eq!(fb, std::path::Path::new("b.conf"));
                 assert_ne!(fa, fb);
             }
+            other => panic!("expected two deprecation warnings, got {other:?}"),
         }
     }
 

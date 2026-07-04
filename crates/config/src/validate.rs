@@ -11,14 +11,14 @@
 //! `run_workflow`/`run_agent` references to undefined names and `break` outside
 //! a `times`. Deferred per ADR-0004's backlog; not implemented in this slice.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
 use crate::raw::RawConfig;
 use crate::settings::SettingsValue;
-use crate::warning::ConfigWarning;
+use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
 
 /// Validate the merged configuration and lower it into a [`Config`], returning it
 /// paired with any non-fatal [`ConfigWarning`]s (currently deprecated `service`-key
@@ -48,12 +48,19 @@ pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), C
     reject_bad_env_bindings(&raw.workflows, &services)?;
     let sparkline_style = collapse_sparkline_style(raw.sparkline_styles)?;
     // Only reached on the success path: lower each recorded deprecated-key
-    // occurrence into its public warning, in encounter order.
-    let warnings = raw
+    // occurrence into its public warning, in encounter order, then append the
+    // sandbox-widening warnings (computed after every fault, incl. unknown-ref
+    // resolution, has passed — they are warning-only and never fault).
+    let mut warnings: Vec<ConfigWarning> = raw
         .deprecations
         .into_iter()
         .map(lower_deprecation)
         .collect();
+    warnings.extend(collect_sandbox_widening_warnings(
+        &raw.workflows,
+        &services,
+        &raw.sandboxes,
+    ));
     let config = Config {
         workflows: raw.workflows,
         services,
@@ -166,9 +173,10 @@ fn check_unique_names(raw: &RawConfig) -> Result<(), ConfigError> {
 }
 
 /// Lower each parsed service into a validated [`Service`], enforcing that every
-/// service declares a trigger. Confinement is no longer a service property
-/// (ADR-0015 §3): it is applied by `in_sandbox` scoping steps, whose name
-/// resolution is checked separately by [`reject_unknown_in_sandbox_refs`].
+/// service declares a trigger. The optional whole-service `sandbox NAME` property
+/// (ADR-0015 §2, strict sugar over an outermost `in_sandbox`) is carried through;
+/// its name resolution — like an `in_sandbox` step's — is checked separately by
+/// [`reject_unknown_in_sandbox_refs`].
 fn lower_services(raw: Vec<crate::grammar::RawService>) -> Result<Vec<Service>, ConfigError> {
     raw.into_iter()
         .map(|svc| {
@@ -185,6 +193,7 @@ fn lower_services(raw: Vec<crate::grammar::RawService>) -> Result<Vec<Service>, 
                 trigger,
                 autostart: svc.autostart,
                 env: svc.env,
+                sandbox: svc.sandbox,
                 init: svc.init,
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
@@ -211,11 +220,40 @@ fn reject_unknown_in_sandbox_refs(
         walk_for_unknown_sandbox(&wf.steps, sandboxes)?;
     }
     for svc in services {
+        // The whole-service `sandbox NAME` property resolves against a defined
+        // top-level sandbox exactly as an `in_sandbox` step does (it *is* sugar over
+        // one), so an unknown name is the same `UnknownSandbox` fault. Checked before
+        // the body walk so the property and the step share one fault class.
+        if let Some(name) = &svc.sandbox {
+            reject_unknown_sandbox_name(name, sandboxes)?;
+        }
         walk_for_unknown_sandbox(&svc.init, sandboxes)?;
         walk_for_unknown_sandbox(&svc.on_trigger, sandboxes)?;
         walk_for_unknown_sandbox(&svc.cleanup, sandboxes)?;
     }
     Ok(())
+}
+
+/// Fault if `name` matches no defined top-level [`Sandbox`], with the same
+/// did-you-mean hint and sandbox-def line fallback the `in_sandbox` walk produces
+/// (shared by the service `sandbox` property and each `in_sandbox` step).
+fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+    if sandboxes.iter().any(|s| s.name == name) {
+        return Ok(());
+    }
+    let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
+    Err(ConfigError::UnknownSandbox {
+        suggestion: crate::suggest::nearest(name, &names),
+        name: name.to_string(),
+        // A `sandbox`/`in_sandbox` reference carries no line of its own; the
+        // diagnostic's line is the policy def's, surfaced via the name match (0
+        // when the name is undefined, as the `in_sandbox` walk also yields).
+        line: sandboxes
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.line)
+            .unwrap_or(0),
+    })
 }
 
 /// Walk `steps`, faulting on the first `in_sandbox NAME` that references an
@@ -224,21 +262,7 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox]) -> Result<(),
     for step in steps {
         match step {
             Step::InSandbox { name, body } => {
-                if !sandboxes.iter().any(|s| &s.name == name) {
-                    let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
-                    return Err(ConfigError::UnknownSandbox {
-                        suggestion: crate::suggest::nearest(name, &names),
-                        name: name.clone(),
-                        // `in_sandbox` carries no source line of its own (the
-                        // reference is a step, not a property); the diagnostic's
-                        // line is the policy def's, surfaced via the name match.
-                        line: sandboxes
-                            .iter()
-                            .find(|s| &s.name == name)
-                            .map(|s| s.line)
-                            .unwrap_or(0),
-                    });
-                }
+                reject_unknown_sandbox_name(name, sandboxes)?;
                 walk_for_unknown_sandbox(body, sandboxes)?;
             }
             Step::If {
@@ -304,6 +328,318 @@ fn entry_atoms(value: Option<&SettingsValue>) -> Vec<&str> {
         Some(SettingsValue::List(items)) => items.iter().map(String::as_str).collect(),
         None => Vec::new(),
     }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Sandbox-widening lint (ADR-0011 §2, ADR-0015 §2) — warning-only.
+//
+// Nesting `in_sandbox` scopes composes as a **meet** (`crates/sandbox/src/lib.rs`
+// `meet_network`/`meet_fs`): an inner scope can only ever *tighten*. An inner scope
+// that declares access the enclosing meet does not grant is a silent footgun — the
+// meet ignores the attempted widening, or (for a disjoint fs grant) annihilates the
+// path to none (a confusing runtime "file not found"). This lint statically detects
+// lexically nested scopes — including under the service `sandbox NAME` property,
+// which seeds the outermost scope — where the inner would widen, and emits a
+// [`ConfigWarning::SandboxWidening`]. It never faults (the run proceeds).
+//
+// It is a **hermetic re-implementation** of the meet's per-axis algebra: `afkd-config`
+// sits *below* `afkd-sandbox` in the crate DAG, so it cannot call `meet_fs`/
+// `meet_network`/`NetworkMode`. The rules below mirror that crate exactly (privilege
+// orders `None<Loopback<Host` / `ReadOnly<ReadWrite`; `min` meet; unset axis = ⊤
+// inherit; most-specific-prefix `level_access`; disjoint→none). Faithfulness is
+// pinned by the unit tests and cross-checked against `crates/sandbox/src/lib.rs`.
+//
+// **Deliberate limitation:** it reasons over *declared* policy axes only — it does
+// not model the runtime structural-dir forcing (working_dir/scratch → rw, ADR-0011
+// §4.3), which config cannot see. It is a static lint, and warning-only, so a
+// conservative extra warning never breaks a run.
+
+/// One scope's declared policy, summarized for the widening lint — the config-side
+/// mirror of `afkd-sandbox`'s `LevelPolicy`. Each axis is `None` when the scope set
+/// no line for it (unset ⇒ ⊤ inherit, never a widening).
+struct PolicySummary {
+    /// The scope's sandbox NAME, for citing in the warning.
+    name: String,
+    /// The `network` mode this scope sets, or `None` when it set no `network` line.
+    network: Option<WideningNetwork>,
+    /// The scope's declared fs grant as `(prefix, mode)` entries (most-specific
+    /// prefix wins at lookup), or `None` when it set no `read_only`/`read_write`
+    /// line.
+    fs: Option<Vec<(PathBuf, WideningFs)>>,
+    /// The scope's sandbox-definition line, used as the diagnostic location when
+    /// this scope is the widening **inner** one (an `in_sandbox`/service `sandbox`
+    /// reference carries no line of its own).
+    line: usize,
+    /// The scope's sandbox-definition source file, stamped through `include`s.
+    file: PathBuf,
+}
+
+/// The composed enclosing fs access at one path: the pointwise meet over the
+/// enclosing scopes that **set** fs (mirrors `meet_fs` at a single path).
+enum FsOuter {
+    Unset,
+    /// Some enclosing scope set fs but **none** covers the path ⇒ the meet drops it
+    /// to none.
+    Disjoint(String),
+    /// The enclosing meet grants the path at `mode`; the name is the nearest scope
+    /// that binds that (stricter) mode.
+    Covered(WideningFs, String),
+}
+
+/// Compute the sandbox-widening warnings for a whole config, in encounter order:
+/// every workflow body, then every service body with the service `sandbox NAME`
+/// property (if any) seeded as the **outermost** scope. Runs on the Ok path only —
+/// after every fault (incl. unknown-ref resolution) has passed — and never faults.
+fn collect_sandbox_widening_warnings(
+    workflows: &[Workflow],
+    services: &[Service],
+    sandboxes: &[Sandbox],
+) -> Vec<ConfigWarning> {
+    let mut out = Vec::new();
+    for wf in workflows {
+        let mut stack: Vec<PolicySummary> = Vec::new();
+        walk_for_widening(&wf.steps, sandboxes, &mut stack, &mut out);
+    }
+    for svc in services {
+        // The service `sandbox NAME` property is strict sugar over an *outermost*
+        // `in_sandbox NAME` around each lifecycle body (ADR-0015 §2), so it seeds the
+        // enclosing stack before the bodies are walked — a body's inner `in_sandbox`
+        // then composes against it exactly as under a hand-written outer scope.
+        let mut stack: Vec<PolicySummary> = Vec::new();
+        if let Some(name) = &svc.sandbox {
+            if let Some(sb) = sandboxes.iter().find(|s| &s.name == name) {
+                stack.push(summarize_policy(sb));
+            }
+        }
+        // The walk is push/pop-balanced, so the seeded scope survives across all
+        // three bodies (the property confines init/run/cleanup alike).
+        walk_for_widening(&svc.init, sandboxes, &mut stack, &mut out);
+        walk_for_widening(&svc.on_trigger, sandboxes, &mut stack, &mut out);
+        walk_for_widening(&svc.cleanup, sandboxes, &mut stack, &mut out);
+    }
+    out
+}
+
+/// Walk `steps` with `stack` as the enclosing scopes (outermost first). At each
+/// `in_sandbox NAME`, compare the referenced policy against the composed enclosing
+/// meet, emit any widening warning, then push it and recurse (lexical nesting).
+fn walk_for_widening(
+    steps: &[Step],
+    sandboxes: &[Sandbox],
+    stack: &mut Vec<PolicySummary>,
+    out: &mut Vec<ConfigWarning>,
+) {
+    for step in steps {
+        match step {
+            Step::InSandbox { name, body } => {
+                // On the Ok path the name always resolves (`reject_unknown_in_sandbox_refs`
+                // ran first); recurse defensively if it somehow does not.
+                match sandboxes.iter().find(|s| &s.name == name) {
+                    Some(sb) => {
+                        let summary = summarize_policy(sb);
+                        out.extend(detect_widening(&summary, stack));
+                        stack.push(summary);
+                        walk_for_widening(body, sandboxes, stack, out);
+                        stack.pop();
+                    }
+                    None => walk_for_widening(body, sandboxes, stack, out),
+                }
+            }
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_widening(body, sandboxes, stack, out);
+                walk_for_widening(else_body, sandboxes, stack, out);
+            }
+            Step::Repeat { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InEnv { body, .. }
+            | Step::InParallel { body } => walk_for_widening(body, sandboxes, stack, out),
+            _ => {}
+        }
+    }
+}
+
+/// Summarize one sandbox definition's policy tree into a [`PolicySummary`], reading
+/// the same axes `afkd-sandbox`'s `LevelPolicy::validate` does (the FIRST entry per
+/// key, via `opt_scalar`/`list`), so the lint sees exactly what the meet will.
+fn summarize_policy(sb: &Sandbox) -> PolicySummary {
+    let network = sb
+        .policy
+        .opt_scalar("network")
+        .and_then(parse_widening_network);
+    let ro = sb.policy.list("read_only");
+    let rw = sb.policy.list("read_write");
+    let fs = if ro.is_empty() && rw.is_empty() {
+        None
+    } else {
+        Some(resolve_level_fs(&ro, &rw))
+    };
+    PolicySummary {
+        name: sb.name.clone(),
+        network,
+        fs,
+        line: sb.line,
+        file: sb.file.clone(),
+    }
+}
+
+/// Parse a `network` value into a [`WideningNetwork`], or `None` for an absent /
+/// unparseable value (the axis is then treated as unset — a genuinely bad value is
+/// `afkd-sandbox`'s fault at wire time, so the lint never double-reports it or fires
+/// a false widening on it).
+fn parse_widening_network(value: &str) -> Option<WideningNetwork> {
+    match value {
+        "none" => Some(WideningNetwork::None),
+        "loopback" => Some(WideningNetwork::Loopback),
+        "host" => Some(WideningNetwork::Host),
+        _ => None,
+    }
+}
+
+/// Resolve one level's fs grant, mirroring `afkd-sandbox`'s `resolve_level_fs`:
+/// insert `read_only` then `read_write` into a path map so, for the **same exact
+/// path**, the later `read_write` wins; distinct/nested paths coexist and
+/// [`level_access`] does the most-specific-prefix lookup.
+fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf, WideningFs)> {
+    let mut map: BTreeMap<PathBuf, WideningFs> = BTreeMap::new();
+    for p in read_only {
+        map.insert(PathBuf::from(p), WideningFs::ReadOnly);
+    }
+    for p in read_write {
+        map.insert(PathBuf::from(p), WideningFs::ReadWrite);
+    }
+    map.into_iter().collect()
+}
+
+/// One level's access at `path`: the mode of the **most-specific declared prefix**
+/// (longest ancestor-or-equal), or `None` if no declared prefix covers it — the
+/// config-side mirror of `afkd-sandbox`'s `level_access`.
+fn level_access(grant: &[(PathBuf, WideningFs)], path: &Path) -> Option<WideningFs> {
+    grant
+        .iter()
+        .filter(|(prefix, _)| path.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.components().count())
+        .map(|(_, mode)| *mode)
+}
+
+/// The enclosing network meet + the nearest scope that binds it: `min` over the
+/// enclosing scopes that **set** network (mirrors `meet_network`), or `None` when
+/// none set it (unset ⇒ inherit — an inner set value is not a widening).
+fn enclosing_network(stack: &[PolicySummary]) -> Option<(WideningNetwork, String)> {
+    let min = stack.iter().filter_map(|s| s.network).min()?;
+    // Cite the nearest (innermost) enclosing scope that establishes the binding min.
+    // `find` cannot miss (the min came from a set scope), but `?` keeps it panic-free.
+    let name = stack
+        .iter()
+        .rev()
+        .find(|s| s.network == Some(min))
+        .map(|s| s.name.clone())?;
+    Some((min, name))
+}
+
+/// The enclosing fs meet at one path (mirrors `meet_fs` pointwise): the `min` over
+/// the enclosing scopes that **set** fs of each scope's [`level_access`], where any
+/// non-covering scope poisons the path to none (disjoint).
+fn enclosing_fs_access(stack: &[PolicySummary], path: &Path) -> FsOuter {
+    // The enclosing scopes that SET fs, each paired with its grant slice — avoids
+    // re-unwrapping `s.fs` below (and keeps the walk panic-free).
+    let set: Vec<(&str, &[(PathBuf, WideningFs)])> = stack
+        .iter()
+        .filter_map(|s| s.fs.as_deref().map(|fs| (s.name.as_str(), fs)))
+        .collect();
+    if set.is_empty() {
+        return FsOuter::Unset;
+    }
+    let mut mode: Option<WideningFs> = None; // fold start; ⊤ is the first covered mode
+    for (_, fs) in &set {
+        match level_access(fs, path) {
+            Some(b) => mode = Some(mode.map_or(b, |a| a.min(b))),
+            None => {
+                // Some set-fs scope does not cover `path` ⇒ the meet drops it to
+                // none; cite the nearest such scope (the accidental-lockout footgun).
+                let name = set
+                    .iter()
+                    .rev()
+                    .find(|(_, fs)| level_access(fs, path).is_none())
+                    .map(|(n, _)| n.to_string())
+                    .unwrap_or_default();
+                return FsOuter::Disjoint(name);
+            }
+        }
+    }
+    // `mode` is `Some` here: `set` is non-empty and no scope poisoned the fold. The
+    // `None` arm is unreachable but returns `Unset` rather than panicking.
+    match mode {
+        Some(m) => {
+            // Cite the nearest enclosing scope that binds the composed (stricter) mode.
+            let name = set
+                .iter()
+                .rev()
+                .find(|(_, fs)| level_access(fs, path) == Some(m))
+                .map(|(n, _)| n.to_string())
+                .unwrap_or_default();
+            FsOuter::Covered(m, name)
+        }
+        None => FsOuter::Unset,
+    }
+}
+
+/// The widening warnings the `inner` scope raises against its enclosing `stack`:
+/// network first, then each inner-declared fs path in sorted order. Empty when the
+/// inner only tightens, matches, or sets an axis the enclosing scopes leave unset.
+fn detect_widening(inner: &PolicySummary, stack: &[PolicySummary]) -> Vec<ConfigWarning> {
+    let mut out = Vec::new();
+
+    // Network: fires iff the inner SETS network, some enclosing scope set it, and the
+    // enclosing meet is stricter than the inner (the meet's `min` would drop the
+    // wider inner value).
+    if let Some(in_net) = inner.network {
+        if let Some((out_net, out_name)) = enclosing_network(stack) {
+            if out_net < in_net {
+                out.push(ConfigWarning::SandboxWidening {
+                    inner: inner.name.clone(),
+                    outer: out_name,
+                    axis: WideningAxis::Network {
+                        inner: in_net,
+                        outer: out_net,
+                    },
+                    line: inner.line,
+                    file: inner.file.clone(),
+                });
+            }
+        }
+    }
+
+    // Fs: for each path the inner grants, compare against the enclosing meet at that
+    // path. Only fires when some enclosing scope set fs (else the axis inherits).
+    if let Some(in_fs) = &inner.fs {
+        for (path, m_in) in in_fs {
+            let (outer, out_name) = match enclosing_fs_access(stack, path) {
+                FsOuter::Unset => continue,
+                FsOuter::Disjoint(name) => (None, name),
+                FsOuter::Covered(m_out, name) => {
+                    if *m_in <= m_out {
+                        continue; // tighten or match — not a widening.
+                    }
+                    (Some(m_out), name)
+                }
+            };
+            out.push(ConfigWarning::SandboxWidening {
+                inner: inner.name.clone(),
+                outer: out_name,
+                axis: WideningAxis::Fs {
+                    path: path.clone(),
+                    inner: *m_in,
+                    outer,
+                },
+                line: inner.line,
+                file: inner.file.clone(),
+            });
+        }
+    }
+
+    out
 }
 
 /// Reject a `break` that would escape past an enclosing `in_parallel` boundary
@@ -475,6 +811,7 @@ mod tests {
     //! the provider crates).
 
     use crate::*;
+    use std::path::PathBuf;
 
     /// Load a single in-memory main file named `afkd.conf`.
     fn load(src: &str) -> Result<Config, ConfigError> {
@@ -801,6 +1138,195 @@ mod tests {
         // duplicate definition (matching the established cross-kind rule).
         let err = load("workflow same { }\nsandbox same { }\n").unwrap_err();
         assert!(matches!(err, ConfigError::DuplicateDefinition { .. }));
+    }
+
+    // --- service `sandbox NAME` property + widening lint (ADR-0015 §2, ADR-0011 §2) -
+
+    /// Load a single in-memory main file, returning the config paired with its
+    /// non-fatal warnings — the channel the widening lint rides on the Ok path.
+    fn load_with_warnings(src: &str) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+        let loader = MemoryLoader::new().with("afkd.conf", src);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_with_warnings()
+    }
+
+    #[test]
+    fn service_sandbox_property_carries_and_resolves() {
+        // The whole-service `sandbox NAME` property lowers onto the Service and
+        // resolves against a defined top-level sandbox — no warning, no fault.
+        let (cfg, warnings) = load_with_warnings(
+            r#"
+            sandbox locked { network none }
+            service s { trigger interval { } sandbox locked run { run_cmd "true" } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].sandbox.as_deref(), Some("locked"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn unknown_service_sandbox_reference_is_rejected() {
+        // A `sandbox NAME` naming no defined sandbox is the SAME `UnknownSandbox`
+        // fault an `in_sandbox` step raises (the property is sugar over one).
+        let err = load(
+            r#"
+            sandbox locked { network none }
+            service s { trigger interval { } sandbox lockd run { run_cmd "true" } }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownSandbox {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "lockd");
+                assert_eq!(suggestion.as_deref(), Some("locked"));
+            }
+            other => panic!("expected unknown-sandbox, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn network_widening_warns_naming_both_scopes() {
+        // Inner `network host` under outer `network none`: the meet's `min` keeps
+        // `none`, so the wider inner value is dead — warn, naming both scopes.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox strict { network none }
+            sandbox loose  { network host }
+            workflow w { in_sandbox strict { in_sandbox loose { run_cmd "true" } } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::SandboxWidening {
+                inner, outer, axis, ..
+            } => {
+                assert_eq!(inner, "loose");
+                assert_eq!(outer, "strict");
+                assert_eq!(
+                    *axis,
+                    WideningAxis::Network {
+                        inner: WideningNetwork::Host,
+                        outer: WideningNetwork::None,
+                    }
+                );
+            }
+            other => panic!("expected sandbox-widening, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fs_stricter_widening_warns() {
+        // Inner `read_write "/x"` over outer `read_only "/x"`: the meet keeps `ro`.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox strict { read_only "/x" }
+            sandbox loose  { read_write "/x" }
+            workflow w { in_sandbox strict { in_sandbox loose { run_cmd "true" } } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::SandboxWidening { axis, .. } => assert_eq!(
+                *axis,
+                WideningAxis::Fs {
+                    path: PathBuf::from("/x"),
+                    inner: WideningFs::ReadWrite,
+                    outer: Some(WideningFs::ReadOnly),
+                }
+            ),
+            other => panic!("expected sandbox-widening, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fs_disjoint_widening_warns_lockout() {
+        // Inner grants `/b` that the outer (`/a` only) does not cover: the meet drops
+        // `/b` to none — the accidental-lockout footgun, `outer: None`.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox strict { read_write "/a" }
+            sandbox loose  { read_write "/b" }
+            workflow w { in_sandbox strict { in_sandbox loose { run_cmd "true" } } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::SandboxWidening { axis, .. } => assert_eq!(
+                *axis,
+                WideningAxis::Fs {
+                    path: PathBuf::from("/b"),
+                    inner: WideningFs::ReadWrite,
+                    outer: None,
+                }
+            ),
+            other => panic!("expected sandbox-widening, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tightening_or_matching_does_not_warn() {
+        // Inner `network none` under outer `host` (tighten), and inner `read_only
+        // "/x/y"` under outer `read_write "/x"` (narrower path + tighter mode) ⇒
+        // zero warnings.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox wide   { network host; read_write "/x" }
+            sandbox narrow { network none; read_only "/x/y" }
+            workflow w { in_sandbox wide { in_sandbox narrow { run_cmd "true" } } }
+            "#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_unset_axis_is_never_a_widening() {
+        // Inner sets only fs under an outer that sets only network: neither axis is
+        // constrained by the enclosing scope, so nothing widens.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox netonly { network none }
+            sandbox fsonly  { read_write "/x" }
+            workflow w { in_sandbox netonly { in_sandbox fsonly { run_cmd "true" } } }
+            "#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn service_sandbox_property_acts_as_the_outermost_scope() {
+        // The service `sandbox` property seeds the outermost scope, so a body's
+        // inner `in_sandbox` widening against it warns — proving the property composes
+        // exactly as a hand-written outer `in_sandbox` would.
+        let (_, warnings) = load_with_warnings(
+            r#"
+            sandbox strict { network none }
+            sandbox loose  { network host }
+            service s {
+              trigger interval { }
+              sandbox strict
+              run { in_sandbox loose { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::SandboxWidening { inner, outer, .. } => {
+                assert_eq!(inner, "loose");
+                assert_eq!(outer, "strict");
+            }
+            other => panic!("expected sandbox-widening, got {other:?}"),
+        }
     }
 
     // --- break inside in_parallel (ADR-0009 §5/§11) ----------------------------

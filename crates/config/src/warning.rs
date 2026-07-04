@@ -32,6 +32,104 @@ pub enum ConfigWarning {
         /// this disambiguates them so a warning renders a usable `path:line`.
         file: PathBuf,
     },
+    /// An inner sandbox scope **widens** relative to the composed (meet) policy of
+    /// its enclosing scopes: it asks for access the enclosing scopes do not grant,
+    /// so the meet silently ignores or strips it (ADR-0011 §2, "composition can only
+    /// restrict"). A footgun the author almost never intends — an inner
+    /// `network host` under an outer `network none` is dead, and an inner fs grant
+    /// disjoint from the outer collapses that path to *none* (an accidental lockout).
+    /// A warning, never a fault: the config still loads and the run proceeds. The
+    /// message names **both** scopes and the widening **axis** (see [`WideningAxis`]).
+    SandboxWidening {
+        /// The inner scope's sandbox name (the widening `in_sandbox`/service
+        /// `sandbox` reference).
+        inner: String,
+        /// The nearest enclosing scope's sandbox name that binds the widened axis.
+        outer: String,
+        /// The axis on which the inner scope widens, carrying the compared modes.
+        axis: WideningAxis,
+        /// Line of the **inner** sandbox's definition (an `in_sandbox`/service
+        /// `sandbox` reference carries no line of its own, so the referenced def's
+        /// line locates the policy, as `reject_unknown_in_sandbox_refs` does).
+        line: usize,
+        /// The inner sandbox definition's source file, stamped through `include`s
+        /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
+        file: PathBuf,
+    },
+}
+
+/// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
+/// modes so the message can name the specific widening (ADR-0011 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WideningAxis {
+    /// The `network` axis: the inner scope asks for a more privileged mode than the
+    /// enclosing composed policy grants, so the meet's `min` keeps the outer value.
+    Network {
+        /// The inner scope's (wider) network mode.
+        inner: WideningNetwork,
+        /// The enclosing composed (stricter) network mode the meet keeps.
+        outer: WideningNetwork,
+    },
+    /// The filesystem axis at a specific path: the inner scope grants access the
+    /// enclosing composed policy does not.
+    Fs {
+        /// The path the inner scope grants.
+        path: PathBuf,
+        /// The inner scope's declared access at `path`.
+        inner: WideningFs,
+        /// The enclosing composed access at `path`: `Some(mode)` when an enclosing
+        /// scope covers `path` with a **stricter** mode (the meet keeps `mode`), or
+        /// `None` when **no** enclosing scope covers `path` at all (the meet drops it
+        /// to none — the disjoint accidental-lockout case).
+        outer: Option<WideningFs>,
+    },
+}
+
+/// A network privilege mode, re-declared here (config sits *below* `afkd-sandbox`
+/// in the crate DAG, so it cannot name that crate's `NetworkMode`). The privilege
+/// order `None < Loopback < Host` mirrors it; only the widening analysis and this
+/// message use it. The derived [`Ord`] **is** that privilege order (the meet is
+/// `min`), so the variant declaration order below is load-bearing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WideningNetwork {
+    /// No network (most restrictive).
+    None,
+    /// Isolated loopback only.
+    Loopback,
+    /// Full host network (most privileged).
+    Host,
+}
+
+impl WideningNetwork {
+    /// The `network` value token as written in the DSL (`none`/`loopback`/`host`).
+    fn token(self) -> &'static str {
+        match self {
+            WideningNetwork::None => "none",
+            WideningNetwork::Loopback => "loopback",
+            WideningNetwork::Host => "host",
+        }
+    }
+}
+
+/// A filesystem access mode, re-declared here for the same DAG reason as
+/// [`WideningNetwork`]. The privilege order is `ReadOnly < ReadWrite`; the derived
+/// [`Ord`] is that order (variant declaration order is load-bearing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WideningFs {
+    /// Visible but not writable (`read_only`).
+    ReadOnly,
+    /// Visible and writable (`read_write`).
+    ReadWrite,
+}
+
+impl WideningFs {
+    /// The short mode token used in the message (`ro`/`rw`).
+    fn token(self) -> &'static str {
+        match self {
+            WideningFs::ReadOnly => "ro",
+            WideningFs::ReadWrite => "rw",
+        }
+    }
 }
 
 impl ConfigWarning {
@@ -39,58 +137,117 @@ impl ConfigWarning {
     /// data, the clickable location a rendering layer left-aligns into a column.
     pub fn location(&self) -> String {
         match self {
-            ConfigWarning::DeprecatedServiceKey { file, line, .. } => {
+            ConfigWarning::DeprecatedServiceKey { file, line, .. }
+            | ConfigWarning::SandboxWidening { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
     }
 
     /// The canonical worded body: ``deprecated key `<dep>` in `<svc>` ``. Phrased
-    /// once, here, so a rendering layer can align columns without re-wording.
+    /// once, here, so a rendering layer can align columns without re-wording. Only
+    /// meaningful for a [`ConfigWarning::DeprecatedServiceKey`] (the aligned
+    /// deprecation card); a widening warning renders wholesale via [`Display`] and
+    /// never reaches this — an empty string for it (the rendering layer partitions
+    /// by variant first).
     pub fn deprecation_note(&self) -> String {
-        match self {
-            ConfigWarning::DeprecatedServiceKey {
-                deprecated,
-                service,
-                ..
-            } => format!("deprecated key `{deprecated}` in `{service}`"),
-        }
+        let ConfigWarning::DeprecatedServiceKey {
+            deprecated,
+            service,
+            ..
+        } = self
+        else {
+            return String::new();
+        };
+        format!("deprecated key `{deprecated}` in `{service}`")
     }
 
     /// The canonical worded fix: ``use `<preferred>` ``. The `→ <fix>` a rendering
-    /// layer appends after the aligned body.
+    /// layer appends after the aligned body. Deprecation-only (see
+    /// [`Self::deprecation_note`]); empty for other variants.
     pub fn fix_note(&self) -> String {
-        match self {
-            ConfigWarning::DeprecatedServiceKey { preferred, .. } => format!("use `{preferred}`"),
-        }
+        let ConfigWarning::DeprecatedServiceKey { preferred, .. } = self else {
+            return String::new();
+        };
+        format!("use `{preferred}`")
     }
 
     /// The `<dep>→<preferred>` mapping this warning represents, for a summary
-    /// caveat listing the distinct deprecations a run encountered.
+    /// caveat listing the distinct deprecations a run encountered. Deprecation-only
+    /// (see [`Self::deprecation_note`]); empty for other variants.
     pub fn mapping(&self) -> String {
-        match self {
-            ConfigWarning::DeprecatedServiceKey {
-                deprecated,
-                preferred,
-                ..
-            } => format!("{deprecated}→{preferred}"),
-        }
+        let ConfigWarning::DeprecatedServiceKey {
+            deprecated,
+            preferred,
+            ..
+        } = self
+        else {
+            return String::new();
+        };
+        format!("{deprecated}→{preferred}")
     }
 }
 
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Composed from the same worded pieces a rendering layer aligns, so the
-        // wording lives in exactly one place: `<file>:<line>  deprecated key `X` in
-        // `svc`  → use `Y``. The `⚠` glyph and column alignment are the rendering
-        // layer's to add — never re-worded, only decorated.
-        write!(
-            f,
-            "{}  {}  → {}",
-            self.location(),
-            self.deprecation_note(),
-            self.fix_note(),
-        )
+        match self {
+            // Composed from the same worded pieces a rendering layer aligns, so the
+            // wording lives in exactly one place: `<file>:<line>  deprecated key `X`
+            // in `svc`  → use `Y``. The `⚠` glyph and column alignment are the
+            // rendering layer's to add — never re-worded, only decorated.
+            ConfigWarning::DeprecatedServiceKey { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.deprecation_note(),
+                self.fix_note(),
+            ),
+            // The widening message names both scopes (`inner`, `outer`) and the
+            // widening axis. The three shapes read, respectively:
+            //   … sandbox `inner` widens network to `host` inside `outer` (`none`) — the meet keeps `none`
+            //   … sandbox `inner` widens `/x` to `rw` inside `outer` (`ro`) — the meet keeps `ro`
+            //   … sandbox `inner` grants `/x` not covered by `outer` — the meet drops it to none
+            // The `⚠` glyph is the rendering layer's to prepend; the wording is here.
+            ConfigWarning::SandboxWidening {
+                inner, outer, axis, ..
+            } => {
+                let loc = self.location();
+                match axis {
+                    WideningAxis::Network {
+                        inner: im,
+                        outer: om,
+                    } => write!(
+                        f,
+                        "{loc}  sandbox `{inner}` widens network to `{}` inside `{outer}` \
+                         (`{}`) — the meet keeps `{}`",
+                        im.token(),
+                        om.token(),
+                        om.token(),
+                    ),
+                    WideningAxis::Fs {
+                        path,
+                        inner: im,
+                        outer: Some(om),
+                    } => write!(
+                        f,
+                        "{loc}  sandbox `{inner}` widens `{}` to `{}` inside `{outer}` \
+                         (`{}`) — the meet keeps `{}`",
+                        path.display(),
+                        im.token(),
+                        om.token(),
+                        om.token(),
+                    ),
+                    WideningAxis::Fs {
+                        path, outer: None, ..
+                    } => write!(
+                        f,
+                        "{loc}  sandbox `{inner}` grants `{}` not covered by `{outer}` \
+                         — the meet drops it to none",
+                        path.display(),
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -123,5 +280,69 @@ mod tests {
         );
         assert_eq!(w.fix_note(), "use `run`");
         assert_eq!(w.mapping(), "on_trigger→run");
+    }
+
+    /// The wording is an AC (the message names both scopes and the widening axis), so
+    /// each of the three shapes is pinned verbatim. `location()` is the shared
+    /// `<file>:<line>`; the deprecation-only accessors are empty for this variant.
+    #[test]
+    fn sandbox_widening_renders_each_shape() {
+        // Network: an inner `host` under an outer `none`.
+        let net = ConfigWarning::SandboxWidening {
+            inner: "loose".to_string(),
+            outer: "strict".to_string(),
+            axis: WideningAxis::Network {
+                inner: WideningNetwork::Host,
+                outer: WideningNetwork::None,
+            },
+            line: 5,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            net.to_string(),
+            "afkd.conf:5  sandbox `loose` widens network to `host` inside `strict` \
+             (`none`) — the meet keeps `none`",
+        );
+        assert_eq!(net.location(), "afkd.conf:5");
+        // A widening warning is not a deprecation — the aligned-card accessors are empty.
+        assert_eq!(net.deprecation_note(), "");
+        assert_eq!(net.fix_note(), "");
+        assert_eq!(net.mapping(), "");
+
+        // Fs (stricter): inner `rw` over an outer that grants the same path `ro`.
+        let fs_strict = ConfigWarning::SandboxWidening {
+            inner: "loose".to_string(),
+            outer: "strict".to_string(),
+            axis: WideningAxis::Fs {
+                path: PathBuf::from("/x"),
+                inner: WideningFs::ReadWrite,
+                outer: Some(WideningFs::ReadOnly),
+            },
+            line: 5,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            fs_strict.to_string(),
+            "afkd.conf:5  sandbox `loose` widens `/x` to `rw` inside `strict` \
+             (`ro`) — the meet keeps `ro`",
+        );
+
+        // Fs (disjoint): inner grants a path no enclosing scope covers.
+        let fs_disjoint = ConfigWarning::SandboxWidening {
+            inner: "loose".to_string(),
+            outer: "strict".to_string(),
+            axis: WideningAxis::Fs {
+                path: PathBuf::from("/b"),
+                inner: WideningFs::ReadWrite,
+                outer: None,
+            },
+            line: 5,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            fs_disjoint.to_string(),
+            "afkd.conf:5  sandbox `loose` grants `/b` not covered by `strict` \
+             — the meet drops it to none",
+        );
     }
 }

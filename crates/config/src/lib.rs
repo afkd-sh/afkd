@@ -59,4 +59,4 @@ pub use triggers::{
     daily_config, hourly_config, watch_config, DailyConfig, EventKindToken, HourlyConfig,
     WatchConfig,
 };
-pub use warning::ConfigWarning;
+pub use warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};

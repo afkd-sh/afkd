@@ -417,6 +417,23 @@ pub struct Service {
     /// every spawn this service makes, beneath any enclosing `in_env` scope. Empty
     /// by default — a service with no `env` block is byte-for-byte today's service.
     pub env: Vec<EnvBinding>,
+    /// The whole-service confinement policy declared by `sandbox NAME`, or `None`
+    /// when the service names none (ADR-0015 §2). **Pure sugar**: a `Some(name)`
+    /// confines `init`, `run`, and `cleanup` alike by wrapping each body in an
+    /// *outermost* `in_sandbox NAME` at construction (the app layer), so at runtime
+    /// there is still only the `in_sandbox` mechanism — the property composes via
+    /// the meet with any inner `in_sandbox` and never widens or overrides it. The
+    /// name resolves against a top-level `sandbox NAME { … }`; an unknown name is a
+    /// load-time [`ConfigError::UnknownSandbox`](crate::ConfigError), the same fault
+    /// class as an `in_sandbox` step.
+    ///
+    /// Note: `sandbox` is a newly added public `Service` field. It
+    /// defaults to `None` — a service with no `sandbox` key is byte-for-byte today's
+    /// service — following the per-field additive idiom of `init`/`cleanup`/
+    /// `autostart`. ADR-0015 §3 removed the property from every level; this re-adds
+    /// it at the **service level only**, as strict sugar over `in_sandbox` (see the
+    /// ADR-0015 amendment note).
+    pub sandbox: Option<String>,
     /// The body run **once at service start**, before the trigger arms and before
     /// any fire is possible (ADR-0012 §2/§5). Empty by default — a service with no
     /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
@@ -471,6 +488,12 @@ pub struct Sandbox {
     pub name: String,
     /// Source line of the definition header (for diagnostics).
     pub line: usize,
+    /// The **actual source file** the sandbox was defined in, resolved through
+    /// `include`s (stamped in [`crate::resolve`], like a deprecated-key warning's
+    /// `file`). `None` at parse time, filled at splice; per-file line numbers mean a
+    /// diagnostic pointing at a sandbox def (e.g. the widening warning) needs the
+    /// file to render a usable `path:line`.
+    pub file: PathBuf,
     /// The confinement policy, opaque to the core and interpreted by the
     /// backend. Stored, never inspected — the core validates no policy key.
     pub policy: SettingsTree,

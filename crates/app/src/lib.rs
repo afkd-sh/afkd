@@ -1171,7 +1171,7 @@ fn build_service(
     // against), grouped so the always-together values travel as one. The `env`
     // baseline rides along (ADR-0023).
     let def = ServiceDef {
-        on_trigger: service.on_trigger.clone(),
+        on_trigger: wrap_service_sandbox(&service.sandbox, &service.on_trigger),
         workflows: config.workflows.clone(),
         agents: agents.to_vec(),
         env: service.env.clone(),
@@ -1245,12 +1245,31 @@ fn build_service(
         trigger: built.trigger,
         runner: Arc::new(runner),
         clock: Arc::new(SystemClock::new()),
-        init: service.init.clone(),
-        cleanup: service.cleanup.clone(),
+        init: wrap_service_sandbox(&service.sandbox, &service.init),
+        cleanup: wrap_service_sandbox(&service.sandbox, &service.cleanup),
         lifecycle_base,
         host_requirements,
         sink,
     })
+}
+
+/// Desugar the service-level `sandbox NAME` property (ADR-0015 §2) for one lifecycle
+/// body: `None` ⇒ the body unchanged (byte-for-byte today's service); `Some(name)` ⇒
+/// the body wrapped in a single **outermost** `in_sandbox NAME`. This is the one
+/// place the property becomes runtime confinement — at construction — so nothing
+/// downstream learns a new concept: `init`, `run`, and `cleanup` each pass through
+/// here identically, and because the result is a genuine [`Step::InSandbox`], the
+/// interpreter's existing confinement-stack push handles it and it composes via the
+/// meet with any inner `in_sandbox` (the property is the outermost scope, so nesting
+/// still only narrows — never widens).
+fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
+    match sandbox {
+        None => body.to_vec(),
+        Some(name) => vec![Step::InSandbox {
+            name: name.clone(),
+            body: body.to_vec(),
+        }],
+    }
 }
 
 /// The per-service scratch root (the per-run/per-attempt subdir is created
@@ -1340,6 +1359,13 @@ fn confinable_stacks(
 ) -> Vec<(String, SandboxStack)> {
     let mut names: Vec<String> = Vec::new();
     let mut seen_workflows: Vec<&str> = Vec::new();
+    // The whole-service `sandbox NAME` property is sugar over an outermost
+    // `in_sandbox NAME` around every body (ADR-0015 §2). A service confined *only*
+    // via the property still applies that policy, so `doctor` must probe it too —
+    // fold the name in as if a top-level `in_sandbox` referenced it.
+    if let Some(name) = &service.sandbox {
+        names.push(name.clone());
+    }
     for body in [&service.init, &service.on_trigger, &service.cleanup] {
         collect_in_sandbox_names(body, config, &mut names, &mut seen_workflows);
     }
@@ -2059,6 +2085,60 @@ mod tests {
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "tick");
         assert_eq!(services[1].name, "board");
+    }
+
+    #[test]
+    fn service_sandbox_property_wraps_lifecycle_bodies_outermost() {
+        // The `sandbox NAME` property desugars, at construction, to an OUTERMOST
+        // `in_sandbox NAME` around init/run/cleanup alike (ADR-0015 §2). Proven on the
+        // built `SupervisedService` so the wiring seam — not just the helper — is
+        // exercised: init/cleanup are each wrapped, an inner `in_sandbox` in a body
+        // ends up NESTED inside the service scope (the meet's outer-narrows-inner
+        // order), and a sibling service without the property is left unwrapped
+        //. The `run`/`on_trigger` body wraps identically (same helper) and is
+        // exercised behaviourally by the gated live-confinement e2e.
+        let cfg = load_src(
+            r#"
+            sandbox locked { network none }
+            sandbox inner  { network none }
+            service confined {
+              trigger interval { every 5s }
+              sandbox locked
+              init { in_sandbox inner { run_cmd "i" } }
+              run { run_cmd "r" }
+              cleanup { run_cmd "c" }
+            }
+            service plain {
+              trigger interval { every 5s }
+              init { run_cmd "i" }
+            }
+            "#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let services = build_services(&cfg, &process_groups, None, None).expect("constructs");
+
+        let confined = services.iter().find(|s| s.name == "confined").unwrap();
+        // init: one outermost `in_sandbox locked`, the original inner `in_sandbox`
+        // nested inside it (so the meet composes service-outer with body-inner).
+        match confined.init.as_slice() {
+            [Step::InSandbox { name, body }] => {
+                assert_eq!(name, "locked");
+                assert!(
+                    matches!(body.as_slice(), [Step::InSandbox { name, .. }] if name == "inner"),
+                    "inner in_sandbox should nest inside the service scope: {body:?}"
+                );
+            }
+            other => panic!("init not wrapped outermost: {other:?}"),
+        }
+        // cleanup is wrapped the same way.
+        assert!(matches!(
+            confined.cleanup.as_slice(),
+            [Step::InSandbox { name, .. }] if name == "locked"
+        ));
+
+        // A sibling service with no `sandbox` property is byte-for-byte untouched.
+        let plain = services.iter().find(|s| s.name == "plain").unwrap();
+        assert!(matches!(plain.init.as_slice(), [Step::RunCmd { .. }]));
     }
 
     #[test]

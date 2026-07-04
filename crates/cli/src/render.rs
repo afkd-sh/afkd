@@ -175,6 +175,9 @@ pub fn validate_report(path: &str, warnings: &[ConfigWarning]) {
     for line in deprecation_lines(warnings) {
         eprintln!("{line}");
     }
+    for line in widening_lines(warnings) {
+        eprintln!("{line}");
+    }
     println!("{}", valid_verdict(path));
     if let Some(caveat) = deprecation_caveat(warnings) {
         eprintln!("{caveat}");
@@ -198,18 +201,25 @@ pub(crate) fn valid_verdict(path: &str) -> String {
 /// warning at a time. The wording is [`ConfigWarning`]'s to phrase (via its
 /// accessors); this only measures, pads, and prefixes the glyph.
 pub(crate) fn deprecation_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    let w1 = warnings
+    // The aligned card is deprecation-only: a `SandboxWidening` renders wholesale via
+    // its own `Display` ([`widening_lines`]) and its `deprecation_note`/`fix_note` are
+    // empty, so it must be partitioned out here or it would inject blank cells and
+    // skew the column widths.
+    let deps: Vec<&ConfigWarning> = warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::DeprecatedServiceKey { .. }))
+        .collect();
+    let w1 = deps
         .iter()
         .map(|w| w.location().chars().count())
         .max()
         .unwrap_or(0);
-    let w2 = warnings
+    let w2 = deps
         .iter()
         .map(|w| w.deprecation_note().chars().count())
         .max()
         .unwrap_or(0);
-    warnings
-        .iter()
+    deps.iter()
         .map(|w| {
             format!(
                 "  ⚠ {loc:<w1$}  {note:<w2$}  → {fix}",
@@ -221,16 +231,37 @@ pub(crate) fn deprecation_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
+/// Render each [`ConfigWarning::SandboxWidening`] as a standalone `  ⚠ <message>`
+/// line, the message wholly owned by the warning's own [`Display`] (which names both
+/// scopes and the widening axis). Unlike the deprecation card these need no column
+/// alignment — each is a full sentence — so this just prefixes the glyph. Empty when
+/// no widening warnings are present.
+pub(crate) fn widening_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::SandboxWidening { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
 /// The `⚠ N deprecated keys (<distinct mappings>)` caveat summarizing the warnings:
 /// `N` is the total count and the parenthetical lists the distinct
 /// deprecated→preferred mappings actually present, deduplicated in first-encounter
 /// order. `None` when there are no warnings (the caveat only appears when N ≥ 1).
 pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
-    if warnings.is_empty() {
+    // Deprecation-only summary: count and list the `DeprecatedServiceKey` mappings,
+    // ignoring any `SandboxWidening` (which carries no deprecation mapping and gets
+    // its own per-line rendering). No deprecations ⇒ no caveat, even if widening
+    // warnings are present.
+    let deps: Vec<&ConfigWarning> = warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::DeprecatedServiceKey { .. }))
+        .collect();
+    if deps.is_empty() {
         return None;
     }
     let mut mappings: Vec<String> = Vec::new();
-    for w in warnings {
+    for w in &deps {
         let mapping = w.mapping();
         if !mappings.contains(&mapping) {
             mappings.push(mapping);
@@ -238,7 +269,7 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
     }
     Some(format!(
         "⚠ {} deprecated keys ({})",
-        warnings.len(),
+        deps.len(),
         mappings.join(", ")
     ))
 }
@@ -895,6 +926,58 @@ mod tests {
         assert!(deprecation_lines(&[]).is_empty());
         assert_eq!(deprecation_caveat(&[]), None);
         assert_eq!(valid_verdict("clean.conf"), "✓ clean.conf: valid");
+    }
+
+    /// A `SandboxWidening` warning fixture (network shape) for the widening renderer.
+    fn widen(file: &str, line: usize) -> ConfigWarning {
+        ConfigWarning::SandboxWidening {
+            inner: "loose".to_string(),
+            outer: "strict".to_string(),
+            axis: afkd_app::afkd_config::WideningAxis::Network {
+                inner: afkd_app::afkd_config::WideningNetwork::Host,
+                outer: afkd_app::afkd_config::WideningNetwork::None,
+            },
+            line,
+            file: std::path::PathBuf::from(file),
+        }
+    }
+
+    #[test]
+    fn widening_lines_render_each_warning_wholesale() {
+        // A widening warning prints as a `  ⚠ <Display>` line — its own `Display`
+        // owns the wording (names both scopes and the axis), so the renderer only
+        // prefixes the glyph.
+        let lines = widening_lines(&[widen("afkd.conf", 5)]);
+        assert_eq!(
+            lines,
+            vec![
+                "  ⚠ afkd.conf:5  sandbox `loose` widens network to `host` inside `strict` \
+                 (`none`) — the meet keeps `none`"
+                    .to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_two_warning_kinds_are_partitioned_by_renderer() {
+        // A mixed set must not cross-contaminate: the deprecation CARD counts and
+        // renders only the `DeprecatedServiceKey`s (a widening's empty note/mapping
+        // would otherwise skew the aligned columns / caveat), while `widening_lines`
+        // renders only the `SandboxWidening`s.
+        let warnings = vec![
+            dep("a.conf", 3, "root", "work_dir", "web"),
+            widen("b.conf", 7),
+        ];
+        // The card + caveat see one deprecation only.
+        assert_eq!(deprecation_lines(&warnings).len(), 1);
+        assert_eq!(
+            deprecation_caveat(&warnings),
+            Some("⚠ 1 deprecated keys (root→work_dir)".to_string())
+        );
+        // The widening renderer sees one widening only.
+        let widened = widening_lines(&warnings);
+        assert_eq!(widened.len(), 1);
+        assert!(widened[0].contains("widens network"), "{}", widened[0]);
     }
 
     #[test]
