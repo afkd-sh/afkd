@@ -31,6 +31,9 @@ pub struct Captured {
     pub target: String,
     /// The request body (empty when none).
     pub body: String,
+    /// The request headers, as `(name, value)` pairs in wire order. Names are
+    /// kept verbatim; a test that cares about case matches accordingly.
+    pub headers: Vec<(String, String)>,
 }
 
 impl Captured {
@@ -138,6 +141,10 @@ impl LoopbackBuilder {
 
         let cap = Arc::clone(&captured);
         let shut = Arc::clone(&shutdown);
+        // The loopback's own base URL, substituted for the `{{BASE}}` token in any
+        // routed reply body so a stub can hand back a URL pointing at itself (the
+        // port is only known after the bind above — see `handle_conn`).
+        let self_base = Arc::new(format!("http://127.0.0.1:{port}"));
         let handle = std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if shut.load(Ordering::SeqCst) {
@@ -146,9 +153,10 @@ impl LoopbackBuilder {
                 let Ok(stream) = conn else { continue };
                 let router = Arc::clone(&router);
                 let cap = Arc::clone(&cap);
+                let self_base = Arc::clone(&self_base);
                 // One request per connection (Connection: close), handled off-thread
                 // so a concurrent poll + unit call never serialize behind each other.
-                std::thread::spawn(move || handle_conn(stream, &router, &cap));
+                std::thread::spawn(move || handle_conn(stream, &router, &cap, &self_base));
             }
         });
 
@@ -163,7 +171,14 @@ impl LoopbackBuilder {
 }
 
 /// Read one request off `stream`, record it, and write the routed response.
-fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Captured>>) {
+/// `self_base` is the loopback's own base URL, substituted for the `{{BASE}}`
+/// token in the routed reply body.
+fn handle_conn(
+    mut stream: TcpStream,
+    router: &Router,
+    captured: &Mutex<Vec<Captured>>,
+    self_base: &str,
+) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut start = String::new();
     if reader.read_line(&mut start).is_err() || start.is_empty() {
@@ -173,6 +188,7 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
     let mut content_length = 0usize;
+    let mut headers = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
@@ -181,6 +197,9 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
             break;
+        }
+        if let Some((name, value)) = trimmed.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
         }
         if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = rest.trim().parse().unwrap_or(0);
@@ -192,6 +211,10 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
     }
     let path = target.split('?').next().unwrap_or("");
     let (status, reply_body) = router.respond(&method, path);
+    // Let a stub hand back a URL that points at this very loopback: the port is
+    // only known post-bind, so the routed body carries a `{{BASE}}` placeholder we
+    // resolve here.
+    let reply_body = reply_body.replace("{{BASE}}", self_base);
     let reason = if status == 200 { "OK" } else { "Error" };
     let response = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply_body}",
@@ -209,6 +232,7 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
             method,
             target,
             body: String::from_utf8_lossy(&body).into_owned(),
+            headers,
         });
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
@@ -246,6 +270,25 @@ impl Loopback {
     pub fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
         self.captured().iter().any(|c| {
             c.method == method && c.path().contains(path_contains) && c.body.contains(body_contains)
+        })
+    }
+
+    /// Whether any captured request matches `method` and path, and carries a
+    /// header named `header_name` (case-insensitive) whose value contains
+    /// `value_contains` — the assertion the OAuth-header download test leans on.
+    pub fn saw_header(
+        &self,
+        method: &str,
+        path_contains: &str,
+        header_name: &str,
+        value_contains: &str,
+    ) -> bool {
+        self.captured().iter().any(|c| {
+            c.method == method
+                && c.path().contains(path_contains)
+                && c.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case(header_name) && value.contains(value_contains)
+                })
         })
     }
 

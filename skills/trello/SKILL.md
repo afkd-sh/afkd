@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Read and post comments on the Trello card this run works on. Use it to list what has already been said on the card, and to report a finished plan, a blocker you could not resolve, or a decision that changed the approach — not routine chatter.
-allowed-tools: Bash(*/post_comment.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py)
+description: Navigate and work the Trello card this run works on — read and post comments, browse the board's lists and cards, and handle attachments. List the comments already on the card; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; or attach an artifact back onto the card. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *)
 requires-executables: [python3]
 ---
 
@@ -14,9 +14,10 @@ Run the bundled reader yourself through the Bash tool, with no argument:
 It prints each comment's author, time, and text. A card with no comments prints a
 single `no comments on card …` line and succeeds.
 
-Optional flag:
+Optional flags:
 
 - `--limit N` — how many comments to fetch (default 50).
+- `--card ID` — read a different card (overrides `$TRELLO_CARD_ID`).
 
 ## Post a comment to the active card
 
@@ -26,13 +27,78 @@ rejects it and exits non-zero.
 
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
-Both helpers read the card id and board credentials from the environment afkd
-already merged into this run (`TRELLO_CARD_ID`, falling back to the card id under
-`$AFKD_SCRATCH_DIR/card/id`, plus `TRELLO_API_KEY` / `TRELLO_TOKEN`); you do not
-pass them (the path is passed on the command line — `CLAUDE_PLUGIN_ROOT` is not
-exported into Bash subprocesses, ADR-0017).
+Pass `--card ID` to post to a different card (overrides `$TRELLO_CARD_ID`).
+
+## Navigate the board
+
+To find work related to this card, browse the board's lists then a list's cards.
+First list the board's lists (columns):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/list_lists.py"`
+
+It prints one `id  name` line per list. The board defaults from the environment;
+pass `--board ID` to browse a different board.
+
+Then, with a list id from that output, list the cards in it:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/list_cards.py" "<LIST-ID>"`
+
+It prints one `id  name` line per card. The list id is **required** — there is no
+default, because a list is not tied to this run the way the active card is. Pass
+`--limit N` to bound how many cards are returned (default 50).
+
+## Attachments
+
+A screenshot a human "pasted into a comment" is stored by Trello as a **card
+attachment**, not as comment text — so `list_comments.py` will not show it. To
+see it, list the card's attachments, fetch the one you want, and `Read` the
+downloaded file:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/list_attachments.py"`
+
+It prints one `id  name  mimeType  bytes` line per attachment. A card with none
+prints a single `no attachments on card …` line and succeeds. Pass `--card ID` to
+inspect a different card.
+
+Then fetch a single attachment by its id:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/fetch_attachment.py" "<ATTACHMENT-ID>"`
+
+It downloads that attachment into `$AFKD_SCRATCH_DIR/attachments/` and prints the
+written path — open it with the `Read` tool to view an image. Pass `--card ID` to
+fetch from a different card.
+
+To hand an artifact back — an annotated screenshot, a rendered diff, a report —
+attach a local file to the card:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_attachment.py" "/path/to/file"`
+
+Optional flags:
+
+- `--name "text"` — a display name for the attachment (defaults to the file's
+  basename).
+- `--card ID` — attach to a different card (overrides `$TRELLO_CARD_ID`).
+
+A file larger than the ~10 MB Trello attachment cap fails cleanly before any
+upload. An attachment is an artifact, not conversation — unlike a comment it
+carries no afkd marker.
+
+## How locators and credentials are resolved
+
+Every helper reads its board credentials from the environment afkd already merged
+into this run (`TRELLO_API_KEY` / `TRELLO_TOKEN`); you do not pass them. The
+locators are read **from the environment only** — the active card from
+`$TRELLO_CARD_ID` and the board from `$TRELLO_BOARD_ID` — each overridable with the
+`--card` / `--board` flag (there is no `$AFKD_SCRATCH_DIR/card/id` fallback). The
+helper paths are passed on the command line because `CLAUDE_PLUGIN_ROOT` is not
+exported into Bash subprocesses (ADR-0017).
+
+**Blast radius of the overrides.** The board token is account-wide, so `--card`
+and `--board` (and `list_cards.py`'s list id) can reach **any** board, list, or
+card the token can — not just this run's. Use the overrides deliberately; the
+default (no flag) stays scoped to this run's card and board.
 
 The staged directory is the flattened `trello` (ADR-0021).
 
-If either helper exits non-zero it has failed — **surface that failure** (report it
-as a blocker), do not retry it blindly.
+If a helper exits non-zero it has failed — **surface that failure** (report it as a
+blocker), do not retry it blindly.

@@ -10,12 +10,11 @@
 #
 # It reads the card id and board credentials FROM THE ENVIRONMENT — the env the
 # afkd trello trigger already merges into the worker child
-# (crates/trello/src/trigger.rs: TRELLO_API_KEY / TRELLO_TOKEN / TRELLO_CARD_ID,
-# and AFKD_SCRATCH_DIR holding the per-run scratch dir; the card id is also
-# written to <scratch>/card/id). It does NOT read its own path from the env
-# (CLAUDE_PLUGIN_ROOT is not exported into Bash-tool subprocesses — ADR-0017
-# Revision §5); SKILL.md passes the path on the command line, so this helper owns
-# only the API mechanics.
+# (crates/trello/src/trigger.rs: TRELLO_API_KEY / TRELLO_TOKEN / TRELLO_CARD_ID).
+# The card is --card if given, else $TRELLO_CARD_ID; there is no scratch fallback.
+# It does NOT read its own path from the env (CLAUDE_PLUGIN_ROOT is not exported
+# into Bash-tool subprocesses — ADR-0017 Revision §5); SKILL.md passes the path on
+# the command line, so this helper owns only the API mechanics.
 #
 # Unlike the sh version it replaces, it uses only the Python standard library
 # (no curl): the comment text is url-encoded through the `json`/`urllib` stack so
@@ -49,20 +48,6 @@ def connection(base):
     return http.client.HTTPConnection(parts.hostname, parts.port)
 
 
-def card_id():
-    """The card id: TRELLO_CARD_ID, else <scratch>/card/id if present, else None."""
-    card = os.environ.get("TRELLO_CARD_ID")
-    if card:
-        return card
-    scratch = os.environ.get("AFKD_SCRATCH_DIR")
-    if scratch:
-        path = os.path.join(scratch, "card", "id")
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as f:
-                return f.read().strip()
-    return None
-
-
 def post_comment(base, card, text, key, token):
     """POST one comment to the card's actions; return (status, body-bytes).
 
@@ -86,6 +71,7 @@ def main():
     # nargs="?" so argparse does not emit its own error on a missing message;
     # the hand-rolled guard below preserves the sh's exact wording and exit code.
     parser.add_argument("message", nargs="?")
+    parser.add_argument("--card", help="card id (defaults to $TRELLO_CARD_ID)")
     args = parser.parse_args()
 
     # --- The message: the single argument. ---
@@ -121,11 +107,11 @@ def main():
         )
         sys.exit(1)
 
-    # --- The card id: TRELLO_CARD_ID, else <scratch>/card/id. ---
-    card = card_id()
+    # --- The card id: --card, else TRELLO_CARD_ID. No scratch fallback. ---
+    card = args.card or os.environ.get("TRELLO_CARD_ID")
     if not card:
         print(
-            "post_comment.py: no card id (set TRELLO_CARD_ID or AFKD_SCRATCH_DIR/card/id)",
+            "post_comment.py: no card id (set TRELLO_CARD_ID or pass --card)",
             file=sys.stderr,
         )
         sys.exit(1)

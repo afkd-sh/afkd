@@ -348,3 +348,315 @@ fn telegram_list_messages_prints_pending_updates() {
         "the bot's pending updates were read"
     );
 }
+
+// --- trello write-back -------------------------------------------------------
+
+/// `list_lists.py` GETs the board's lists and prints them — asserted by a list
+/// name on stdout and the read request the loopback received. Proves the board
+/// default (`$TRELLO_BOARD_ID`) and the base-URL seam.
+#[test]
+fn trello_list_lists_prints_the_board_lists() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/boards/BID/lists", r#"[{"id":"l1","name":"Todo"}]"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_lists.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_BOARD_ID", "BID"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("Todo"),
+        "the rendered lists carry the list name; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(forge.saw("GET", "/lists"), "the board's lists were read");
+}
+
+/// `list_cards.py` GETs a list's cards from the REQUIRED positional list id — and
+/// a second run with no list id fails on argparse before any network, pinning
+/// "list id required, no env default".
+#[test]
+fn trello_list_cards_requires_a_list_id_and_reads_it() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/lists/l1/cards", r#"[{"id":"c9","name":"Bug"}]"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+    ];
+
+    let out = run_skill("trello/list_cards.py", bin.path(), &env, &["l1"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("Bug"),
+        "the rendered cards carry the card name; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(forge.saw("GET", "/lists/l1/cards"), "the list was read");
+
+    // No positional list id: argparse fails (exit non-zero) before any network.
+    let bare = run_skill("trello/list_cards.py", bin.path(), &env, &[]);
+    assert_ne!(
+        bare.status.code(),
+        Some(0),
+        "the list id is required, with no env default"
+    );
+}
+
+/// `list_attachments.py` GETs the card's attachments and prints each — asserted by
+/// the attachment id and name on stdout and the read request the loopback saw.
+#[test]
+fn trello_list_attachments_lists_card_attachments() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/1/cards/CARD/attachments",
+            r#"[{"id":"att1","name":"bug.png","mimeType":"image/png","bytes":11}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_attachments.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("att1") && stdout.contains("bug.png"),
+        "the listing carries the attachment id and name; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw("GET", "/attachments"),
+        "the card's attachments were read"
+    );
+}
+
+/// Asserted by: the file landing under `attachments/` with the bytes, the
+/// `Authorization: OAuth …` header on the download, and the absence of
+/// `key=`/`token=` on the download target.
+#[test]
+fn trello_fetch_attachment_downloads_with_the_oauth_header() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/1/cards/CARD/attachments/att1",
+            r#"{"id":"att1","name":"bug.png","url":"{{BASE}}/download/bug.png","bytes":11}"#,
+        )
+        .get("/download/bug.png", "the image bytes")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "trello/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &["att1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    // The written path is printed and the file holds the downloaded bytes.
+    let dest = scratch.path().join("attachments").join("bug.png");
+    assert!(
+        stdout_of(&out).contains("attachments/bug.png"),
+        "the written path is reported; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dest).expect("the attachment was written"),
+        "the image bytes"
+    );
+    assert!(
+        forge.saw_header("GET", "/download", "Authorization", "OAuth"),
+        "the download authenticates with the OAuth header"
+    );
+    let download = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.path().contains("/download"))
+        .expect("the download request was captured");
+    assert!(
+        !download.target.contains("key=") && !download.target.contains("token="),
+        "the download target carries no query creds: {}",
+        download.target
+    );
+}
+
+#[test]
+fn trello_post_attachment_uploads_multipart_with_query_creds() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post(
+            "/1/cards/CARD/attachments",
+            r#"{"id":"att2","name":"fix.png"}"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let fixture = tempfile::TempDir::new().expect("tempdir for the fixture");
+    let path = fixture.path().join("fix.png");
+    std::fs::write(&path, "the artifact bytes").expect("write fixture");
+
+    let out = run_skill(
+        "trello/post_attachment.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[path.to_str().expect("utf-8 path")],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("posted fix.png to card CARD"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/attachments", "the artifact bytes"),
+        "the upload carried the file bytes in a multipart body"
+    );
+    let upload = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/attachments"))
+        .expect("the upload request was captured");
+    assert!(
+        upload.target.contains("key=") && upload.target.contains("token="),
+        "the upload authenticates with query creds (finding 1): {}",
+        upload.target
+    );
+    assert!(
+        !upload.body.contains("[afkd-note]"),
+        "an attachment carries no afkd-note marker: {}",
+        upload.body
+    );
+}
+
+/// `post_attachment.py` rejects a file over the 10 MB cap BEFORE any network:
+/// non-zero exit, the cap named on stderr, and no upload request at the forge.
+#[test]
+fn trello_post_attachment_rejects_oversized_file() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/1/cards/CARD/attachments", r#"{"id":"att2"}"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let fixture = tempfile::TempDir::new().expect("tempdir for the fixture");
+    let path = fixture.path().join("big.bin");
+    // One byte over the 10 MB pre-flight cap.
+    std::fs::write(&path, vec![b'a'; 10 * 1024 * 1024 + 1]).expect("write oversized fixture");
+
+    let out = run_skill(
+        "trello/post_attachment.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[path.to_str().expect("utf-8 path")],
+    );
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "an oversized file must not be uploaded"
+    );
+    assert!(
+        stderr_of(&out).contains("10 MB"),
+        "the cap is named on stderr; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !forge.saw("POST", "/attachments"),
+        "the guard fires before any upload is attempted"
+    );
+}
+
+/// `post_comment.py --card` posts to the OVERRIDE card, not `$TRELLO_CARD_ID` —
+/// pinning the `--card` > env precedence and the env-only (no scratch) resolution.
+#[test]
+fn trello_post_comment_honours_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/1/cards/OTHER/actions/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/post_comment.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["looks good", "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/cards/OTHER/actions"),
+        "the comment targeted the --card override"
+    );
+    assert!(
+        !forge.saw("POST", "/cards/CARD/actions"),
+        "the env card id was not used when --card overrides it"
+    );
+}

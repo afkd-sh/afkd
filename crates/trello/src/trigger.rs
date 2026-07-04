@@ -63,12 +63,6 @@ const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
 /// agent's prompt via a `prompt file` step referencing it by its literal path).
 pub const TASK_FILE: &str = "task.md";
 
-/// The dedicated sub-location holding the bare card id, so the bundled
-/// card-board skill can find which card a run belongs to.
-pub const CARD_DIR: &str = "card";
-/// The file under [`CARD_DIR`] holding the bare card id.
-pub const CARD_ID_FILE: &str = "id";
-
 // --- Environment merged into the worker child (credential + locator
 // names). ---
 
@@ -411,16 +405,15 @@ impl TrelloTrigger {
         runner.run_once(&ctx)
     }
 
-    /// Create the scratch directory and write the task text + card id into it.
+    /// Create the scratch directory and write the task text into it. The card id
+    /// now travels only via [`ENV_CARD_ID`], so no `card/id` file is written.
     /// Best-effort: a write failure is logged and surfaces later as a step fault.
     fn prepare_scratch(&self, card: &Card, comments: &[Comment], n: u32) -> PathBuf {
         let dir = self
             .scratch_root
             .join(format!("{}-{n}", sanitize(&card.id)));
-        let card_dir = dir.join(CARD_DIR);
-        if let Err(e) = std::fs::create_dir_all(&card_dir)
+        if let Err(e) = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, comments)))
-            .and_then(|()| std::fs::write(card_dir.join(CARD_ID_FILE), &card.id))
         {
             let msg = format!(
                 "afkd: trello could not prepare scratch for card '{}': {e}",
@@ -1775,7 +1768,7 @@ mod tests {
     }
 
     #[test]
-    fn attempt_writes_task_text_and_card_id_and_env() {
+    fn attempt_writes_task_text_and_env() {
         let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
@@ -1789,14 +1782,10 @@ mod tests {
         assert_eq!(signal, Signal::Proceed);
 
         let base = &runner.seen()[0];
-        // Scratch dir holds the task text and the card id sub-location.
+        // Scratch dir holds the task text; the card id now travels only via env.
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
             "Fix\n\ndo x"
-        );
-        assert_eq!(
-            std::fs::read_to_string(base.scratch_dir.join(CARD_DIR).join(CARD_ID_FILE)).unwrap(),
-            "card1"
         );
         // Credentials + card id + scratch location reach the run environment.
         assert_eq!(
