@@ -25,6 +25,7 @@
 # group%2Fwidgets); auth is `PRIVATE-TOKEN: <token>` (not Gitea's `token <t>`); and
 # notes live under `issues` or `merge_requests` depending on which number resolved.
 
+import argparse
 import http.client
 import json
 import os
@@ -123,6 +124,17 @@ def render(note):
 
 
 def main():
+    # --- The cross-kind override: --issue N forces kind=issues, --mr N forces
+    #     kind=merge_requests. They are mutually exclusive (argparse errors, exit 2,
+    #     when both are given); each sets BOTH the number and the path kind, so an
+    #     active-MR run can retarget an issue and vice versa. Neither → today's
+    #     active resolution. ---
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--issue", help="issue number to read (kind=issues)")
+    group.add_argument("--mr", help="merge request number to read (kind=merge_requests)")
+    args = parser.parse_args()
+
     # --- Credentials + project: required, from the inherited environment. Name what
     #     is missing so the config author knows which var to wire (ADR-0023). ---
     token = os.environ.get("GITLAB_TOKEN")
@@ -145,9 +157,15 @@ def main():
         sys.exit(1)
     api_base = gitlab_api_base(base_url)
 
-    # --- The issue/MR number: GITLAB_MR_NUMBER, then GITLAB_ISSUE_NUMBER, then the
-    #     scratch file fallbacks. Its origin also selects the path kind. ---
-    number, kind = resolve_number()
+    # --- The issue/MR number: an override flag if given (each carries its own
+    #     kind), else GITLAB_MR_NUMBER, then GITLAB_ISSUE_NUMBER, then the scratch
+    #     file fallbacks. Its origin also selects the path kind. ---
+    if args.mr:
+        number, kind = args.mr, "merge_requests"
+    elif args.issue:
+        number, kind = args.issue, "issues"
+    else:
+        number, kind = resolve_number()
     if not number:
         print(
             "list_comments.py: no issue/MR number (set GITLAB_MR_NUMBER or "

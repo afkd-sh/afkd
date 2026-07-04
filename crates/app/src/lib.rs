@@ -3306,6 +3306,7 @@ mod tests {
         "http",
         "json",
         "os",
+        "re",
         "subprocess",
         "sys",
         "time",

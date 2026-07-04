@@ -583,6 +583,449 @@ fn gitea_list_comments_honours_issue_override() {
     );
 }
 
+// --- gitlab write-back -------------------------------------------------------
+
+/// `fetch_attachment.py` scans the active MR's **description** and its **notes**
+/// for `/uploads/<hash>/<file>` references and downloads each through the REST
+/// uploads endpoint with the `PRIVATE-TOKEN` header — asserted by both files
+/// landing under `attachments/<hash>/` (same basename, distinct hash → distinct
+/// path) with the served bytes and the download's token header.
+#[test]
+fn gitlab_fetch_attachment_downloads_into_scratch() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let hash_a = "a".repeat(32);
+    let hash_b = "b".repeat(32);
+    let desc = format!("{{\"description\":\"see /uploads/{hash_a}/image.png in the body\"}}");
+    let notes = format!("[{{\"body\":\"and /uploads/{hash_b}/image.png in a note\"}}]");
+    let upload_a = format!("/api/v4/projects/42/uploads/{hash_a}/image.png");
+    let upload_b = format!("/api/v4/projects/42/uploads/{hash_b}/image.png");
+    let forge = Loopback::builder()
+        .get("/api/v4/projects/42/merge_requests/7", &desc)
+        .get("/api/v4/projects/42/merge_requests/7/notes", &notes)
+        .get(&upload_a, "alpha bytes")
+        .get(&upload_b, "beta bytes")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "gitlab/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "glpat-secret"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_MR_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    // The same basename under two distinct hashes lands at two distinct paths —
+    // neither clobbers the other (the `<hash>` namespacing).
+    let dest_a = scratch
+        .path()
+        .join("attachments")
+        .join(&hash_a)
+        .join("image.png");
+    let dest_b = scratch
+        .path()
+        .join("attachments")
+        .join(&hash_b)
+        .join("image.png");
+    assert_eq!(
+        std::fs::read_to_string(&dest_a).expect("the description's upload was written"),
+        "alpha bytes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dest_b).expect("the note's upload was written"),
+        "beta bytes"
+    );
+    assert!(
+        stdout_of(&out).contains(&format!("attachments/{hash_a}/image.png"))
+            && stdout_of(&out).contains(&format!("attachments/{hash_b}/image.png")),
+        "both written paths are reported; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_header("GET", "/uploads", "PRIVATE-TOKEN", "glpat-secret"),
+        "the download authenticates with the token header (so private files succeed)"
+    );
+}
+
+/// A crafted `/uploads/../../x/file` and a non-hex `/uploads/notahash/evil.sh`
+/// simply do not match the `[0-9a-f]{32}` hash pin — nothing is downloaded and no
+/// `/uploads` GET is issued, and a reference-free issue is a clean success.
+#[test]
+fn gitlab_fetch_attachment_ignores_non_hash_reference() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let desc = "{\"description\":\"try /uploads/notahash/evil.sh and /uploads/../../x/pwn\"}";
+    let forge = Loopback::builder()
+        .get("/api/v4/projects/42/issues/7", desc)
+        .get("/api/v4/projects/42/issues/7/notes", "[]")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let scratch_str = scratch.path().to_str().expect("utf-8 scratch");
+
+    let out = run_skill(
+        "gitlab/fetch_attachment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch_str),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("no attachments on 42#7"),
+        "a reference-free issue is a clean success line; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !scratch.path().join("attachments").exists(),
+        "no non-conforming reference is ever used as a directory component"
+    );
+    assert!(
+        !forge.saw("GET", "/uploads"),
+        "the hash pin rejects the crafted/non-hex references before any download"
+    );
+}
+
+/// `post_attachment.py` uploads the file bytes verbatim in GitLab's `file` field to
+/// `/uploads`, then posts a note embedding the returned `markdown` — asserted by
+/// the captured upload body, its field name and token header, and the note body.
+#[test]
+fn gitlab_post_attachment_uploads_file_field_and_posts_note() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let hash_c = "c".repeat(32);
+    let upload_resp = format!("{{\"markdown\":\"![shot.png](/uploads/{hash_c}/shot.png)\"}}");
+    let forge = Loopback::builder()
+        .post("/api/v4/projects/42/uploads", &upload_resp)
+        .post("/api/v4/projects/42/merge_requests/7/notes", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let fixture = tempfile::TempDir::new().expect("tempdir for the fixture");
+    let path = fixture.path().join("shot.png");
+    std::fs::write(&path, "the artifact bytes").expect("write fixture");
+
+    let out = run_skill(
+        "gitlab/post_attachment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "glpat-secret"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_MR_NUMBER", "7"),
+        ],
+        &[path.to_str().expect("utf-8 path")],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("posted shot.png to 42#7"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw_body("POST", "/uploads", "the artifact bytes"),
+        "the upload carried the file bytes verbatim in a multipart body"
+    );
+    let upload = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/uploads"))
+        .expect("the upload request was captured");
+    assert!(
+        upload.body.contains(r#"name="file""#),
+        "the file rides GitLab's `file` field: {}",
+        upload.body
+    );
+    assert!(
+        forge.saw_header("POST", "/uploads", "PRIVATE-TOKEN", "glpat-secret"),
+        "the upload authenticates with the token header, never a query param"
+    );
+    assert!(
+        forge.saw_body(
+            "POST",
+            "/merge_requests/7/notes",
+            &format!("/uploads/{hash_c}/shot.png")
+        ),
+        "the returned markdown embed is posted as a note"
+    );
+}
+
+/// `post_comment.py --mr 9` on an active **issue** run retargets that MR's notes —
+/// the cross-kind reference gitea's number-only flag could not express.
+#[test]
+fn gitlab_post_comment_honours_mr_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v4/projects/42/merge_requests/9/notes", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/post_comment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+        ],
+        &["looks good", "--mr", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/merge_requests/9/notes"),
+        "the note targeted the --mr override's MR"
+    );
+    assert!(
+        !forge.saw("POST", "/issues/7/notes"),
+        "the active issue was not used when --mr overrides it cross-kind"
+    );
+}
+
+/// `list_comments.py --mr 9` on an active **issue** run reads that MR's notes.
+#[test]
+fn gitlab_list_comments_honours_mr_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v4/projects/42/merge_requests/9/notes",
+            r#"[{"author":{"username":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/list_comments.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+        ],
+        &["--mr", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("GET", "/merge_requests/9/notes"),
+        "the thread read targeted the --mr override's MR"
+    );
+    assert!(
+        !forge.saw("GET", "/issues/7/notes"),
+        "the active issue was not used when --mr overrides it cross-kind"
+    );
+}
+
+/// `post_comment.py --issue 9` on an active **MR** run retargets that issue's notes
+/// — the cross-kind reference the other way.
+#[test]
+fn gitlab_post_comment_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v4/projects/42/issues/9/notes", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/post_comment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_MR_NUMBER", "7"),
+        ],
+        &["looks good", "--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/issues/9/notes"),
+        "the note targeted the --issue override's issue"
+    );
+    assert!(
+        !forge.saw("POST", "/merge_requests/7/notes"),
+        "the active MR was not used when --issue overrides it cross-kind"
+    );
+}
+
+/// `list_comments.py --issue 9` on an active **MR** run reads that issue's notes,
+/// with `group/widgets` also exercising the `group%2Fwidgets` project encoding.
+#[test]
+fn gitlab_list_comments_honours_issue_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v4/projects/group%2Fwidgets/issues/9/notes",
+            r#"[{"author":{"username":"alice"},"updated_at":"2024-01-01T00:00:00Z","body":"ship it"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/list_comments.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "group/widgets"),
+            ("GITLAB_MR_NUMBER", "7"),
+        ],
+        &["--issue", "9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("GET", "/projects/group%2Fwidgets/issues/9/notes"),
+        "the read hit the --issue override under the percent-encoded project path"
+    );
+    assert!(
+        !forge.saw("GET", "/merge_requests/7/notes"),
+        "the active MR was not used when --issue overrides it cross-kind"
+    );
+}
+
+/// `post_comment.py --issue 9 --mr 10` together is an error (argparse's mutually
+/// exclusive group) — a non-zero exit and no `/notes` POST reaches the forge.
+#[test]
+fn gitlab_post_comment_rejects_both_overrides() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/post_comment.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+        ],
+        &["looks good", "--issue", "9", "--mr", "10"],
+    );
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "both overlays at once must fail"
+    );
+    assert!(
+        !forge.saw("POST", "/notes"),
+        "argparse rejects the conflicting flags before any network"
+    );
+}
+
+/// `list_comments.py --issue 9 --mr 10` together is likewise an error.
+#[test]
+fn gitlab_list_comments_rejects_both_overrides() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/list_comments.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+            ("GITLAB_ISSUE_NUMBER", "7"),
+        ],
+        &["--issue", "9", "--mr", "10"],
+    );
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "both overlays at once must fail"
+    );
+    assert!(
+        !forge.saw("GET", "/notes"),
+        "argparse rejects the conflicting flags before any network"
+    );
+}
+
+/// `list_issues.py` prints one `#<iid>  <title>` line per open issue on the
+/// project (`?state=opened`).
+#[test]
+fn gitlab_list_issues_lists_open_issues() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get(
+            "/api/v4/projects/42/issues",
+            r#"[{"iid":3,"title":"first bug"},{"iid":5,"title":"second bug"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitlab/list_issues.py",
+        bin.path(),
+        &[
+            ("GITLAB_BASE_URL", forge.base_url()),
+            ("GITLAB_TOKEN", "PAT"),
+            ("GITLAB_PROJECT", "42"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("#3  first bug") && stdout.contains("#5  second bug"),
+        "both open issues are listed; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw("GET", "/projects/42/issues"),
+        "the open-issues list was read"
+    );
+}
+
 // --- telegram write-back -----------------------------------------------------
 
 /// `send_message.py` POSTs the message to the Bot API's `sendMessage` — asserted
