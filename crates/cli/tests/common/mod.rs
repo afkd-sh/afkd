@@ -42,6 +42,8 @@ pub mod loopback;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -128,6 +130,33 @@ impl PtyMaster {
     }
 }
 
+/// Open a fresh pseudo-terminal, returning the owned `(master, slave)` fds. `winsize`
+/// sizes the terminal (`Some` for the frame-capturing harness, which needs the columns
+/// to render every list cell in full); `None` opens a null window — the historic
+/// behaviour the stdin-only [`spawn_pty_with_env`] path relies on. Factored so both the
+/// on-disk-sentinel harness and the frame-capturing one share **one** `openpty` call.
+fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
+    let mut master_fd: libc::c_int = -1;
+    let mut slave_fd: libc::c_int = -1;
+    let ws_ptr = winsize
+        .as_ref()
+        .map_or(std::ptr::null(), |w| w as *const libc::winsize);
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            ws_ptr,
+        )
+    };
+    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
+    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
+    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+    (master, slave)
+}
+
 /// Spawn `afkd` with explicit `args` in `dir` on a **pseudo-terminal**: the PTY
 /// slave is the child's **stdin only** (a TTY, so crossterm's raw mode + key reads
 /// succeed with no controlling terminal — CI-safe), while stdout/stderr stay ordinary
@@ -150,22 +179,8 @@ pub fn spawn_pty_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> (Child, PtyMaster) {
-    let mut master_fd: libc::c_int = -1;
-    let mut slave_fd: libc::c_int = -1;
-    // A default window; the tests do not depend on the terminal dimensions.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
-    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
-    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+    // A default (null) window; these callers do not depend on the terminal dimensions.
+    let (master, slave) = open_pty(None);
     let child = Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
@@ -180,6 +195,141 @@ pub fn spawn_pty_with_env(
     // The parent's `slave` copy is closed when the `Command` (holding it) drops at the
     // end of this statement, leaving the child as the only writer of the slave.
     (child, PtyMaster { fd: master })
+}
+
+/// The terminal geometry the frame-capturing harness pins ([`spawn_captured`]): wide
+/// enough that the list's `State`/`Service`/`Trigger` columns render in full, so
+/// content assertions are never defeated by truncation. The `vt100::Parser` is sized to
+/// the same grid.
+const CAPTURE_ROWS: u16 = 40;
+const CAPTURE_COLS: u16 = 100;
+
+/// A **frame-capturing** interactive-TUI session: unlike [`spawn_pty`] (which discards
+/// the render and asserts on disk), this wires the child's **stdout onto the PTY slave**
+/// too, so the alternate-screen paint flows back to the master, and a dedicated reader
+/// thread feeds every drained byte through a `vt100::Parser` that reconstructs the
+/// screen grid. Tests [`send`](Self::send) keystrokes to the master and
+/// [`wait_until`](Self::wait_until) the *rendered* screen satisfies a predicate — a
+/// redraw signal, never a fixed settle sleep.
+pub struct CapturedTui {
+    child: Child,
+    /// The write end of the PTY master (keystrokes to the TUI).
+    master: PtyMaster,
+    /// The reconstructed screen, updated by the reader thread on every redraw.
+    parser: Arc<Mutex<vt100::Parser>>,
+    /// The drain thread; ends on its own when the child's slave fds close at exit
+    /// (Linux returns `EIO` on the master then), so no explicit join is needed.
+    _reader: JoinHandle<()>,
+}
+
+impl CapturedTui {
+    /// Write raw keystroke bytes to the terminal master — e.g. `b"x"` to stop the
+    /// selected service, `b"\x12"` for Ctrl-R (reload). Reuses [`PtyMaster::write_all`].
+    pub fn send(&self, bytes: &[u8]) {
+        self.master.write_all(bytes);
+    }
+
+    /// The current reconstructed visible screen as text (rows joined by `\n`, trailing
+    /// blanks trimmed). Assertions are plain substring checks against this.
+    pub fn screen(&self) -> String {
+        self.parser
+            .lock()
+            .expect("parser mutex")
+            .screen()
+            .contents()
+    }
+
+    /// Bounded-deadline poll: return `true` as soon as the **rendered** screen satisfies
+    /// `pred`, or `false` when `budget` elapses. The reader thread keeps the screen
+    /// current independently, so the decision to proceed is driven by *what has
+    /// rendered* — the 20 ms cadence is only how often we re-inspect, never a settle
+    /// delay.
+    pub fn wait_until(&self, budget: Duration, pred: impl Fn(&str) -> bool) -> bool {
+        let deadline = Instant::now() + budget;
+        loop {
+            if pred(&self.screen()) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Wait for the child to exit within `budget`, collecting its output (a thin reuse of
+    /// [`wait_or_kill`]) — for the quit test's exit-code assertion after a `q`.
+    pub fn wait_exit(self, budget: Duration) -> Output {
+        wait_or_kill(self.child, budget)
+    }
+}
+
+/// Spawn `afkd` with `args` in `dir` on a `100x40` PTY as a [`CapturedTui`]: stdin **and**
+/// stdout are wired to the slave (so the render flows back to the master), stderr is a
+/// pipe, and a reader thread starts draining the master into a `vt100::Parser`. Because
+/// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
+/// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
+/// [`spawn_pty`] does, so a bare `afkd -i` resolves the seeded default config.
+pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
+    let winsize = libc::winsize {
+        ws_row: CAPTURE_ROWS,
+        ws_col: CAPTURE_COLS,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (master, slave) = open_pty(Some(winsize));
+    // The child's stdout is a *second* handle onto the same slave, so its
+    // alternate-screen paint flows to the master (stdin is the slave itself).
+    let slave_out = slave.try_clone().expect("dup pty slave for stdout");
+    let child = Command::new(bin_path())
+        .current_dir(dir)
+        .env("HOME", dir)
+        .args(args)
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd");
+    // Both slave handles were moved into the child; the parent now holds neither, so the
+    // child is the sole slave owner and the master reads `EIO` once it exits.
+
+    // Two independent master handles: one drives the reader thread (reads), the struct
+    // keeps the other for `send` (writes). The two directions of a pty are independent,
+    // so concurrent use from the two threads is sound.
+    let read_master = master.try_clone().expect("dup pty master for reader");
+    let parser = Arc::new(Mutex::new(vt100::Parser::new(
+        CAPTURE_ROWS,
+        CAPTURE_COLS,
+        0,
+    )));
+    let reader_parser = Arc::clone(&parser);
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe {
+                libc::read(
+                    read_master.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            // `n <= 0` is EOF or `EIO` (Linux, once the child's slave fds close at exit):
+            // either way the child is gone, so drop the drainer and end the thread.
+            if n <= 0 {
+                break;
+            }
+            reader_parser
+                .lock()
+                .expect("parser mutex")
+                .process(&buf[..n as usize]);
+        }
+    });
+    CapturedTui {
+        child,
+        master: PtyMaster { fd: master },
+        parser,
+        _reader: reader,
+    }
 }
 
 /// Run a one-shot subcommand-style spawn with piped stdio (no PTY) — the historic
