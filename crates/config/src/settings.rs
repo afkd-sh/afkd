@@ -25,11 +25,29 @@ use crate::suggest;
 
 /// An ordered settings block: entries in source order (order can be meaningful,
 /// e.g. a lifecycle sequence), each tagged with its source line for diagnostics.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `block_line` is the source line of the block's own opening brace, carried so a
+/// provider can point a **missing required key** diagnostic at the real block line
+/// instead of `0` (an absent key has no line of its own — [`Self::require_present`]).
+/// It is deliberately **not** part of equality: two trees with the same entries are
+/// equal regardless of where the block opened, so a directly-assembled tree (block
+/// line `0`) still compares equal to the same-shaped parsed tree.
+#[derive(Debug, Clone, Default)]
 pub struct SettingsTree {
     /// The block's entries, in the order they appeared in the source.
     entries: Vec<SettingsEntry>,
+    /// The source line of the block's opening brace (`0` when unknown — a
+    /// directly-assembled tree). Not compared (see the struct doc).
+    block_line: usize,
 }
+
+impl PartialEq for SettingsTree {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for SettingsTree {}
 
 /// One `KEY value? block?` statement inside a [`SettingsTree`] (ADR-0007 §3).
 ///
@@ -80,12 +98,31 @@ impl SettingsTree {
     /// it parses each agent/trigger block, and by providers (and their tests)
     /// that assemble a tree directly.
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
-        SettingsTree { entries }
+        SettingsTree {
+            entries,
+            block_line: 0,
+        }
+    }
+
+    /// Build a tree from its entries **and** the source line of its opening brace.
+    /// Used by the grammar, which knows where the block opened, so a
+    /// [`Self::require_present`] diagnostic about an absent key can point at the real
+    /// block line rather than `0`.
+    pub fn from_entries_at(entries: Vec<SettingsEntry>, block_line: usize) -> Self {
+        SettingsTree {
+            entries,
+            block_line,
+        }
     }
 
     /// The block's entries, in source order.
     pub fn entries(&self) -> &[SettingsEntry] {
         &self.entries
+    }
+
+    /// The source line of the block's opening brace (`0` when unknown).
+    pub fn block_line(&self) -> usize {
+        self.block_line
     }
 
     /// Whether the block has no entries.
@@ -297,6 +334,24 @@ impl SettingsTree {
         Ok(())
     }
 
+    /// Require that `key` is present (of any shape), or a "missing required setting"
+    /// error located at the **block line** — the mirror of watch's `require_non_empty`
+    /// for a provider's required-credential audit. Unlike [`Self::require`] (which
+    /// reports the absent key at line `0`), this points the diagnostic at the block's
+    /// opening brace, so an omitted required key surfaces a usable `path:line` instead
+    /// of the meaningless `(line 0)`.
+    pub fn require_present(&self, key: &str) -> Result<(), SettingsError> {
+        if self.has(key) {
+            Ok(())
+        } else {
+            Err(SettingsError {
+                key: key.to_string(),
+                line: self.block_line,
+                problem: format!("missing required setting `{key}`"),
+            })
+        }
+    }
+
     /// Remove the entry named `key` and return its [list](Self::list) value,
     /// leaving the rest of the tree intact.
     ///
@@ -376,7 +431,12 @@ pub fn deep_merge(base: &SettingsTree, over: &SettingsTree) -> SettingsTree {
             entries.push(over_entry.clone());
         }
     }
-    SettingsTree { entries }
+    // The merged tree takes the base block's line (its structure is the base's); the
+    // field is inert to equality, so this only affects a missing-key diagnostic.
+    SettingsTree {
+        entries,
+        block_line: base.block_line,
+    }
 }
 
 /// Merge one override entry onto the base entry of the same key (ADR-0007 §5).
@@ -832,6 +892,26 @@ mod tests {
             1,
             "line_of reports the first occurrence"
         );
+    }
+
+    #[test]
+    fn require_present_faults_at_the_block_line_when_absent() {
+        // A present key of any shape passes; an absent one faults at the BLOCK line
+        // (never a meaningless `0`) so a missing required setting points at its block.
+        let t = SettingsTree::from_entries_at(
+            vec![SettingsEntry {
+                key: "board".into(),
+                line: 6,
+                value: Some(SettingsValue::Scalar("x".into())),
+                block: None,
+            }],
+            5,
+        );
+        assert!(t.require_present("board").is_ok());
+        let err = t.require_present("token").unwrap_err();
+        assert_eq!(err.key, "token");
+        assert_eq!(err.line, 5, "the block line, not 0");
+        assert!(err.problem.contains("missing required setting"));
     }
 
     #[test]

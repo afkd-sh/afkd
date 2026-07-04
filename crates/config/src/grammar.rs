@@ -182,6 +182,10 @@ pub(crate) struct ParsedFile {
     /// [`ConfigWarning`](crate::ConfigWarning) that a successful load returns —
     /// mirroring `unknown_props`/`duplicate_blocks`, but on the `Ok` path.
     pub deprecations: Vec<DeprecatedKey>,
+    /// Wholly-absent required blocks (a `service` without `run`/`on_trigger`, an
+    /// `agent` without `worker`), in encounter order — the same record-then-validate
+    /// idiom as `unknown_props`/`duplicate_blocks` (D1).
+    pub missing_required: Vec<MissingBlock>,
 }
 
 /// An unrecognized property key encountered inside a core block, recorded by the
@@ -195,6 +199,20 @@ pub(crate) struct UnknownProperty {
     pub context: &'static str,
     /// The nearest valid key for this block, when `key` is a plausible typo.
     pub suggestion: Option<String>,
+}
+
+/// Recorded (not raised) at the close of the definition, keyed on the parser's own
+/// "did I see it" locals — an **empty-but-written** block sets those and so records
+/// nothing (the D1 "written, not non-empty" rule).
+pub(crate) struct MissingBlock {
+    /// The kind of definition the block is missing from (`service` or `agent`).
+    pub owner: &'static str,
+    /// Name of the owning definition.
+    pub name: String,
+    /// The absent required block keyword (`run` or `worker`).
+    pub block: &'static str,
+    /// Line of the definition header the block should sit in.
+    pub line: usize,
 }
 
 /// A deprecated-but-accepted `service` key spelling encountered by the grammar,
@@ -311,20 +329,53 @@ pub(crate) struct RawService {
 ///
 /// Pure: no I/O, no cross-file state. Returns the first syntactic fault it meets.
 pub(crate) fn parse(tokens: &[Token]) -> Result<ParsedFile, ConfigError> {
-    let mut p = Productions {
-        cur: Cursor::new(tokens),
-        depth: 0,
-        unknown: Vec::new(),
-        duplicates: Vec::new(),
-        deprecations: Vec::new(),
-    };
+    let mut p = Productions::new(tokens, false);
     let items = p.parse_top_level()?;
     Ok(ParsedFile {
         items,
         unknown_props: p.unknown,
         duplicate_blocks: p.duplicates,
         deprecations: p.deprecations,
+        missing_required: p.missing_required,
     })
+}
+
+/// Parse one file's tokens in **panic-mode recovery**: instead of returning the
+/// first syntactic fault, collect every trustworthy one and keep going, returning
+/// the partial [`ParsedFile`], the accumulated faults in source order, and whether a
+/// fatal fault cut the scan short (`stopped_early`).
+///
+/// Recovery is **additive** — it only activates on the error path. The happy path is
+/// byte-identical to [`parse`] (the same production functions, the same leaf parsers);
+/// only the body-loop error handling differs. A recoverable fault syncs to the loop's
+/// sync point (a top-level definition keyword, or the next statement inside a block),
+/// records one finding, and resumes, with a cascade guard swallowing the phantom
+/// `expected …` chain a desync would spew. A fatal fault (a lost brace balance, a
+/// nesting/depth backstop) records one finding, sets `stopped_early`, and stops — the
+/// count is only trustworthy when the scan reached EOF cleanly.
+pub(crate) fn parse_recovering(tokens: &[Token]) -> (ParsedFile, Vec<ConfigError>, bool) {
+    let mut p = Productions::new(tokens, true);
+    let items = p.parse_top_level_collecting();
+    (
+        ParsedFile {
+            items,
+            unknown_props: p.unknown,
+            duplicate_blocks: p.duplicates,
+            deprecations: p.deprecations,
+            missing_required: p.missing_required,
+        },
+        p.errors,
+        p.stopped_early,
+    )
+}
+
+/// Whether `word` opens a top-level definition — the sync point the panic-mode
+/// recovery resynchronizes a broken top-level statement to.
+fn is_definition_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "agent" | "service" | "workflow" | "sandbox" | "include" | "sparkline_style"
+    )
 }
 
 /// State threaded through one file's productions: the token cursor, the current
@@ -339,9 +390,116 @@ struct Productions<'t> {
     duplicates: Vec<DuplicateBlock>,
     /// Deprecated-but-accepted service keys recorded for the warning channel.
     deprecations: Vec<DeprecatedKey>,
+    /// Wholly-absent required blocks recorded for the validation pass (D1).
+    missing_required: Vec<MissingBlock>,
+    /// Panic-mode recovery is active (the `parse_recovering` entry). The happy-path
+    /// [`parse`] leaves this `false`, so every body loop propagates the first `Err`
+    /// exactly as before; only the recovering entry accumulates.
+    recovering: bool,
+    /// Faults accumulated by the recovering entry, in source order (empty on the
+    /// non-recovering path).
+    errors: Vec<ConfigError>,
+    /// Whether a fatal fault cut the scan short (recovering entry only).
+    stopped_early: bool,
+    /// The cascade-guard cursor: the token index of the last sync point. A new error
+    /// is suppressed until the cursor has advanced **past** this, killing the phantom
+    /// `expected …` chain a desync would otherwise spew.
+    guard_until: usize,
 }
 
-impl Productions<'_> {
+impl<'t> Productions<'t> {
+    /// Build a fresh productions state over `tokens`. `recovering` selects the
+    /// panic-mode entry (accumulate) versus the first-`Err` entry (short-circuit).
+    fn new(tokens: &'t [Token], recovering: bool) -> Self {
+        Productions {
+            cur: Cursor::new(tokens),
+            depth: 0,
+            unknown: Vec::new(),
+            duplicates: Vec::new(),
+            deprecations: Vec::new(),
+            missing_required: Vec::new(),
+            recovering,
+            errors: Vec::new(),
+            stopped_early: false,
+            guard_until: 0,
+        }
+    }
+
+    /// The recovering top-level driver: parse each top-level definition, and on a
+    /// fault record it, synchronize to the next definition keyword, and resume — a
+    /// fatal fault instead stops the scan (the count is not exhaustive). The happy
+    /// path calls the very same [`Self::parse_top_level`]; this only wraps its
+    /// per-definition error handling.
+    fn parse_top_level_collecting(&mut self) -> Vec<Item> {
+        let mut items = Vec::new();
+        loop {
+            self.cur.skip_separators();
+            if self.cur.peek().is_none() {
+                return items;
+            }
+            let before = self.cur.pos();
+            match self.parse_top_level_item() {
+                Ok(Some(item)) => items.push(item),
+                // A separator/no-op iteration produced no item.
+                Ok(None) => {}
+                Err(e) => {
+                    if self.record_recoverable(e, before) {
+                        return items; // fatal ⇒ stop the scan
+                    }
+                    self.synchronize_top_level();
+                    self.guard_until = self.cur.pos();
+                    // Guarantee forward progress so a stubborn token cannot loop.
+                    if self.cur.pos() == before {
+                        self.cur.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Record a recovering fault `e` reached at cursor `before`: a **fatal** one is
+    /// pushed once and returns `true` (the caller stops the scan, flag set); a
+    /// **recoverable** one is pushed unless the cascade guard swallows it (no progress
+    /// past the last sync point ⇒ the same desync still unwinding). Returns whether the
+    /// scan must stop.
+    fn record_recoverable(&mut self, e: ConfigError, before: usize) -> bool {
+        if e.is_fatal() {
+            self.errors.push(e);
+            self.stopped_early = true;
+            return true;
+        }
+        // Cascade guard: only emit when the parser has advanced past the last sync
+        // point (or consumed at least the statement's leading token). A no-progress
+        // repeat is the phantom chain of one root desync — swallow it.
+        if self.cur.pos() > self.guard_until || self.cur.pos() > before {
+            self.errors.push(e);
+        }
+        false
+    }
+
+    /// Advance the cursor to the next top-level definition keyword (the top-level sync
+    /// point), balancing braces so a resync lands on a real definition and not one
+    /// nested inside the broken block.
+    fn synchronize_top_level(&mut self) {
+        let mut depth = 0usize;
+        while let Some(tok) = self.cur.peek().cloned() {
+            match &tok.kind {
+                TokKind::LBrace => {
+                    depth += 1;
+                    self.cur.bump();
+                }
+                TokKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    self.cur.bump();
+                }
+                TokKind::Word(w) if depth == 0 && is_definition_keyword(w) => return,
+                _ => {
+                    self.cur.bump();
+                }
+            }
+        }
+    }
+
     /// Record an unrecognized property `key` at `line` inside a `context` block,
     /// computing a near-match suggestion against `valid`, then skip its statement
     /// so parsing of the rest of the block continues.
@@ -416,78 +574,88 @@ impl Productions<'_> {
         let mut items = Vec::new();
         loop {
             self.cur.skip_separators();
-            let Some(tok) = self.cur.peek().cloned() else {
+            if self.cur.peek().is_none() {
                 return Ok(items);
-            };
-            match &tok.kind {
-                TokKind::RBrace | TokKind::LBrace => {
-                    return Err(ConfigError::UnexpectedBrace { line: tok.line });
-                }
-                TokKind::Str(_) | TokKind::Prompt(_) => {
-                    return Err(ConfigError::UnexpectedTopLevel {
-                        word: describe(&tok.kind),
-                        line: tok.line,
-                    });
-                }
-                // A `,` is never part of the grammar (ADR-0007 §2.1).
-                TokKind::Comma => return Err(ConfigError::StrayComma { line: tok.line }),
-                // `skip_separators` already consumed any newline or `;`; unreachable.
-                TokKind::Newline | TokKind::Semi => {
-                    self.cur.bump();
-                }
-                TokKind::Word(w) => match w.as_str() {
-                    "include" => items.push(self.parse_include()?),
-                    "workflow" => {
-                        self.cur.bump();
-                        let wf = self.parse_workflow_def(tok.line)?;
-                        items.push(Item::Workflow(wf));
-                    }
-                    "service" => {
-                        self.cur.bump();
-                        let svc = self.parse_service_def(tok.line)?;
-                        items.push(Item::Service(svc));
-                    }
-                    "agent" => {
-                        self.cur.bump();
-                        let ag = self.parse_agent_def(tok.line)?;
-                        items.push(Item::Agent(ag));
-                    }
-                    "sandbox" => {
-                        self.cur.bump();
-                        let sb = self.parse_sandbox_def(tok.line)?;
-                        items.push(Item::Sandbox(sb));
-                    }
-                    // A top-level scalar directive: one keyword taking one bare-word
-                    // value (`sparkline_style block`), the same shape as `include`.
-                    // The value must be a bare word — `read_word` matches only
-                    // `TokKind::Word`, so a missing operand (newline/EOF) and a
-                    // *quoted* one (`sparkline_style "block"`, a `Str`) both yield
-                    // `None` and fault immediately as `UnexpectedTopLevel`, exactly as
-                    // a malformed `include` operand does. That makes "must be a bare
-                    // word" a grammar rule; *which* bare word (the token↔style set)
-                    // stays a wiring concern, so an unknown word reaches the app. The
-                    // early `Err` return means the leftover `Str` is never re-entered
-                    // as a dangling top-level token.
-                    "sparkline_style" => {
-                        self.cur.bump();
-                        match read_word(&mut self.cur) {
-                            Some(value) => {
-                                items.push(Item::SparklineStyle(SparklineStyleSetting {
-                                    value,
-                                    line: tok.line,
-                                }))
-                            }
-                            None => {
-                                return Err(ConfigError::UnexpectedTopLevel {
-                                    word: "sparkline_style".to_string(),
-                                    line: tok.line,
-                                })
-                            }
-                        }
-                    }
-                    _ => return Err(unknown_top_level(&self.cur, &tok)),
-                },
             }
+            if let Some(item) = self.parse_top_level_item()? {
+                items.push(item);
+            }
+        }
+    }
+
+    /// Parse **one** top-level statement (the caller has skipped leading separators
+    /// and confirmed a token remains): a definition/include/directive yields
+    /// `Some(item)`, a stray separator yields `None`. The single dispatch both the
+    /// first-`Err` [`Self::parse_top_level`] and the recovering
+    /// [`Self::parse_top_level_collecting`] drive, so recovery reuses the exact
+    /// grammar rather than a second copy.
+    fn parse_top_level_item(&mut self) -> Result<Option<Item>, ConfigError> {
+        let Some(tok) = self.cur.peek().cloned() else {
+            return Ok(None);
+        };
+        match &tok.kind {
+            TokKind::RBrace | TokKind::LBrace => {
+                Err(ConfigError::UnexpectedBrace { line: tok.line })
+            }
+            TokKind::Str(_) | TokKind::Prompt(_) => Err(ConfigError::UnexpectedTopLevel {
+                word: describe(&tok.kind),
+                line: tok.line,
+            }),
+            // A `,` is never part of the grammar (ADR-0007 §2.1).
+            TokKind::Comma => Err(ConfigError::StrayComma { line: tok.line }),
+            // `skip_separators` already consumed any newline or `;`; unreachable.
+            TokKind::Newline | TokKind::Semi => {
+                self.cur.bump();
+                Ok(None)
+            }
+            TokKind::Word(w) => match w.as_str() {
+                "include" => self.parse_include().map(Some),
+                "workflow" => {
+                    self.cur.bump();
+                    self.parse_workflow_def(tok.line)
+                        .map(|wf| Some(Item::Workflow(wf)))
+                }
+                "service" => {
+                    self.cur.bump();
+                    self.parse_service_def(tok.line)
+                        .map(|svc| Some(Item::Service(svc)))
+                }
+                "agent" => {
+                    self.cur.bump();
+                    self.parse_agent_def(tok.line)
+                        .map(|ag| Some(Item::Agent(ag)))
+                }
+                "sandbox" => {
+                    self.cur.bump();
+                    self.parse_sandbox_def(tok.line)
+                        .map(|sb| Some(Item::Sandbox(sb)))
+                }
+                // A top-level scalar directive: one keyword taking one bare-word
+                // value (`sparkline_style block`), the same shape as `include`.
+                // The value must be a bare word — `read_word` matches only
+                // `TokKind::Word`, so a missing operand (newline/EOF) and a
+                // *quoted* one (`sparkline_style "block"`, a `Str`) both yield
+                // `None` and fault immediately as `UnexpectedTopLevel`, exactly as
+                // a malformed `include` operand does. That makes "must be a bare
+                // word" a grammar rule; *which* bare word (the token↔style set)
+                // stays a wiring concern, so an unknown word reaches the app. The
+                // early `Err` return means the leftover `Str` is never re-entered
+                // as a dangling top-level token.
+                "sparkline_style" => {
+                    self.cur.bump();
+                    match read_word(&mut self.cur) {
+                        Some(value) => Ok(Some(Item::SparklineStyle(SparklineStyleSetting {
+                            value,
+                            line: tok.line,
+                        }))),
+                        None => Err(ConfigError::UnexpectedTopLevel {
+                            word: "sparkline_style".to_string(),
+                            line: tok.line,
+                        }),
+                    }
+                }
+                _ => Err(unknown_top_level(&self.cur, &tok)),
+            },
         }
     }
 
@@ -514,13 +682,16 @@ impl Productions<'_> {
     fn parse_workflow_def(&mut self, line: usize) -> Result<Workflow, ConfigError> {
         let name = expect_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
-        let steps = self.parse_steps(open)?;
+        let owner = format!("workflow `{name}`");
+        let steps = self.parse_steps(open, &owner)?;
         Ok(Workflow { name, line, steps })
     }
 
     fn parse_service_def(&mut self, line: usize) -> Result<RawService, ConfigError> {
         let name = expect_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
+        // The construct descriptor an `UnknownStep` in any lifecycle body reports.
+        let owner = format!("service `{name}`");
 
         let mut root = PathBuf::from(".");
         let mut trigger: Option<Trigger> = None;
@@ -636,7 +807,7 @@ impl Productions<'_> {
                         }
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        on_trigger = self.parse_steps(open)?;
+                        on_trigger = self.parse_steps(open, &owner)?;
                         saw_run = Some(tok.line);
                     }
                     "on_trigger" => {
@@ -650,7 +821,7 @@ impl Productions<'_> {
                         }
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        on_trigger = self.parse_steps(open)?;
+                        on_trigger = self.parse_steps(open, &owner)?;
                         saw_on_trigger = Some(tok.line);
                         self.deprecations.push(DeprecatedKey {
                             deprecated: "on_trigger",
@@ -664,12 +835,12 @@ impl Productions<'_> {
                     "init" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        init = self.parse_steps(open)?;
+                        init = self.parse_steps(open, &owner)?;
                     }
                     "cleanup" => {
                         self.cur.bump();
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
-                        cleanup = self.parse_steps(open)?;
+                        cleanup = self.parse_steps(open, &owner)?;
                     }
                     // The service-level `env { … }` baseline (ADR-0023): a binding
                     // block (literals + `pass` passthroughs), not the vendor-blind
@@ -734,6 +905,18 @@ impl Productions<'_> {
                 },
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
+        }
+
+        // D1: a service with **no** `run`/`on_trigger` body written at all is missing
+        // its required run block. An empty-but-written `run { }`/`on_trigger { }` set
+        // `saw_run`/`saw_on_trigger`, so this fires only for a wholly-absent block.
+        if saw_run.is_none() && saw_on_trigger.is_none() {
+            self.missing_required.push(MissingBlock {
+                owner: "service",
+                name: name.clone(),
+                block: "run",
+                line,
+            });
         }
 
         Ok(RawService {
@@ -892,6 +1075,18 @@ impl Productions<'_> {
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
         }
+        // D1: an agent with **no** `worker` block written at all is missing its
+        // required worker block. A bare `worker` / empty `worker { }` set
+        // `worker_line`, so this fires only for a wholly-absent block.
+        if worker_line.is_none() {
+            self.missing_required.push(MissingBlock {
+                owner: "agent",
+                name: name.clone(),
+                block: "worker",
+                line,
+            });
+        }
+
         Ok(Agent {
             name,
             line,
@@ -974,7 +1169,10 @@ impl Productions<'_> {
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
         }
-        Ok(SettingsTree::from_entries(entries))
+        // Stamp the block's opening-brace line so a provider's missing-required-key
+        // diagnostic (`require_present`) points at the block, not `0` (the §5 line-0
+        // fix). `open` is the settings block's `{` line.
+        Ok(SettingsTree::from_entries_at(entries, open))
     }
 
     /// Parse the value side of one settings entry, after its key was consumed:
@@ -1079,7 +1277,11 @@ impl Productions<'_> {
     ///
     /// Tracks nesting depth so deeply nested blocks fault cleanly with
     /// [`ConfigError::NestingTooDeep`] instead of overflowing the stack.
-    fn parse_steps(&mut self, open: usize) -> Result<Vec<Step>, ConfigError> {
+    ///
+    /// `owner` is the enclosing construct (``workflow `w` `` / ``service `s` ``),
+    /// carried unchanged through nested step bodies so an `UnknownStep` fault renders
+    /// ``unknown step `x` in <owner>`` regardless of how deeply it nests.
+    fn parse_steps(&mut self, open: usize, owner: &str) -> Result<Vec<Step>, ConfigError> {
         self.depth += 1;
         if self.depth > MAX_NESTING_DEPTH {
             self.depth -= 1;
@@ -1088,13 +1290,13 @@ impl Productions<'_> {
                 limit: MAX_NESTING_DEPTH,
             });
         }
-        let result = self.parse_steps_body(open);
+        let result = self.parse_steps_body(open, owner);
         self.depth -= 1;
         result
     }
 
     /// The body of [`Self::parse_steps`], without the depth bookkeeping.
-    fn parse_steps_body(&mut self, open: usize) -> Result<Vec<Step>, ConfigError> {
+    fn parse_steps_body(&mut self, open: usize, owner: &str) -> Result<Vec<Step>, ConfigError> {
         let mut steps = Vec::new();
         let mut first = true;
         loop {
@@ -1107,11 +1309,37 @@ impl Productions<'_> {
                     self.cur.bump();
                     return Ok(steps);
                 }
-                TokKind::Word(_) => steps.push(self.parse_step()?),
+                TokKind::Word(_) => {
+                    let before = self.cur.pos();
+                    match self.parse_step(owner) {
+                        Ok(step) => steps.push(step),
+                        // Non-recovering path: propagate the first fault as before.
+                        Err(e) if !self.recovering => return Err(e),
+                        // Recovering path: record (unless the cascade guard swallows
+                        // it), then sync to the next statement inside the block and
+                        // resume. A fatal fault stops the whole scan.
+                        Err(e) => {
+                            if self.record_recoverable(e, before) {
+                                return Ok(steps);
+                            }
+                            // Sync to the next statement. `skip_statement` consumes the
+                            // terminating `;`/newline as it goes, so the next iteration
+                            // must not then fault on a "missing separator" — treat the
+                            // resumed statement as a fresh block-opening one.
+                            skip_statement(&mut self.cur);
+                            first = true;
+                            self.guard_until = self.cur.pos();
+                            if self.cur.pos() == before {
+                                self.cur.bump();
+                            }
+                        }
+                    }
+                }
                 other => {
                     return Err(ConfigError::UnknownStep {
                         word: describe(other),
                         line: tok.line,
+                        owner: owner.to_string(),
                         suggestion: None,
                     })
                 }
@@ -1119,7 +1347,7 @@ impl Productions<'_> {
         }
     }
 
-    fn parse_step(&mut self) -> Result<Step, ConfigError> {
+    fn parse_step(&mut self, owner: &str) -> Result<Step, ConfigError> {
         let Some(Token {
             kind: TokKind::Word(w),
             line,
@@ -1176,7 +1404,7 @@ impl Productions<'_> {
                 // the bare revision expression follows the keyword directly.
                 let rev = read_value(&mut self.cur);
                 let open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(open)?;
+                let body = self.parse_steps(open, owner)?;
                 Ok(Step::InWorktree { rev, body })
             }
             "in_sandbox" => {
@@ -1187,7 +1415,7 @@ impl Productions<'_> {
                 // name is resolved against the defined sandboxes by `validate`.
                 let name = expect_name(&mut self.cur, line)?;
                 let open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(open)?;
+                let body = self.parse_steps(open, owner)?;
                 Ok(Step::InSandbox { name, body })
             }
             "if" => {
@@ -1207,7 +1435,7 @@ impl Productions<'_> {
                 }
                 let guard = self.parse_guard(line)?;
                 let open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(open)?;
+                let body = self.parse_steps(open, owner)?;
                 // A trailing `else` must follow the body's `}` directly (same line);
                 // otherwise the block loop reads the next statement as usual.
                 let else_body = if matches!(
@@ -1216,7 +1444,7 @@ impl Productions<'_> {
                 ) {
                     self.cur.bump();
                     let else_open = expect_open_brace(&mut self.cur, line)?;
-                    self.parse_steps(else_open)?
+                    self.parse_steps(else_open, owner)?
                 } else {
                     Vec::new()
                 };
@@ -1242,7 +1470,7 @@ impl Productions<'_> {
                     1
                 };
                 let open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(open)?;
+                let body = self.parse_steps(open, owner)?;
                 Ok(Step::Repeat { times, body })
             }
             "sleep" => {
@@ -1267,7 +1495,7 @@ impl Productions<'_> {
                 // concurrently and fail-fast-joins (§4). No lexer change: the body
                 // is the existing block, parsed by `parse_steps`.
                 let open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(open)?;
+                let body = self.parse_steps(open, owner)?;
                 Ok(Step::InParallel { body })
             }
             "in_env" => {
@@ -1278,7 +1506,7 @@ impl Productions<'_> {
                 let open = expect_open_brace(&mut self.cur, line)?;
                 let bindings = self.parse_env_bindings(open)?;
                 let body_open = expect_open_brace(&mut self.cur, line)?;
-                let body = self.parse_steps(body_open)?;
+                let body = self.parse_steps(body_open, owner)?;
                 Ok(Step::InEnv { bindings, body })
             }
             "fail" => {
@@ -1312,6 +1540,7 @@ impl Productions<'_> {
                 suggestion: crate::suggest::nearest(&w, STEP_KEYWORDS),
                 word: w,
                 line,
+                owner: owner.to_string(),
             }),
         }
     }
@@ -3447,6 +3676,7 @@ mod tests {
                 word,
                 line,
                 suggestion,
+                ..
             } => {
                 assert_eq!(word, "flibbertigibbet");
                 assert_eq!(line, 2);
@@ -3662,6 +3892,7 @@ mod tests {
                 word,
                 line,
                 suggestion,
+                ..
             } => {
                 assert_eq!(word, "{");
                 assert_eq!(line, 2);
@@ -5497,5 +5728,88 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 name: "ship".into()
             }]
         );
+    }
+
+    // --- panic-mode recovery (`parse_recovering`) ------------------------------
+
+    /// Recover-parse a source string into its items, accumulated faults, and the
+    /// stopped-early flag.
+    fn recover(src: &str) -> (Vec<super::Item>, Vec<ConfigError>, bool) {
+        let toks = crate::lexer::lex(src);
+        let (parsed, errors, stopped) = super::parse_recovering(&toks);
+        (parsed.items, errors, stopped)
+    }
+
+    #[test]
+    fn recovering_collects_multiple_in_block_errors_in_source_order() {
+        // AC A: two independent recoverable faults inside one block (separated by `;`)
+        // are BOTH collected, in source order — the in-block sync point + cascade guard
+        // resume after each without swallowing the second.
+        let (_items, errors, stopped) = recover("workflow a { frobnicate; flooble }\n");
+        assert!(!stopped, "a recoverable fault does not stop the scan");
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        match (&errors[0], &errors[1]) {
+            (
+                ConfigError::UnknownStep { word: w0, .. },
+                ConfigError::UnknownStep { word: w1, .. },
+            ) => {
+                assert_eq!(w0, "frobnicate");
+                assert_eq!(w1, "flooble");
+            }
+            other => panic!("expected two UnknownStep in order, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovering_collects_errors_across_distinct_definitions() {
+        // AC A: faults in distinct top-level definitions are all collected, in order,
+        // with each definition still recognized (the top-level sync lands on the next
+        // definition keyword).
+        let (items, errors, stopped) =
+            recover("workflow a { frobnicate }\nworkflow b { flooble }\nworkflow c { break }\n");
+        assert!(!stopped);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        // All three workflows are still recognized (recovery resumes each definition).
+        assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn recovering_stops_at_a_fatal_with_exactly_one_finding() {
+        // AC B: a single missing `}` is a fatal `UnclosedBlock` — exactly ONE finding,
+        // `stopped_early` set, and NO `expected …` phantom chain (the cascade guard /
+        // fatal short-circuit). Asserted as `count == 1`.
+        let (_items, errors, stopped) = recover("workflow a {\n  run_cmd \"x\"\n");
+        assert!(stopped, "a fatal fault stops the scan");
+        assert_eq!(
+            errors.len(),
+            1,
+            "exactly one finding, no cascade: {errors:?}"
+        );
+        assert!(matches!(errors[0], ConfigError::UnclosedBlock { .. }));
+    }
+
+    #[test]
+    fn recovering_stops_at_a_fatal_after_recovering_earlier_faults() {
+        // A recoverable fault is collected, then a later fatal one stops the scan: the
+        // recoverable finding survives, the fatal is last, and the flag is set.
+        let (_items, errors, stopped) =
+            recover("workflow a { frobnicate }\nworkflow b {\n  run_cmd \"x\"\n");
+        assert!(stopped);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(matches!(errors[0], ConfigError::UnknownStep { .. }));
+        assert!(errors[1].is_fatal(), "the last finding is the fatal one");
+    }
+
+    #[test]
+    fn recovering_the_happy_path_is_byte_identical_to_parse() {
+        // The additive-recovery regression lock: a valid file recover-parses with NO
+        // faults, not stopped, and the same items the first-`Err` `parse` produces.
+        let src = "workflow a { run_cmd \"x\" }\nworkflow b { break }\n";
+        let (items, errors, stopped) = recover(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!stopped);
+        let parsed = super::parse(&crate::lexer::lex(src)).expect("valid");
+        assert_eq!(items.len(), parsed.items.len());
+        assert_eq!(items.len(), 2);
     }
 }

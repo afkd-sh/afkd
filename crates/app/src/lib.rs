@@ -41,8 +41,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Sandbox, Service, Step,
-    Workflow,
+    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, LoadOutcome,
+    Sandbox, Service, Step, Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::readiness::HostRequirement;
@@ -217,6 +217,136 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 pub fn validate(path: impl AsRef<Path>) -> Result<Vec<ConfigWarning>, ConfigError> {
     let (_services, warnings) = load_and_build(path)?;
     Ok(warnings)
+}
+
+/// The accumulating result the CLI's `validate` command renders: every located
+/// [`Finding`] (errors) and [`ConfigWarning`] the load raised, plus whether a fatal
+/// bail cut the scan short (so the verdict flags `stopped early` and the count is not
+/// exhaustive).
+pub struct ValidationReport {
+    /// Every accumulated fault, located in its source file, in discovery order.
+    pub errors: Vec<Finding>,
+    /// Non-fatal warnings the load raised, in discovery order.
+    pub warnings: Vec<ConfigWarning>,
+    /// Whether a fatal fault cut the scan short before EOF.
+    pub stopped_early: bool,
+}
+
+/// The `validate` **surface** (the sibling of [`validate`], called **only** by the
+/// CLI's `validate` command): load the config in collecting mode, and — only when the
+/// config layer is otherwise clean — run the wiring pass in accumulating mode too,
+/// returning every finding for the CLI to render as one aligned card.
+///
+/// The layering is deliberate: config-layer faults and wiring-layer faults are never
+/// mixed in one run. Wiring is reached only on a config that lowered cleanly (a wiring
+/// fault on a structurally-broken config is noise the user cannot act on until the
+/// structure is fixed), and a fatal/parse bail returns immediately without wiring.
+/// Unlike [`validate`], a missing main file is a *finding* here (not the run-path
+/// banner), so `validate` can render it as the same aligned card.
+pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
+    let path = path.as_ref();
+    let outcome: LoadOutcome = ConfigLoader::builder()
+        .root(path.to_path_buf())
+        .load_collecting();
+
+    // Config-layer faults (parse + semantic), or a fatal bail: return them; the wiring
+    // pass is not attempted over an incomplete config.
+    if !outcome.errors.is_empty() || outcome.stopped_early || outcome.config.is_none() {
+        return ValidationReport {
+            errors: outcome.errors,
+            warnings: outcome.warnings,
+            stopped_early: outcome.stopped_early,
+        };
+    }
+
+    // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults.
+    let config = outcome.config.unwrap_or_default();
+    let errors = collect_wiring_errors(&config, path);
+    ValidationReport {
+        errors,
+        warnings: outcome.warnings,
+        stopped_early: false,
+    }
+}
+
+/// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
+/// process-global `sparkline_style`, the shared worker router, each defined sandbox
+/// policy, and the **per-service trigger** build (where a trigger `UnknownKind` and a
+/// provider `InvalidSetting` — incl. the `trigger trello { }` cred hole — surface).
+/// Each fault is caught and collected so several surface together (AC H); the shared
+/// [`build_worker_router`] is driven first-`Err` (D4 — a deliberate narrowing over the
+/// one router; no AC forces two independent worker faults). Findings are stamped with
+/// the root config path.
+fn collect_wiring_errors(config: &Config, path: &Path) -> Vec<Finding> {
+    let mut errors: Vec<ConfigError> = Vec::new();
+    let providers = ProviderRegistry::builtin();
+    let agents = resolved_agents(config);
+    // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
+    let process_groups = ChildProcessGroups::new();
+
+    if let Err(e) = spark_style(config) {
+        errors.push(e);
+    }
+    // The shared worker router is first-`Err` (D4): its one failure is one finding.
+    if let Err(e) = build_worker_router(&providers, &agents, &process_groups) {
+        errors.push(e);
+    }
+    // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
+    let registry = sandbox_registry(&config.sandboxes);
+    let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
+    if let Err(err) = afkd_sandbox::validate(&all_stack) {
+        errors.push(ConfigError::InvalidSetting {
+            kind: "sandbox".to_string(),
+            key: "sandbox".to_string(),
+            line: err.line(),
+            problem: err.message().to_string(),
+        });
+    }
+    // The per-service trigger build — where a provider `InvalidSetting` (e.g. a
+    // credential-less `trigger trello { }`) surfaces. Each service is independent, so
+    // one bad trigger does not mask another.
+    for service in &config.services {
+        if let Err(e) = build_service_trigger(&providers, service, &process_groups) {
+            errors.push(e);
+        }
+    }
+
+    errors
+        .into_iter()
+        .map(|error| Finding {
+            file: path.to_path_buf(),
+            error,
+        })
+        .collect()
+}
+
+/// Build **only** one service's trigger provider (the fault-bearing per-service wiring
+/// step, factored out of [`build_service`] so `validate`'s accumulating pass and the
+/// run path cannot drift): look the kind up (an unknown one is [`ConfigError::UnknownKind`])
+/// and construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
+/// discarding the result. Hermetic — a minimal, never-emitting context.
+fn build_service_trigger(
+    providers: &ProviderRegistry,
+    service: &Service,
+    process_groups: &Arc<ChildProcessGroups>,
+) -> Result<(), ConfigError> {
+    let kind = service.trigger.kind.clone();
+    let factory = providers
+        .trigger(&kind)
+        .ok_or_else(|| ConfigError::UnknownKind {
+            role: "trigger".to_string(),
+            suggestion: afkd_config::nearest_keyword(&kind, &providers.trigger_kinds()),
+            kind: kind.clone(),
+            line: service.trigger.line,
+        })?;
+    let ctx = ServiceCtx {
+        root: service.root.clone(),
+        scratch_root: scratch_root(service),
+        sink: SupervisedService::stdio_sink(),
+        report: afkd_engine::report::ReportHandle::noop(),
+    };
+    factory(&service.trigger.settings, &ctx, process_groups)?;
+    Ok(())
 }
 
 /// The shared front-half both [`validate`] and [`doctor`] drive: load the config
@@ -2073,6 +2203,8 @@ mod tests {
               root "/repo"
               trigger trello {
                 board "https://trello.com/b/X/y"
+                api_key "k"
+                token "t"
                 on_pick { move_to "In Progress" }
               }
               on_trigger { run_cmd "a" }

@@ -39,6 +39,7 @@ mod lexer;
 mod loader;
 mod model;
 mod raw;
+mod report;
 mod resolve;
 mod settings;
 mod suggest;
@@ -52,6 +53,7 @@ pub use model::{
     variant_name, Agent, AgentOverride, Config, EnvBinding, Prompt, Sandbox, Service,
     SparklineStyleSetting, Step, Trigger, Workflow,
 };
+pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use suggest::nearest as nearest_keyword;

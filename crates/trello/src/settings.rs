@@ -127,7 +127,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
     settings.reject_unknown(ALLOWED_KEYS)?;
     let board_address = settings.opt_scalar("board").unwrap_or_default().to_string();
     let board_id = derive_board_id(&board_address);
-    Ok(BoardConfig {
+    let cfg = BoardConfig {
         board_address,
         board_id,
         base_url: settings
@@ -149,7 +149,16 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         on_pick: parse_actions(settings.block("on_pick"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
-    })
+    };
+    // The board address and credentials are required in the config (`api_key`/`token`
+    // flow config → child env with no process-env fallback — an omitted cred injects
+    // `""`, so an empty-block `trigger trello { }` is a useless trigger, the hole this
+    // closes). Checked LAST, so any earlier fault (unknown key, bad `max_*`/duration)
+    // preempts them; `board`/`api_key`/`token` are reported in that order.
+    settings.require_present("board")?;
+    settings.require_present("api_key")?;
+    settings.require_present("token")?;
+    Ok(cfg)
 }
 
 /// Derive a board identity from a board address: the segment following the `/b/`
@@ -238,6 +247,16 @@ mod tests {
         }
     }
 
+    /// The three now-required credentials (`board`/`api_key`/`token`), for a fixture
+    /// whose point is a *non*-credential behaviour (defaults, base_url, lifecycle).
+    fn creds() -> Vec<SettingsEntry> {
+        vec![
+            scalar("board", "https://trello.com/b/BID/x"),
+            scalar("api_key", "k"),
+            scalar("token", "t"),
+        ]
+    }
+
     fn block(key: &str, entries: Vec<SettingsEntry>) -> SettingsEntry {
         SettingsEntry {
             key: key.into(),
@@ -313,7 +332,8 @@ mod tests {
 
     #[test]
     fn defaults_apply_when_settings_absent() {
-        let cfg = board_config(&SettingsTree::default()).expect("valid");
+        // The now-required creds are present; every *other* key defaults.
+        let cfg = board_config(&SettingsTree::from_entries(creds())).expect("valid");
         assert_eq!(cfg.max_in_flight, 1);
         assert_eq!(cfg.max_attempts, 1);
         assert_eq!(cfg.poll_interval, Duration::from_secs(10));
@@ -340,10 +360,16 @@ mod tests {
 
     #[test]
     fn parses_lifecycle_block_in_order() {
-        let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_done",
-            vec![flag("mark_complete"), move_to("Done", Some("top"))],
-        )]))
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_done",
+                    vec![flag("mark_complete"), move_to("Done", Some("top"))],
+                )],
+            ]
+            .concat(),
+        ))
         .expect("valid");
         assert_eq!(
             cfg.on_done,
@@ -359,10 +385,16 @@ mod tests {
 
     #[test]
     fn move_to_at_bottom_is_honored() {
-        let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_pick",
-            vec![move_to("In Progress", Some("bottom"))],
-        )]))
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_pick",
+                    vec![move_to("In Progress", Some("bottom"))],
+                )],
+            ]
+            .concat(),
+        ))
         .expect("valid");
         assert_eq!(
             cfg.on_pick,
@@ -377,15 +409,21 @@ mod tests {
     fn positionless_move_to_scalar_defaults_to_top() {
         // The generic grammar yields a bare scalar for `move_to "Done"` (no
         // position block); the provider reads it as a move to the top of the list.
-        let cfg = board_config(&SettingsTree::from_entries(vec![block(
-            "on_done",
-            vec![SettingsEntry {
-                key: "move_to".into(),
-                line: 4,
-                value: Some(SettingsValue::Scalar("Done".into())),
-                block: None,
-            }],
-        )]))
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_done",
+                    vec![SettingsEntry {
+                        key: "move_to".into(),
+                        line: 4,
+                        value: Some(SettingsValue::Scalar("Done".into())),
+                        block: None,
+                    }],
+                )],
+            ]
+            .concat(),
+        ))
         .expect("valid");
         assert_eq!(
             cfg.on_done,
@@ -400,12 +438,12 @@ mod tests {
     fn base_url_defaults_to_public_api_and_is_read() {
         // Omitting the key yields the real public REST base, so an existing config
         // is byte-for-byte unchanged; giving it redirects the client (the test seam).
-        let default = board_config(&SettingsTree::default()).expect("valid");
+        // The now-required creds are present in both trees.
+        let default = board_config(&SettingsTree::from_entries(creds())).expect("valid");
         assert_eq!(default.base_url, TRELLO_BASE);
-        let redirected = board_config(&SettingsTree::from_entries(vec![scalar(
-            "base_url",
-            "http://127.0.0.1:9",
-        )]))
+        let redirected = board_config(&SettingsTree::from_entries(
+            [creds(), vec![scalar("base_url", "http://127.0.0.1:9")]].concat(),
+        ))
         .expect("valid");
         assert_eq!(redirected.base_url, "http://127.0.0.1:9");
     }
@@ -469,18 +507,45 @@ mod tests {
             shown.contains("<set>"),
             "presence should still show: {shown}"
         );
-        // An unset credential reads as `<unset>`, not an empty string.
-        let empty = board_config(&SettingsTree::default()).expect("valid");
+        // An unset credential reads as `<unset>`, not an empty string. A cred-less tree
+        // can no longer produce a valid config (they are now required), so the redaction
+        // is exercised by constructing the config directly with empty cred fields.
+        let empty = BoardConfig::default();
         assert!(format!("{empty:?}").contains("<unset>"));
     }
 
     #[test]
     fn malformed_max_in_flight_faults() {
+        // A bad `max_in_flight` faults on THAT key even though the creds are also absent
+        // (the cred check runs LAST — D5 ordering), so the fixture needs no creds.
         let err = board_config(&SettingsTree::from_entries(vec![scalar(
             "max_in_flight",
             "lots",
         )]))
         .unwrap_err();
         assert_eq!(err.key, "max_in_flight");
+    }
+
+    #[test]
+    fn required_credentials_present_ok_absent_faults_on_the_key() {
+        // AC F: `board`/`api_key`/`token` are required. All present ⇒ Ok; each one
+        // absent ⇒ a `SettingsError` naming that key, reported at the block line
+        // (never `0`).
+        assert!(board_config(&SettingsTree::from_entries(creds())).is_ok());
+        for missing in ["board", "api_key", "token"] {
+            let present: Vec<SettingsEntry> =
+                creds().into_iter().filter(|e| e.key != missing).collect();
+            let err = board_config(&SettingsTree::from_entries_at(present, 4)).unwrap_err();
+            assert_eq!(err.key, missing, "absent {missing} should fault on its key");
+            assert_eq!(err.line, 4, "the block line, never 0");
+        }
+    }
+
+    #[test]
+    fn an_empty_trello_block_is_rejected() {
+        // The `trigger trello { }` hole, explicitly locked closed: an empty block is no
+        // longer accepted — the first required cred (`board`) faults.
+        let err = board_config(&SettingsTree::default()).unwrap_err();
+        assert_eq!(err.key, "board");
     }
 }

@@ -27,6 +27,13 @@ impl<'t> Cursor<'t> {
         self.toks.get(self.pos)
     }
 
+    /// The cursor's current token index — the progress measure the panic-mode
+    /// recovery's cascade guard reads (suppress a new error until the cursor has
+    /// advanced past the last sync point).
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
     pub(crate) fn peek_at(&self, offset: usize) -> Option<&Token> {
         self.toks.get(self.pos + offset)
     }

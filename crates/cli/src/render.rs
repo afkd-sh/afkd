@@ -2,9 +2,10 @@
 //! `ConfigError` banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
-use afkd_app::afkd_config::{ConfigError, ConfigWarning};
+use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
+    ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
@@ -161,27 +162,231 @@ pub(crate) fn run_requires_interactive_hint() -> &'static str {
      Run `afkd -i` to run in interactive mode, or `afkd --help` for usage."
 }
 
-/// Render the full `validate` report: the deprecation-warning card (one aligned
-/// `⚠ path:line … → use` line per occurrence) to **stderr**, then the `✓ path: valid`
-/// verdict to **stdout**, then — when any warning is present — the `⚠ N deprecated
-/// keys (…)` caveat to **stderr**. Warnings and caveat share the stderr block so the
-/// column alignment is computed and printed together; the verdict rides stdout, the
-/// established "notices to stderr, verdict to stdout" split.
+/// Render the full `validate` report, on the "notices to stderr, verdict to stdout"
+/// split. With **any error** it is the unified aligned card — errors (`✗`) and warnings
+/// (`⚠`) interleaved in source order with a shared `→ fix` column — to stderr (glyph
+/// coloured), and the `✗ path: invalid — N error(s)[, M warning(s)]` verdict to stdout.
+/// With **no error** it is the `✓ path: valid` verdict, and any warnings render through
+/// the existing per-kind cards (deprecation card + caveat, widening lines, empty-workflow
+/// nudges) — keeping a deprecation-only config byte-for-byte unchanged (AC D).
 ///
-/// The `⚠`/`✓` glyphs and the column alignment live **here** (the layer that owns
-/// terminal presentation); the *wording* is composed from [`ConfigWarning`]'s own
-/// accessors, never re-phrased.
-pub fn validate_report(path: &str, warnings: &[ConfigWarning]) {
-    for line in deprecation_lines(warnings) {
+/// The glyphs and column alignment live **here** (the presentation layer); the *wording*
+/// is composed from the config core's own accessors, never re-phrased.
+pub fn validate_report(path: &str, report: &ValidationReport) {
+    // Any error ⇒ the unified aligned card: the mixed error+warning findings to
+    // **stderr** (the glyph coloured through a color-aware sink), the verdict to
+    // **stdout** (the established "notices to stderr, verdict to stdout" split).
+    if !report.errors.is_empty() {
+        let mut out = StandardStream::stderr(ColorChoice::Auto);
+        let _ = write_findings_card(&mut out, &report.errors, &report.warnings);
+        println!(
+            "{}",
+            invalid_verdict(
+                path,
+                report.errors.len(),
+                report.warnings.len(),
+                report.stopped_early,
+            )
+        );
+        return;
+    }
+
+    // No errors ⇒ the `✓ valid` path. Warnings (if any) render **byte-for-byte** the
+    // existing warning card — deprecation card + widening lines + caveat — plus the new
+    // empty-workflow nudges (empty for a deprecation-only config, so the byte-for-byte
+    // lock still holds). Routing warnings-only through the old path, not the mixed
+    // renderer, is what preserves the regression lock (AC D).
+    for line in deprecation_lines(&report.warnings) {
         eprintln!("{line}");
     }
-    for line in widening_lines(warnings) {
+    for line in widening_lines(&report.warnings) {
+        eprintln!("{line}");
+    }
+    for line in empty_workflow_lines(&report.warnings) {
         eprintln!("{line}");
     }
     println!("{}", valid_verdict(path));
-    if let Some(caveat) = deprecation_caveat(warnings) {
+    if let Some(caveat) = deprecation_caveat(&report.warnings) {
         eprintln!("{caveat}");
     }
+}
+
+/// One row of the unified findings card, worded once by the config core: the severity
+/// glyph, the `file:line` location, the located-free body, and the `→ fix` (empty when
+/// the fault has no one-line fix).
+struct CardRow {
+    glyph: char,
+    /// `(file, line)` sort key — findings sort by source position, ties keep discovery
+    /// order (a stable sort).
+    sort_key: (String, usize),
+    loc: String,
+    body: String,
+    fix: String,
+}
+
+/// Merge errors (`✗`) and warnings (`⚠`) into one source-sorted list of [`CardRow`]s.
+/// Errors keep discovery order among themselves, then warnings; the stable sort by
+/// `(file, line)` interleaves them by source position without disturbing ties.
+fn card_rows(errors: &[Finding], warnings: &[ConfigWarning]) -> Vec<CardRow> {
+    let mut rows: Vec<CardRow> = Vec::with_capacity(errors.len() + warnings.len());
+    for e in errors {
+        rows.push(CardRow {
+            glyph: '✗',
+            sort_key: (e.file.display().to_string(), e.error.line().unwrap_or(0)),
+            loc: e.location(),
+            body: e.card_message(),
+            fix: e.fix_note(),
+        });
+    }
+    for w in warnings {
+        rows.push(CardRow {
+            glyph: '⚠',
+            sort_key: warning_sort_key(w),
+            loc: w.location(),
+            body: w.card_body(),
+            fix: w.card_fix(),
+        });
+    }
+    rows.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    rows
+}
+
+/// The `(file, line)` sort key of a warning, parsed from its `file:line` location
+/// (all warning variants render one). Splitting on the last `:` keeps a path that
+/// itself contains none; a missing/non-numeric line degrades to `0`.
+fn warning_sort_key(w: &ConfigWarning) -> (String, usize) {
+    let loc = w.location();
+    match loc.rsplit_once(':') {
+        Some((file, num)) if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) => {
+            (file.to_string(), num.parse().unwrap_or(0))
+        }
+        _ => (loc, 0),
+    }
+}
+
+/// The shared `location` / `body` column widths across the mixed set (measured with
+/// `.chars().count()` so the multi-byte glyphs never skew alignment).
+fn card_widths(rows: &[CardRow]) -> (usize, usize) {
+    let w1 = rows
+        .iter()
+        .map(|r| r.loc.chars().count())
+        .max()
+        .unwrap_or(0);
+    let w2 = rows
+        .iter()
+        .map(|r| r.body.chars().count())
+        .max()
+        .unwrap_or(0);
+    (w1, w2)
+}
+
+/// The unified aligned findings card as plain strings — errors (`✗`) and warnings
+/// (`⚠`) interleaved in source order, with the `location` and `→ fix` columns aligned
+/// across the **whole mixed set** (exactly the deprecation card's idiom). A row whose
+/// fault has no one-line fix omits the `→` column. Colour-free, so a unit test pins the
+/// bytes; the colour writer ([`write_findings_card`]) reuses the same rows.
+///
+/// Test-only: production always renders through [`write_findings_card`] (which colours
+/// the glyph and, on a piped/non-TTY sink, emits this exact plain block).
+#[cfg(test)]
+pub(crate) fn findings_rows(errors: &[Finding], warnings: &[ConfigWarning]) -> Vec<String> {
+    let rows = card_rows(errors, warnings);
+    let (w1, w2) = card_widths(&rows);
+    rows.iter()
+        .map(|r| format!("  {}{}", r.glyph, row_tail(r, w1, w2)))
+        .collect()
+}
+
+/// The row text **after** the glyph: ` {loc:<w1}  {body}[  → {fix}]`. Split out so the
+/// colour writer can emit the glyph coloured and this tail plain.
+fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
+    let loc = pad(&row.loc, w1);
+    if row.fix.is_empty() {
+        format!(" {loc}  {}", row.body)
+    } else {
+        let body = pad(&row.body, w2);
+        format!(" {loc}  {body}  → {}", row.fix)
+    }
+}
+
+/// Left-pad `s` to `width` display cells, counting `char`s (the multi-byte-safe
+/// padding the readiness/deprecation cards use).
+fn pad(s: &str, width: usize) -> String {
+    let n = s.chars().count();
+    if n >= width {
+        s.to_string()
+    } else {
+        format!("{s}{}", " ".repeat(width - n))
+    }
+}
+
+/// Write the unified findings card to a color-aware sink, colouring **only** the glyph
+/// (`✗` red, `⚠` yellow) and leaving the aligned tail plain. Honours `NO_COLOR`/non-TTY
+/// exactly as the existing banner (the sink is opened `ColorChoice::Auto`), so a piped
+/// capture is the plain aligned block [`findings_rows`] returns.
+fn write_findings_card(
+    out: &mut dyn WriteColor,
+    errors: &[Finding],
+    warnings: &[ConfigWarning],
+) -> io::Result<()> {
+    let rows = card_rows(errors, warnings);
+    let (w1, w2) = card_widths(&rows);
+    for row in &rows {
+        write!(out, "  ")?;
+        let color = if row.glyph == '✗' {
+            Color::Red
+        } else {
+            Color::Yellow
+        };
+        let mut spec = ColorSpec::new();
+        spec.set_fg(Some(color));
+        out.set_color(&spec)?;
+        write!(out, "{}", row.glyph)?;
+        out.reset()?;
+        writeln!(out, "{}", row_tail(row, w1, w2))?;
+    }
+    Ok(())
+}
+
+/// The `✗ <path>: invalid — N error(s)[, M warning(s)]` verdict (the fault-count mirror
+/// of `✓ path: valid`). Singular/plural per count. On a `stopped_early` bail the count
+/// is **not** exhaustive, so the ` (stopped early; fix and re-run)` suffix is appended
+/// and the warnings clause is omitted (a truncated scan produced no trustworthy warning
+/// count — Target B's shape).
+pub(crate) fn invalid_verdict(
+    path: &str,
+    n_err: usize,
+    m_warn: usize,
+    stopped_early: bool,
+) -> String {
+    let errs = format!("{n_err} error{}", plural(n_err));
+    if stopped_early {
+        format!("✗ {path}: invalid — {errs} (stopped early; fix and re-run)")
+    } else {
+        let warns = format!("{m_warn} warning{}", plural(m_warn));
+        format!("✗ {path}: invalid — {errs}, {warns}")
+    }
+}
+
+/// The plural suffix for a count: `""` for one, `"s"` otherwise.
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// Render each [`ConfigWarning::EmptyWorkflow`] as a standalone `  ⚠ <message>` line
+/// (its own [`Display`] owns the wording), for the warnings-only `✓` path. Empty for a
+/// config with no empty workflows, so a deprecation-only config's output is byte-for-byte
+/// unchanged (AC D). Mirrors [`widening_lines`].
+pub(crate) fn empty_workflow_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::EmptyWorkflow { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
 }
 
 /// The `✓ <path>: valid` verdict line — the single confirmation that the named config
@@ -1006,6 +1211,169 @@ mod tests {
         // The composed strings the notices print are stable and non-empty.
         assert!(run_alias_deprecation_notice().contains("deprecated"));
         assert!(run_requires_interactive_hint().contains("requires -i"));
+    }
+
+    // --- the unified `validate` findings card (errors + warnings) --------------
+
+    /// An error finding at `file:line` carrying `error`.
+    fn err_finding(file: &str, error: ConfigError) -> Finding {
+        Finding {
+            file: std::path::PathBuf::from(file),
+            error,
+        }
+    }
+
+    #[test]
+    fn findings_rows_measure_errors_and_warnings_together_and_sort_by_location() {
+        // AC A/C: errors (`✗`) and warnings (`⚠`) merge into ONE aligned, source-sorted
+        // block — the `→ fix` column is shared across the mixed set, and rows read in
+        // `file:line` order (line 11 before 22 before 27), not "errors then warnings".
+        let errors = vec![
+            err_finding(
+                "afkd.conf",
+                ConfigError::ServiceWithoutTrigger {
+                    name: "s".into(),
+                    line: 22,
+                },
+            ),
+            err_finding(
+                "afkd.conf",
+                ConfigError::UnknownStep {
+                    word: "frobnicate".into(),
+                    line: 11,
+                    owner: "workflow `w`".into(),
+                    suggestion: Some("run_cmd".into()),
+                },
+            ),
+        ];
+        let warnings = vec![dep("afkd.conf", 27, "root", "work_dir", "s")];
+        let rows = findings_rows(&errors, &warnings);
+        assert_eq!(rows.len(), 3);
+        // Source order by line: 11 (step), 22 (trigger), 27 (deprecation).
+        assert!(
+            rows[0].contains("afkd.conf:11") && rows[0].contains('✗'),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].contains("afkd.conf:22") && rows[1].contains('✗'),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].contains("afkd.conf:27") && rows[2].contains('⚠'),
+            "{rows:?}"
+        );
+        // The `→` column is shared across the whole mixed set (errors + the warning).
+        let arrows: Vec<usize> = rows
+            .iter()
+            .map(|r| r.find('→').expect("each row has a fix"))
+            .collect();
+        assert_eq!(arrows[0], arrows[1], "{rows:?}");
+        assert_eq!(arrows[1], arrows[2], "{rows:?}");
+        // The wording flows from the config core verbatim.
+        assert!(rows[0].contains("unknown step `frobnicate` in workflow `w`"));
+        assert!(rows[0].contains("→ did you mean `run_cmd`?"));
+    }
+
+    #[test]
+    fn a_fix_less_finding_omits_the_arrow_column() {
+        // A fault with no one-line fix (e.g. a bare `InvalidSetting`) renders with no
+        // `→` column, while a fix-bearing sibling still shows its arrow.
+        let rows = findings_rows(
+            &[
+                err_finding(
+                    "afkd.conf",
+                    ConfigError::InvalidSetting {
+                        kind: "sandbox".into(),
+                        key: "sandbox".into(),
+                        line: 3,
+                        problem: "bad".into(),
+                    },
+                ),
+                err_finding(
+                    "afkd.conf",
+                    ConfigError::ServiceWithoutTrigger {
+                        name: "s".into(),
+                        line: 5,
+                    },
+                ),
+            ],
+            &[],
+        );
+        assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
+        assert!(rows[1].contains("→ add a `trigger` block"), "{rows:?}");
+    }
+
+    #[test]
+    fn invalid_verdict_pluralises_and_flags_stopped_early() {
+        // AC A: `N errors, M warnings`, singular/plural per count.
+        assert_eq!(
+            invalid_verdict("afkd.conf", 3, 2, false),
+            "✗ afkd.conf: invalid — 3 errors, 2 warnings"
+        );
+        assert_eq!(
+            invalid_verdict("afkd.conf", 1, 1, false),
+            "✗ afkd.conf: invalid — 1 error, 1 warning"
+        );
+        // AC B: a stopped-early bail flags it and OMITS the warnings clause.
+        assert_eq!(
+            invalid_verdict("afkd.conf", 1, 0, true),
+            "✗ afkd.conf: invalid — 1 error (stopped early; fix and re-run)"
+        );
+    }
+
+    #[test]
+    fn empty_workflow_lines_render_wholesale() {
+        let w = ConfigWarning::EmptyWorkflow {
+            name: "w".into(),
+            line: 4,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            empty_workflow_lines(&[w]),
+            vec!["  ⚠ afkd.conf:4  empty workflow `w`".to_string()]
+        );
+        // A non-empty-workflow warning contributes nothing here.
+        assert!(empty_workflow_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+    }
+
+    #[test]
+    fn findings_card_colours_only_the_glyph() {
+        // AC C: a colour-capable sink wraps `✗`/`⚠` in SGR codes but leaves the aligned
+        // tail plain; a `NoColor` sink drops the codes while keeping glyphs + alignment.
+        let errors = vec![err_finding(
+            "afkd.conf",
+            ConfigError::ServiceWithoutTrigger {
+                name: "s".into(),
+                line: 5,
+            },
+        )];
+        let warnings = vec![dep("afkd.conf", 7, "root", "work_dir", "s")];
+
+        let mut ansi = Ansi::new(Vec::new());
+        write_findings_card(&mut ansi, &errors, &warnings).expect("write");
+        let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
+        assert!(
+            coloured.contains('\u{1b}'),
+            "expected SGR codes: {coloured:?}"
+        );
+        // Red (31) wraps `✗`; yellow (33) wraps `⚠`.
+        assert!(coloured.contains("\u{1b}[31m"), "{coloured:?}");
+        assert!(coloured.contains("\u{1b}[33m"), "{coloured:?}");
+
+        let mut plain = NoColor::new(Vec::new());
+        write_findings_card(&mut plain, &errors, &warnings).expect("write");
+        let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
+        assert!(
+            !plain.contains('\u{1b}'),
+            "no codes on a plain sink: {plain:?}"
+        );
+        assert!(
+            plain.contains('✗') && plain.contains('⚠'),
+            "glyphs kept: {plain:?}"
+        );
+        // The plain sink's rows match the pure `findings_rows` bytes exactly.
+        let rows = findings_rows(&errors, &warnings).join("\n");
+        assert_eq!(plain.trim_end(), rows);
     }
 
     #[test]

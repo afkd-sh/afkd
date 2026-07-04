@@ -152,7 +152,7 @@ pub fn pr_review_config(settings: &SettingsTree) -> Result<GithubConfig, Setting
 fn shared_config(settings: &SettingsTree) -> Result<GithubConfig, SettingsError> {
     let repo = settings.opt_scalar("repo").unwrap_or_default().to_string();
     require_repo(settings, &repo)?;
-    Ok(GithubConfig {
+    let cfg = GithubConfig {
         host: settings.opt_scalar("host").unwrap_or_default().to_string(),
         repo,
         token: settings.opt_scalar("token").unwrap_or_default().to_string(),
@@ -164,7 +164,12 @@ fn shared_config(settings: &SettingsTree) -> Result<GithubConfig, SettingsError>
         on_pick: parse_actions(settings.block("on_pick"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
-    })
+    };
+    // The forge `token` is required in the config (config → child env, no process-env
+    // fallback). Checked LAST, so any earlier fault (unknown key, missing `repo`, bad
+    // `max_*`/duration) preempts it.
+    settings.require_present("token")?;
+    Ok(cfg)
 }
 
 /// Enforce that the single `repo` addressing target is set and non-empty: the
@@ -291,6 +296,7 @@ mod tests {
     fn review_config_reads_author_me_flag() {
         let cfg = pr_review_config(&tree(vec![
             scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
             flag("author_me"),
         ]))
         .expect("valid");
@@ -345,6 +351,7 @@ mod tests {
     fn lifecycle_block_parses_in_order_with_label_names() {
         let cfg = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
             block(
                 "on_pick",
                 vec![flag("assign_me"), scalar("label_add", "afkd/claimed")],
@@ -408,8 +415,10 @@ mod tests {
             "token leaked into Debug: {shown}"
         );
         assert!(shown.contains("<set>"), "presence should show: {shown}");
-        // An unset token reads as `<unset>`, not an empty string.
-        let empty = issue_config(&tree(vec![scalar("repo", "acme/widgets")])).expect("valid");
+        // An unset token reads as `<unset>`, not an empty string. A token-less tree can
+        // no longer produce a valid config (it is now required), so the redaction is
+        // exercised by constructing the config directly with an empty `token`.
+        let empty = GithubConfig::default();
         assert!(format!("{empty:?}").contains("<unset>"));
     }
 
@@ -421,5 +430,30 @@ mod tests {
         ]))
         .unwrap_err();
         assert_eq!(err.key, "max_in_flight");
+    }
+
+    #[test]
+    fn token_is_required_present_ok_absent_faults() {
+        // AC F: the forge `token` is required. Present ⇒ Ok; absent ⇒ a `SettingsError`
+        // on `token`, reported at the block line (never `0`). The cred check runs LAST,
+        // so a bad `max_in_flight` preempts an absent token.
+        assert!(issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT")
+        ]))
+        .is_ok());
+        let err = issue_config(&SettingsTree::from_entries_at(
+            vec![scalar("repo", "acme/widgets")],
+            4,
+        ))
+        .unwrap_err();
+        assert_eq!(err.key, "token");
+        assert_eq!(err.line, 4, "the block line, never 0");
+        let earlier = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("max_in_flight", "lots"),
+        ]))
+        .unwrap_err();
+        assert_eq!(earlier.key, "max_in_flight");
     }
 }

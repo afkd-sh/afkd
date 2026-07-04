@@ -423,7 +423,7 @@ fn validate_with_an_explicit_path_validates_that_file() {
     // `validate PATH` validates the named file; the confirmation echoes it.
     cmd_in(&dir_with(&[(
         "other.conf",
-        r#"service s { trigger interval { } }"#,
+        r#"service s { trigger interval { } run { } }"#,
     )]))
     .arg("validate")
     .arg("other.conf")
@@ -436,25 +436,31 @@ fn validate_with_an_explicit_path_validates_that_file() {
 
 #[test]
 fn validate_drives_wire_time_construction_not_just_load() {
-    // An unknown trigger kind is well-formed at the grammar level but fails in
-    // `build_services` — proving `validate` goes all the way through wire-time
-    // construction, exactly what `run` would catch at start-up.
-    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
+    // An unknown trigger kind is well-formed at the grammar level but fails in the
+    // wiring pass — proving `validate` goes all the way through wire-time construction,
+    // exactly what `run` would catch at start-up. It now renders as the aligned card:
+    // the located `✗` finding to stderr, the `invalid` verdict to stdout, exit 1.
+    cmd_with_home(&home_with_config("service s { trigger bogus { } run { } }"))
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("unknown trigger kind"));
+        .stderr(predicate::str::contains("✗"))
+        .stderr(predicate::str::contains("unknown trigger kind `bogus`"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
-fn validate_on_a_malformed_config_renders_the_banner_and_fails() {
+fn validate_on_a_malformed_config_renders_the_card_and_fails() {
+    // A missing `}` is a fatal/structural fault: the aligned card shows exactly one
+    // finding and the verdict flags `stopped early` (the count is not exhaustive), exit 1.
     cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("unclosed block"));
+        .stderr(predicate::str::contains("unclosed block"))
+        .stdout(predicate::str::contains(
+            ": invalid — 1 error (stopped early; fix and re-run)",
+        ));
 }
 
 #[test]
@@ -465,10 +471,8 @@ fn validate_with_missing_config_reports_read_error_and_fails() {
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains(
-            "could not read main configuration file",
-        ));
+        .stderr(predicate::str::contains("main config not found"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -1561,7 +1565,7 @@ fn no_path_validate_resolves_the_home_default_config() {
     // a controlled home and run from an UNRELATED CWD, so a pass proves the default
     // came from `$HOME`, not the working directory. The confirmation echoes the full
     // resolved home path (and a stray CWD `afkd.conf` would be ignored).
-    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    let home = home_with_config(r#"service s { trigger interval { } run { } }"#);
     let elsewhere = empty_dir(); // a different CWD with no config of its own
     Command::cargo_bin("afkd")
         .expect("binary builds")
@@ -1600,7 +1604,10 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
     // read + validated verbatim (exit 0). This is `validate`'s read path — distinct
     // from `run`, which ALWAYS bootstraps and so requires a home even with an explicit
     // path (see `run_with_explicit_path_and_no_home_anchor_fails_exit_1`).
-    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
+    let dir = dir_with(&[(
+        "other.conf",
+        r#"service s { trigger interval { } run { } }"#,
+    )]);
     let explicit = dir.path().join("other.conf");
     let explicit_str = explicit.display().to_string();
     assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
@@ -1674,7 +1681,7 @@ fn no_path_validate_resolves_the_afkd_home_default_config() {
     // resolves `$AFKD_HOME/.afkd/afkd.conf` — the override anchors the default.
     // Seed the config under the override home and run from an UNRELATED CWD, proving the
     // default came from `$AFKD_HOME`, not the working directory.
-    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    let home = home_with_config(r#"service s { trigger interval { } run { } }"#);
     let elsewhere = empty_dir();
     cmd_with_afkd_home(&home)
         .current_dir(elsewhere.path())
@@ -1691,7 +1698,7 @@ fn afkd_home_overrides_home_when_both_set() {
     // under the override home and an INVALID one under `$HOME`; a clean validate of the
     // override's path (exit 0, echoing the override's `afkd.conf`) proves `$HOME` was
     // ignored — had `$HOME` won, the invalid config would have exit-1'd.
-    let override_home = home_with_config(r#"service s { trigger interval { } }"#);
+    let override_home = home_with_config(r#"service s { trigger interval { } run { } }"#);
     let home = home_with_config(r#"service s { trigger bogus { } }"#);
     Command::cargo_bin("afkd")
         .expect("binary builds")

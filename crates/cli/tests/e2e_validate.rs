@@ -1,0 +1,219 @@
+//! End-to-end `afkd validate` tests: the aligned findings card — multiple errors
+//! and warnings collected per run, interleaved in source order, with a
+//! severity-coloured glyph and a fault-count verdict — plus the fatal cascade guard,
+//! the required/optional matrix, the regression locks, and the exit codes (AC A–J).
+//!
+//! `validate` is a non-interactive read-only mode, so each case is a straight
+//! spawn-and-capture (no PTY): `afkd validate` resolves the ADR-0020 §2 default under
+//! the controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so
+//! colour is auto-stripped and the asserted bytes are the plain aligned block.
+
+mod common;
+
+use common::*;
+
+/// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
+fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
+    let out = run_subcommand(dir, "validate");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// The byte index of `needle` in `haystack`, or a panic naming the missing text.
+fn at(haystack: &str, needle: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("expected to find {needle:?} in:\n{haystack}"))
+}
+
+#[test]
+fn exhaustive_multi_error_reports_every_finding_and_a_count_verdict() {
+    // AC A: several independent recoverable mistakes are ALL reported — a parse-phase
+    // unknown step and a semantic required-block gap — with the fault-count verdict,
+    // exit 1, and NO stopped-early suffix (the scan reached EOF cleanly).
+    let dir = dir_with_config(
+        "workflow w {\n  frobnicate\n  run_cmd \"true\"\n}\n\
+         service s {\n  trigger interval { }\n}\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "any error ⇒ exit 1");
+    // A parse-phase unknown step (the workflow recovers and keeps its other step) and a
+    // semantic required-block gap both surface.
+    assert!(
+        stderr.contains("unknown step `frobnicate` in workflow `w`"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("service `s` has no `run` block"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains(": invalid — 2 errors, 0 warnings"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("stopped early") && !stderr.contains("stopped early"),
+        "a clean-EOF scan is exhaustive, never stopped early: {stdout}{stderr}"
+    );
+}
+
+#[test]
+fn a_fatal_structural_fault_reports_one_finding_stopped_early() {
+    // AC B: a file missing one `}` reports EXACTLY ONE finding plus `(stopped early;
+    // fix and re-run)`, exit 1 — the card carries a single `✗` (no `expected …`
+    // cascade), and the verdict never reads a bare `1 error`.
+    let dir = dir_with_config("workflow w {\n  run_cmd \"true\"\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("unclosed block opened here"), "{stderr}");
+    assert!(
+        stdout.contains(": invalid — 1 error (stopped early; fix and re-run)"),
+        "{stdout}"
+    );
+    // The card (stderr) holds exactly one `✗` finding — no cascade of phantoms.
+    assert_eq!(
+        stderr.matches('✗').count(),
+        1,
+        "exactly one finding, no cascade: {stderr}"
+    );
+    assert!(!stderr.contains("expected"), "no phantom errors: {stderr}");
+}
+
+#[test]
+fn errors_and_warnings_interleave_in_source_order() {
+    // AC C: errors (`✗`) and warnings (`⚠`) render in ONE block sorted by `file:line`,
+    // NOT "all errors then all warnings". A deprecation on line 3 sits BETWEEN the two
+    // empty-sandbox errors on lines 1 and 7.
+    let dir = dir_with_config(
+        "sandbox a { }\n\
+         service s {\n  root \"/tmp\"\n  trigger interval { }\n  run { }\n}\n\
+         sandbox b { }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1));
+    // Interleaved by source line: sandbox a (1) < deprecated `root` (3) < sandbox b (7).
+    let a = at(&stderr, "sandbox `a` is empty");
+    let b = at(&stderr, "deprecated key `root`");
+    let c = at(&stderr, "sandbox `b` is empty");
+    assert!(a < b && b < c, "not interleaved by source order:\n{stderr}");
+    assert!(
+        stdout.contains(": invalid — 2 errors, 1 warning"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn required_block_gaps_are_each_reported() {
+    // AC F: service-without-`run`, agent-without-`worker`, and an empty `sandbox` are
+    // each an error (the sandbox fix names the explicit `network none` deny form).
+    let svc = dir_with_config("service s { trigger interval { } }\n");
+    assert!(validate(svc.path())
+        .1
+        .contains("service `s` has no `run` block"));
+
+    let agent = dir_with_config("agent a { }\n");
+    assert!(validate(agent.path())
+        .1
+        .contains("agent `a` has no `worker` block"));
+
+    let sandbox = dir_with_config("sandbox x { }\n");
+    let (_out, stderr, code) = validate(sandbox.path());
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("sandbox `x` is empty"), "{stderr}");
+    assert!(
+        stderr.contains("write `network none`"),
+        "the fix names the deny form: {stderr}"
+    );
+}
+
+#[test]
+fn an_empty_workflow_is_a_warning_and_the_config_stays_valid() {
+    // AC F: an empty workflow is a NUDGE — a `⚠` line, but the config is still valid
+    // (exit 0, `✓ … valid`).
+    let dir = dir_with_config("workflow w { }\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a warnings-only config is valid");
+    assert!(stderr.contains("empty workflow `w`"), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn an_empty_trello_trigger_block_is_now_rejected() {
+    // AC F: the `trigger trello { }` hole is closed — a cred-less block faults at
+    // wiring (the required `board` is missing), exit 1.
+    let dir = dir_with_config("service s { trigger trello { } run { } }\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("trello"), "{stderr}");
+    assert!(
+        stderr.contains("board"),
+        "the missing required cred: {stderr}"
+    );
+    assert!(stdout.contains(": invalid"), "{stdout}");
+}
+
+#[test]
+fn a_clean_config_prints_exactly_the_valid_verdict() {
+    // AC D regression lock: a clean config prints exactly `✓ <path>: valid` to stdout,
+    // nothing to stderr, exit 0.
+    let dir = dir_with_config("workflow w { run_cmd \"true\" }\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.starts_with("✓ ") && stdout.trim_end().ends_with(": valid"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.is_empty(),
+        "no notices on a clean config: {stderr:?}"
+    );
+}
+
+#[test]
+fn a_warnings_only_config_keeps_the_deprecation_card_and_stays_valid() {
+    // AC D regression lock: a deprecation-only config still verdicts `✓ valid` (exit 0)
+    // with the aligned deprecation card + caveat on stderr — the byte-for-byte path.
+    let dir =
+        dir_with_config("service s { trigger interval { } on_trigger { run_cmd \"true\" } }\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        stderr.contains("deprecated key `on_trigger` in `s`") && stderr.contains("→ use `run`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("deprecated keys"), "the caveat: {stderr}");
+}
+
+#[test]
+fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
+    // AC I: 0 on a clean config, 1 on any error; and `doctor` (which shares the load
+    // front-half, unchanged) still surfaces a structured fault and exits non-zero on an
+    // invalid config.
+    let clean = dir_with_config("workflow w { run_cmd \"true\" }\n");
+    assert_eq!(validate(clean.path()).2, Some(0));
+
+    let broken = dir_with_config("service s { trigger interval { } }\n");
+    assert_eq!(validate(broken.path()).2, Some(1));
+
+    // `doctor` over a wire-time-invalid config (an unknown trigger kind) still fails.
+    let doc = dir_with_config("service s { trigger bogus { } on_trigger { run_cmd \"true\" } }\n");
+    let out = run_subcommand(doc.path(), "doctor");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "doctor fails on an invalid config"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("bogus"),
+        "doctor names the fault: {combined}"
+    );
+}

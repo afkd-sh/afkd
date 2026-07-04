@@ -104,10 +104,19 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
     // lives wholly in `afkd-app`; the CLI only routes and renders (no
     // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
     // `.afkd` knowledge here).
+    //
+    // `validate_report` is infallible w.r.t. the config: a missing/broken main file is
+    // a *finding* rendered in the aligned card (not the run-path banner). HOME-unset
+    // still surfaces through `resolve_config_path`'s `?` (the banner, exit 1). Exit 1
+    // on any error, 0 otherwise (AC A/B/I).
     let path = resolve_config_path(path)?;
-    let warnings = afkd_app::validate(&path)?;
-    render::validate_report(&path.display().to_string(), &warnings);
-    Ok(Outcome::Success)
+    let report = afkd_app::validate_report(&path);
+    render::validate_report(&path.display().to_string(), &report);
+    if report.errors.is_empty() {
+        Ok(Outcome::Success)
+    } else {
+        Ok(Outcome::Failure)
+    }
 }
 
 /// The host-readiness mode (ADR-0014): `validate` plus a readiness pass. It drives

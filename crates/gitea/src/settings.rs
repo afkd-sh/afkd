@@ -156,7 +156,7 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
     let repo = settings.opt_scalar("repo").unwrap_or_default().to_string();
     let org = settings.opt_scalar("org").unwrap_or_default().to_string();
     require_exactly_one_target(settings, &repo, &org)?;
-    Ok(GiteaConfig {
+    let cfg = GiteaConfig {
         base_url: settings
             .opt_scalar("base_url")
             .unwrap_or_default()
@@ -172,7 +172,12 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         on_pick: parse_actions(settings.block("on_pick"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
-    })
+    };
+    // The forge `token` is required in the config (it flows config → child env with no
+    // process-env fallback — an omitted token authenticates as `""`). Checked LAST, so
+    // any earlier fault (unknown key, target rule, bad `max_*`/duration) preempts it.
+    settings.require_present("token")?;
+    Ok(cfg)
 }
 
 /// Enforce that **exactly one** of `repo`/`org` is set: the trigger polls either a
@@ -308,6 +313,7 @@ mod tests {
     fn pr_review_config_reads_author_me_flag() {
         let cfg = pr_review_config(&tree(vec![
             scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
             flag("author_me"),
         ]))
         .expect("valid");
@@ -338,8 +344,8 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.problem.contains("both"), "{}", err.problem);
-        // Org alone is fine.
-        assert!(issue_config(&tree(vec![scalar("org", "acme")])).is_ok());
+        // Org alone (with the now-required token) is fine.
+        assert!(issue_config(&tree(vec![scalar("org", "acme"), scalar("token", "PAT")])).is_ok());
     }
 
     #[test]
@@ -357,6 +363,7 @@ mod tests {
     fn lifecycle_block_parses_in_order_with_label_names() {
         let cfg = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
             block(
                 "on_pick",
                 vec![flag("assign_me"), scalar("label_add", "afkd/claimed")],
@@ -420,13 +427,45 @@ mod tests {
             "token leaked into Debug: {shown}"
         );
         assert!(shown.contains("<set>"), "presence should show: {shown}");
-        // An unset token reads as `<unset>`, not an empty string.
-        let empty = issue_config(&tree(vec![scalar("org", "acme")])).expect("valid");
+        // An unset token reads as `<unset>`, not an empty string. A token-less tree can
+        // no longer produce a valid config (it is now required), so the redaction is
+        // exercised by constructing the config directly with an empty `token`.
+        let empty = GiteaConfig::default();
         assert!(format!("{empty:?}").contains("<unset>"));
     }
 
     #[test]
     fn malformed_max_in_flight_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("max_in_flight", "lots"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "max_in_flight");
+    }
+
+    #[test]
+    fn token_is_required_present_ok_absent_faults() {
+        // AC F: the forge `token` is required (with the target). Present ⇒ Ok; absent ⇒
+        // a `SettingsError` on `token`, reported at the block line (never `0`).
+        assert!(issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT")
+        ]))
+        .is_ok());
+        let err = issue_config(&SettingsTree::from_entries_at(
+            vec![scalar("repo", "acme/widgets")],
+            4,
+        ))
+        .unwrap_err();
+        assert_eq!(err.key, "token");
+        assert_eq!(err.line, 4, "the block line, never 0");
+    }
+
+    #[test]
+    fn a_bad_max_in_flight_preempts_the_absent_token() {
+        // D5 ordering: the cred check runs LAST, so an earlier fault (a bad
+        // `max_in_flight`) surfaces even though `token` is also absent.
         let err = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
             scalar("max_in_flight", "lots"),

@@ -56,6 +56,19 @@ pub enum ConfigWarning {
         /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
         file: PathBuf,
     },
+    /// A `workflow` with zero steps: a harmless no-op (nothing runs when it is
+    /// invoked). A nudge, not a fault — the config still loads and stays `✓ valid`
+    /// . It carries the workflow's name and
+    /// source line so the aligned card renders a usable `path:line`.
+    EmptyWorkflow {
+        /// Name of the empty workflow.
+        name: String,
+        /// Line of the `workflow` definition header.
+        line: usize,
+        /// The workflow definition's source file (the root config path, stamped by
+        /// [`crate::validate`]).
+        file: PathBuf,
+    },
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -138,8 +151,34 @@ impl ConfigWarning {
     pub fn location(&self) -> String {
         match self {
             ConfigWarning::DeprecatedServiceKey { file, line, .. }
-            | ConfigWarning::SandboxWidening { file, line, .. } => {
+            | ConfigWarning::SandboxWidening { file, line, .. }
+            | ConfigWarning::EmptyWorkflow { file, line, .. } => {
                 format!("{}:{line}", file.display())
+            }
+        }
+    }
+
+    /// The **located-free** worded body for the unified findings card (the mixed
+    /// error+warning card the `validate` surface renders when errors are present).
+    /// Phrased once here, so the renderer only measures/pads/prefixes. A
+    /// deprecation names its key/service; an empty workflow names itself; a widening
+    /// carries its full sentence (it has no `→ fix`, so it reads as one long body).
+    pub fn card_body(&self) -> String {
+        match self {
+            ConfigWarning::DeprecatedServiceKey { .. } => self.deprecation_note(),
+            ConfigWarning::EmptyWorkflow { name, .. } => format!("empty workflow `{name}`"),
+            ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
+        }
+    }
+
+    /// The `→ fix` hint for the unified findings card. A deprecation names the
+    /// preferred spelling; an empty workflow and a widening carry no one-line fix
+    /// (the renderer then omits the `→` column for them).
+    pub fn card_fix(&self) -> String {
+        match self {
+            ConfigWarning::DeprecatedServiceKey { .. } => self.fix_note(),
+            ConfigWarning::EmptyWorkflow { .. } | ConfigWarning::SandboxWidening { .. } => {
+                String::new()
             }
         }
     }
@@ -186,6 +225,50 @@ impl ConfigWarning {
         };
         format!("{deprecated}→{preferred}")
     }
+
+    /// The location-free sentence a [`ConfigWarning::SandboxWidening`] renders (names
+    /// both scopes and the widening axis). Empty for other variants. Split out so
+    /// both [`Display`] (which prefixes the location) and [`Self::card_body`] (which
+    /// aligns it into the mixed card) share the one wording.
+    fn widening_sentence(&self) -> String {
+        let ConfigWarning::SandboxWidening {
+            inner, outer, axis, ..
+        } = self
+        else {
+            return String::new();
+        };
+        match axis {
+            WideningAxis::Network {
+                inner: im,
+                outer: om,
+            } => format!(
+                "sandbox `{inner}` widens network to `{}` inside `{outer}` (`{}`) — \
+                 the meet keeps `{}`",
+                im.token(),
+                om.token(),
+                om.token(),
+            ),
+            WideningAxis::Fs {
+                path,
+                inner: im,
+                outer: Some(om),
+            } => format!(
+                "sandbox `{inner}` widens `{}` to `{}` inside `{outer}` (`{}`) — \
+                 the meet keeps `{}`",
+                path.display(),
+                im.token(),
+                om.token(),
+                om.token(),
+            ),
+            WideningAxis::Fs {
+                path, outer: None, ..
+            } => format!(
+                "sandbox `{inner}` grants `{}` not covered by `{outer}` — \
+                 the meet drops it to none",
+                path.display(),
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for ConfigWarning {
@@ -208,44 +291,13 @@ impl std::fmt::Display for ConfigWarning {
             //   … sandbox `inner` widens `/x` to `rw` inside `outer` (`ro`) — the meet keeps `ro`
             //   … sandbox `inner` grants `/x` not covered by `outer` — the meet drops it to none
             // The `⚠` glyph is the rendering layer's to prepend; the wording is here.
-            ConfigWarning::SandboxWidening {
-                inner, outer, axis, ..
-            } => {
-                let loc = self.location();
-                match axis {
-                    WideningAxis::Network {
-                        inner: im,
-                        outer: om,
-                    } => write!(
-                        f,
-                        "{loc}  sandbox `{inner}` widens network to `{}` inside `{outer}` \
-                         (`{}`) — the meet keeps `{}`",
-                        im.token(),
-                        om.token(),
-                        om.token(),
-                    ),
-                    WideningAxis::Fs {
-                        path,
-                        inner: im,
-                        outer: Some(om),
-                    } => write!(
-                        f,
-                        "{loc}  sandbox `{inner}` widens `{}` to `{}` inside `{outer}` \
-                         (`{}`) — the meet keeps `{}`",
-                        path.display(),
-                        im.token(),
-                        om.token(),
-                        om.token(),
-                    ),
-                    WideningAxis::Fs {
-                        path, outer: None, ..
-                    } => write!(
-                        f,
-                        "{loc}  sandbox `{inner}` grants `{}` not covered by `{outer}` \
-                         — the meet drops it to none",
-                        path.display(),
-                    ),
-                }
+            ConfigWarning::SandboxWidening { .. } => {
+                write!(f, "{}  {}", self.location(), self.widening_sentence())
+            }
+            // An empty workflow renders as `<file>:<line>  empty workflow `w``; it
+            // carries no `→ fix` (nothing to change but the intent).
+            ConfigWarning::EmptyWorkflow { .. } => {
+                write!(f, "{}  {}", self.location(), self.card_body())
             }
         }
     }

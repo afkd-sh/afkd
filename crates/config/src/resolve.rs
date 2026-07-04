@@ -15,6 +15,7 @@ use crate::lexer::lex;
 use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
 use crate::model::{Config, Step};
 use crate::raw::RawConfig;
+use crate::report::{Finding, LoadOutcome};
 use crate::validate;
 use crate::warning::ConfigWarning;
 
@@ -105,6 +106,196 @@ impl ConfigLoaderBuilder {
         walk.parse_file(&root, Origin::Root)?;
         validate::validate(walk.raw)
     }
+
+    /// Load the configuration in **collecting** mode: instead of the first fault,
+    /// gather every trustworthy one (parse-phase via [`grammar::parse_recovering`],
+    /// then semantic-phase via [`validate::validate_collecting`]) into a
+    /// [`LoadOutcome`]. This is the entry the `validate` surface drives; [`Self::load`]
+    /// / [`Self::load_with_warnings`] (the run path and `doctor`) keep the first-`Err`
+    /// walk untouched.
+    ///
+    /// A **fatal** parse or walk fault (a lost brace balance, `IncludeCycle`,
+    /// `IncludeTooDeep`, or an unreadable **main** file) records its one finding, flags
+    /// `stopped_early`, and stops the walk — the semantic pass is then skipped, since a
+    /// truncated tree is not trustworthy to walk. A missing **include** is recoverable:
+    /// its finding is recorded and the rest of the tree is still validated.
+    pub fn load_collecting(self) -> LoadOutcome {
+        let fs = FsLoader;
+        let loader: &dyn SourceLoader = match &self.loader {
+            Some(boxed) => boxed.as_ref(),
+            None => &fs,
+        };
+        let root = self.root.unwrap_or_else(|| PathBuf::from("afkd.conf"));
+
+        let mut walk = CollectingWalk {
+            loader,
+            max_depth: self.max_depth,
+            stack: Vec::new(),
+            raw: RawConfig::default(),
+            errors: Vec::new(),
+            stopped_early: false,
+        };
+        walk.parse_file(&root, Origin::Root);
+
+        // A truncated tree (a fatal bail) is not trustworthy to semantically walk:
+        // return the parse findings gathered up to the bail, no config, no warnings.
+        if walk.stopped_early {
+            return LoadOutcome {
+                config: None,
+                errors: walk.errors,
+                warnings: Vec::new(),
+                stopped_early: true,
+            };
+        }
+
+        // Append the semantic findings after the parse ones (source order: parse then
+        // semantic). The config lowers only when BOTH phases were clean.
+        let semantic = validate::validate_collecting(walk.raw, &root);
+        let mut errors = walk.errors;
+        let LoadOutcome {
+            config,
+            errors: semantic_errors,
+            warnings,
+            stopped_early: _,
+        } = semantic;
+        errors.extend(semantic_errors);
+        let config = if errors.is_empty() { config } else { None };
+        LoadOutcome {
+            config,
+            errors,
+            warnings,
+            stopped_early: false,
+        }
+    }
+}
+
+/// The collecting counterpart of [`Walk`]: it drives [`grammar::parse_recovering`],
+/// wraps each returned parse fault as a [`Finding`] stamped with the file being
+/// parsed (correct across `include`s), folds `stopped_early`, and — unlike [`Walk`] —
+/// never short-circuits on a recoverable fault. Kept separate from [`Walk`] so the
+/// first-`Err` run path stays byte-identical.
+struct CollectingWalk<'a> {
+    loader: &'a dyn SourceLoader,
+    max_depth: usize,
+    stack: Vec<PathBuf>,
+    raw: RawConfig,
+    errors: Vec<Finding>,
+    stopped_early: bool,
+}
+
+impl CollectingWalk<'_> {
+    /// Read, lex, and recover-parse the file at `path`, folding its parse findings and
+    /// splicing its definitions into the accumulating config. A fatal parse/walk fault
+    /// stops the walk (flag set); a missing include is recoverable (recorded, skipped).
+    fn parse_file(&mut self, path: &Path, origin: Origin) {
+        if self.stopped_early {
+            return;
+        }
+        let key = normalize(path);
+        if self.stack.contains(&key) {
+            let mut chain = self.stack.clone();
+            chain.push(key);
+            self.push(path, ConfigError::IncludeCycle { chain });
+            self.stopped_early = true; // fatal: the include walk cannot continue
+            return;
+        }
+        if self.stack.len() >= self.max_depth {
+            self.push(
+                path,
+                ConfigError::IncludeTooDeep {
+                    path: key,
+                    limit: self.max_depth,
+                },
+            );
+            self.stopped_early = true;
+            return;
+        }
+
+        let Some(text) = self.loader.read(path) else {
+            match origin {
+                // An unreadable main file is fatal — there is nothing to parse.
+                Origin::Root => {
+                    self.push(
+                        path,
+                        ConfigError::ReadMainConfig {
+                            path: path.to_path_buf(),
+                        },
+                    );
+                    self.stopped_early = true;
+                }
+                // A missing include is recoverable: record it and skip that include,
+                // keeping the rest of the tree.
+                Origin::Include { line } => self.push(
+                    path,
+                    ConfigError::ReadInclude {
+                        path: path.to_path_buf(),
+                        line,
+                    },
+                ),
+            }
+            return;
+        };
+
+        self.stack.push(key);
+        let tokens = lex(&text);
+        let (parsed, errors, stopped) = grammar::parse_recovering(&tokens);
+        for error in errors {
+            self.push(path, error);
+        }
+        if stopped {
+            self.stopped_early = true;
+        }
+        self.splice(parsed, path);
+        self.stack.pop();
+    }
+
+    /// Splice a recover-parsed file's items into the merged config (best-effort): the
+    /// collecting counterpart of [`Walk::splice`], recursing into includes via the
+    /// collecting [`Self::parse_file`] rather than `?`-propagating.
+    fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) {
+        self.raw.unknown_props.extend(parsed.unknown_props);
+        self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
+        self.raw.missing_required.extend(parsed.missing_required);
+        for mut dep in parsed.deprecations {
+            dep.file = file.to_path_buf();
+            self.raw.deprecations.push(dep);
+        }
+        for item in parsed.items {
+            match item {
+                Item::Workflow(mut wf) => {
+                    stamp_fail_file(&mut wf.steps, file);
+                    self.raw.workflows.push(wf);
+                }
+                Item::Service(mut svc) => {
+                    stamp_fail_file(&mut svc.init, file);
+                    stamp_fail_file(&mut svc.on_trigger, file);
+                    stamp_fail_file(&mut svc.cleanup, file);
+                    self.raw.services.push(svc);
+                }
+                Item::Agent(ag) => self.raw.agents.push(ag),
+                Item::Sandbox(mut sb) => {
+                    sb.file = file.to_path_buf();
+                    self.raw.sandboxes.push(sb);
+                }
+                Item::SparklineStyle(sel) => self.raw.sparkline_styles.push(sel),
+                Item::Include { target, line } => {
+                    if self.stopped_early {
+                        break;
+                    }
+                    let resolved = resolve_include(file, Path::new(&target));
+                    self.parse_file(&resolved, Origin::Include { line });
+                }
+            }
+        }
+    }
+
+    /// Record `error` as a [`Finding`] stamped with the file it was found in.
+    fn push(&mut self, file: &Path, error: ConfigError) {
+        self.errors.push(Finding {
+            file: file.to_path_buf(),
+            error,
+        });
+    }
 }
 
 /// Why a file is being parsed: the root config, or an `include` from another
@@ -168,6 +359,7 @@ impl Walk<'_> {
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) -> Result<(), ConfigError> {
         self.raw.unknown_props.extend(parsed.unknown_props);
         self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
+        self.raw.missing_required.extend(parsed.missing_required);
         // Stamp each deprecation with the including file before pushing — the same
         // seam `stamp_fail_file` fills `Step::Fail`'s file slot at, and the only
         // place the file identity is available. `deprecations` is a flat list, so a

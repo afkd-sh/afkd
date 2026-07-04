@@ -18,6 +18,7 @@ use crate::error::ConfigError;
 use crate::grammar::RawService;
 use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
 use crate::raw::RawConfig;
+use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
 use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
 
@@ -31,32 +32,97 @@ use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
 /// regardless of source order. Warnings ride only the success path: a fatal config
 /// returns `Err` before they are lowered (they are non-fatal by construction).
 pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    check_unique_names(&raw)?;
-    reject_duplicate_blocks(&raw.duplicate_blocks)?;
+    let (config, errors, warnings) = collect_semantic(raw);
+    match errors.into_iter().next() {
+        // The **first** fault in the fixed precedence — the run-path banner's single
+        // error, byte-for-byte as before (accumulation only changes what the
+        // `validate` surface consumes, never this first-`Err` path).
+        Some(first) => Err(first),
+        None => match config {
+            Some(config) => Ok((config, warnings)),
+            // `collect_semantic` guarantees a lowered config whenever it produced no
+            // errors, so this arm is unreachable — return an assertion rather than an
+            // `unwrap`.
+            None => unreachable!("a zero-error semantic pass always lowers a config"),
+        },
+    }
+}
+
+/// The **accumulating** semantic pass over the merged config: the same checks as
+/// [`validate`], but each keeps walking after a fault so every independent semantic
+/// error surfaces together (AC H). Only reached by the `validate` surface; the run
+/// path and `doctor` keep [`validate`]'s first-`Err`.
+pub(crate) fn validate_collecting(raw: RawConfig, root: &Path) -> LoadOutcome {
+    // The required/optional matrix (AC F) is enforced **on the validate surface**: a
+    // service without a `run`/`on_trigger` body, an agent without `worker`, an empty
+    // `sandbox`. Run first (borrowing `raw`) so `collect_semantic` can then consume it.
+    let mut matrix_errors: Vec<ConfigError> = Vec::new();
+    reject_missing_required_blocks(&raw.missing_required, &mut matrix_errors);
+    reject_empty_sandboxes(&raw.sandboxes, &mut matrix_errors);
+    // The empty-workflow **nudge** (a warning, not a fault) is likewise validate-surface
+    // only, so the run path's warning stream is unchanged.
+    let matrix_warnings = collect_empty_workflow_warnings(&raw.workflows, root);
+
+    let (config, mut errors, mut warnings) = collect_semantic(raw);
+    // Append the matrix faults after the core semantic ones (the card sorts findings
+    // by `file:line` for display, so ordering here is not user-visible).
+    errors.append(&mut matrix_errors);
+    warnings.extend(matrix_warnings);
+    // The config lowers only when *no* fault — core or matrix — was raised.
+    let config = if errors.is_empty() { config } else { None };
+    let errors = errors
+        .into_iter()
+        .map(|error| Finding {
+            file: root.to_path_buf(),
+            error,
+        })
+        .collect();
+    LoadOutcome {
+        config,
+        errors,
+        warnings,
+        stopped_early: false,
+    }
+}
+
+/// The shared semantic core both surfaces drive: run every check in the fixed
+/// precedence, **accumulating** each fault into one `Vec<ConfigError>` (checks keep
+/// walking siblings after a hit) and gathering the non-fatal warnings. Returns the
+/// lowered [`Config`] **iff** no error was raised, so [`validate`] can pick the first
+/// fault and [`validate_collecting`] can carry them all. The precedence — name
+/// uniqueness, duplicate blocks, relative work_dir, the trigger rule, unknown
+/// properties, then the required-block/empty-sandbox matrix, then the body walks — is
+/// the same order [`validate`] short-circuited in, so the first accumulated fault is
+/// the one the run-path banner always reported (D2 precedence).
+fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<ConfigError>, Vec<ConfigWarning>) {
+    let mut errors: Vec<ConfigError> = Vec::new();
+    check_unique_names(&raw, &mut errors);
+    reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
     // Must run over the raw services before `lower_services` consumes the vec: the
     // lowered `Service` drops the "was `work_dir` declared" signal (by design), so the
     // absoluteness rule can only distinguish a declared relative path from the
     // absent-key default `.` here.
-    reject_relative_service_work_dir(&raw.services)?;
-    let services = lower_services(raw.services)?;
-    reject_unknown_properties(&raw.unknown_props)?;
-    reject_break_escaping_parallel(&raw.workflows, &services)?;
+    reject_relative_service_work_dir(&raw.services, &mut errors);
+    let services = lower_services(raw.services, &mut errors);
+    reject_unknown_properties(&raw.unknown_props, &mut errors);
+    reject_break_escaping_parallel(&raw.workflows, &services, &mut errors);
     // ADR-0015 §2: every `in_sandbox NAME` scoping step must name a defined
     // top-level sandbox; and ADR-0015 §4: every `read_only`/`read_write` path in a
     // sandbox policy must be absolute. Both are name/value-level checks over the
     // lowered config — no policy key is otherwise interpreted (that is the
     // `afkd-sandbox` algebra's job, ADR-0011 §6).
-    reject_unknown_in_sandbox_refs(&raw.workflows, &services, &raw.sandboxes)?;
-    reject_relative_sandbox_paths(&raw.sandboxes)?;
+    reject_unknown_in_sandbox_refs(&raw.workflows, &services, &raw.sandboxes, &mut errors);
+    reject_relative_sandbox_paths(&raw.sandboxes, &mut errors);
     // ADR-0023: every `env`/`in_env` binding must use a well-formed variable name
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
-    reject_bad_env_bindings(&raw.workflows, &services)?;
-    let sparkline_style = collapse_sparkline_style(raw.sparkline_styles)?;
-    // Only reached on the success path: lower each recorded deprecated-key
-    // occurrence into its public warning, in encounter order, then append the
-    // sandbox-widening warnings (computed after every fault, incl. unknown-ref
-    // resolution, has passed — they are warning-only and never fault).
+    reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
+    let sparkline_style = collapse_sparkline_style(raw.sparkline_styles, &mut errors);
+
+    // Warnings ride alongside: lower each recorded deprecated-key occurrence, add the
+    // empty-workflow nudges, then the sandbox-widening warnings. On the first-`Err`
+    // path [`validate`] discards them when any error was raised; on the collecting
+    // path they surface even beside errors (a warnings-only config stays `✓`).
     let mut warnings: Vec<ConfigWarning> = raw
         .deprecations
         .into_iter()
@@ -67,14 +133,19 @@ pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), C
         &services,
         &raw.sandboxes,
     ));
-    let config = Config {
-        workflows: raw.workflows,
-        services,
-        agents: raw.agents,
-        sandboxes: raw.sandboxes,
-        sparkline_style,
+
+    let config = if errors.is_empty() {
+        Some(Config {
+            workflows: raw.workflows,
+            services,
+            agents: raw.agents,
+            sandboxes: raw.sandboxes,
+            sparkline_style,
+        })
+    } else {
+        None
     };
-    Ok((config, warnings))
+    (config, errors, warnings)
 }
 
 /// Lower one recorded [`DeprecatedKey`](crate::grammar::DeprecatedKey) into its
@@ -90,6 +161,22 @@ fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
     }
 }
 
+/// The empty-workflow nudges for a config: one [`ConfigWarning::EmptyWorkflow`] per
+/// zero-step workflow . A no-op, harmless — a
+/// warning, never a fault, so a config that is warnings-only stays `✓ valid`. Stamped
+/// with the root config path (the sanctioned single-main-file form).
+fn collect_empty_workflow_warnings(workflows: &[Workflow], root: &Path) -> Vec<ConfigWarning> {
+    workflows
+        .iter()
+        .filter(|wf| wf.steps.is_empty())
+        .map(|wf| ConfigWarning::EmptyWorkflow {
+            name: wf.name.clone(),
+            line: wf.line,
+            file: root.to_path_buf(),
+        })
+        .collect()
+}
+
 /// Collapse the encountered top-level `sparkline_style` directives into the single
 /// process-global setting: none ⇒ `None`, exactly one ⇒ that setting, two or more
 /// ⇒ a hard [`ConfigError::DuplicateSparklineStyle`] naming the first two source
@@ -98,18 +185,17 @@ fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
 /// pulled in via an `include` — is a mistake, not a silent override.
 fn collapse_sparkline_style(
     styles: Vec<SparklineStyleSetting>,
-) -> Result<Option<SparklineStyleSetting>, ConfigError> {
+    errors: &mut Vec<ConfigError>,
+) -> Option<SparklineStyleSetting> {
     let mut iter = styles.into_iter();
-    let Some(first) = iter.next() else {
-        return Ok(None);
-    };
+    let first = iter.next()?;
     if let Some(second) = iter.next() {
-        return Err(ConfigError::DuplicateSparklineStyle {
+        errors.push(ConfigError::DuplicateSparklineStyle {
             first_line: first.line,
             second_line: second.line,
         });
     }
-    Ok(Some(first))
+    Some(first)
 }
 
 /// Reject the first repeated single-instance block (a second `worker` in an
@@ -118,9 +204,10 @@ fn collapse_sparkline_style(
 /// semantic one surfaced here.
 fn reject_duplicate_blocks(
     duplicates: &[crate::grammar::DuplicateBlock],
-) -> Result<(), ConfigError> {
-    if let Some(dup) = duplicates.first() {
-        return Err(ConfigError::DuplicateBlock {
+    errors: &mut Vec<ConfigError>,
+) {
+    for dup in duplicates {
+        errors.push(ConfigError::DuplicateBlock {
             keyword: dup.keyword.to_string(),
             owner: dup.owner.to_string(),
             name: dup.name.clone(),
@@ -128,7 +215,6 @@ fn reject_duplicate_blocks(
             second_line: dup.second_line,
         });
     }
-    Ok(())
 }
 
 /// Reject the first unrecognized block property, naming the key, its block, and
@@ -136,16 +222,53 @@ fn reject_duplicate_blocks(
 /// a semantic fault, not a syntactic one.
 fn reject_unknown_properties(
     unknown: &[crate::grammar::UnknownProperty],
-) -> Result<(), ConfigError> {
-    if let Some(prop) = unknown.first() {
-        return Err(ConfigError::UnknownProperty {
+    errors: &mut Vec<ConfigError>,
+) {
+    for prop in unknown {
+        errors.push(ConfigError::UnknownProperty {
             key: prop.key.clone(),
             line: prop.line,
             context: prop.context.to_string(),
             suggestion: prop.suggestion.clone(),
         });
     }
-    Ok(())
+}
+
+/// Turn each recorded [`MissingBlock`](crate::grammar::MissingBlock) signal (D1) into
+/// a [`ConfigError::MissingRequiredBlock`]: a `service` without a `run`/`on_trigger`
+/// body, or an `agent` without a `worker` block. Keyed on the parse-recorded "written"
+/// signal, so an empty-but-written block records nothing and never fires here.
+fn reject_missing_required_blocks(
+    missing: &[crate::grammar::MissingBlock],
+    errors: &mut Vec<ConfigError>,
+) {
+    for mb in missing {
+        errors.push(ConfigError::MissingRequiredBlock {
+            owner: mb.owner.to_string(),
+            name: mb.name.clone(),
+            block: mb.block,
+            line: mb.line,
+        });
+    }
+}
+
+/// Reject each `sandbox` that declares no `network` **and** no `read_only`/`read_write`
+/// paths . afkd sandboxes are fail-closed, so an
+/// empty policy is the most restrictive — almost certainly an unfinished definition —
+/// and its fix names the explicit `network none` deny form so a deliberate intent stays
+/// expressible. Reads only presence of the three structural keys; no policy meaning is
+/// interpreted (that is the `afkd-sandbox` algebra's job, ADR-0011 §6).
+fn reject_empty_sandboxes(sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
+    for sb in sandboxes {
+        let states_a_policy =
+            sb.policy.has("network") || sb.policy.has("read_only") || sb.policy.has("read_write");
+        if !states_a_policy {
+            errors.push(ConfigError::EmptySandbox {
+                name: sb.name.clone(),
+                line: sb.line,
+            });
+        }
+    }
 }
 
 /// Reject two top-level definitions that share a name, naming the line of the
@@ -156,7 +279,7 @@ fn reject_unknown_properties(
 /// then sandboxes) — the order the include walk spliced them in. A `sandbox`
 /// name shares this one flat namespace, exactly like every other definition kind
 /// (ADR-0008 §3).
-fn check_unique_names(raw: &RawConfig) -> Result<(), ConfigError> {
+fn check_unique_names(raw: &RawConfig, errors: &mut Vec<ConfigError>) {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     let names = raw
         .workflows
@@ -167,15 +290,15 @@ fn check_unique_names(raw: &RawConfig) -> Result<(), ConfigError> {
         .chain(raw.sandboxes.iter().map(|s| (s.name.as_str(), s.line)));
     for (name, line) in names {
         if let Some(&first) = seen.get(name) {
-            return Err(ConfigError::DuplicateDefinition {
+            errors.push(ConfigError::DuplicateDefinition {
                 name: name.to_string(),
                 first_line: first,
                 second_line: line,
             });
+        } else {
+            seen.insert(name, line);
         }
-        seen.insert(name, line);
     }
-    Ok(())
 }
 
 /// Lower each parsed service into a validated [`Service`], enforcing that every
@@ -183,29 +306,36 @@ fn check_unique_names(raw: &RawConfig) -> Result<(), ConfigError> {
 /// (ADR-0015 §2, strict sugar over an outermost `in_sandbox`) is carried through;
 /// its name resolution — like an `in_sandbox` step's — is checked separately by
 /// [`reject_unknown_in_sandbox_refs`].
-fn lower_services(raw: Vec<crate::grammar::RawService>) -> Result<Vec<Service>, ConfigError> {
-    raw.into_iter()
-        .map(|svc| {
-            let Some(trigger) = svc.trigger else {
-                return Err(ConfigError::ServiceWithoutTrigger {
-                    name: svc.name,
-                    line: svc.line,
-                });
-            };
-            Ok(Service {
+fn lower_services(
+    raw: Vec<crate::grammar::RawService>,
+    errors: &mut Vec<ConfigError>,
+) -> Vec<Service> {
+    let mut services = Vec::with_capacity(raw.len());
+    for svc in raw {
+        // Best-effort: a triggerless service records the fault and is skipped (the
+        // subsequent body walks have nothing trustworthy to check on it), so every
+        // service that *can* lower still surfaces its own faults.
+        let Some(trigger) = svc.trigger else {
+            errors.push(ConfigError::ServiceWithoutTrigger {
                 name: svc.name,
                 line: svc.line,
-                root: svc.root,
-                trigger,
-                autostart: svc.autostart,
-                env: svc.env,
-                sandbox: svc.sandbox,
-                init: svc.init,
-                on_trigger: svc.on_trigger,
-                cleanup: svc.cleanup,
-            })
-        })
-        .collect()
+            });
+            continue;
+        };
+        services.push(Service {
+            name: svc.name,
+            line: svc.line,
+            root: svc.root,
+            trigger,
+            autostart: svc.autostart,
+            env: svc.env,
+            sandbox: svc.sandbox,
+            init: svc.init,
+            on_trigger: svc.on_trigger,
+            cleanup: svc.cleanup,
+        });
+    }
+    services
 }
 
 /// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined
@@ -221,9 +351,10 @@ fn reject_unknown_in_sandbox_refs(
     workflows: &[Workflow],
     services: &[Service],
     sandboxes: &[Sandbox],
-) -> Result<(), ConfigError> {
+    errors: &mut Vec<ConfigError>,
+) {
     for wf in workflows {
-        walk_for_unknown_sandbox(&wf.steps, sandboxes)?;
+        walk_for_unknown_sandbox(&wf.steps, sandboxes, errors);
     }
     for svc in services {
         // The whole-service `sandbox NAME` property resolves against a defined
@@ -231,24 +362,23 @@ fn reject_unknown_in_sandbox_refs(
         // one), so an unknown name is the same `UnknownSandbox` fault. Checked before
         // the body walk so the property and the step share one fault class.
         if let Some(name) = &svc.sandbox {
-            reject_unknown_sandbox_name(name, sandboxes)?;
+            reject_unknown_sandbox_name(name, sandboxes, errors);
         }
-        walk_for_unknown_sandbox(&svc.init, sandboxes)?;
-        walk_for_unknown_sandbox(&svc.on_trigger, sandboxes)?;
-        walk_for_unknown_sandbox(&svc.cleanup, sandboxes)?;
+        walk_for_unknown_sandbox(&svc.init, sandboxes, errors);
+        walk_for_unknown_sandbox(&svc.on_trigger, sandboxes, errors);
+        walk_for_unknown_sandbox(&svc.cleanup, sandboxes, errors);
     }
-    Ok(())
 }
 
-/// Fault if `name` matches no defined top-level [`Sandbox`], with the same
-/// did-you-mean hint and sandbox-def line fallback the `in_sandbox` walk produces
-/// (shared by the service `sandbox` property and each `in_sandbox` step).
-fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+/// Push an `UnknownSandbox` fault if `name` matches no defined top-level [`Sandbox`],
+/// with the same did-you-mean hint and sandbox-def line fallback the `in_sandbox` walk
+/// produces (shared by the service `sandbox` property and each `in_sandbox` step).
+fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
     if sandboxes.iter().any(|s| s.name == name) {
-        return Ok(());
+        return;
     }
     let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
-    Err(ConfigError::UnknownSandbox {
+    errors.push(ConfigError::UnknownSandbox {
         suggestion: crate::suggest::nearest(name, &names),
         name: name.to_string(),
         // A `sandbox`/`in_sandbox` reference carries no line of its own; the
@@ -259,32 +389,31 @@ fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox]) -> Result<(), 
             .find(|s| s.name == name)
             .map(|s| s.line)
             .unwrap_or(0),
-    })
+    });
 }
 
-/// Walk `steps`, faulting on the first `in_sandbox NAME` that references an
-/// undefined sandbox. Recurses into every body-bearing step.
-fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+/// Walk `steps`, recording every `in_sandbox NAME` that references an undefined
+/// sandbox. Recurses into every body-bearing step and keeps walking after a hit.
+fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
     for step in steps {
         match step {
             Step::InSandbox { name, body } => {
-                reject_unknown_sandbox_name(name, sandboxes)?;
-                walk_for_unknown_sandbox(body, sandboxes)?;
+                reject_unknown_sandbox_name(name, sandboxes, errors);
+                walk_for_unknown_sandbox(body, sandboxes, errors);
             }
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_unknown_sandbox(body, sandboxes)?;
-                walk_for_unknown_sandbox(else_body, sandboxes)?;
+                walk_for_unknown_sandbox(body, sandboxes, errors);
+                walk_for_unknown_sandbox(else_body, sandboxes, errors);
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes)?,
+            | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes, errors),
             _ => {}
         }
     }
-    Ok(())
 }
 
 /// Reject the first `read_only`/`read_write` path in any `sandbox` policy that is
@@ -306,13 +435,13 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox]) -> Result<(),
 /// relative), never policy MEANING (the meet/network semantics stay
 /// `afkd-sandbox`'s job); naming a grammar key it already owns to read the shape
 /// of that key's value is not interpreting the sandbox axes.
-fn reject_relative_sandbox_paths(sandboxes: &[Sandbox]) -> Result<(), ConfigError> {
+fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
     for sb in sandboxes {
         for key in ["read_only", "read_write"] {
             for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
                 for path in entry_atoms(entry.value.as_ref()) {
                     if !Path::new(path).is_absolute() {
-                        return Err(ConfigError::RelativeSandboxPath {
+                        errors.push(ConfigError::RelativeSandboxPath {
                             sandbox: sb.name.clone(),
                             key: key.to_string(),
                             path: path.to_string(),
@@ -323,7 +452,6 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox]) -> Result<(), ConfigErro
             }
         }
     }
-    Ok(())
 }
 
 /// Reject the first service that **declared** a `work_dir` (or the deprecated alias
@@ -338,11 +466,11 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox]) -> Result<(), ConfigErro
 /// value is not absolute — never on the absent-key default `.`, which every service
 /// that omits the key shares. A *declared* relative path, including `work_dir "."`,
 /// does fault.
-fn reject_relative_service_work_dir(services: &[RawService]) -> Result<(), ConfigError> {
+fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<ConfigError>) {
     for svc in services {
         if let Some(line) = svc.work_dir_line {
             if !svc.root.is_absolute() {
-                return Err(ConfigError::RelativeServiceWorkDir {
+                errors.push(ConfigError::RelativeServiceWorkDir {
                     service: svc.name.clone(),
                     path: svc.root.display().to_string(),
                     line,
@@ -350,7 +478,6 @@ fn reject_relative_service_work_dir(services: &[RawService]) -> Result<(), Confi
             }
         }
     }
-    Ok(())
 }
 
 /// The path atoms a `read_only`/`read_write` settings value carries: a scalar is
@@ -688,19 +815,19 @@ fn detect_widening(inner: &PolicySummary, stack: &[PolicySummary]) -> Vec<Config
 fn reject_break_escaping_parallel(
     workflows: &[Workflow],
     services: &[Service],
-) -> Result<(), ConfigError> {
+    errors: &mut Vec<ConfigError>,
+) {
     for wf in workflows {
-        walk_for_escaping_break(&wf.steps, false)?;
+        walk_for_escaping_break(&wf.steps, false, errors);
     }
     for svc in services {
         // All three lifecycle bodies reuse the Step grammar (ADR-0012 §2), so the
         // break-in-parallel rule applies to each — `init`/`cleanup` can hold an
         // `in_parallel` just as `on_trigger` can.
-        walk_for_escaping_break(&svc.init, false)?;
-        walk_for_escaping_break(&svc.on_trigger, false)?;
-        walk_for_escaping_break(&svc.cleanup, false)?;
+        walk_for_escaping_break(&svc.init, false, errors);
+        walk_for_escaping_break(&svc.on_trigger, false, errors);
+        walk_for_escaping_break(&svc.cleanup, false, errors);
     }
-    Ok(())
 }
 
 /// Walk `steps`, faulting on the first `break` that escapes a parallel boundary.
@@ -716,36 +843,36 @@ fn reject_break_escaping_parallel(
 fn walk_for_escaping_break(
     steps: &[Step],
     in_parallel_since_loop: bool,
-) -> Result<(), ConfigError> {
+    errors: &mut Vec<ConfigError>,
+) {
     for step in steps {
         match step {
             Step::Break { line } if in_parallel_since_loop => {
-                return Err(ConfigError::BreakEscapesParallel { line: *line });
+                errors.push(ConfigError::BreakEscapesParallel { line: *line });
             }
             Step::Break { .. } => {}
             // A `times` is a fresh enclosing loop: a `break` inside it targets
             // *it*, so the parallel-crossing flag resets within its body.
-            Step::Repeat { body, .. } => walk_for_escaping_break(body, false)?,
+            Step::Repeat { body, .. } => walk_for_escaping_break(body, false, errors),
             // Entering a parallel body sets the flag for its descendants.
-            Step::InParallel { body } => walk_for_escaping_break(body, true)?,
+            Step::InParallel { body } => walk_for_escaping_break(body, true, errors),
             // `if` carries through both branches; `in_worktree`/`in_sandbox`/`in_env`
             // change neither scope: carry through.
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_escaping_break(body, in_parallel_since_loop)?;
-                walk_for_escaping_break(else_body, in_parallel_since_loop)?;
+                walk_for_escaping_break(body, in_parallel_since_loop, errors);
+                walk_for_escaping_break(else_body, in_parallel_since_loop, errors);
             }
             Step::InWorktree { body, .. }
             | Step::InSandbox { body, .. }
             | Step::InEnv { body, .. } => {
-                walk_for_escaping_break(body, in_parallel_since_loop)?;
+                walk_for_escaping_break(body, in_parallel_since_loop, errors);
             }
             // Leaf steps carry no body.
             _ => {}
         }
     }
-    Ok(())
 }
 
 /// Reject the first malformed or duplicated `env`/`in_env` binding (ADR-0023),
@@ -758,64 +885,65 @@ fn walk_for_escaping_break(
 fn reject_bad_env_bindings(
     workflows: &[Workflow],
     services: &[Service],
-) -> Result<(), ConfigError> {
+    errors: &mut Vec<ConfigError>,
+) {
     for wf in workflows {
-        walk_for_env(&wf.steps)?;
+        walk_for_env(&wf.steps, errors);
     }
     for svc in services {
-        validate_env_block(&svc.env)?;
-        walk_for_env(&svc.init)?;
-        walk_for_env(&svc.on_trigger)?;
-        walk_for_env(&svc.cleanup)?;
+        validate_env_block(&svc.env, errors);
+        walk_for_env(&svc.init, errors);
+        walk_for_env(&svc.on_trigger, errors);
+        walk_for_env(&svc.cleanup, errors);
     }
-    Ok(())
 }
 
 /// Walk `steps`, validating every `in_env` binding block and recursing into every
 /// body-bearing step (mirroring [`walk_for_unknown_sandbox`]).
-fn walk_for_env(steps: &[Step]) -> Result<(), ConfigError> {
+fn walk_for_env(steps: &[Step], errors: &mut Vec<ConfigError>) {
     for step in steps {
         match step {
             Step::InEnv { bindings, body } => {
-                validate_env_block(bindings)?;
-                walk_for_env(body)?;
+                validate_env_block(bindings, errors);
+                walk_for_env(body, errors);
             }
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_env(body)?;
-                walk_for_env(else_body)?;
+                walk_for_env(body, errors);
+                walk_for_env(else_body, errors);
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InSandbox { body, .. }
-            | Step::InParallel { body } => walk_for_env(body)?,
+            | Step::InParallel { body } => walk_for_env(body, errors),
             _ => {}
         }
     }
-    Ok(())
 }
 
 /// Validate one binding block: each name well-formed (`[A-Za-z_][A-Za-z0-9_]*`) and
-/// no name bound twice. An empty block is allowed (a no-op).
-fn validate_env_block(bindings: &[EnvBinding]) -> Result<(), ConfigError> {
+/// no name bound twice. An empty block is allowed (a no-op). One fault per binding is
+/// recorded (a bad name preempts the duplicate check for that same binding).
+fn validate_env_block(bindings: &[EnvBinding], errors: &mut Vec<ConfigError>) {
     let mut seen: Vec<&str> = Vec::new();
     for b in bindings {
         if !is_valid_env_name(&b.name) {
-            return Err(ConfigError::BadEnvName {
+            errors.push(ConfigError::BadEnvName {
                 name: b.name.clone(),
                 line: b.line,
             });
+            continue;
         }
         if seen.contains(&b.name.as_str()) {
-            return Err(ConfigError::DuplicateEnvKey {
+            errors.push(ConfigError::DuplicateEnvKey {
                 name: b.name.clone(),
                 line: b.line,
             });
+            continue;
         }
         seen.push(&b.name);
     }
-    Ok(())
 }
 
 /// Whether `name` is a well-formed environment variable name: a leading letter or
@@ -1681,5 +1809,130 @@ mod tests {
     fn unknown_sparkline_style_token_parses_opaquely() {
         let cfg = load("sparkline_style fancy\n").unwrap();
         assert_eq!(cfg.sparkline_style.unwrap().value, "fancy");
+    }
+
+    // --- the collecting `validate` surface (`load_collecting`) ------------------
+
+    /// Drive the collecting load over a single in-memory main file.
+    fn collect(src: &str) -> crate::LoadOutcome {
+        let loader = MemoryLoader::new().with("afkd.conf", src);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load_collecting()
+    }
+
+    /// Whether the outcome carries a finding matching `pred`.
+    fn has_error(outcome: &crate::LoadOutcome, pred: impl Fn(&ConfigError) -> bool) -> bool {
+        outcome.errors.iter().any(|f| pred(&f.error))
+    }
+
+    #[test]
+    fn collecting_accumulates_multiple_independent_semantic_errors() {
+        // AC H: a triggerless service (core semantic) and an empty sandbox (the matrix)
+        // both surface in ONE run — not first-`Err`. The config does not lower.
+        let outcome = collect(
+            "service a { run { } }\n\
+             sandbox x { }\n",
+        );
+        assert!(outcome.config.is_none());
+        assert!(!outcome.stopped_early);
+        assert!(has_error(&outcome, |e| matches!(
+            e,
+            ConfigError::ServiceWithoutTrigger { .. }
+        )));
+        assert!(has_error(&outcome, |e| matches!(
+            e,
+            ConfigError::EmptySandbox { .. }
+        )));
+        assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+    }
+
+    #[test]
+    fn collecting_service_without_trigger_carries_its_line() {
+        // AC E: `ServiceWithoutTrigger` surfaces its line via the finding's location.
+        let outcome = collect("\nservice s { run { } }\n");
+        let finding = outcome
+            .errors
+            .iter()
+            .find(|f| matches!(f.error, ConfigError::ServiceWithoutTrigger { .. }))
+            .expect("a service-without-trigger finding");
+        assert_eq!(finding.location(), "afkd.conf:2");
+    }
+
+    #[test]
+    fn collecting_missing_run_and_worker_blocks_are_errors() {
+        // AC F: a service with no run body and an agent with no worker block are each a
+        // `MissingRequiredBlock` on the validate surface.
+        let svc = collect("service s { trigger interval { } }\n");
+        assert!(has_error(&svc, |e| matches!(
+            e,
+            ConfigError::MissingRequiredBlock { block: "run", .. }
+        )));
+        let ag = collect("agent a { }\n");
+        assert!(has_error(&ag, |e| matches!(
+            e,
+            ConfigError::MissingRequiredBlock {
+                block: "worker",
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn collecting_an_empty_but_written_block_satisfies_the_requirement() {
+        // The D1 distinction: an empty-but-*written* `run { }` / `on_trigger { }` /
+        // bare `worker` does NOT fire `MissingRequiredBlock` — only a wholly-absent
+        // block does.
+        for src in [
+            "service s { trigger interval { } run { } }\n",
+            "service s { trigger interval { } on_trigger { } }\n",
+            "agent a { worker }\n",
+            "agent a { worker k { } }\n",
+        ] {
+            let outcome = collect(src);
+            assert!(
+                !has_error(&outcome, |e| matches!(
+                    e,
+                    ConfigError::MissingRequiredBlock { .. }
+                )),
+                "an empty-but-written block must not fault: {src:?} ⇒ {:?}",
+                outcome.errors,
+            );
+        }
+    }
+
+    #[test]
+    fn collecting_empty_sandbox_is_an_error_but_a_stated_policy_is_not() {
+        assert!(has_error(&collect("sandbox x { }\n"), |e| matches!(
+            e,
+            ConfigError::EmptySandbox { .. }
+        )));
+        // A sandbox that states any axis is fine.
+        assert!(!has_error(
+            &collect("sandbox x { network none }\n"),
+            |e| matches!(e, ConfigError::EmptySandbox { .. })
+        ));
+    }
+
+    #[test]
+    fn collecting_empty_workflow_is_a_warning_not_a_fault() {
+        // AC F: an empty workflow is a NUDGE — a warning, so the config still lowers and
+        // the run stays valid (no error).
+        let outcome = collect("workflow w { }\n");
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert!(outcome.config.is_some());
+        assert!(outcome
+            .warnings
+            .iter()
+            .any(|w| matches!(w, ConfigWarning::EmptyWorkflow { .. })));
+    }
+
+    #[test]
+    fn collecting_a_clean_config_lowers_with_no_findings() {
+        let outcome = collect("workflow w { run_cmd \"true\" }\n");
+        assert!(outcome.errors.is_empty());
+        assert!(outcome.warnings.is_empty());
+        assert!(outcome.config.is_some());
     }
 }

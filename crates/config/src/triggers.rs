@@ -122,7 +122,7 @@ impl WatchConfig {
 pub fn watch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
     settings.reject_unknown(WATCH_KEYS)?;
     let paths = settings.list("paths");
-    require_non_empty(&paths, "paths")?;
+    require_non_empty(&paths, "paths", settings.block_line())?;
     let debounce = match settings.opt_scalar("debounce") {
         None => WatchConfig::DEFAULT_DEBOUNCE,
         Some(_) => settings.duration("debounce")?,
@@ -173,7 +173,7 @@ fn parse_events(settings: &SettingsTree) -> Result<Vec<EventKindToken>, Settings
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
     settings.reject_unknown(DAILY_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
-    require_non_empty(&at, "at")?;
+    require_non_empty(&at, "at", settings.block_line())?;
     Ok(DailyConfig {
         at,
         days: parse_days(settings)?,
@@ -191,7 +191,7 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
     settings.reject_unknown(HOURLY_KEYS)?;
     let at = parse_minutes_past_hour(settings, "at")?;
-    require_non_empty(&at, "at")?;
+    require_non_empty(&at, "at", settings.block_line())?;
     Ok(HourlyConfig {
         at,
         between: parse_between(settings)?,
@@ -301,13 +301,14 @@ fn parse_days(settings: &SettingsTree) -> Result<Vec<u8>, SettingsError> {
     Ok(days)
 }
 
-/// Reject an empty required list (`at`) — a `daily`/`hourly` with no fire time is a
-/// fault, not a default.
-fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
+/// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no fire
+/// time, or a `watch` over no path, is a fault, not a default. `block_line` locates
+/// the fault at the trigger block's opening brace when the key is absent (never `0`).
+fn require_non_empty<T>(list: &[T], key: &str, block_line: usize) -> Result<(), SettingsError> {
     if list.is_empty() {
         Err(bad(
             key,
-            0,
+            block_line,
             format!("setting `{key}` is required and must list at least one time"),
         ))
     } else {
@@ -343,14 +344,15 @@ fn parse_colon_minute(s: &str) -> Option<u8> {
     Some(minute)
 }
 
-/// The source line of `key`'s entry, or `0` when absent — for diagnostics.
+/// The source line of `key`'s entry, or the **block line** when absent (never a
+/// meaningless `0`) — for diagnostics that point at the setting, else its block.
 fn setting_line(settings: &SettingsTree, key: &str) -> usize {
     settings
         .entries()
         .iter()
         .find(|e| e.key == key)
         .map(|e| e.line)
-        .unwrap_or(0)
+        .unwrap_or_else(|| settings.block_line())
 }
 
 /// Build a [`SettingsError`] for `key` at `line` with `problem`.

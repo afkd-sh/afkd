@@ -86,6 +86,11 @@ pub enum ConfigError {
         word: String,
         /// Line on which the step appears.
         line: usize,
+        /// The enclosing construct the step body belongs to, worded for the card
+        /// (e.g. ``workflow `w` `` or ``service `s` ``). Carried so the located card
+        /// can render ``unknown step `frobnicate` in workflow `w` `` — the `Display`
+        /// one-liner (the run-path banner) does not use it.
+        owner: String,
         /// The nearest valid step keyword, when `word` is a plausible typo.
         suggestion: Option<String>,
     },
@@ -471,6 +476,38 @@ pub enum ConfigError {
         /// Plain-language description of what is wrong (may include a hint).
         problem: String,
     },
+
+    /// A required block was wholly absent from a definition: a `service` with no
+    /// `run`/`on_trigger` body, or an `agent` with no `worker` block . An **empty-but-written** block satisfies the
+    /// requirement (those bodies are legal); only a wholly-absent one is this fault.
+    /// Recorded by the grammar (a `MissingBlock` signal) and raised by
+    /// [`crate::validate`], the same accumulation phase as [`Self::ServiceWithoutTrigger`].
+    #[error("{owner} {name} has no {block} block")]
+    MissingRequiredBlock {
+        /// The kind of definition the block is missing from (`service` or `agent`).
+        owner: String,
+        /// Name of the owning definition.
+        name: String,
+        /// The absent required block keyword (`run` or `worker`).
+        block: &'static str,
+        /// Line of the definition header the block should sit in.
+        line: usize,
+    },
+
+    /// A `sandbox` definition declared no `network` and no `read_only`/`read_write`
+    /// paths . afkd sandboxes are fail-closed,
+    /// so an empty policy is the *most* restrictive — almost certainly an unfinished
+    /// definition, and a real over-restriction on a service that thinks it is
+    /// protected. A recoverable fault whose fix names the explicit deny form so a
+    /// deliberate "deny everything" intent stays expressible. Raised by
+    /// [`crate::validate`].
+    #[error("sandbox {name} is empty")]
+    EmptySandbox {
+        /// Name of the empty sandbox.
+        name: String,
+        /// Line of the `sandbox` definition header.
+        line: usize,
+    },
 }
 
 impl ConfigError {
@@ -490,6 +527,287 @@ impl ConfigError {
             | ConfigError::UnknownStep { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
             _ => None,
+        }
+    }
+
+    /// Whether this fault is **fatal**: a structural desync (brace balance lost),
+    /// a nesting/include backstop, or an unreadable main file — nothing after it
+    /// can be trusted, so the accumulating scan emits exactly this one finding,
+    /// stops, and flags the report `stopped early`. Every other variant is
+    /// **recoverable** (resync and keep collecting). This is the single source of
+    /// truth for the fatal/recoverable split (the card's classification).
+    pub fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            ConfigError::ReadMainConfig { .. }
+                | ConfigError::UnclosedBlock { .. }
+                | ConfigError::UnexpectedBrace { .. }
+                | ConfigError::NestingTooDeep { .. }
+                | ConfigError::IncludeCycle { .. }
+                | ConfigError::IncludeTooDeep { .. }
+        )
+    }
+
+    /// The source line this fault carries, or `None` for the **path-located**
+    /// variants (`ReadMainConfig`/`ReadInclude`/`IncludeCycle`/`IncludeTooDeep`),
+    /// which locate by path not line — a [`Finding`](crate::Finding) then renders
+    /// their location as the bare path (their card message already carries it).
+    pub fn line(&self) -> Option<usize> {
+        match self {
+            ConfigError::ReadMainConfig { .. }
+            | ConfigError::ReadInclude { .. }
+            | ConfigError::IncludeCycle { .. }
+            | ConfigError::IncludeTooDeep { .. } => None,
+            ConfigError::UnclosedBlock { line }
+            | ConfigError::UnexpectedBrace { line }
+            | ConfigError::UnexpectedTopLevel { line, .. }
+            | ConfigError::UnknownDefinitionKind { line, .. }
+            | ConfigError::UnknownStep { line, .. }
+            | ConfigError::UnknownProperty { line, .. }
+            | ConfigError::StrayComma { line }
+            | ConfigError::MissingSeparator { line }
+            | ConfigError::NestingTooDeep { line, .. }
+            | ConfigError::ServiceWithoutTrigger { line, .. }
+            | ConfigError::DuplicateBlock {
+                second_line: line, ..
+            }
+            | ConfigError::DuplicateDefinition {
+                second_line: line, ..
+            }
+            | ConfigError::UnknownKind { line, .. }
+            | ConfigError::WorkerKindAtCallSite { line }
+            | ConfigError::UnknownSandbox { line, .. }
+            | ConfigError::RelativeSandboxPath { line, .. }
+            | ConfigError::RelativeServiceWorkDir { line, .. }
+            | ConfigError::BreakEscapesParallel { line }
+            | ConfigError::BadEnvName { line, .. }
+            | ConfigError::DuplicateEnvKey { line, .. }
+            | ConfigError::InvalidStepProp { line, .. }
+            | ConfigError::ConflictingServiceKeys { line, .. }
+            | ConfigError::InvalidServiceProp { line, .. }
+            | ConfigError::MutuallyExclusiveProps { line, .. }
+            | ConfigError::GuardNotCommand { line, .. }
+            | ConfigError::DuplicateSparklineStyle {
+                second_line: line, ..
+            }
+            | ConfigError::InvalidSparklineStyle { line, .. }
+            | ConfigError::InvalidSetting { line, .. }
+            | ConfigError::MissingRequiredBlock { line, .. }
+            | ConfigError::EmptySandbox { line, .. } => Some(*line),
+        }
+    }
+
+    /// The **location-free** worded body for the aligned findings card, phrased
+    /// once here (mirroring [`ConfigWarning::deprecation_note`](crate::ConfigWarning)).
+    /// It drops the `(line N)` the [`Display`] one-liner carries — the line lives in
+    /// the card's `file:line` column instead — and re-words per the card's error
+    /// catalogue. [`Display`] itself is unchanged (the run-path banner keeps its
+    /// current strings).
+    pub fn card_message(&self) -> String {
+        match self {
+            ConfigError::ReadMainConfig { path } => {
+                format!("main config not found: {}", path.display())
+            }
+            ConfigError::ReadInclude { path, .. } => {
+                format!("included file not found: {}", path.display())
+            }
+            ConfigError::UnclosedBlock { .. } => {
+                "unclosed block opened here — cannot check the rest of the file".to_string()
+            }
+            ConfigError::UnexpectedBrace { .. } => "unexpected } (closes nothing)".to_string(),
+            ConfigError::UnexpectedTopLevel { word, .. } => {
+                if word == "include" {
+                    "include target must be quoted".to_string()
+                } else {
+                    "only agent/service/workflow/sandbox/include may appear here".to_string()
+                }
+            }
+            ConfigError::UnknownDefinitionKind { word, .. } => {
+                format!("unknown definition kind `{word}`")
+            }
+            ConfigError::UnknownStep { word, owner, .. } => {
+                format!("unknown step `{word}` in {owner}")
+            }
+            ConfigError::UnknownProperty { key, context, .. } => {
+                format!("unknown property `{key}` in {context} block")
+            }
+            ConfigError::StrayComma { .. } => "commas aren't used here".to_string(),
+            ConfigError::MissingSeparator { .. } => {
+                "two statements share a line with no separator".to_string()
+            }
+            ConfigError::NestingTooDeep { limit, .. } => {
+                format!("blocks nested past the max of {limit}")
+            }
+            ConfigError::ServiceWithoutTrigger { name, .. } => {
+                format!("service `{name}` has no trigger")
+            }
+            ConfigError::IncludeCycle { chain } => {
+                format!("include cycle: {}", render_cycle(chain))
+            }
+            ConfigError::IncludeTooDeep { path, limit } => {
+                format!(
+                    "includes nested past the max of {limit}: {}",
+                    path.display()
+                )
+            }
+            ConfigError::DuplicateBlock {
+                keyword,
+                owner,
+                name,
+                first_line,
+                second_line,
+            } => format!(
+                "{owner} `{name}` has two {keyword} blocks (first line {first_line}, \
+                 repeat line {second_line})"
+            ),
+            ConfigError::DuplicateDefinition {
+                name,
+                first_line,
+                second_line,
+            } => format!("`{name}` defined twice (lines {first_line} and {second_line})"),
+            ConfigError::UnknownKind { role, kind, .. } => {
+                format!("unknown {role} kind `{kind}`")
+            }
+            ConfigError::WorkerKindAtCallSite { .. } => {
+                "can't set a worker kind in a run_agent override".to_string()
+            }
+            ConfigError::UnknownSandbox { name, .. } => format!("unknown sandbox `{name}`"),
+            ConfigError::RelativeSandboxPath {
+                sandbox, key, path, ..
+            } => format!("sandbox `{sandbox}`: {key} path `{path}` must be absolute"),
+            ConfigError::RelativeServiceWorkDir { service, path, .. } => {
+                format!("service `{service}`: work_dir `{path}` must be absolute")
+            }
+            ConfigError::BreakEscapesParallel { .. } => {
+                "break has no loop to target inside in_parallel".to_string()
+            }
+            ConfigError::BadEnvName { name, .. } => {
+                if name.is_empty() {
+                    "invalid env var name (empty)".to_string()
+                } else {
+                    format!("invalid env var name `{name}`")
+                }
+            }
+            ConfigError::DuplicateEnvKey { name, .. } => format!("env var `{name}` bound twice"),
+            ConfigError::InvalidStepProp {
+                step,
+                prop,
+                value,
+                expected,
+                ..
+            } => format!("{step} {prop} `{value}` isn't a {expected}"),
+            ConfigError::ConflictingServiceKeys {
+                service,
+                preferred,
+                deprecated,
+                ..
+            } => {
+                format!("service `{service}`: `{preferred}` and its alias `{deprecated}` conflict")
+            }
+            ConfigError::InvalidServiceProp { prop, value, .. } => {
+                format!("{prop} `{value}` isn't a boolean")
+            }
+            ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
+                format!("{step}: `{a}` and `{b}` conflict")
+            }
+            ConfigError::GuardNotCommand { .. } => "if guard must start with a command".to_string(),
+            ConfigError::DuplicateSparklineStyle {
+                first_line,
+                second_line,
+            } => format!("sparkline_style set twice (lines {first_line} and {second_line})"),
+            ConfigError::InvalidSparklineStyle { value, .. } => {
+                format!("unknown sparkline_style `{value}`")
+            }
+            ConfigError::InvalidSetting {
+                kind, key, problem, ..
+            } => format!("invalid {kind} setting `{key}`: {problem}"),
+            ConfigError::MissingRequiredBlock {
+                owner, name, block, ..
+            } => format!("{owner} `{name}` has no `{block}` block"),
+            ConfigError::EmptySandbox { name, .. } => format!("sandbox `{name}` is empty"),
+        }
+    }
+
+    /// The `→ fix` hint for the aligned findings card, phrased once here (mirroring
+    /// [`ConfigWarning::fix_note`](crate::ConfigWarning)). Empty when a fault has no
+    /// actionable one-line fix (the renderer then omits the `→` column). For the
+    /// suggestion-bearing variants it composes [`Self::suggestion`], so a
+    /// "did you mean …?" flows into the fix column.
+    pub fn fix_note(&self) -> String {
+        // A "did you mean `X`?" hint, or empty when no candidate is close enough.
+        let did_you_mean = || {
+            self.suggestion()
+                .map(|s| format!("did you mean `{s}`?"))
+                .unwrap_or_default()
+        };
+        match self {
+            ConfigError::ReadMainConfig { .. } => "create it, or pass a path".to_string(),
+            ConfigError::ReadInclude { .. } => {
+                "path resolves relative to the including file".to_string()
+            }
+            ConfigError::UnclosedBlock { .. } => "add a matching }".to_string(),
+            ConfigError::UnexpectedBrace { .. } => {
+                "remove it, or open the block it should close".to_string()
+            }
+            ConfigError::UnexpectedTopLevel { word, .. } => {
+                if word == "include" {
+                    "use `include \"selfdev.conf\"`".to_string()
+                } else {
+                    String::new()
+                }
+            }
+            ConfigError::UnknownDefinitionKind { .. } => {
+                let hint = did_you_mean();
+                let valid = "valid: agent, service, workflow, sandbox";
+                if hint.is_empty() {
+                    valid.to_string()
+                } else {
+                    format!("{hint} ({valid})")
+                }
+            }
+            ConfigError::UnknownStep { .. }
+            | ConfigError::UnknownProperty { .. }
+            | ConfigError::UnknownKind { .. }
+            | ConfigError::UnknownSandbox { .. } => did_you_mean(),
+            ConfigError::StrayComma { .. } => {
+                "lists are space-separated; statements end with a newline or ;".to_string()
+            }
+            ConfigError::MissingSeparator { .. } => "add ; or a newline between them".to_string(),
+            ConfigError::NestingTooDeep { .. } => "flatten via a named workflow".to_string(),
+            ConfigError::ServiceWithoutTrigger { .. } => "add a `trigger` block".to_string(),
+            ConfigError::IncludeCycle { .. } => "break the loop".to_string(),
+            ConfigError::IncludeTooDeep { .. } => String::new(),
+            ConfigError::DuplicateBlock { .. } | ConfigError::DuplicateEnvKey { .. } => {
+                "keep one".to_string()
+            }
+            ConfigError::DuplicateDefinition { .. } => "rename or remove one".to_string(),
+            ConfigError::WorkerKindAtCallSite { .. } => {
+                "drop the kind; the override only tunes settings".to_string()
+            }
+            ConfigError::RelativeSandboxPath { .. }
+            | ConfigError::RelativeServiceWorkDir { .. } => "use an absolute path".to_string(),
+            ConfigError::BreakEscapesParallel { .. } => {
+                "wrap it in a times loop, or remove it".to_string()
+            }
+            ConfigError::BadEnvName { .. } => "names match [A-Za-z_][A-Za-z0-9_]*".to_string(),
+            ConfigError::InvalidStepProp { .. } => "use e.g. 30s, 5m, 2h".to_string(),
+            ConfigError::ConflictingServiceKeys { preferred, .. } => format!("keep `{preferred}`"),
+            ConfigError::InvalidServiceProp { .. } => "use yes/no/true/false".to_string(),
+            ConfigError::MutuallyExclusiveProps { b, .. } => {
+                format!("a detached step never waits; drop `{b}`")
+            }
+            ConfigError::GuardNotCommand { .. } => "use: if run_cmd \"…\" { }".to_string(),
+            ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
+            ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
+            // The provider's own suggestion is already folded into `problem`.
+            ConfigError::InvalidSetting { .. } => String::new(),
+            ConfigError::MissingRequiredBlock { block, .. } => match *block {
+                "worker" => "add a `worker <kind> { … }` block".to_string(),
+                _ => format!("add a `{block} {{ … }}` block"),
+            },
+            ConfigError::EmptySandbox { .. } => "an empty sandbox confines nothing new; \
+                 write `network none` (+ any read_only/read_write) to state the policy"
+                .to_string(),
         }
     }
 }
@@ -557,6 +875,7 @@ mod tests {
             ConfigError::UnknownStep {
                 word: "run_agnt".into(),
                 line: 1,
+                owner: "workflow `w`".into(),
                 suggestion: Some("run_agent".into()),
             }
             .suggestion(),
@@ -568,6 +887,7 @@ mod tests {
             ConfigError::UnknownStep {
                 word: "zzz".into(),
                 line: 1,
+                owner: "workflow `w`".into(),
                 suggestion: None,
             }
             .suggestion(),
@@ -604,5 +924,298 @@ mod tests {
             chain: vec![PathBuf::from("solo.conf")],
         };
         assert_eq!(err.to_string(), "reference cycle through: solo.conf");
+    }
+
+    /// AC G: the fatal set is **exactly** the six structural/backstop/unreadable
+    /// faults; every other variant is recoverable. Table-tested over a representative
+    /// of each variant so the split cannot silently drift.
+    #[test]
+    fn is_fatal_is_true_for_exactly_the_six() {
+        let fatal: Vec<ConfigError> = vec![
+            ConfigError::ReadMainConfig {
+                path: "afkd.conf".into(),
+            },
+            ConfigError::UnclosedBlock { line: 1 },
+            ConfigError::UnexpectedBrace { line: 1 },
+            ConfigError::NestingTooDeep { line: 1, limit: 8 },
+            ConfigError::IncludeCycle {
+                chain: vec!["a.conf".into()],
+            },
+            ConfigError::IncludeTooDeep {
+                path: "a.conf".into(),
+                limit: 8,
+            },
+        ];
+        for err in &fatal {
+            assert!(err.is_fatal(), "expected fatal: {err:?}");
+        }
+        let recoverable: Vec<ConfigError> = vec![
+            ConfigError::ReadInclude {
+                path: "a.conf".into(),
+                line: 1,
+            },
+            ConfigError::UnexpectedTopLevel {
+                word: "x".into(),
+                line: 1,
+            },
+            ConfigError::UnknownDefinitionKind {
+                word: "gadget".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::UnknownStep {
+                word: "frob".into(),
+                line: 1,
+                owner: "workflow `w`".into(),
+                suggestion: None,
+            },
+            ConfigError::UnknownProperty {
+                key: "x".into(),
+                line: 1,
+                context: "service".into(),
+                suggestion: None,
+            },
+            ConfigError::StrayComma { line: 1 },
+            ConfigError::MissingSeparator { line: 1 },
+            ConfigError::ServiceWithoutTrigger {
+                name: "s".into(),
+                line: 1,
+            },
+            ConfigError::DuplicateBlock {
+                keyword: "worker".into(),
+                owner: "agent".into(),
+                name: "a".into(),
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::DuplicateDefinition {
+                name: "s".into(),
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::UnknownKind {
+                role: "worker".into(),
+                kind: "claud".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::WorkerKindAtCallSite { line: 1 },
+            ConfigError::UnknownSandbox {
+                name: "x".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::RelativeSandboxPath {
+                sandbox: "x".into(),
+                key: "read_only".into(),
+                path: "usr".into(),
+                line: 1,
+            },
+            ConfigError::RelativeServiceWorkDir {
+                service: "s".into(),
+                path: "rel".into(),
+                line: 1,
+            },
+            ConfigError::BreakEscapesParallel { line: 1 },
+            ConfigError::BadEnvName {
+                name: String::new(),
+                line: 1,
+            },
+            ConfigError::DuplicateEnvKey {
+                name: "X".into(),
+                line: 1,
+            },
+            ConfigError::InvalidStepProp {
+                step: "run_cmd",
+                prop: "timeout".into(),
+                value: "30x".into(),
+                expected: "duration".into(),
+                line: 1,
+            },
+            ConfigError::ConflictingServiceKeys {
+                service: "s".into(),
+                preferred: "work_dir",
+                deprecated: "root",
+                line: 1,
+            },
+            ConfigError::InvalidServiceProp {
+                prop: "autostart",
+                value: "maybe".into(),
+                line: 1,
+            },
+            ConfigError::MutuallyExclusiveProps {
+                step: "run_cmd",
+                a: "detached",
+                b: "timeout",
+                line: 1,
+            },
+            ConfigError::GuardNotCommand {
+                found: "cmd".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::DuplicateSparklineStyle {
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::InvalidSparklineStyle {
+                value: "fancy".into(),
+                line: 1,
+            },
+            ConfigError::InvalidSetting {
+                kind: "claude".into(),
+                key: "modl".into(),
+                line: 1,
+                problem: "unknown".into(),
+            },
+            ConfigError::MissingRequiredBlock {
+                owner: "service".into(),
+                name: "s".into(),
+                block: "run",
+                line: 1,
+            },
+            ConfigError::EmptySandbox {
+                name: "x".into(),
+                line: 1,
+            },
+        ];
+        for err in &recoverable {
+            assert!(!err.is_fatal(), "expected recoverable: {err:?}");
+        }
+    }
+
+    /// The four path-located variants report `line() == None`; a line-located one
+    /// reports its carried line.
+    #[test]
+    fn line_is_none_for_the_path_located_variants() {
+        assert_eq!(
+            ConfigError::ReadMainConfig {
+                path: "afkd.conf".into()
+            }
+            .line(),
+            None
+        );
+        assert_eq!(
+            ConfigError::ReadInclude {
+                path: "a.conf".into(),
+                line: 5
+            }
+            .line(),
+            None
+        );
+        assert_eq!(
+            ConfigError::IncludeCycle {
+                chain: vec!["a.conf".into()]
+            }
+            .line(),
+            None
+        );
+        assert_eq!(
+            ConfigError::IncludeTooDeep {
+                path: "a.conf".into(),
+                limit: 8
+            }
+            .line(),
+            None
+        );
+        assert_eq!(ConfigError::UnclosedBlock { line: 14 }.line(), Some(14));
+        assert_eq!(
+            ConfigError::DuplicateDefinition {
+                name: "s".into(),
+                first_line: 4,
+                second_line: 20
+            }
+            .line(),
+            Some(20)
+        );
+    }
+
+    #[test]
+    fn card_message_and_fix_note_are_pinned() {
+        let unknown_step = ConfigError::UnknownStep {
+            word: "frobnicate".into(),
+            line: 11,
+            owner: "workflow `w`".into(),
+            suggestion: Some("run_cmd".into()),
+        };
+        assert_eq!(
+            unknown_step.card_message(),
+            "unknown step `frobnicate` in workflow `w`"
+        );
+        assert_eq!(unknown_step.fix_note(), "did you mean `run_cmd`?");
+
+        let unquoted_include = ConfigError::UnexpectedTopLevel {
+            word: "include".into(),
+            line: 14,
+        };
+        assert_eq!(
+            unquoted_include.card_message(),
+            "include target must be quoted"
+        );
+        assert_eq!(
+            unquoted_include.fix_note(),
+            "use `include \"selfdev.conf\"`"
+        );
+
+        let no_trigger = ConfigError::ServiceWithoutTrigger {
+            name: "s".into(),
+            line: 22,
+        };
+        assert_eq!(no_trigger.card_message(), "service `s` has no trigger");
+        assert_eq!(no_trigger.fix_note(), "add a `trigger` block");
+
+        let missing_run = ConfigError::MissingRequiredBlock {
+            owner: "service".into(),
+            name: "s".into(),
+            block: "run",
+            line: 3,
+        };
+        assert_eq!(missing_run.card_message(), "service `s` has no `run` block");
+        assert_eq!(missing_run.fix_note(), "add a `run { … }` block");
+
+        let missing_worker = ConfigError::MissingRequiredBlock {
+            owner: "agent".into(),
+            name: "a".into(),
+            block: "worker",
+            line: 3,
+        };
+        assert_eq!(
+            missing_worker.card_message(),
+            "agent `a` has no `worker` block"
+        );
+        assert_eq!(
+            missing_worker.fix_note(),
+            "add a `worker <kind> { … }` block"
+        );
+
+        let empty_sandbox = ConfigError::EmptySandbox {
+            name: "x".into(),
+            line: 4,
+        };
+        assert_eq!(empty_sandbox.card_message(), "sandbox `x` is empty");
+        assert_eq!(
+            empty_sandbox.fix_note(),
+            "an empty sandbox confines nothing new; write `network none` \
+             (+ any read_only/read_write) to state the policy"
+        );
+
+        // A suggestion-less unknown step leaves the fix column empty.
+        let bare = ConfigError::UnknownStep {
+            word: "zzz".into(),
+            line: 1,
+            owner: "service `s`".into(),
+            suggestion: None,
+        };
+        assert_eq!(bare.fix_note(), "");
+    }
+
+    /// The card message drops the `(line N)` the `Display` one-liner carries — the
+    /// line lives in the card's `file:line` column, and `Display` stays intact.
+    #[test]
+    fn card_message_omits_the_line_that_display_carries() {
+        let err = ConfigError::StrayComma { line: 9 };
+        assert!(err.to_string().contains("line 9"));
+        assert!(!err.card_message().contains("line 9"));
+        assert_eq!(err.card_message(), "commas aren't used here");
     }
 }
