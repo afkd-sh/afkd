@@ -13,7 +13,9 @@
 //! the `daily`/`hourly` wall-clock triggers (fired deterministically via the
 //! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
 //! `in_env`/`in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested
-//! together** (no `run_agent`, no `trello`).
+//! together** and each proven **wrapped in a `times` loop** (so the per-iteration
+//! scope setup/teardown is re-entered every pass, not only once) (no `run_agent`,
+//! no `trello`).
 
 mod common;
 
@@ -622,4 +624,241 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
             "an out-of-grant write leaked (`{leaked}`) — the sandbox did not reach the phase"
         );
     }
+}
+
+/// T-A — `times 2` wrapping an **`in_parallel`** of two `run_cmd`s: each iteration
+/// fans out a fresh pair of branches and joins before the next pass. Both branches
+/// append **one line each** to the **same** `count.txt`, so two iterations × two
+/// branches must land exactly **4** lines — the discriminating observable. A loop
+/// that re-entered the fan-out only once (or a branch that failed to run/join)
+/// would leave the count short; a non-joining branch would also leave the loop
+/// unable to reach `touch done.marker`, so `DONE` would never appear and
+/// `run_observing` would panic on the sentinel timeout. Concurrent appends are safe:
+/// POSIX `>>` opens with `O_APPEND`, and single small `write()`s are atomic w.r.t.
+/// the offset on Linux, so no line is lost or interleaved and 4 is stable. Ungated —
+/// no git/bwrap needed.
+#[test]
+fn times_loop_wraps_in_parallel_each_iteration() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              times 2 {
+                in_parallel {
+                  run_cmd "echo a >> count.txt"
+                  run_cmd "echo b >> count.txt"
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    let lines = read_trimmed(dir.path(), "count.txt").lines().count();
+    assert_eq!(
+        lines, 4,
+        "2 iterations × 2 branches appended exactly four lines (both branches ran and joined each pass)"
+    );
+}
+
+/// T-B — `times 2` wrapping **`in_worktree HEAD`**: each iteration must get a fresh
+/// throwaway copy that is torn down at the end of the pass. Two observables prove it:
+///
+/// - **No leak**: the write *inside* `in_worktree` (`leak.txt`) lands in the
+///   per-iteration copy and is discarded, so it must be **absent** from the main
+///   checkout.
+/// - **Ran twice**: an in-worktree counter cannot be used — it is torn down each
+///   pass — so the iteration count is written *outside* `in_worktree` but *inside*
+///   the `times` body (`count.txt`), where it lands in the main checkout and
+///   survives. It must have **2** lines. Asserting a *positive* count is essential:
+///   "no leak" alone is also satisfied by the loop running zero times, so the count
+///   is what discriminates "re-entered twice" from "never entered".
+///
+/// Gated (loud-skip) on `git_available` (a worktree needs `HEAD`); no bwrap involved.
+#[test]
+fn times_loop_wraps_in_worktree_each_iteration() {
+    if !git_available() {
+        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
+        return;
+    }
+
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              times 2 {
+                run_cmd "echo x >> count.txt"
+                in_worktree HEAD {
+                  run_cmd "echo leaked > leak.txt"
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+    git_init_repo(dir.path());
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    // Written outside the worktree but inside the loop → survives in the main
+    // checkout, so its line count is the iteration count.
+    let lines = read_trimmed(dir.path(), "count.txt").lines().count();
+    assert_eq!(
+        lines, 2,
+        "the out-of-worktree counter proves the loop body ran on both iterations"
+    );
+    // Written inside the worktree → torn down each pass, so it must not surface here.
+    assert!(
+        !dir.path().join("leak.txt").exists(),
+        "`leak.txt` stayed inside the throwaway worktree copy on every iteration"
+    );
+}
+
+/// T-C — `times 2` wrapping **`in_env { K "v" }`**: the binding must be pushed fresh
+/// and visible to the inner `run_cmd` on **each** iteration. The proof is behavioural
+/// (mirrors the 4-level test): each fire is `test "$K" = v && echo ok >> count.txt`,
+/// so if the binding were absent/wrong on any iteration, `test` exits non-zero, `&&`
+/// short-circuits, the `run_cmd` faults, the sequence aborts **before** `touch
+/// done.marker`, `DONE` never appears, and `run_observing` panics on the sentinel
+/// timeout — the test cannot pass with the binding silently absent. A **2**-line
+/// `count.txt` therefore proves the binding was present and the body ran on *both*
+/// passes. Ungated — a pure binding push, no spawn/worktree, so the value-on-disk
+/// count is read straight from the main dir.
+#[test]
+fn times_loop_wraps_in_env_each_iteration() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              times 2 {
+                in_env { K "v" } {
+                  run_cmd "test \"$K\" = v && echo ok >> count.txt"
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    let lines = read_trimmed(dir.path(), "count.txt").lines().count();
+    assert_eq!(
+        lines, 2,
+        "the `test $K = v` gate passed on both iterations (binding pushed fresh each pass)"
+    );
+}
+
+/// T-D — `times 2` wrapping **`in_sandbox locked`**: each iteration pushes a *fresh*
+/// sandbox and runs a confined command inside it. This is the per-iteration
+/// fresh-sandbox-push path — the existing sandbox
+/// tests enter the sandbox exactly **once**, never in a loop. Two observables
+/// discriminate a per-iteration push:
+///
+/// - **Entered twice**: `count.txt` is appended inside the confined read-write cwd
+///   (`work`, which persists), so it must have **2** lines.
+/// - **Confinement held each pass**: the out-of-grant `{leak}/x.leak` probe (each
+///   `… 2>/dev/null || true`, so the `run_cmd` still exits 0 — isolating the
+///   assertion to the on-disk effect) must **not** land. An *unconfined* run would
+///   land it; its absence together with the 2-line count proves the sandbox was
+///   pushed and active on both iterations.
+///
+/// A confined spawn binds only **absolute** paths, so this test hand-builds its home
+/// with an absolute `work_dir` (a relative/default one silently no-ops under
+/// confinement) — the shape of `in_sandbox_confines_commands_two_run_workflow_levels_deep`
+/// (absolute `work_dir`, an out-of-grant absolute leak dir, `run {}` body, 200ms
+/// interval, config via `format!`). Gated (loud-skip, in this order) on
+/// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
+/// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
+/// there is no worktree here — so a bwrap-less / userns-denied host stays green.
+#[test]
+fn times_loop_wraps_in_sandbox_each_iteration() {
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = home.path().join(".afkd");
+    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    // The service working dir (granted read-write, structurally) — absolute so the
+    // confiner can bind it, and the cwd where the confined per-iteration writes land.
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("mk work");
+    // An out-of-grant zone: created on the host so a leak would be visible, but never
+    // named in the policy and not bound — so every confined write to it must fail.
+    let leak = home.path().join("leakzone");
+    std::fs::create_dir_all(&leak).expect("mk leakzone");
+
+    // The `run` once-guard keeps the count stable across however many times the 200ms
+    // interval fires: only the first fire enters the `times`-wrapped sandbox nest.
+    let config = format!(
+        r#"
+        sandbox locked {{ network none; read_only "/usr" "/etc" }}
+
+        service worker {{
+          work_dir "{work}"
+          trigger interval {{ every 200ms }}
+          run {{
+            if run_cmd "test ! -f done.marker" {{
+              times 2 {{
+                in_sandbox locked {{
+                  run_cmd "echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true"
+                }}
+              }}
+              run_cmd "touch done.marker"
+            }}
+          }}
+        }}
+        "#,
+        work = work.display(),
+        leak = leak.display(),
+    );
+    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+
+    // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
+    // relative to the home cwd); its appearance means the whole loop unwound cleanly.
+    let out = run_observing(home.path(), "work/done.marker");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Appended inside the confined cwd on each pass → 2 lines proves the sandbox was
+    // entered on both iterations.
+    let lines = read_trimmed(&work, "count.txt").lines().count();
+    assert_eq!(
+        lines, 2,
+        "the confined append ran on both iterations (a fresh sandbox pushed each pass)"
+    );
+    // The out-of-grant probe never landed → the confinement held on every iteration
+    // (an unconfined run *would* land it).
+    assert!(
+        !leak.join("x.leak").exists(),
+        "an out-of-grant write leaked — the sandbox was not active on some iteration"
+    );
 }
