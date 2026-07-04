@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
+use crate::grammar::RawService;
 use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
 use crate::raw::RawConfig;
 use crate::settings::SettingsValue;
@@ -32,6 +33,11 @@ use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
 pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
     check_unique_names(&raw)?;
     reject_duplicate_blocks(&raw.duplicate_blocks)?;
+    // Must run over the raw services before `lower_services` consumes the vec: the
+    // lowered `Service` drops the "was `work_dir` declared" signal (by design), so the
+    // absoluteness rule can only distinguish a declared relative path from the
+    // absent-key default `.` here.
+    reject_relative_service_work_dir(&raw.services)?;
     let services = lower_services(raw.services)?;
     reject_unknown_properties(&raw.unknown_props)?;
     reject_break_escaping_parallel(&raw.workflows, &services)?;
@@ -314,6 +320,33 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox]) -> Result<(), ConfigErro
                         });
                     }
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject the first service that **declared** a `work_dir` (or the deprecated alias
+/// `root`) whose value is not absolute. A working location must be absolute: a
+/// relative path has no well-defined anchor, so it is a latent CWD-dependent footgun,
+/// and the hermetic load-time check (ADR-0010) canonicalizes nothing. It is a pure
+/// value-shape rule (`Path::is_absolute()`), the sandbox absolute-path rule's twin
+/// one layer earlier — over `RawService` rather than the lowered `Service`, because
+/// only the raw value carries the "was the key declared" signal.
+///
+/// It faults **iff** the key was declared (`work_dir_line.is_some()`) **and** the
+/// value is not absolute — never on the absent-key default `.`, which every service
+/// that omits the key shares. A *declared* relative path, including `work_dir "."`,
+/// does fault.
+fn reject_relative_service_work_dir(services: &[RawService]) -> Result<(), ConfigError> {
+    for svc in services {
+        if let Some(line) = svc.work_dir_line {
+            if !svc.root.is_absolute() {
+                return Err(ConfigError::RelativeServiceWorkDir {
+                    service: svc.name.clone(),
+                    path: svc.root.display().to_string(),
+                    line,
+                });
             }
         }
     }
@@ -1119,6 +1152,75 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.sandboxes.len(), 1);
+    }
+
+    #[test]
+    fn a_relative_service_work_dir_is_rejected() {
+        // A declared relative `work_dir` has no well-defined anchor, so it is a
+        // load-time fault naming the service and the offending path.
+        let err = load(r#"service s { work_dir "rel/dir"; trigger interval { } }"#).unwrap_err();
+        match err {
+            ConfigError::RelativeServiceWorkDir { service, path, .. } => {
+                assert_eq!(service, "s");
+                assert_eq!(path, "rel/dir");
+            }
+            other => panic!("expected relative-service-work-dir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_declared_dot_work_dir_is_rejected() {
+        // An *explicit* `work_dir "."` faults — the rule keys on "was the key
+        // declared", not on the value differing from the absent-key default `.`.
+        let err = load(r#"service s { work_dir "."; trigger interval { } }"#).unwrap_err();
+        match err {
+            ConfigError::RelativeServiceWorkDir { service, path, .. } => {
+                assert_eq!(service, "s");
+                assert_eq!(path, ".");
+            }
+            other => panic!("expected relative-service-work-dir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_relative_root_alias_is_rejected() {
+        // The deprecated `root` alias lowers to the same field, so a relative `root`
+        // faults with the same variant (reporting the canonical `work_dir` spelling).
+        let err = load(r#"service s { root "rel/dir"; trigger interval { } }"#).unwrap_err();
+        match err {
+            ConfigError::RelativeServiceWorkDir { service, path, .. } => {
+                assert_eq!(service, "s");
+                assert_eq!(path, "rel/dir");
+            }
+            other => panic!("expected relative-service-work-dir, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_absolute_work_dir_loads_cleanly() {
+        // An absolute declared `work_dir` passes the absoluteness rule.
+        let cfg = load(r#"service s { work_dir "/srv/app"; trigger interval { } }"#).unwrap();
+        assert_eq!(cfg.services.len(), 1);
+    }
+
+    #[test]
+    fn an_absolute_root_alias_loads_cleanly() {
+        // The absolute-`root` path is equivalently clean (and the deprecation-warning
+        // path is unaffected).
+        let cfg = load(r#"service s { root "/srv/app"; trigger interval { } }"#).unwrap();
+        assert_eq!(cfg.services.len(), 1);
+    }
+
+    #[test]
+    fn a_relative_work_dir_reports_the_key_line() {
+        // The fault points at the declared `work_dir` key token (line 2 here), not the
+        // `service s {` header line (line 1).
+        let err =
+            load("service s {\n  work_dir \"rel/dir\"\n  trigger interval { }\n}\n").unwrap_err();
+        match err {
+            ConfigError::RelativeServiceWorkDir { line, .. } => assert_eq!(line, 2),
+            other => panic!("expected relative-service-work-dir, got {other:?}"),
+        }
     }
 
     #[test]

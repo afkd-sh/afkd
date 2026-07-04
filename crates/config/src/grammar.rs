@@ -279,6 +279,12 @@ pub(crate) struct RawService {
     /// Working location; defaults to the current directory (`.`). Declared with the
     /// preferred key `work_dir` (deprecated alias: `root`).
     pub root: PathBuf,
+    /// Source line of the declared `work_dir`/`root` key token, or `None` when the
+    /// key was absent. It exists solely so [`crate::validate`] can distinguish a
+    /// *declared* relative path (a fault) from the *absent-key* default `.` (not a
+    /// fault): both lower `root` to `PathBuf::from(".")`, so the resolved field alone
+    /// cannot tell `work_dir "."` from an omitted key.
+    pub work_dir_line: Option<usize>,
     /// The trigger shell, if one was declared.
     pub trigger: Option<Trigger>,
     /// Whether the service is armed and running at process boot (`autostart`,
@@ -734,6 +740,10 @@ impl Productions<'_> {
             name,
             line,
             root,
+            // The two spellings are mutually exclusive (declaring both is the eager
+            // `ConflictingServiceKeys` fault above), so `.or()` collapses them to the
+            // single declared line — `None` iff neither key was written.
+            work_dir_line: saw_work_dir.or(saw_root),
             trigger,
             autostart,
             env,
@@ -4232,8 +4242,8 @@ workflow w { in_sandbox s { break } }"#,
             ),
             // service body
             (
-                r#"service s { work_dir "." autostart true trigger interval { } }"#,
-                r#"service s { work_dir "."; autostart true; trigger interval { } }"#,
+                r#"service s { work_dir "/tmp" autostart true trigger interval { } }"#,
+                r#"service s { work_dir "/tmp"; autostart true; trigger interval { } }"#,
             ),
             // agent body
             (

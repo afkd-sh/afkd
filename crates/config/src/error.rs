@@ -276,6 +276,28 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A service declared a `work_dir` (or its deprecated alias `root`) that is
+    /// **relative**. A working location must be absolute: a relative path has no
+    /// well-defined anchor to resolve against (it depends on whatever the process
+    /// CWD happens to be at runtime), and the hermetic load-time check (ADR-0010)
+    /// canonicalizes nothing — so it is banned outright for the same early,
+    /// deterministic-failure reason as [`Self::RelativeSandboxPath`]. The fault
+    /// names the service, the offending path, and the declared key's source line.
+    ///
+    /// The message hard-codes the canonical `work_dir` spelling because both
+    /// `work_dir` and `root` lower to one field; a `root` declaration reports
+    /// `work_dir` (the preferred spelling the deprecation warning already steers
+    /// toward), while `line` still points at the actual declaring token.
+    #[error("service `{service}`: `work_dir` must be absolute, got `{path}` (line {line})")]
+    RelativeServiceWorkDir {
+        /// Name of the service whose declared work_dir is relative.
+        service: String,
+        /// The offending relative path (as written).
+        path: String,
+        /// Line of the declared `work_dir`/`root` key token.
+        line: usize,
+    },
+
     /// A `break` lexically inside an `in_parallel` body is not enclosed by a
     /// `times` *within* that body, so it would escape past the parallel boundary
     /// (ADR-0009 §5/§11).

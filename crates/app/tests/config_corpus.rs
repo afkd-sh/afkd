@@ -332,6 +332,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
         ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
         ConfigError::RelativeSandboxPath { .. } => "RelativeSandboxPath",
+        ConfigError::RelativeServiceWorkDir { .. } => "RelativeServiceWorkDir",
         ConfigError::BreakEscapesParallel { .. } => "BreakEscapesParallel",
         ConfigError::BadEnvName { .. } => "BadEnvName",
         ConfigError::DuplicateEnvKey { .. } => "DuplicateEnvKey",
