@@ -108,7 +108,7 @@ fn forge_with(issue_list: &str) -> Loopback {
 const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
 
 /// The idempotent guarded body: only the first fire does work and touches the marker.
-const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt" run_cmd "touch done.marker" }"#;
+const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt"; run_cmd "touch done.marker" }"#;
 
 /// Spawn the service, watch for `marker` to stay **absent** through a bounded
 /// window (proving no fire), then quit and assert a clean drain.
@@ -197,7 +197,7 @@ fn gitea_faulting_run_applies_on_fail_unassign() {
     let dir = dir_for_gitea(
         &forge,
         r#"on_fail { unassign }"#,
-        r#"run_cmd "touch fired.marker" run_cmd "false""#,
+        r#"run_cmd "touch fired.marker"; run_cmd "false""#,
     );
 
     // `fired.marker` is touched before the faulting step, so once it appears the

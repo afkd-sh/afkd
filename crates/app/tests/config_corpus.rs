@@ -321,6 +321,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UnknownStep { .. } => "UnknownStep",
         ConfigError::UnknownProperty { .. } => "UnknownProperty",
         ConfigError::StrayComma { .. } => "StrayComma",
+        ConfigError::MissingSeparator { .. } => "MissingSeparator",
         ConfigError::NestingTooDeep { .. } => "NestingTooDeep",
         ConfigError::ServiceWithoutTrigger { .. } => "ServiceWithoutTrigger",
         ConfigError::IncludeCycle { .. } => "IncludeCycle",

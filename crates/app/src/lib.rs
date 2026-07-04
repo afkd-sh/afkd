@@ -2019,7 +2019,7 @@ mod tests {
             service work {
               root "/repo"
               trigger trello { board "https://trello.com/b/X/y" }
-              on_trigger { run_cmd "a" run_cmd "b" }
+              on_trigger { run_cmd "a"; run_cmd "b" }
             }
             service tick {
               trigger interval { every 5s }
@@ -2185,7 +2185,7 @@ mod tests {
         // A bad setting under each Gitea kind is a load-time InvalidSetting tagged
         // with that kind — the same provider-validation path interval/trello take.
         let issue = load_src(
-            r#"service s { root "/r" trigger gitea { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger gitea { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None) else {
@@ -2198,7 +2198,7 @@ mod tests {
         // `source_label` is an issue-only key: under the PR-review kind it is an
         // unknown setting, tagged with that kind.
         let pr = load_src(
-            r#"service s { root "/r" trigger gitea_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&pr, &process_groups, None, None) else {
             panic!("expected source_label to be rejected under gitea_pr_review");
@@ -2310,7 +2310,7 @@ mod tests {
         // A bad setting under the intake kind is a load-time InvalidSetting tagged
         // with that kind; `source_label` is rejected under the review kind.
         let issue = load_src(
-            r#"service s { root "/r" trigger gitlab { project "g/w" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger gitlab { project "g/w" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None) else {
@@ -2321,7 +2321,7 @@ mod tests {
             "got {err:?}"
         );
         let mr = load_src(
-            r#"service s { root "/r" trigger gitlab_mr_review { project "g/w" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&mr, &process_groups, None, None) else {
             panic!("expected source_label to be rejected under gitlab_mr_review");
@@ -2337,7 +2337,7 @@ mod tests {
         // A bad setting under the intake kind is a load-time InvalidSetting tagged
         // with that kind; `source_label` is rejected under the review kind.
         let issue = load_src(
-            r#"service s { root "/r" trigger github { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger github { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None) else {
@@ -2348,7 +2348,7 @@ mod tests {
             "got {err:?}"
         );
         let pr = load_src(
-            r#"service s { root "/r" trigger github_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { root "/r"; trigger github_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&pr, &process_groups, None, None) else {
             panic!("expected source_label to be rejected under github_pr_review");
@@ -2585,7 +2585,7 @@ mod tests {
         // from the provider, not spelled here) and leaves an unknown kind unmapped
         // (no skills concept), and (b) resolves the project search root under
         // `<service root>/.afkd/skills`.
-        let cfg = load_src(r#"service s { root "/repo" trigger interval { } }"#);
+        let cfg = load_src(r#"service s { root "/repo"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         assert_eq!(
             prep.staging_subdir(afkd_claude::WORKER_KIND),
@@ -2629,7 +2629,7 @@ mod tests {
         .expect("copy list_comments.py");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = load_src(r#"service s { root "/no-project-skills-here" trigger interval { } }"#);
+        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -2666,7 +2666,7 @@ mod tests {
         .expect("copy list_comments.py");
 
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
-        let cfg = load_src(r#"service s { root "/no-project-skills-here" trigger interval { } }"#);
+        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -2701,7 +2701,7 @@ mod tests {
 
         let prior = swap_home(Some(home.to_str().expect("utf8 home")));
         let src = format!(
-            r#"service s {{ root "{}" trigger interval {{ }} }}"#,
+            r#"service s {{ root "{}"; trigger interval {{ }} }}"#,
             project.display()
         );
         let cfg = load_src(&src);
@@ -2846,7 +2846,7 @@ mod tests {
         // An unknown `events` token is an InvalidSetting tagged to the watch kind —
         // the same provider-validation path the other triggers take.
         let cfg = load_src(
-            r#"service r { root "/tmp" trigger watch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
+            r#"service r { root "/tmp"; trigger watch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None) else {
@@ -2862,7 +2862,7 @@ mod tests {
     fn build_services_rejects_a_watch_without_paths() {
         // `paths` is required for watch; its absence is an InvalidSetting.
         let cfg = load_src(
-            r#"service r { root "/tmp" trigger watch { debounce 1s } on_trigger { run_cmd "true" } }"#,
+            r#"service r { root "/tmp"; trigger watch { debounce 1s } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None) else {
@@ -3907,7 +3907,7 @@ from . import helper
         // path `run`/`validate` take, against the retained (no-confiner) chokepoint.
         let path = temp_config(
             "ready",
-            r#"service s { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::new();
         match build_reload(&path, &groups, None, None).expect("loads + builds") {
@@ -3950,7 +3950,7 @@ from . import helper
         // policy composes to identity and the installed confiner is never consulted.
         let path = temp_config(
             "unconfined-on-confiner",
-            r#"service s { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
         match build_reload(&path, &groups, None, None).expect("loads + builds") {
@@ -4131,10 +4131,10 @@ from . import helper
         // `added`/`orphaned` — so the reload issues no stop and no start (it never stops
         // a running service).
         let old = cor(
-            r#"service svc { autostart true trigger interval { } on_trigger { run_cmd "x" } }"#,
+            r#"service svc { autostart true; trigger interval { } on_trigger { run_cmd "x" } }"#,
         );
         let new = load_src(
-            r#"service svc { autostart false trigger interval { } on_trigger { run_cmd "x" } }"#,
+            r#"service svc { autostart false; trigger interval { } on_trigger { run_cmd "x" } }"#,
         );
         let r = reconcile(&old, &new, &running(&["svc"]));
         assert_eq!(r.replaced, vec!["svc"]);

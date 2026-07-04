@@ -370,6 +370,41 @@ impl Productions<'_> {
         });
     }
 
+    /// Enforce that consecutive statements inside a `{ … }` block are separated by
+    /// an explicit terminator (`;`, a newline, or the closing `}`; ADR-0007 §2.2).
+    /// Called at the top of every in-block statement loop in place of a bare
+    /// `skip_separators`: it skips any run of separators, then — for every statement
+    /// but the first — rejects a new statement (a leading `Word`) that abutted the
+    /// previous one with no terminator between them.
+    ///
+    /// All three terminators are honoured: a `;` or newline is consumed by
+    /// `skip_separators` (a `true` return), and a closing `}` ending the previous
+    /// statement is recognized by [`Cursor::prev_is_close_brace`] — so a
+    /// block-terminated statement may be followed by another on the same line
+    /// (`times 1 { break }run_cmd "x"`, ADR-0007 §2.2 / the A15 decision). Only a
+    /// statement that ended on a *value* (`recurse true` ⇒ `force …`) abutting the
+    /// next key with none of the three is the fault this closes.
+    ///
+    /// `first` tracks whether this is the block's opening iteration; the first
+    /// statement needs no leading separator, so the check is skipped once and then
+    /// `first` is cleared. A closing `}`, EOF, a stray `,`, or a stray `{` is not a
+    /// `Word`, so each keeps its own existing diagnostic — the separator check never
+    /// masks them.
+    fn require_separator(&mut self, first: &mut bool) -> Result<(), ConfigError> {
+        let had_sep = self.cur.skip_separators();
+        if !*first
+            && !had_sep
+            && !self.cur.prev_is_close_brace()
+            && matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::Word(_)))
+        {
+            return Err(ConfigError::MissingSeparator {
+                line: self.cur.current_line(),
+            });
+        }
+        *first = false;
+        Ok(())
+    }
+
     /// Parse every top-level statement in one file into an ordered item list.
     fn parse_top_level(&mut self) -> Result<Vec<Item>, ConfigError> {
         let mut items = Vec::new();
@@ -506,8 +541,9 @@ impl Productions<'_> {
         let mut saw_run: Option<usize> = None;
         let mut saw_on_trigger: Option<usize> = None;
 
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -795,8 +831,9 @@ impl Productions<'_> {
         let mut settings = SettingsTree::default();
         let mut worker_line: Option<usize> = None;
 
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -899,8 +936,9 @@ impl Productions<'_> {
     /// The body of [`Self::parse_settings_block`], without the depth bookkeeping.
     fn parse_settings_block_body(&mut self, open: usize) -> Result<SettingsTree, ConfigError> {
         let mut entries: Vec<SettingsEntry> = Vec::new();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -989,8 +1027,9 @@ impl Productions<'_> {
     /// not here (a malformed name is a semantic concern, like every other key).
     fn parse_env_bindings(&mut self, open: usize) -> Result<Vec<EnvBinding>, ConfigError> {
         let mut bindings: Vec<EnvBinding> = Vec::new();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -1047,8 +1086,9 @@ impl Productions<'_> {
     /// The body of [`Self::parse_steps`], without the depth bookkeeping.
     fn parse_steps_body(&mut self, open: usize) -> Result<Vec<Step>, ConfigError> {
         let mut steps = Vec::new();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -1286,8 +1326,9 @@ impl Productions<'_> {
     ///   agent-body key.
     fn parse_run_agent_override(&mut self, open: usize) -> Result<AgentOverride, ConfigError> {
         let mut over = AgentOverride::default();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -1366,8 +1407,9 @@ impl Productions<'_> {
     /// (unifying it would be a behaviour change out of this task's scope).
     fn parse_run_cmd_props(&mut self, open: usize) -> Result<RunCmdProps, ConfigError> {
         let mut props = RunCmdProps::default();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -1590,8 +1632,9 @@ impl Productions<'_> {
         open: usize,
     ) -> Result<SettingsTree, ConfigError> {
         let mut entries: Vec<SettingsEntry> = Vec::new();
+        let mut first = true;
         loop {
-            self.cur.skip_separators();
+            self.require_separator(&mut first)?;
             let Some(tok) = self.cur.peek().cloned() else {
                 return Err(ConfigError::UnclosedBlock { line: open });
             };
@@ -1944,8 +1987,8 @@ mod tests {
     #[test]
     fn run_cmd_detached_and_timeout_are_mutually_exclusive() {
         for src in [
-            r#"workflow w { run_cmd "x" { detached true timeout 300ms } }"#,
-            r#"workflow w { run_cmd "x" { timeout 300ms detached true } }"#,
+            r#"workflow w { run_cmd "x" { detached true; timeout 300ms } }"#,
+            r#"workflow w { run_cmd "x" { timeout 300ms; detached true } }"#,
         ] {
             match load(src).unwrap_err() {
                 ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
@@ -1965,8 +2008,8 @@ mod tests {
     #[test]
     fn run_cmd_detached_false_coexists_with_timeout_in_either_order() {
         for src in [
-            r#"workflow w { run_cmd "x" { detached false timeout 300ms } }"#,
-            r#"workflow w { run_cmd "x" { timeout 300ms detached false } }"#,
+            r#"workflow w { run_cmd "x" { detached false; timeout 300ms } }"#,
+            r#"workflow w { run_cmd "x" { timeout 300ms; detached false } }"#,
         ] {
             assert_eq!(
                 only_step(src),
@@ -2595,7 +2638,7 @@ mod tests {
             r#"
             service s {
               trigger interval { }
-              env { FOO "bar"  BAZ "qux" }
+              env { FOO "bar"; BAZ "qux" }
               on_trigger { run_cmd "true" }
             }
             "#,
@@ -2914,7 +2957,7 @@ mod tests {
     fn autostart_true_parses_true() {
         for token in ["true", "yes", "1", "on"] {
             let src = format!(
-                r#"service s {{ autostart {token} trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
             );
             assert!(load(&src).unwrap().services[0].autostart, "for {token}");
         }
@@ -2925,7 +2968,7 @@ mod tests {
     fn autostart_false_parses_false() {
         for token in ["false", "no", "0", "off"] {
             let src = format!(
-                r#"service s {{ autostart {token} trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
             );
             assert!(!load(&src).unwrap().services[0].autostart, "for {token}");
         }
@@ -4040,6 +4083,178 @@ workflow w { in_sandbox s { break } }"#,
         assert_eq!(steps("times 1 {; break ;}"), steps("times 1 { break }"));
     }
 
+    // --- C(sep). the required statement separator (ADR-0007 §2.2) ---------------
+
+    /// Two `Word`-led statements inside a block separated by only horizontal
+    /// whitespace are a `MissingSeparator` fault, and the reported line is that of
+    /// the *second* statement — the one that abutted the first — not the block
+    /// header. A multi-line variant places the offending pair on line 3 to prove
+    /// the diagnostic points at the abutting statement.
+    #[test]
+    fn missing_separator_reports_the_second_statements_line() {
+        // Everything on line 1: the second `run_cmd` is line 1.
+        match load(r#"workflow w { run_cmd "a" run_cmd "b" }"#).unwrap_err() {
+            ConfigError::MissingSeparator { line } => assert_eq!(line, 1),
+            other => panic!("expected MissingSeparator, got {other:?}"),
+        }
+        // The abutting pair sits on line 3 (header on 1, first stmt on 2).
+        let src = "workflow w {\n  run_cmd \"a\"\n  run_cmd \"b\" run_cmd \"c\"\n}";
+        match load(src).unwrap_err() {
+            ConfigError::MissingSeparator { line } => assert_eq!(line, 3),
+            other => panic!("expected MissingSeparator on line 3, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_separator_rejects_the_reported_bool_prop_repro() {
+        assert!(matches!(
+            load(r#"workflow w { delete_dir ".afkd/selfdev" { recurse true force true } }"#)
+                .unwrap_err(),
+            ConfigError::MissingSeparator { .. }
+        ));
+    }
+
+    /// An explicit `;` still separates two bool props, including leading,
+    /// doubled, and trailing empty separators — each skipped, never a fault. Both
+    /// forms load to the same two-prop `delete_dir` step.
+    #[test]
+    fn semicolons_separate_bool_props() {
+        let plain = only_step(r#"workflow w { delete_dir "p" { recurse true; force true } }"#);
+        let padded = only_step(r#"workflow w { delete_dir "p" {; recurse true;; force true; } }"#);
+        assert_eq!(plain, padded);
+        match plain {
+            Step::DeleteDir { props, .. } => {
+                assert!(props.bool("recurse").unwrap());
+                assert!(props.bool("force").unwrap());
+            }
+            other => panic!("expected DeleteDir, got {other:?}"),
+        }
+    }
+
+    /// A newline still separates two bool props (regression lock) — both
+    /// `recurse` and `force` are carried. (Full-step equality with the `;` form
+    /// would trip on the entries' source-line field, which differs by construction;
+    /// the props themselves are what matters.)
+    #[test]
+    fn newline_separates_bool_props() {
+        match only_step("workflow w { delete_dir \"p\" { recurse true\n force true } }") {
+            Step::DeleteDir { props, .. } => {
+                assert!(props.bool("recurse").unwrap());
+                assert!(props.bool("force").unwrap());
+            }
+            other => panic!("expected DeleteDir, got {other:?}"),
+        }
+    }
+
+    /// Two same-line steps with only whitespace are rejected, while the same
+    /// pair joined by `;` or a newline both parse to the same two-`RunCmd` list.
+    #[test]
+    fn step_blocks_require_a_separator_between_steps() {
+        assert!(matches!(
+            load(r#"workflow w { run_cmd "a" run_cmd "b" }"#).unwrap_err(),
+            ConfigError::MissingSeparator { .. }
+        ));
+        assert_eq!(
+            steps(r#"run_cmd "a"; run_cmd "b""#),
+            steps("run_cmd \"a\"\nrun_cmd \"b\""),
+        );
+    }
+
+    /// A multi-atom list value is one statement, never split by the separator
+    /// check — `tags a b c` parses to a single `List(["a","b","c"])` entry.
+    ///
+    /// A block-terminated settings entry followed by another key on the same line
+    /// (`a { … } b { … }`) is **valid**, not a fault: the closing `}` is itself an
+    /// entry terminator (ADR-0007 §2.2 / A15). This corrects the plan, which called
+    /// this shape a violation — it contradicts the ADR's decided terminator set. In
+    /// a settings block the value side is greedy, so two statements can never be
+    /// packed on one line *without* a `}` between them; there is no reachable
+    /// missing-separator manifestation here, and none is falsely raised.
+    #[test]
+    fn list_values_are_one_statement_and_block_terminated_entries_need_no_separator() {
+        let cfg = load(r#"service s { trigger k { tags a b c } }"#).unwrap();
+        let entries = cfg.services[0].trigger.settings.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key, "tags");
+        assert_eq!(
+            entries[0].value,
+            Some(SettingsValue::List(vec![
+                "a".into(),
+                "b".into(),
+                "c".into()
+            ])),
+        );
+
+        // Two block-terminated entries packed on one line load fine — the `}` after
+        // the first `{ x 1 }` terminates it, so `b` needs no `;`/newline.
+        let two = load(r#"service s { trigger k { a { x 1 } b { y 2 } } }"#).unwrap();
+        assert_eq!(two.services[0].trigger.settings.entries().len(), 2);
+    }
+
+    /// Every routed in-block loop whose statements end on a *value* rejects a
+    /// same-line, separator-less pair with `MissingSeparator`, and the matching
+    /// `;`-separated form loads Ok — a paired lock proving the shared helper covers
+    /// each loop (interpretation Scope: all *reachable* in-block manifestations).
+    ///
+    /// The generic settings tree (`parse_settings_block_body`) is routed through the
+    /// same helper but is deliberately absent here: its greedy list value plus the
+    /// `}`-terminator rule (ADR-0007 §2.2) mean two statements can never be packed on
+    /// one line without a `}` between them, so it has no reachable missing-separator
+    /// case — see `list_values_are_one_statement_and_block_terminated_entries_need_no_separator`.
+    #[test]
+    fn all_in_block_loops_require_a_separator() {
+        // (bad, good): the bad form packs two value-terminated statements with only
+        // whitespace; the good form separates them with a `;` and must load.
+        let cases = [
+            (
+                r#"workflow w { delete_dir "p" { recurse true force true } }"#,
+                r#"workflow w { delete_dir "p" { recurse true; force true } }"#,
+            ),
+            // step body
+            (
+                r#"workflow w { run_cmd "a" run_cmd "b" }"#,
+                r#"workflow w { run_cmd "a"; run_cmd "b" }"#,
+            ),
+            // env bindings
+            (
+                r#"workflow w { in_env { A "1" B "2" } { run_cmd "x" } }"#,
+                r#"workflow w { in_env { A "1"; B "2" } { run_cmd "x" } }"#,
+            ),
+            // run_cmd typed prop bag
+            (
+                r#"workflow w { run_cmd "c" { timeout 1m timeout 2m } }"#,
+                r#"workflow w { run_cmd "c" { timeout 1m; timeout 2m } }"#,
+            ),
+            // run_agent call-site override
+            (
+                r#"workflow w { run_agent ag { prompt "p" timeout 1m } }"#,
+                r#"workflow w { run_agent ag { prompt "p"; timeout 1m } }"#,
+            ),
+            // service body
+            (
+                r#"service s { work_dir "." autostart true trigger interval { } }"#,
+                r#"service s { work_dir "."; autostart true; trigger interval { } }"#,
+            ),
+            // agent body
+            (
+                r#"agent a { timeout 1h worker k { } }"#,
+                r#"agent a { timeout 1h; worker k { } }"#,
+            ),
+        ];
+        for (bad, good) in cases {
+            assert!(
+                matches!(load(bad), Err(ConfigError::MissingSeparator { .. })),
+                "expected MissingSeparator for {bad:?}, got {:?}",
+                load(bad),
+            );
+            assert!(
+                load(good).is_ok(),
+                "expected {good:?} to load, got {:?}",
+                load(good)
+            );
+        }
+    }
+
     // --- D. gluing / operand kinds ---------------------------------------------
 
     /// D45: `run_cmd"x"` (keyword glued to a string) parses to a `RunCmd` — the
@@ -4132,12 +4347,12 @@ workflow w { in_sandbox s { break } }"#,
     #[test]
     fn e60_prompt_and_prompt_file_are_last_wins() {
         // prompt then prompt_file ⇒ the file prompt wins.
-        match &steps(r#"run_agent a { prompt "inline" prompt_file "f" }"#)[0] {
+        match &steps(r#"run_agent a { prompt "inline"; prompt_file "f" }"#)[0] {
             Step::RunAgent { over, .. } => assert_eq!(over.prompt, Prompt::File("f".into())),
             other => panic!("expected run_agent, got {other:?}"),
         }
         // prompt_file then prompt ⇒ the inline prompt wins.
-        match &steps(r#"run_agent a { prompt_file "f" prompt "inline" }"#)[0] {
+        match &steps(r#"run_agent a { prompt_file "f"; prompt "inline" }"#)[0] {
             Step::RunAgent { over, .. } => {
                 assert_eq!(over.prompt, Prompt::Inline("inline".into()))
             }
@@ -4197,7 +4412,7 @@ workflow w { in_sandbox s { break } }"#,
     #[test]
     fn g76_duplicate_prop_resolution_is_pinned() {
         // Tree-backed bool prop (delete_dir force): both entries stored, first wins.
-        match &steps(r#"delete_dir "p" { force true force false }"#)[0] {
+        match &steps(r#"delete_dir "p" { force true; force false }"#)[0] {
             Step::DeleteDir { props, .. } => {
                 assert_eq!(props.len(), 2, "both duplicate entries are recorded");
                 assert!(props.bool("force").unwrap(), "find-first: the first wins");
@@ -4205,7 +4420,7 @@ workflow w { in_sandbox s { break } }"#,
             other => panic!("expected delete_dir, got {other:?}"),
         }
         // Typed run_cmd field (detached): last-wins.
-        match &steps(r#"run_cmd "x" { detached false detached true }"#)[0] {
+        match &steps(r#"run_cmd "x" { detached false; detached true }"#)[0] {
             Step::RunCmd { detached, .. } => assert!(*detached, "last-wins on the typed field"),
             other => panic!("expected run_cmd, got {other:?}"),
         }
@@ -4408,7 +4623,7 @@ workflow w { in_sandbox s { break } }"#,
             load(
                 "sandbox a { network none }\n\
                  sandbox b { network host }\n\
-                 service s { trigger interval { } sandbox a sandbox b }"
+                 service s { trigger interval { } sandbox a; sandbox b }"
             )
             .unwrap_err(),
             ConfigError::DuplicateBlock { .. }
@@ -5123,7 +5338,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
     #[test]
     fn preferred_keys_load_without_warnings_and_lower_identically() {
         let preferred = load_with_warnings(
-            r#"service s { trigger interval { } work_dir "/tmp" run { run_cmd "true" } }"#,
+            r#"service s { trigger interval { } work_dir "/tmp"; run { run_cmd "true" } }"#,
         )
         .unwrap();
         assert!(
@@ -5132,9 +5347,10 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             preferred.1
         );
 
-        let alias =
-            load(r#"service s { trigger interval { } root "/tmp" on_trigger { run_cmd "true" } }"#)
-                .unwrap();
+        let alias = load(
+            r#"service s { trigger interval { } root "/tmp"; on_trigger { run_cmd "true" } }"#,
+        )
+        .unwrap();
         // Identical Config ⇒ same lowering (same root path, same on_trigger body).
         assert_eq!(preferred.0, alias);
         assert_eq!(alias.services[0].root, std::path::PathBuf::from("/tmp"));
@@ -5190,7 +5406,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
     #[test]
     fn both_spellings_of_a_pair_is_a_conflict() {
         let err =
-            load(r#"service s { trigger interval { } work_dir "/a" root "/b" }"#).unwrap_err();
+            load(r#"service s { trigger interval { } work_dir "/a"; root "/b" }"#).unwrap_err();
         match err {
             ConfigError::ConflictingServiceKeys {
                 preferred,
@@ -5227,7 +5443,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
     #[test]
     fn mixing_across_pairs_is_legal_with_one_warning() {
         let (_, warnings) = load_with_warnings(
-            r#"service s { trigger interval { } work_dir "/tmp" on_trigger { run_cmd "true" } }"#,
+            r#"service s { trigger interval { } work_dir "/tmp"; on_trigger { run_cmd "true" } }"#,
         )
         .unwrap();
         assert_eq!(

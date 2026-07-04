@@ -950,7 +950,7 @@ mod tests {
 
     #[test]
     fn service_without_trigger_is_reported() {
-        let err = load(r#"service svc { root /tmp on_trigger { run_cmd "true" } }"#).unwrap_err();
+        let err = load(r#"service svc { root /tmp; on_trigger { run_cmd "true" } }"#).unwrap_err();
         match err {
             ConfigError::ServiceWithoutTrigger { name, .. } => assert_eq!(name, "svc"),
             other => panic!("expected service-without-trigger, got {other:?}"),
@@ -1159,7 +1159,7 @@ mod tests {
         let (cfg, warnings) = load_with_warnings(
             r#"
             sandbox locked { network none }
-            service s { trigger interval { } sandbox locked run { run_cmd "true" } }
+            service s { trigger interval { } sandbox locked; run { run_cmd "true" } }
             "#,
         )
         .unwrap();
@@ -1174,7 +1174,7 @@ mod tests {
         let err = load(
             r#"
             sandbox locked { network none }
-            service s { trigger interval { } sandbox lockd run { run_cmd "true" } }
+            service s { trigger interval { } sandbox lockd; run { run_cmd "true" } }
             "#,
         )
         .unwrap_err();
@@ -1420,7 +1420,7 @@ mod tests {
             r#"
             service s {
               trigger interval { }
-              env { FOO "a"  FOO "b" }
+              env { FOO "a"; FOO "b" }
             }
             "#,
         )
@@ -1455,7 +1455,7 @@ mod tests {
             r#"
             workflow w {
               times 2 {
-                in_env { BAR "a"  BAR "b" } { run_cmd "x" }
+                in_env { BAR "a"; BAR "b" } { run_cmd "x" }
               }
             }
             "#,

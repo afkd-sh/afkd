@@ -1686,7 +1686,7 @@ mod tests {
         // config builds ready services (the same construction the interactive run
         // reaches, with a `None` sink here — the hermetic build-and-drop shape).
         let config = load_src(
-            r#"service s { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
         match crate::build_first(&config, None, None).expect("builds") {
             FirstBuild::Ready { .. } => {}
@@ -1702,8 +1702,8 @@ mod tests {
         let path = std::path::Path::new("afkd.conf");
         let config = load_src(
             r#"
-            service keep { root "/repo" trigger interval { every "30s" } on_trigger { run_cmd "true" } }
-            service added { root "/repo" trigger watch { paths "src" } on_trigger { run_cmd "true" } }
+            service keep { root "/repo"; trigger interval { every "30s" } on_trigger { run_cmd "true" } }
+            service added { root "/repo"; trigger watch { paths "src" } on_trigger { run_cmd "true" } }
             "#,
         );
         let model = seed_dashboard(&config, path);
@@ -1723,7 +1723,7 @@ mod tests {
     /// service's info-view trigger detail (ADR-0034).
     fn detail_of(trigger_body: &str) -> String {
         let src = format!(
-            r#"service s {{ root "/repo" trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
         );
         let config = load_src(&src);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
@@ -1890,7 +1890,7 @@ mod tests {
     fn reload_success_reports_a_summary_and_swaps_the_cor() {
         let (path, mut model, cor, groups) = reload_setup(
             "reload-ok",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let make_sink = test_sink;
@@ -1906,7 +1906,7 @@ mod tests {
         // Edit the body (a replace of a running service → drift), reload.
         std::fs::write(
             &path,
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
         )
         .unwrap();
         let (_sender, _rx) = control_channel();
@@ -1927,7 +1927,7 @@ mod tests {
     fn reload_noop_reports_config_unchanged() {
         let (path, mut model, cor, groups) = reload_setup(
             "reload-noop",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let before: Vec<String> = cor.config.services.iter().map(|s| s.name.clone()).collect();
@@ -1944,7 +1944,7 @@ mod tests {
         // Write the identical config back: the freshly built config equals the cor.
         std::fs::write(
             &path,
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         )
         .unwrap();
         let (sender, rx) = control_channel();
@@ -1971,7 +1971,7 @@ mod tests {
         // "no changes" success summary stands — never the byte-identical "Config unchanged" no-op.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-empty-diff",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         // Seeded cards start `Starting` (a running badge); settle `a` to `Stopped` so the
         // edited body lands in `replaced` and `stale` (running-only) stays empty.
@@ -1994,7 +1994,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
         )
         .unwrap();
         let (sender, rx) = control_channel();
@@ -2013,7 +2013,7 @@ mod tests {
     fn reload_failure_keeps_last_good_and_flashes() {
         let (path, mut model, cor, groups) = reload_setup(
             "reload-bad",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         let make_sink = test_sink;
         let mut rs = ReloadState {
@@ -2069,7 +2069,7 @@ mod tests {
         // running touched.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-confiner",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let make_sink = test_sink;
@@ -2115,7 +2115,7 @@ mod tests {
     fn reload_adds_a_new_service_as_stopped_and_sends_insert_but_no_start() {
         let (path, mut model, cor, groups) = reload_setup(
             "reload-add",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let make_sink = test_sink;
@@ -2131,8 +2131,8 @@ mod tests {
         std::fs::write(
             &path,
             r#"
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
-            service b { root "/repo" trigger interval { every "2s" } on_trigger { run_cmd "y" } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "2s" } on_trigger { run_cmd "y" } }
             "#,
         )
         .unwrap();
@@ -2155,8 +2155,8 @@ mod tests {
         let (path, mut model, cor, groups) = reload_setup(
             "reload-orphan",
             r#"
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
-            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }
             "#,
         );
         mark_running(&mut model, &["a", "b"]);
@@ -2172,7 +2172,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         )
         .unwrap();
         let (sender, _rx) = control_channel();
@@ -2188,7 +2188,7 @@ mod tests {
         // it (orphan cleared) with no duplicate card and no Insert.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-adopt",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         // Inject a running orphan `b` card (a prior reload orphaned it): add it, drive a
@@ -2234,8 +2234,8 @@ mod tests {
         std::fs::write(
             &path,
             r#"
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }
-            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }
             "#,
         )
         .unwrap();
@@ -2262,7 +2262,7 @@ mod tests {
         // reconcile yields stale=[a,b], adopted=[b], so changed = 1.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-adopt-drift",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         // Inject a running orphan `b` (a prior reload orphaned it).
@@ -2308,8 +2308,8 @@ mod tests {
         std::fs::write(
             &path,
             r#"
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }
-            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }
             "#,
         )
         .unwrap();
@@ -2343,8 +2343,8 @@ mod tests {
             "reload-stale",
             r#"
             agent shared { worker claude { model opus } }
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
-            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_agent shared } }
             "#,
         );
         mark_running(&mut model, &["a", "b"]);
@@ -2362,8 +2362,8 @@ mod tests {
             &path,
             r#"
             agent shared { worker claude { model sonnet } }
-            service a { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
-            service b { root "/repo" trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_agent shared } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_agent shared } }
             "#,
         )
         .unwrap();
@@ -2377,7 +2377,7 @@ mod tests {
     fn reload_outcomes_are_distinguishable() {
         // Drive a success, a no-op, and a parse error against the same fixture; the three
         // flash strings are pairwise distinct and each names its outcome family.
-        let original = r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#;
+        let original = r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#;
         let make_sink = test_sink;
 
         let flash_for = |tag: &str, edit: &str| -> String {
@@ -2403,7 +2403,7 @@ mod tests {
 
         let success = flash_for(
             "distinct-ok",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
         );
         let noop = flash_for("distinct-noop", original);
         let error = flash_for("distinct-bad", r#"service a { trigger bogus { } }"#);
@@ -2420,7 +2420,7 @@ mod tests {
     fn restart_a_running_service_stops_then_starts_from_current_cor_at_the_edge() {
         let (path, mut model, cor, groups) = reload_setup(
             "restart-run",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]); // selection defaults to row 0 = a
         let make_sink = test_sink;
@@ -2447,7 +2447,7 @@ mod tests {
         // recipe (read from the current cor, not a snapshot).
         std::fs::write(
             &path,
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }"#,
         )
         .unwrap();
         let (reload_sender, _reload_rx) = control_channel();
@@ -2466,7 +2466,7 @@ mod tests {
     fn restart_an_orphan_is_stop_and_drop() {
         let (path, mut model, cor, groups) = reload_setup(
             "restart-orphan",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         model.apply(
@@ -2508,7 +2508,7 @@ mod tests {
     fn a_second_restart_on_a_stopping_service_does_not_double_enqueue() {
         let (path, mut model, cor, groups) = reload_setup(
             "restart-double",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let make_sink = test_sink;
@@ -2537,7 +2537,7 @@ mod tests {
     fn reload_and_restart_are_inert_while_quitting() {
         let (path, mut model, cor, groups) = reload_setup(
             "quitting-inert",
-            r#"service a { root "/repo" trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
         );
         mark_running(&mut model, &["a"]);
         let make_sink = test_sink;

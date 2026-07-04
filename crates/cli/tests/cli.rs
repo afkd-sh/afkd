@@ -525,7 +525,7 @@ fn validate_surfaces_config_deprecation_warnings_to_stderr() {
     // both keys and both replacements, and the `⚠ N deprecated keys (…)` caveat. The
     // `✓ … valid` verdict rides stdout. The old "is deprecated" wording is gone.
     cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } root "/tmp" on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } root "/tmp"; on_trigger { run_cmd "true" } }"#,
     ))
     .arg("validate")
     .assert()

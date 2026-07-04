@@ -42,13 +42,20 @@ impl<'t> Cursor<'t> {
     /// Skip entry separators: newlines and `;` (the inline newline, ADR-0007
     /// §2.2). A `,` is **not** skipped — it is no longer a separator and the
     /// grammar raises [`ConfigError::StrayComma`] on it instead.
-    pub(crate) fn skip_separators(&mut self) {
+    ///
+    /// Returns whether **at least one** separator was skipped. The grammar uses
+    /// this to enforce that consecutive statements on one line are separated by a
+    /// `;` or newline (ADR-0007 §2.2): a `false` return between two statements is
+    /// the "no separator was seen" signal.
+    pub(crate) fn skip_separators(&mut self) -> bool {
+        let start = self.pos;
         while matches!(
             self.peek().map(|t| &t.kind),
             Some(TokKind::Newline) | Some(TokKind::Semi)
         ) {
             self.pos += 1;
         }
+        self.pos > start
     }
 
     /// Peek-only: whether the `{ … }` block starting at the cursor is **followed
@@ -85,6 +92,19 @@ impl<'t> Cursor<'t> {
             i += 1;
         }
         matches!(self.toks.get(i).map(|t| &t.kind), Some(TokKind::LBrace))
+    }
+
+    /// Whether the token immediately behind the cursor is a closing `}`. The
+    /// grammar's statement-separator check uses this because a closing `}` is
+    /// itself a valid entry terminator (ADR-0007 §2.2): a block-terminated
+    /// statement may be followed by another on the same line with no `;`/newline
+    /// (e.g. `times 1 { break }run_cmd "x"`), so a preceding `}` counts as a
+    /// separator. Returns `false` at the start of the stream.
+    pub(crate) fn prev_is_close_brace(&self) -> bool {
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.toks.get(i))
+            .is_some_and(|t| matches!(t.kind, TokKind::RBrace))
     }
 
     /// The line of the current token, or the last token's line at end of input.

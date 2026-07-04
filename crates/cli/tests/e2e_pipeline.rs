@@ -166,7 +166,7 @@ fn run_pipeline(dir: &Path, stub_dir: &Path, sentinel: &str) -> std::process::Ou
 /// The marker is touched **after** `run_agent` returns, so once it exists the agent
 /// (and thus the skill's comment POST) has completed. Only the first fire does work.
 const RUN_AGENT_BODY: &str =
-    r#"if run_cmd "test ! -f done.marker" { run_agent poster run_cmd "touch done.marker" }"#;
+    r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "touch done.marker" }"#;
 
 /// Pick → `run_agent` → skill → forge write, end to end. The loopback lists an
 /// eligible issue, afkd claims it (assignee `PATCH bot`), the `on_trigger` body runs
@@ -244,7 +244,7 @@ fn run_agent_runs_to_completion_and_the_sequence_proceeds() {
     }
     let forge = forge();
     let stub = stub_claude_dir(COMMENT);
-    let body = r#"if run_cmd "test ! -f done.marker" { run_agent poster run_cmd "echo proceeded > after.txt" run_cmd "touch done.marker" }"#;
+    let body = r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "echo proceeded > after.txt"; run_cmd "touch done.marker" }"#;
     let dir = dir_for_pipeline(&forge, r#"on_pick { assign_me }"#, body);
 
     let out = run_pipeline(dir.path(), stub.path(), DONE);

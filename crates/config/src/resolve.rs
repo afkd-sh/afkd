@@ -395,18 +395,18 @@ mod tests {
     // --- K. env & includes (file/loader level) ---------------------------------
 
     /// K103/K105: a service `env { … }` baseline parses its bindings whether they
-    /// are space- or `;`-separated on one line or newline-separated, and an empty
-    /// block is allowed; each binding value is stored verbatim (no interpolation at
-    /// the config layer, ADR-0023).
+    /// are `;`-separated on one line or newline-separated, and an empty block is
+    /// allowed; each binding value is stored verbatim (no interpolation at the
+    /// config layer, ADR-0023). Two bindings packed on one line with only
+    /// whitespace are a `MissingSeparator` fault (ADR-0007 §2.2) — the separator
+    /// requirement covers env bindings like every other in-block loop.
     #[test]
     fn env_block_spacing_and_emptiness() {
-        let one_line =
-            load("service s { trigger interval { every 1h } env { A \"1\" B \"2\" } }").unwrap();
         let semis =
             load("service s { trigger interval { every 1h } env { A \"1\"; B \"2\" } }").unwrap();
         let newlines =
             load("service s { trigger interval { every 1h } env {\nA \"1\"\nB \"2\"\n} }").unwrap();
-        for cfg in [&one_line, &semis, &newlines] {
+        for cfg in [&semis, &newlines] {
             let names: Vec<&str> = cfg.services[0]
                 .env
                 .iter()
@@ -414,6 +414,12 @@ mod tests {
                 .collect();
             assert_eq!(names, vec!["A", "B"]);
         }
+        // Space-only separation between two bindings is now rejected.
+        assert!(matches!(
+            load("service s { trigger interval { every 1h } env { A \"1\" B \"2\" } }")
+                .unwrap_err(),
+            ConfigError::MissingSeparator { .. }
+        ));
         // K104: a `$`-bearing value is stored verbatim (interpolation, if any, is a
         // later concern — the config layer neither expands nor rejects it).
         let interp =
@@ -429,7 +435,7 @@ mod tests {
     #[test]
     fn env_duplicate_and_bad_name_fault() {
         assert!(matches!(
-            load("service s { trigger interval { every 1h } env { FOO \"1\" FOO \"2\" } }")
+            load("service s { trigger interval { every 1h } env { FOO \"1\"; FOO \"2\" } }")
                 .unwrap_err(),
             ConfigError::DuplicateEnvKey { .. }
         ));

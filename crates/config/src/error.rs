@@ -118,6 +118,21 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// Two statements inside a `{ … }` block were packed onto one line with no
+    /// separator between them. The statement terminator (`;`, a newline, or the
+    /// closing `}`) is required between consecutive statements (ADR-0007 §2.2); a
+    /// `;` is only needed to pack entries onto one line, but it *is* needed. The
+    /// message names both the cause and the fix, and carries the abutting
+    /// statement's line.
+    #[error(
+        "missing statement separator: entries on one line must be separated by \
+         `;` or a newline (line {line})"
+    )]
+    MissingSeparator {
+        /// Line of the second statement that lacked a leading separator.
+        line: usize,
+    },
+
     /// Step blocks (`times`/`if`/`in_worktree`/`in_sandbox`) nest past the parser's
     /// depth limit. A backstop against deeply nested input overflowing the
     /// recursive-descent stack; a clean fault rather than a process abort.
@@ -540,6 +555,7 @@ mod tests {
         // A fault that carries no suggestion field at all answers None.
         assert_eq!(ConfigError::UnclosedBlock { line: 7 }.suggestion(), None);
         assert_eq!(ConfigError::StrayComma { line: 2 }.suggestion(), None);
+        assert_eq!(ConfigError::MissingSeparator { line: 3 }.suggestion(), None);
     }
 
     /// The `IncludeCycle` Display joins the include chain with ` -> ` arrows via

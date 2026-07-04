@@ -213,7 +213,7 @@ const GITEA_RIVAL_REREAD: &str =
 const GITLAB_WON_REREAD: &str = r#"{"iid":1,"assignees":[{"id":1,"username":"me/bot"}]}"#;
 
 /// The idempotent guarded body: only the first fire does work and touches the marker.
-const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt" run_cmd "touch done.marker" }"#;
+const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt"; run_cmd "touch done.marker" }"#;
 
 /// Spawn the service, watch for `marker` to stay **absent** through a bounded
 /// window (proving no fire), then quit and assert a clean drain. Copied from
@@ -432,7 +432,7 @@ fn pr_review_faulting_run_applies_on_fail() {
     let dir = dir_for_review(
         &forge,
         r#"on_fail { unassign }"#,
-        r#"run_cmd "touch fired.marker" run_cmd "false""#,
+        r#"run_cmd "touch fired.marker"; run_cmd "false""#,
         gitea_review_config,
     );
 
