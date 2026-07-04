@@ -3165,6 +3165,11 @@ fn send_message_script() -> PathBuf {
     telegram_script("send_message.py")
 }
 
+/// The repo's bundled `send_file.py`.
+fn send_file_script() -> PathBuf {
+    telegram_script("send_file.py")
+}
+
 /// The repo's bundled `list_messages.py`.
 fn list_messages_script() -> PathBuf {
     telegram_script("list_messages.py")
@@ -3495,6 +3500,355 @@ fn send_message_honors_retry_after() {
     );
     let requests = captured.lock().unwrap().clone();
     assert_eq!(requests.len(), 2, "the chunk was retried after the 429");
+}
+
+// --- The bundled `send_file.py` uploader (skill helper behavior) --------------
+//
+// Direct behavior tests for `send_file.py`, invoked exactly as the
+// `send_message_*` tests are: `python3 <script>` with `env_clear()`, a preserved
+// PATH, creds via env, and the loopback `TELEGRAM_API_BASE` seam. File fixtures
+// are written into a `TempDir`; a small ASCII fixture and ASCII multipart framing
+// round-trip cleanly through the string-based capturing stubs.
+
+#[test]
+fn send_file_errors_without_a_path() {
+    // No positional path ⇒ exit 2 with a usage line, before any network.
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(2), "missing path exits 2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a file path is required"),
+        "stderr carries a usage line: {stderr:?}"
+    );
+}
+
+#[test]
+fn send_file_errors_without_credentials() {
+    // A real file is present but neither credential is set ⇒ exit 1 naming both
+    // missing vars, before any network.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "hello").expect("write fixture");
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(1), "missing creds exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TELEGRAM_BOT_TOKEN") && stderr.contains("TELEGRAM_CHAT_ID"),
+        "stderr names the missing credentials: {stderr:?}"
+    );
+}
+
+#[test]
+fn send_file_errors_without_a_chat_id() {
+    // Token set, but no --chat-id and no TELEGRAM_CHAT_ID ⇒ exit 1 naming exactly
+    // the missing chat var.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "hello").expect("write fixture");
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(1), "missing chat id exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("TELEGRAM_CHAT_ID") && !stderr.contains("TELEGRAM_BOT_TOKEN"),
+        "stderr names exactly the missing chat id: {stderr:?}"
+    );
+}
+
+#[test]
+fn send_file_posts_document_multipart() {
+    // Happy path through the base seam: the script POSTs multipart/form-data to
+    // /bot<token>/sendDocument with the file bytes in the `document` part and the
+    // chat_id set, exits 0 with its confirmation line, and never leaks the token.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "the artifact bytes").expect("write fixture");
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "secrettoken")
+        .env("TELEGRAM_CHAT_ID", "987654")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert!(
+        out.status.success(),
+        "the upload succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("/botsecrettoken/sendDocument"),
+        "the token is in the request path: {request:?}"
+    );
+    assert!(
+        request.contains("multipart/form-data"),
+        "the body is multipart: {request:?}"
+    );
+    assert!(
+        request.contains(r#"name="document"; filename="report.txt""#),
+        "the file part names the basename: {request:?}"
+    );
+    assert!(
+        request.contains("the artifact bytes"),
+        "the file bytes are in the body: {request:?}"
+    );
+    assert!(
+        request.contains(r#"name="chat_id""#) && request.contains("987654"),
+        "the chat_id part carries the chat: {request:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("sent report.txt to chat 987654"),
+        "the confirmation line: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("secrettoken"),
+        "the token never appears in stdout: {stdout:?}"
+    );
+}
+
+#[test]
+fn send_file_caption_and_chat_id_flag() {
+    // --caption attaches a caption part; --chat-id wins over the env fallback.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("log.txt");
+    std::fs::write(&path, "content").expect("write fixture");
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .arg("--caption")
+        .arg("hi")
+        .arg("--chat-id")
+        .arg("55555")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "987654")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert!(
+        out.status.success(),
+        "the upload succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains(r#"name="caption""#) && request.contains("hi"),
+        "the caption part carries the text: {request:?}"
+    );
+    assert!(
+        request.contains("55555") && !request.contains("987654"),
+        "the flag chat id is sent, not the env one: {request:?}"
+    );
+}
+
+#[test]
+fn send_file_rejects_a_missing_path() {
+    // A nonexistent path ⇒ exit 1 with a clear message and no upload attempted
+    // (the captured request stays empty).
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("does-not-exist.txt");
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(1), "a missing path exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no such file"),
+        "stderr is clear about the missing file: {stderr:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "no upload was attempted"
+    );
+}
+
+#[test]
+fn send_file_rejects_a_directory() {
+    // A directory path ⇒ exit 1 with a clear message and no upload attempted.
+    let dir = TempDir::new().expect("tempdir");
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(dir.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(1), "a directory exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not a regular file"),
+        "stderr is clear about the non-regular file: {stderr:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "no upload was attempted"
+    );
+}
+
+#[test]
+fn send_file_rejects_an_oversized_file() {
+    // A file over the 50 MB cap ⇒ exit 1 with a clear message and no upload. The
+    // fixture is sparse (set_len), so getsize sees the logical size cheaply.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("huge.bin");
+    let file = std::fs::File::create(&path).expect("create fixture");
+    file.set_len(50 * 1024 * 1024 + 1).expect("grow fixture");
+    drop(file);
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert_eq!(out.status.code(), Some(1), "an oversized file exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("larger than the 50 MB"),
+        "stderr is clear about the size cap: {stderr:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "no upload was attempted"
+    );
+}
+
+#[test]
+fn send_file_truncates_a_long_caption() {
+    // A caption over the 1024-char cap is truncated to 1024: the captured caption
+    // part carries the leading a-run and NOT the trailing b tail.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "content").expect("write fixture");
+    let caption = format!("{}{}", "a".repeat(1024), "b".repeat(100));
+    let (base, captured) = serve_once_capturing("200 OK", r#"{"ok":true}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .arg("--caption")
+        .arg(&caption)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert!(
+        out.status.success(),
+        "the upload succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = captured.lock().unwrap().clone();
+    assert!(
+        request.contains("aaaa") && !request.contains("bbbb"),
+        "the caption is truncated to the leading run: {request:?}"
+    );
+}
+
+#[test]
+fn send_file_honors_retry_after() {
+    // A 429 carrying retry_after ⇒ the uploader waits and retries the same upload,
+    // ultimately succeeding (two requests: the refused one, then the retry).
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "content").expect("write fixture");
+    let (base, captured) = serve_seq_capturing(&[
+        (
+            "429 Too Many Requests",
+            r#"{"ok":false,"parameters":{"retry_after":1}}"#,
+        ),
+        ("200 OK", r#"{"ok":true}"#),
+    ]);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert!(
+        out.status.success(),
+        "the retried upload succeeded: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "the upload was retried after the 429");
+}
+
+#[test]
+fn send_file_surfaces_an_http_failure() {
+    // A non-2xx reply ⇒ the uploader exits non-zero with a stderr failure line and
+    // issues exactly one request (fail-loud, no blind retry).
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, "content").expect("write fixture");
+    let (base, captured) = serve_once_capturing("403 Forbidden", r#"{"ok":false}"#);
+    let out = StdCommand::new("python3")
+        .arg(send_file_script())
+        .arg(&path)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("TELEGRAM_BOT_TOKEN", "t")
+        .env("TELEGRAM_CHAT_ID", "c")
+        .env("TELEGRAM_API_BASE", base)
+        .output()
+        .expect("run send_file.py");
+    assert!(!out.status.success(), "a non-2xx reply is a failure");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("failed to send"),
+        "stderr carries a failure line: {stderr:?}"
+    );
+    assert!(
+        !captured.lock().unwrap().is_empty(),
+        "the one request was made"
+    );
 }
 
 // --- The bundled `list_messages.py` reader (skill helper behavior) ------------

@@ -268,6 +268,46 @@ fn telegram_send_message_posts_to_the_bot_api() {
     );
 }
 
+/// `send_file.py` POSTs the file to the Bot API's `sendDocument` — asserted by
+/// the multipart body the loopback received (the file bytes) plus the stdout
+/// marker. Proves the base-URL seam and multipart request shape end-to-end.
+#[test]
+fn telegram_send_file_posts_to_the_bot_api() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let bot = Loopback::builder()
+        .post("/botT/sendDocument", r#"{"ok":true}"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let fixture = tempfile::TempDir::new().expect("tempdir for the fixture");
+    let path = fixture.path().join("report.txt");
+    std::fs::write(&path, "the artifact bytes").expect("write fixture");
+
+    let out = run_skill(
+        "telegram/send_file.py",
+        bin.path(),
+        &[
+            ("TELEGRAM_API_BASE", bot.base_url()),
+            ("TELEGRAM_BOT_TOKEN", "T"),
+            ("TELEGRAM_CHAT_ID", "42"),
+        ],
+        &[path.to_str().expect("utf-8 path")],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("sent report.txt to chat 42"),
+        "stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        bot.saw_body("POST", "/sendDocument", "the artifact bytes"),
+        "the bot API received the file bytes in a multipart body"
+    );
+}
+
 /// `list_messages.py` GETs `getUpdates` and renders each pending message —
 /// asserted by the message text on stdout and the read request the bot received.
 #[test]

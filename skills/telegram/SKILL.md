@@ -1,7 +1,7 @@
 ---
 name: telegram
-description: Send a Telegram message and read the messages the bot has received. Send to report a meaningful event — a finished plan, a blocker you could not resolve, or a decision that changed the approach (those events only, not routine chatter). Read to check whether a human has messaged the bot before deciding how to proceed.
-allowed-tools: Bash(*/send_message.py *), Bash(*/list_messages.py *), Bash(*/list_messages.py)
+description: Send a Telegram message, send a file, and read the messages the bot has received. Send a message to report a meaningful event — a finished plan, a blocker you could not resolve, or a decision that changed the approach (those events only, not routine chatter). Send a file to attach a report, log, or generated artifact that is the evidence for such an event (those events only, not routine file dumps). Read to check whether a human has messaged the bot before deciding how to proceed.
+allowed-tools: Bash(*/send_message.py *), Bash(*/send_file.py *), Bash(*/list_messages.py *), Bash(*/list_messages.py)
 requires-executables: [python3]
 ---
 
@@ -14,6 +14,27 @@ Run the bundled helper, passing your message as its single argument:
 A message longer than Telegram's 4096-char cap is split into ordered chunks,
 each sent as its own message; a `429` rate-limit reply is honored (wait, then
 retry the chunk).
+
+## Send a file
+
+Run the bundled uploader, passing the path to the file as its argument:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/telegram/send_file.py" "/path/to/file"`
+
+It uploads the file to the chat via `sendDocument`, preserving the bytes as-is.
+The recipient sees the file's basename.
+
+Optional flags:
+
+- `--caption "text"` — a caption to accompany the document. A caption longer
+  than Telegram's 1024-char cap is truncated to 1024 (the file still goes
+  through); this cap is distinct from the 4096-char message cap.
+- `--chat-id ID` — the recipient chat (overrides the `TELEGRAM_CHAT_ID` env
+  fallback).
+
+A file larger than the ~50 MB Bot API upload cap fails cleanly before any
+upload; a `429` rate-limit reply is honored (wait, then retry). Attach a file
+only as the evidence for a meaningful event, not for routine file dumps.
 
 ## Read recent messages sent to the bot
 
@@ -49,12 +70,12 @@ Bash-tool subprocesses (ADR-0017 §5).
 
 ## Required environment
 
-Both helpers read their credentials from the environment; you do not pass them:
+The helpers read their credentials from the environment; you do not pass them:
 
-- `TELEGRAM_BOT_TOKEN` — the Bot API token. Required by both helpers.
-- `TELEGRAM_CHAT_ID` — the recipient chat id. Required to **send** (unless you
-  pass `--chat-id`); for the reader it is an optional filter fallback (set ⇒ only
-  that chat's messages are shown).
+- `TELEGRAM_BOT_TOKEN` — the Bot API token. Required by every helper.
+- `TELEGRAM_CHAT_ID` — the recipient chat id. Required to **send** a message or a
+  file (unless you pass `--chat-id`); for the reader it is an optional filter
+  fallback (set ⇒ only that chat's messages are shown).
 
 A helper exits non-zero and names the missing variable when a required value is
 unset.

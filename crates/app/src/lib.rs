@@ -3310,6 +3310,7 @@ mod tests {
         "sys",
         "time",
         "urllib",
+        "uuid",
     ];
 
     /// The top-level module names a Python source imports (ADR-0044 enforcement):
@@ -3886,6 +3887,7 @@ from . import helper
             .collect();
         assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
         assert!(names.iter().any(|n| n == "send_message.py"), "{names:?}");
+        assert!(names.iter().any(|n| n == "send_file.py"), "{names:?}");
         assert!(names.iter().any(|n| n == "list_messages.py"), "{names:?}");
     }
 
