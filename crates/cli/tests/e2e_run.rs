@@ -12,8 +12,8 @@
 //! Scope: `interval`, `run_cmd`, `times`, `if`, `break`, `in_parallel`, `sleep`,
 //! the `daily`/`hourly` wall-clock triggers (fired deterministically via the
 //! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
-//! `in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested together**
-//! (no `run_agent`, no `trello`).
+//! `in_env`/`in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested
+//! together** (no `run_agent`, no `trello`).
 
 mod common;
 
@@ -410,6 +410,94 @@ fn worktree_sandbox_and_parallel_nest_together() {
     );
     // The parallel writes landed inside the throwaway worktree copy (torn down), not
     // the main checkout — proving worktree wrapped sandbox wrapped parallel.
+    assert!(
+        !dir.path().join("a.txt").exists(),
+        "`a.txt` stayed inside the worktree copy, absent from the main checkout"
+    );
+    assert!(
+        !dir.path().join("b.txt").exists(),
+        "`b.txt` stayed inside the worktree copy, absent from the main checkout"
+    );
+}
+
+/// A **4-level** nest, `in_env > in_worktree HEAD > in_sandbox locked >
+/// in_parallel`, composes through the whole binary. `in_env` is outermost (a pure
+/// binding push, no spawn) so the un-confined `git` spawn that cuts the worktree
+/// copy sits *inside* `in_env` but *outside* `in_sandbox`, mirroring the 3-level
+/// test's "worktree outer, sandbox middle" rationale.
+///
+/// Because the inner parallel writes land in the throwaway worktree copy (torn
+/// down), the binding cannot be proven by reading a value from the main dir — so the
+/// proof is **behavioural**: each innermost `run_cmd` is `test "$K" = v &&
+/// echo … > …`. If `$K` were unset/wrong, `test` exits non-zero, `&&` short-circuits,
+/// the `run_cmd` faults, the fault propagates up through parallel → sandbox →
+/// worktree → env, the sequence aborts **before** `touch done.marker`, `DONE` never
+/// appears, and `run_observing` panics on the sentinel timeout — so this test cannot
+/// pass with the binding silently absent. `DONE`'s appearance therefore carries
+/// double duty: clean unwind of the whole stack **and** the binding reaching the
+/// innermost confined command.
+///
+/// Gated (loud-skip, in this order) on `git_available` (worktree needs `HEAD`),
+/// `bwrap_available`, and the `sandbox_confinement_usable` preflight (which also
+/// skips when `bwrap` is present but user namespaces are denied) — identical to the
+/// 3-level test, so a git-less / bwrap-less / userns-denied host stays green.
+#[test]
+fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
+    if !git_available() {
+        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
+        return;
+    }
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none; read_only "/usr" "/etc" }
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo outside > outside.txt"
+              in_env { K "v" } {
+                in_worktree HEAD {
+                  in_sandbox locked {
+                    in_parallel {
+                      run_cmd "test \"$K\" = v && echo a > a.txt"
+                      run_cmd "test \"$K\" = v && echo b > b.txt"
+                    }
+                  }
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+    git_init_repo(dir.path());
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    // The on_trigger ran at the outer level (before the nest).
+    assert_eq!(read_trimmed(dir.path(), "outside.txt"), "outside");
+    // `DONE` (touched *outside* the worktree, after the nest) is `run_observing`'s
+    // sentinel: its presence proves the whole 4-level stack unwound without fault —
+    // and, via the `test "$K" = v` gate on the innermost fires, that the binding
+    // reached the confined command (a wrong/absent `$K` would have faulted the
+    // sequence before this touch).
+    assert!(
+        dir.path().join(DONE).exists(),
+        "every nested scope completed and the binding reached the innermost command"
+    );
+    // The parallel writes landed inside the throwaway worktree copy (torn down), not
+    // the main checkout — proving worktree isolation held under the deeper nest.
     assert!(
         !dir.path().join("a.txt").exists(),
         "`a.txt` stayed inside the worktree copy, absent from the main checkout"

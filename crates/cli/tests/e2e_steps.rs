@@ -79,6 +79,130 @@ fn in_env_binding_is_visible_to_run_cmd() {
     );
 }
 
+/// An `in_env` binding stays visible on **every** iteration of a nested `times`
+/// loop — the boundary the container step introduces (looping the body) must not
+/// drop the binding pushed outside it. Two iterations each `printf '%s' "$K"` (no
+/// newline) append to `out`, so a binding present on both yields exactly `"vv"`.
+/// The `== "vv"` check is load-bearing: a binding missing on either pass
+/// would leave `"v"` or `""`, never `"vv"`. The first-fire guard makes the whole
+/// body run once overall, so the `>>` accumulation is deterministic regardless of
+/// how many times the interval fires. No external capability — runs anywhere.
+#[test]
+fn in_env_binding_reaches_every_times_iteration() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_env { K "v" } {
+                times 2 { run_cmd "printf '%s' \"$K\" >> out" }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "out"),
+        "vv",
+        "the in_env binding was visible on every times iteration"
+    );
+}
+
+/// An `in_env` binding reaches **every** branch of a nested `in_parallel` fan-out.
+/// The two branches write **distinct** files (`a`, `b`) — no write-collision, and
+/// ordering is irrelevant since each is asserted independently. Asserting both
+/// `a == "v"` **and** `b == "v"` proves the binding crossed the fan-out into every
+/// branch: a branch that missed the binding would leave its file empty. No
+/// external capability — runs anywhere.
+#[test]
+fn in_env_binding_reaches_every_parallel_branch() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_env { K "v" } {
+                in_parallel {
+                  run_cmd "printf '%s' \"$K\" > a"
+                  run_cmd "printf '%s' \"$K\" > b"
+                }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "a"),
+        "v",
+        "the in_env binding reached the first parallel branch"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "b"),
+        "v",
+        "the in_env binding reached the second parallel branch"
+    );
+}
+
+/// An `in_env` binding survives the `in_sandbox locked` confinement push: the
+/// binding is pushed *outside* the sandbox, and the confined `run_cmd` inside must
+/// still see `$K`. The confined CWD is the run dir (absolute), so `out` lands in the
+/// main dir and survives — a **direct value read** (`out == "v"`) is the proof the
+/// binding crossed the `bwrap` boundary. Gated (loud-skip, in this order) on
+/// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also
+/// skips when `bwrap` is present but user namespaces are denied); **no**
+/// `git_available` — there is no worktree/HEAD here.
+#[test]
+fn in_env_binding_crosses_the_sandbox_push() {
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none; read_only "/usr" "/etc" }
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              in_env { K "v" } {
+                in_sandbox locked { run_cmd "printf '%s' \"$K\" > out" }
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "out"),
+        "v",
+        "the in_env binding crossed the sandbox confinement push"
+    );
+}
+
 /// A `run_agent NAME` whose `NAME` names a defined top-level `agent` (with a
 /// `worker claude { }` block) validates cleanly (exit 0): resolution routes
 /// through the whole load path without ever spawning a worker. The e2e
