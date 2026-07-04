@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 
+use crate::client::TRELLO_BASE;
+
 /// Where a moved card lands in its destination list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListPosition {
@@ -54,6 +56,10 @@ pub struct BoardConfig {
     pub board_address: String,
     /// Board identity derived from the address (segment after the board marker).
     pub board_id: String,
+    /// API base the client is pointed at; defaults to the public Trello REST base
+    /// (`TRELLO_BASE`). A testability seam, not a user-facing knob — a
+    /// Trello board only ever lives at the public API.
+    pub base_url: String,
     /// API key used to reach the board (empty when not given).
     pub api_key: String,
     /// Token used to reach the board (empty when not given).
@@ -83,6 +89,7 @@ impl std::fmt::Debug for BoardConfig {
         f.debug_struct("BoardConfig")
             .field("board_address", &self.board_address)
             .field("board_id", &self.board_id)
+            .field("base_url", &self.base_url)
             .field("api_key", &redact(&self.api_key))
             .field("token", &redact(&self.token))
             .field("pick_from", &self.pick_from)
@@ -100,6 +107,7 @@ impl std::fmt::Debug for BoardConfig {
 /// "did you mean …?" hint (the ADR-0004 §3 strictness, relocated here).
 const ALLOWED_KEYS: &[&str] = &[
     "board",
+    "base_url",
     "api_key",
     "token",
     "pick_from",
@@ -122,6 +130,10 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
     Ok(BoardConfig {
         board_address,
         board_id,
+        base_url: settings
+            .opt_scalar("base_url")
+            .map(str::to_string)
+            .unwrap_or_else(|| TRELLO_BASE.to_string()),
         api_key: settings
             .opt_scalar("api_key")
             .unwrap_or_default()
@@ -382,6 +394,20 @@ mod tests {
                 position: ListPosition::Top,
             }]
         );
+    }
+
+    #[test]
+    fn base_url_defaults_to_public_api_and_is_read() {
+        // Omitting the key yields the real public REST base, so an existing config
+        // is byte-for-byte unchanged; giving it redirects the client (the test seam).
+        let default = board_config(&SettingsTree::default()).expect("valid");
+        assert_eq!(default.base_url, TRELLO_BASE);
+        let redirected = board_config(&SettingsTree::from_entries(vec![scalar(
+            "base_url",
+            "http://127.0.0.1:9",
+        )]))
+        .expect("valid");
+        assert_eq!(redirected.base_url, "http://127.0.0.1:9");
     }
 
     #[test]

@@ -13,9 +13,10 @@
 //! / `Gitlab::new(base_url, token)` / `Github::new(host, token)` — a non-`github.com`
 //! host resolves to the GHES `…/api/v3` base). The one-layer-down parallels that
 //! drive each trigger struct directly live in `crates/{gitea,gitlab,github}/tests/
-//! forge_lifecycle.rs`. Trello is the only trigger left at integration level (see
-//! `crates/trello/tests/`); its binary-e2e gap is recorded in
-//! `docs/test-coverage-matrix.md` (its trigger config has no `base_url`).
+//! forge_lifecycle.rs`. Trello now carries the same seam: its trigger config takes a
+//! `base_url` (the factory builds `TrelloClient::with_base(cfg.base_url, …)`), so it
+//! is binary-e2e'd here alongside the forges — no trigger is left at integration-only
+//! level for the binary-e2e gap (`MockBoard` remains its unit-level seam).
 //!
 //! These reuse the sentinel-guard + `wait_or_kill` idioms from `common`, so the
 //! observable artifact is invariant to how many times the interval polls.
@@ -288,6 +289,189 @@ fn gitea_lost_claim_releases_and_does_not_fire() {
     assert!(
         forge.saw("GET", "/issues/1"),
         "the claim re-read happened (the race was actually run)"
+    );
+}
+
+// --- Trello ----------------------------------------------------------------
+//
+// The trello factory builds `TrelloClient::with_base(cfg.base_url, key, token)`;
+// the loopback base carries no `/1` suffix, so paths route directly off
+// `/boards/…`, `/lists/…`, `/cards/…`. Claim is a **comment** posted to the card
+// (`POST …/actions/comments`), release a `DELETE …/actions/<id>/comments`. Won vs
+// lost is decided entirely by the re-read (`GET …/actions`) plus the id the POST
+// hands back — no real clock is read: every post time is recovered from the
+// 8-hex-digit ObjectId prefix in the JSON. The one-layer-down parallels driving
+// the trigger struct directly live in `crates/trello/tests/`.
+
+/// The two fabricated claim ids. Both post times come from the ObjectId's leading
+/// 8 hex digits (`object_id_timestamp`), so they are hermetic — no wall clock. The
+/// rival's prefix is one second **earlier** than ours (`0x5f000000` < `0x5f000001`)
+/// and well within the 1 h claim lifetime, so a live rival strictly precedes us.
+const OURS: &str = "5f0000010000000000000001";
+const RIVAL: &str = "5f0000000000000000000002";
+
+/// The base config for a trello-triggered service rooted at `dir`, pointing the
+/// factory's client at the loopback `forge` via the new `base_url` seam. The
+/// `board` URL's `/b/BID/` segment is what `derive_board_id` reduces to `BID`.
+fn trello_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str) -> String {
+    format!(
+        r#"
+        service worker {{
+          root "{root}"
+          trigger trello {{
+            base_url "{base}"
+            board "https://trello.com/b/BID/x"
+            api_key "KEY"
+            token "TOKEN"
+            pick_from "Up for Grabs"
+            poll_interval 100ms
+            {lifecycle}
+          }}
+          on_trigger {{ {on_trigger} }}
+        }}
+        "#,
+        root = dir.display(),
+        base = forge.base_url(),
+    )
+}
+
+/// A controlled `$HOME`/root tempdir seeded with a trello-triggered config built
+/// from its own path (so the marker lands in the service root).
+fn dir_for_trello(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfile::TempDir {
+    let dir = dir_with_config("placeholder");
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        trello_config(dir.path(), forge, lifecycle, on_trigger),
+    )
+    .expect("write trello config");
+    dir
+}
+
+/// A trello loopback forge that resolves the `Up for Grabs` source list, lists one
+/// card, answers the claim `POST` with our comment id (`OURS`), and answers the
+/// claim re-read (`GET …/actions`) with `reread_body` — the sole knob that decides
+/// won vs lost. Every claim entry's `data.text` starts with `[afkd-claim]` so the
+/// trigger's `is_claim` recognises it. The release `DELETE …/actions/<id>/comments`
+/// and the run-end `[afkd-ran]` watermark `POST` ride the routes below (their
+/// return values are only logged).
+fn trello_forge_reread(reread_body: &str) -> Loopback {
+    Loopback::builder()
+        .get(
+            "/boards/BID/lists",
+            r#"[{"id":"L1","name":"Up for Grabs"}]"#,
+        )
+        .get(
+            "/lists/L1/cards",
+            r#"[{"id":"CARD","name":"Fix","desc":"do it"}]"#,
+        )
+        .post(
+            "/cards/CARD/actions/comments",
+            &format!(r#"{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}"#),
+        )
+        .get("/cards/CARD/actions", reread_body)
+        // The release delete; the default `[]` would serve it too, but the explicit
+        // route documents the lost-race intent.
+        .delete(&format!("/cards/CARD/actions/{OURS}/comments"), "{}")
+        .start()
+}
+
+/// The won re-read: our claim is the sole live comment, so `wins_claim` wins it.
+fn trello_forge_won() -> Loopback {
+    trello_forge_reread(&format!(
+        r#"[{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#
+    ))
+}
+
+/// The lost re-read: an **earlier**, still-live rival claim precedes ours, so
+/// `wins_claim` returns false and the claim is released.
+fn trello_forge_lost() -> Loopback {
+    trello_forge_reread(&format!(
+        r#"[{{"id":"{RIVAL}","data":{{"text":"[afkd-claim] owner=rival"}}}},{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#
+    ))
+}
+
+/// Poll → claim: an eligible card is claimed (a comment `POST` on the card) and its
+/// `on_trigger` body runs, producing the marker — all through the real binary
+/// against the loopback forge. The `base_url` seam is what lets the spawned binary
+/// reach the loopback at all.
+///
+/// The trello claim settle is a fixed ~10 s (`DEFAULT_SETTLE`, not config-driven),
+/// which is too tight against `run_observing`'s 10 s sentinel budget, so this test
+/// spawns directly (like `expect_no_fire`) and waits with a generous 15 s budget.
+/// The won run must not be quit before it fires, so we wait for `DONE` *then* `q`.
+#[test]
+fn trello_poll_claims_an_eligible_card_and_runs_it() {
+    let forge = trello_forge_won();
+    let dir = dir_for_trello(&forge, "", GUARDED_BODY);
+
+    let (child, pty) = spawn_run(dir.path());
+    // Wait past the ~10 s settle for the win to fire, then quit and drain.
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(15));
+    pty.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        fired,
+        "the won claim never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(read_trimmed(dir.path(), "out.txt"), "fired");
+    assert!(
+        forge.saw("GET", "/lists/L1/cards"),
+        "the source list was resolved and its cards listed"
+    );
+    assert!(
+        forge.saw("POST", "/cards/CARD/actions/comments"),
+        "the claim comment was posted"
+    );
+}
+
+/// Claim lost → no fire, claim released: the re-read shows an **earlier**, still-live
+/// rival claim, so `wins_claim` returns false, the claim comment is released
+/// (`DELETE …/actions/<id>/comments`), and no fire happens.
+///
+/// The lost discriminator is weaker than the forge triggers': trello deletes the
+/// claim comment on **both** the won (release + `[afkd-ran]` watermark) and lost
+/// (release) paths, so a bare "a DELETE happened" does not discriminate. The proof
+/// is therefore **(release DELETE seen) ∧ (marker absent)** — distinctive only
+/// because a *won* run would have written `DONE`. The no-fire check must be made
+/// **after** waiting past the settle for the DELETE: an interrupt during the settle
+/// (`try_claim_next`'s `Interrupted` arm) *also* deletes the claim, so we wait for
+/// the release DELETE (which only appears after the ~10 s settle and the losing
+/// re-read) and only then quit — the observed DELETE is the lost-race release, not
+/// an abandon delete. Do not "simplify" this to a short no-fire window: even a won
+/// run has not fired by then.
+#[test]
+fn trello_lost_claim_releases_and_does_not_fire() {
+    let forge = trello_forge_lost();
+    let dir = dir_for_trello(&forge, "", GUARDED_BODY);
+
+    let (child, pty) = spawn_run(dir.path());
+    // Let the settle complete: the release DELETE only appears after the ~10 s
+    // settle and the losing re-read, so it is the lost-race release, not an abandon.
+    let released = forge.wait_saw("DELETE", "/cards/CARD/actions/", Duration::from_secs(15));
+    pty.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        released,
+        "the lost claim released its claim comment (the DELETE by id)"
+    );
+    // It reached and lost the race: the claim POST and the re-read fired.
+    assert!(
+        forge.saw("POST", "/cards/CARD/actions/comments"),
+        "the claim was attempted (comment posted) before losing"
+    );
+    assert!(
+        forge.saw("GET", "/cards/CARD/actions"),
+        "the claim re-read happened (the race was actually run)"
+    );
+    // The lost-race half of the discriminator: no fire, so the marker is absent.
+    assert!(
+        !dir.path().join(DONE).exists(),
+        "a lost claim never fires, so the marker stays absent"
     );
 }
 

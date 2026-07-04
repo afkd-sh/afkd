@@ -957,6 +957,7 @@ mod tests {
         BoardConfig {
             board_address: "https://trello.com/b/BID/x".into(),
             board_id: "BID".into(),
+            base_url: crate::client::TRELLO_BASE.into(),
             api_key: "k".into(),
             token: "t".into(),
             pick_from: "Up for Grabs".into(),

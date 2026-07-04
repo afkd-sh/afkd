@@ -333,7 +333,8 @@ fn trello_trigger_factory(
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = afkd_trello::board_config(settings)
         .map_err(|e| invalid_setting(afkd_trello::TRIGGER_KIND, e))?;
-    let board = TrelloClient::new(cfg.api_key.clone(), cfg.token.clone());
+    let board =
+        TrelloClient::with_base(cfg.base_url.clone(), cfg.api_key.clone(), cfg.token.clone());
     let owner = format!("afkd-{}", std::process::id());
     let trigger = TrelloTrigger::new(
         Box::new(board),

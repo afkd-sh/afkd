@@ -201,6 +201,7 @@ the provider layer.
 | `board`         | `"<url>"`            | board address                          |
 | `api_key`       | `"<key>"`            | Trello API key                         |
 | `token`         | `"<token>"`          | Trello token                           |
+| `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
 | `max_in_flight` | `<n>`                | default `1`                            |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
