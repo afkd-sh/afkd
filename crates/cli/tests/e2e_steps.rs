@@ -602,6 +602,72 @@ fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
     );
 }
 
+/// A `fail` inside a phase workflow propagates across **two** `run_workflow`
+/// levels — the shape (`run → run_workflow orchestrator
+/// → run_workflow phase_a`). `phase_a` fails, and the fault must cross *both*
+/// boundaries: `phase_a → orchestrator` (so the orchestrator's later
+/// `run_workflow phase_b` never runs) and `orchestrator → run` (so the step after
+/// the outer `run_workflow` never runs). The single-level sibling above pins one
+/// boundary; this pins the composition depth.
+///
+/// Same liveness idiom as the sibling: `phase_a_before.marker` (touched by
+/// `phase_a` before its `fail`) both proves the pre-`fail` step ran and gates the
+/// first fire; `alive.marker`, touched *outside* the once-guard, lands on the next
+/// serial fire (the guard now sees the pre-`fail` marker and skips the faulting
+/// block) as the completion sentinel that does not itself depend on the faulting
+/// fire. `phase_b.marker` and `after_orch.marker` absent are the two not-run
+/// markers, one per boundary crossed. No sandbox, so no gating.
+#[test]
+fn fail_in_a_phase_propagates_across_two_run_workflow_levels() {
+    let dir = dir_with_config(
+        r#"
+        workflow phase_a {
+          run_cmd "touch phase_a_before.marker"
+          fail "boom"
+          run_cmd "touch phase_a_after.marker"
+        }
+
+        workflow phase_b {
+          run_cmd "touch phase_b.marker"
+        }
+
+        workflow orchestrator {
+          run_workflow phase_a
+          run_workflow phase_b
+        }
+
+        service worker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f phase_a_before.marker" {
+              run_workflow orchestrator
+              run_cmd "touch after_orch.marker"
+            }
+            run_cmd "touch alive.marker"
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), "alive.marker");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("phase_a_before.marker").exists(),
+        "the step before `fail` in the failing phase ran"
+    );
+    assert!(
+        !dir.path().join("phase_b.marker").exists(),
+        "the orchestrator's later `run_workflow phase_b` must not run \
+         (the fault crossed phase_a → orchestrator)"
+    );
+    assert!(
+        !dir.path().join("after_orch.marker").exists(),
+        "the step after the outer `run_workflow` must not run \
+         (the fault crossed orchestrator → run)"
+    );
+}
+
 /// A `run_cmd "…" { detached true }` step launches the child and returns
 /// immediately (ADR-0040), so the sequence does not block on it. The detached
 /// child busy-waits on `release.marker`, which the sequence touches only *after* a

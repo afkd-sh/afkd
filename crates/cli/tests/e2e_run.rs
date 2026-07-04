@@ -507,3 +507,119 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         "`b.txt` stayed inside the worktree copy, absent from the main checkout"
     );
 }
+
+/// A sandbox pushed at the service `run` level confines commands that live **two
+/// `run_workflow` levels below** it — the shape `run → in_sandbox
+/// locked → run_workflow orchestrator → run_workflow phase_{a,b}`). The sandbox
+/// rides in `ctx`, and `run_workflow` runs each callee in that same `ctx`, so the
+/// phase `run_cmd`s must be confined even though the `in_sandbox` step is two
+/// composition levels up. Distinct from the nesting tests above (which nest
+/// *scope* constructs); here `run_workflow` is the propagation seam.
+///
+/// Each phase does a **permitted** write (`phase_{a,b}.ok` into the confined
+/// read-write cwd) and a **leak probe** to a host-created out-of-grant absolute
+/// path (`{leak}/phase_{a,b}.leak`, each `… 2>/dev/null || true` so the `run_cmd`
+/// still exits 0 — isolating the assertion to the on-disk effect, not the exit
+/// status). The `.ok` markers present prove the composition ran both
+/// `run_workflow` calls two levels deep; the `.leak` files **absent** prove the
+/// confinement reached those phase commands — the discriminating observable an
+/// *unconfined* run would land, where a bare `read_only` write (which also fails
+/// unconfined) would not discriminate.
+///
+/// `work_dir` is **absolute** (a confined spawn binds only absolute paths, so the
+/// confined body needs an absolute writable cwd), so this test builds its home dir
+/// by hand — like `e2e_service_sandbox::service_sandbox_property_confines_…` —
+/// rather than through `dir_with_config`, which cannot bake the temp path into the
+/// config in time. Gated (loud-skip, in this order) on `bwrap_available` then the
+/// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
+/// but user namespaces are denied); **no** `git_available` — there is no worktree
+/// here — so a bwrap-less / userns-denied host stays green.
+#[test]
+fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
+    if !bwrap_available() {
+        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        return;
+    }
+    if !sandbox_confinement_usable() {
+        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
+        return;
+    }
+
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = home.path().join(".afkd");
+    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    // The service working dir (granted read-write, structurally) — absolute so the
+    // confiner can bind it, and the cwd where the confined phase writes land.
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("mk work");
+    // An out-of-grant zone: created on the host so a leak would be visible, but never
+    // named in the policy and not bound — so every confined write to it must fail.
+    let leak = home.path().join("leakzone");
+    std::fs::create_dir_all(&leak).expect("mk leakzone");
+
+    // The `run` once-guard keeps the marker set idempotent across however many times
+    // the 200ms interval fires: only the first fire enters the sandbox nest.
+    let config = format!(
+        r#"
+        sandbox locked {{ network none; read_only "/usr" "/etc" }}
+
+        workflow phase_a {{
+          run_cmd "touch phase_a.ok; ( touch '{leak}/phase_a.leak' ) 2>/dev/null || true"
+        }}
+
+        workflow phase_b {{
+          run_cmd "touch phase_b.ok; ( touch '{leak}/phase_b.leak' ) 2>/dev/null || true"
+        }}
+
+        workflow orchestrator {{
+          run_workflow phase_a
+          run_workflow phase_b
+        }}
+
+        service worker {{
+          work_dir "{work}"
+          trigger interval {{ every 200ms }}
+          run {{
+            if run_cmd "test ! -f done.marker" {{
+              in_sandbox locked {{ run_workflow orchestrator }}
+              run_cmd "touch done.marker"
+            }}
+          }}
+        }}
+        "#,
+        work = work.display(),
+        leak = leak.display(),
+    );
+    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+
+    // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
+    // relative to the home cwd); its appearance means the whole `in_sandbox` nest
+    // completed and unwound cleanly.
+    let out = run_observing(home.path(), "work/done.marker");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Both phase writes landed → the orchestrator ran both `run_workflow` calls, i.e.
+    // the composition executed two `run_workflow` levels deep.
+    for marker in ["phase_a.ok", "phase_b.ok"] {
+        assert!(
+            work.join(marker).exists(),
+            "the phase write `{marker}` landed (composition ran two run_workflow levels deep)"
+        );
+    }
+
+    // No phase's out-of-grant probe succeeded → the confinement pushed at the
+    // `run`-level `in_sandbox` reached the phase commands two `run_workflow` levels
+    // below it (an unconfined run *would* land these).
+    for leaked in ["phase_a.leak", "phase_b.leak"] {
+        assert!(
+            !leak.join(leaked).exists(),
+            "an out-of-grant write leaked (`{leaked}`) — the sandbox did not reach the phase"
+        );
+    }
+}
