@@ -297,14 +297,21 @@ fn drive_shell(
             model.apply_log(line);
         }
         let log_visible = log_redraw(got_line, model.is_log_view());
-        // While quitting, the drain runs on the supervisor thread: once it has joined
-        // every service, finish so the caller can map the outcome and restore the TTY.
-        if model.is_quitting() {
-            match handle {
-                Some(handle) if handle.is_finished() => return,
-                // A refused config never had a supervisor to drain.
-                None => return,
-                Some(_) => {}
+        // Exit when the supervisor has nothing left to drive. A refused config that never
+        // had a supervisor exits the moment it is asked to quit (there is no handle to
+        // drain). Otherwise exit whenever the handle is finished: in normal Running
+        // operation the supervisor runs until a drain completes, so a finished handle
+        // always means the run is over — a completed graceful/forced drain, or the
+        // decision-4 race where a drain wins in the instant between our abort and the
+        // supervisor honoring it (the completed drain wins; the `AbortShutdown` we sent
+        // drops best-effort). After a successful abort the supervisor resumed Phase 1, so
+        // the handle is *not* finished and the loop keeps driving the live dashboard.
+        if model.is_quitting() && handle.is_none() {
+            return; // refused config: no supervisor to drain
+        }
+        if let Some(h) = handle {
+            if h.is_finished() {
+                return;
             }
         }
         // Paint only when something changed — a carried keypress mutation, a folded
@@ -332,6 +339,7 @@ fn drive_shell(
                 model.is_filter_typing(),
                 model.is_log_view(),
                 model.is_info_view(),
+                model.is_quitting(),
             )
             .map_err(|_| ());
         let d = dispatch_control(polled, model, control, inbox, reload.as_deref_mut());
@@ -421,6 +429,22 @@ fn dispatch_control(
             model.cancel_force();
             true
         }
+        // `a` while draining: abort the quit (ADR-0026). Send `AbortShutdown` to cancel the
+        // supervisor's in-flight drain (best-effort — a late abort onto a wound-down channel
+        // is a harmless no-op), then flip the model back to Running so the live dashboard
+        // returns. The supervisor resumes Phase 1; the still-alive handle keeps the loop
+        // driving. Not restarted: drained services stay parked `Stopped` (the user restarts
+        // by hand). Gated on `is_quitting()` so a stray `AbortQuit` off the drain is inert.
+        Ok(Control::AbortQuit) if model.is_quitting() => {
+            if let Some(c) = control {
+                c.send(ServiceControl::AbortShutdown);
+            }
+            model.abort_quitting();
+            true
+        }
+        // Not quitting: inert (defensive; the translator emits `AbortQuit` only while
+        // quitting, so this arm is unreachable from the shell).
+        Ok(Control::AbortQuit) => false,
         // `s`/`x`: translate the neutral start/stop intent + the selected service
         // name into an engine `ServiceControl`, gated by the selected badge's
         // state (ADR-0026). The pure model holds no engine type; the app maps it.
@@ -1483,6 +1507,56 @@ mod tests {
     }
 
     #[test]
+    fn abort_quit_while_quitting_flips_model_and_sends_abortshutdown() {
+        // `a` while draining flips the model back to Running
+        // and sends `ServiceControl::AbortShutdown` to cancel the supervisor's drain. The
+        // loop keeps driving (Step::Continue).
+        let (sender, rx) = control_channel();
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        dispatch_control(Ok(Control::Quit), &mut model, Some(&sender), &inbox, None);
+        assert!(model.is_quitting());
+        // Drain the first (graceful) interrupt the `q` raised, so `rx` below is the abort.
+        assert!(matches!(inbox.next_interrupt(), Interrupt));
+
+        let d = dispatch_control(
+            Ok(Control::AbortQuit),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert_eq!(d.step, Step::Continue, "the loop keeps driving after abort");
+        assert!(d.redraw, "returning to the dashboard redraws");
+        assert!(!model.is_quitting(), "abort returns the model to Running");
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::AbortShutdown
+        ));
+    }
+
+    #[test]
+    fn abort_quit_when_not_quitting_is_inert() {
+        // Defensive (the translator emits `AbortQuit` only while quitting): a Running-model
+        // `AbortQuit` sends nothing and mutates nothing.
+        let (sender, rx) = control_channel();
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        assert!(!model.is_quitting());
+        let d = dispatch_control(
+            Ok(Control::AbortQuit),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert_eq!(d.step, Step::Continue);
+        assert!(!d.redraw, "an inert abort does not redraw");
+        assert!(!model.is_quitting(), "model unchanged");
+        assert!(rx.try_recv().is_err(), "no command sent when not quitting");
+    }
+
+    #[test]
     fn first_quit_with_nothing_in_flight_drains_gracefully() {
         // AC 14: with no in-flight fires the first `q` raises one interrupt and the
         // (empty) service set drains immediately to Graceful — no modal needed.
@@ -1931,6 +2005,8 @@ mod tests {
                 ServiceControl::Insert(_) => inserts += 1,
                 ServiceControl::Start { .. } => starts += 1,
                 ServiceControl::Stop(_) => stops += 1,
+                // A reload issues no abort; ignore it if one ever rides the same receiver.
+                ServiceControl::AbortShutdown => {}
             }
         }
         (inserts, starts, stops)

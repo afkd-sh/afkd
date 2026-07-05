@@ -412,3 +412,92 @@ fn interactive_quit_drain_counts_and_styles_a_stopping_service() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Two services make the abort land deterministically — a slow-worker `keeper` (`run_agent`
+/// on the PATH-stub `claude`) whose external fire is genuinely in flight, so the drain stays
+/// in-flight (`draining 1 in-flight`) and `a` reliably lands before the drain can complete;
+/// and a cooperative `drainer` (config row 0, `init` touches `armed.marker`, a `1h`
+/// interval) that actually reaches `Stopped`. `q` drains; `a` aborts → the header reverts to
+/// `Running`, the process does NOT exit, the `> ` selection cursor is drawn again, and
+/// `armed.marker` does NOT reappear (abort re-ran no `init`); then `s` re-arms the drained
+/// service by hand, re-running its `init`. Teardown `q q y` force-kills the still-parked
+/// keeper stub → 130.
+#[test]
+fn interactive_abort_key_returns_to_dashboard_without_restarting() {
+    let dir = dir_with_config(
+        r#"
+        agent worker { worker claude { } }
+
+        service drainer {
+          init { run_cmd "touch armed.marker" }
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service keeper {
+          trigger interval { every 100ms }
+          on_trigger { run_agent worker }
+        }
+        "#,
+    );
+    let stub = slow_claude_dir();
+    let tui = spawn_with_stub_claude(dir.path(), stub.path());
+    let marker = dir.path().join("armed.marker");
+
+    // keeper's fire parks in flight (Busy); drainer arms Idle and ran its init (marker).
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Busy") && s.contains("Idle"))
+            && marker.exists(),
+        "keeper Busy + drainer Idle + init marker never reached; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `q` begins the drain: drainer drains cooperatively to `Stopped`; keeper's external
+    // fire is not reaped, so it holds the drain in-flight (`draining 1 in-flight`).
+    tui.send(b"q");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Stopped")
+            && s.contains("draining 1 in-flight")),
+        "the drain frame never showed a Stopped drainer + `draining 1 in-flight`; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // Delete the first-arm marker so a re-run of drainer's `init` would be observable.
+    std::fs::remove_file(&marker).expect("remove armed.marker");
+
+    tui.send(b"a");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Running")
+            && !s.contains("Quitting")
+            && s.lines().any(|l| l.starts_with("> "))),
+        "abort never returned to the running dashboard with a selection cursor; \
+         last screen:\n{}",
+        tui.screen()
+    );
+    // Abort re-ran no `init` — the deleted marker did not reappear as a side effect.
+    assert!(
+        !marker.exists(),
+        "abort must not re-run init; armed.marker reappeared"
+    );
+
+    // Full manual control is restored — `s` (row 0 = drainer, `Stopped`) re-arms it, so
+    // it renders `Idle` again AND re-runs its `init` (armed.marker reappears).
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")) && wait_for(&marker, RENDER_BUDGET),
+        "`s` never re-armed drainer (Idle + re-run init marker); last screen:\n{}",
+        tui.screen()
+    );
+
+    // Teardown: `q q y` force-kills the still-parked keeper stub (SIGKILL) → forced exit 130.
+    tui.send(b"q");
+    tui.send(b"q");
+    tui.send(b"y");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(130),
+        "the forced quit exits 130; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

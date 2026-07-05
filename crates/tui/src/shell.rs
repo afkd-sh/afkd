@@ -60,6 +60,11 @@ pub enum Control {
     /// The force-confirm modal's `n`/`Esc`: the user declined the forced kill. The app
     /// dismisses the modal back to plain draining (`cancel_force`); nothing is raised.
     ForceCancelled,
+    /// `a` while the graceful drain is in flight (not while the force-confirm modal is up):
+    /// abort the quit (ADR-0026). The app sends `ServiceControl::AbortShutdown` to cancel
+    /// the supervisor's drain and calls `abort_quitting` to return the model to Running —
+    /// the app stays alive on the live dashboard. Emitted **only** while quitting.
+    AbortQuit,
     /// `s`: start the **selected** service (the app resolves the name + sends the
     /// engine `ServiceControl::Start`). Neutral — no engine type reaches the shell.
     StartSelected,
@@ -460,6 +465,12 @@ impl Shell {
     /// overlays (`is_confirm`, `is_help`) take precedence over the base views. `/` begins
     /// filter typing; while typing, characters feed the filter and Enter confirms / Esc
     /// cancels. With no key (or a not-yet-wired one) it returns [`Control::Continue`].
+    ///
+    /// `is_quitting` routes the `a` abort (ADR-0026) while the graceful drain owns the
+    /// surface. The surface flags are passed positionally (like `translate_key`), so this
+    /// carries one bool per surface — over clippy's arg cap, but the flat shape matches the
+    /// pure translator it delegates to.
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_control(
         &mut self,
         timeout: Duration,
@@ -468,13 +479,20 @@ impl Shell {
         is_typing: bool,
         is_log: bool,
         is_info: bool,
+        is_quitting: bool,
     ) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
         match event::read()? {
             Event::Key(key) => Ok(translate_key(
-                is_confirm, is_help, is_typing, is_log, is_info, key,
+                is_confirm,
+                is_help,
+                is_typing,
+                is_log,
+                is_info,
+                is_quitting,
+                key,
             )),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
             _ => Ok(Control::Continue),
@@ -1171,10 +1189,12 @@ fn translate_key(
     is_typing: bool,
     is_log: bool,
     is_info: bool,
+    is_quitting: bool,
     key: KeyEvent,
 ) -> Control {
     if is_confirm {
-        // The force-confirm modal captures the surface: only y/n/Esc act (ADR-0026).
+        // The force-confirm modal captures the surface: only y/n/Esc act (ADR-0026). `a`
+        // there falls through to `Continue` — inert, the modal is a hard gate (decision 2).
         translate_confirm_key(key)
     } else if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
@@ -1189,6 +1209,14 @@ fn translate_key(
         translate_info_key(key)
     } else if is_typing {
         translate_filter_key(key)
+    } else if is_quitting {
+        // The graceful drain owns the surface (P0-B): `a` aborts it (ADR-0026); every other
+        // key still falls through to `translate_list_key` and is gated app-side while
+        // quitting (only `q`/`Ctrl-C` stay live there).
+        match key.code {
+            KeyCode::Char('a') if key.modifiers.is_empty() => Control::AbortQuit,
+            _ => translate_list_key(key),
+        }
     } else {
         translate_list_key(key)
     }
@@ -1358,34 +1386,40 @@ mod tests {
     }
 
     /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info view.
+    /// log/info view, not quitting.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, key)
+        translate_key(false, false, false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, false, key)
+        translate_key(false, false, true, false, false, false, key)
     }
 
     /// Translate while the log view is open (ADR-0027).
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, false, key)
+        translate_key(false, false, false, true, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, true, key)
+        translate_key(false, false, false, false, true, false, key)
     }
 
     /// Translate while the force-confirm modal is up (ADR-0026): the capturing surface.
     fn confirm(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, false, key)
+        translate_key(true, false, false, false, false, false, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface.
     fn help(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, false, key)
+        translate_key(false, true, false, false, false, false, key)
+    }
+
+    /// Translate while the graceful drain is in flight (ADR-0026): `a` aborts, every other
+    /// key falls through to the list translator (app-gated while quitting).
+    fn quitting(key: KeyEvent) -> Control {
+        translate_key(false, false, false, false, false, true, key)
     }
 
     #[test]
@@ -1426,6 +1460,36 @@ mod tests {
         assert_eq!(logview(key('Q')), Control::Continue);
         assert_eq!(infoview(key('q')), Control::Quit);
         assert_eq!(infoview(key('Q')), Control::Continue);
+    }
+
+    #[test]
+    fn a_aborts_only_while_quitting() {
+        // `a` maps to `AbortQuit` ONLY while the graceful drain is
+        // in flight; a not-quitting `a` stays unbound (`Continue`).
+        assert_eq!(
+            list(key('a')),
+            Control::Continue,
+            "a is unbound while running"
+        );
+        assert_eq!(
+            quitting(key('a')),
+            Control::AbortQuit,
+            "a aborts while quitting"
+        );
+        // Every other while-quitting key keeps today's list routing — only `a` is added.
+        assert_eq!(quitting(key('q')), Control::Quit);
+        assert_eq!(quitting(ctrl('c')), Control::Quit);
+    }
+
+    #[test]
+    fn a_is_inert_while_confirming_force() {
+        // Decision 2: the force-confirm modal captures the whole surface — an `a` there is
+        // inert (`Continue`), it must not pierce the hard gate even though the model is also
+        // quitting (`is_confirm` takes precedence over `is_quitting`).
+        assert_eq!(
+            translate_key(true, false, false, false, false, true, key('a')),
+            Control::Continue,
+        );
     }
 
     #[test]
@@ -2051,10 +2115,11 @@ mod tests {
     }
 
     #[test]
-    fn quitting_footer_whitens_only_the_q_glyph() {
+    fn quitting_footer_whitens_the_q_and_a_glyphs() {
         // AC-C1: the drain footer is a legend — `styled_list_footer` peels the dim prose
         // prefix (`Quitting…  <target>   `, brackets included) and whitens exactly the `q`
-        // glyph; the joined spans reproduce the footer byte-for-byte (guarding the peel).
+        // and `a` glyphs (`[q] force-kill  [a] abort`); the joined spans reproduce the
+        // footer byte-for-byte (guarding the peel of the longer legend).
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
@@ -2066,8 +2131,9 @@ mod tests {
         let v = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
         assert!(v.footer_is_legend, "the drain footer is a legend");
         assert!(v.footer.contains("[q]"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[a]"), "got {:?}", v.footer);
 
-        // color = true: exactly one white span, its content the bare `q`; all else dim.
+        // color = true: two white spans, their content the bare `q` and `a`; all else dim.
         let line = styled_list_footer(&v.footer, v.footer_is_legend, true);
         let white: Vec<String> = line
             .spans
@@ -2075,7 +2141,11 @@ mod tests {
             .filter(|s| s.style.fg == Some(Color::White))
             .map(|s| s.content.to_string())
             .collect();
-        assert_eq!(white, vec!["q".to_string()], "only the q glyph whitens");
+        assert_eq!(
+            white,
+            vec!["q".to_string(), "a".to_string()],
+            "the q and a glyphs whiten"
+        );
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(
             joined, v.footer,

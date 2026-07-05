@@ -35,6 +35,12 @@ use crate::supervisor::SupervisedService;
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
+/// - [`AbortShutdown`](ServiceControl::AbortShutdown) — a **global**, name-less signal:
+///   cancel an in-flight graceful drain and return the supervisor to Phase 1 (running)
+///   instead of exiting. Rides this same control channel, so no new inbox is invented; it
+///   is the only control the drain loop does **not** ignore. A no-op outside a drain
+///   (Phase 1 dispatches it to nothing), and structurally unreachable headless (no channel
+///   is attached), so the byte-for-byte headless `run` path is preserved.
 ///
 /// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
 /// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A
@@ -54,6 +60,10 @@ pub enum ServiceControl {
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
+    /// Cancel an in-flight graceful drain and resume Phase 1 (running) — the `a` abort
+    /// (return to the dashboard, don't exit). Global (names no service). A no-op unless a
+    /// drain is in flight.
+    AbortShutdown,
 }
 
 impl std::fmt::Debug for ServiceControl {
@@ -68,6 +78,7 @@ impl std::fmt::Debug for ServiceControl {
                 .finish(),
             ServiceControl::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
+            ServiceControl::AbortShutdown => f.write_str("AbortShutdown"),
         }
     }
 }

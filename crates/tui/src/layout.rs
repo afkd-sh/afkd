@@ -328,7 +328,10 @@ fn footer(
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
-        return (format!("Quitting…  {target}   [q] force-kill"), true);
+        return (
+            format!("Quitting…  {target}   [q] force-kill  [a] abort"),
+            true,
+        );
     }
     // Precedence 2 — while typing, the prompt owns the footer.
     if let Filter::Typing(needle) = model.ui.filter() {
@@ -1487,17 +1490,46 @@ mod tests {
     }
 
     #[test]
+    fn abort_restores_the_selection_cursor_and_navigation() {
+        // Both key off `is_quitting()`, which `abort_quitting` clears.
+        let mut m = model();
+        m.begin_quitting();
+        assert_eq!(
+            view(&m, m.started).selected,
+            None,
+            "no cursor while draining"
+        );
+        m.abort_quitting();
+        assert_eq!(
+            view(&m, m.started).selected,
+            Some(0),
+            "the cursor is drawn again after abort",
+        );
+        // Navigation moves the selection again (suppressed during the drain).
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        assert_eq!(
+            view(&m, m.started).selected,
+            Some(1),
+            "selection moves again"
+        );
+    }
+
+    #[test]
     fn quitting_footer_is_a_bracketed_legend() {
         // AC-C1: the quit footer is a legend (`is_legend == true`) carrying the bracketed
-        // `[q] force-kill` hint, and keeps exactly one 3-space prose→hints run (before
-        // `[q]`) so `styled_list_footer` peels the dim prose cleanly.
+        // `[q] force-kill` and `[a] abort` hints, and keeps exactly one 3-space prose→hints
+        // run (before `[q]`; the two hints join on a 2-space run) so `styled_list_footer`
+        // peels the dim prose cleanly.
         let m = quitting_with_a_stopping_in_flight_service();
         let v = view(&m, m.started);
         assert!(v.footer_is_legend, "the drain footer is a legend");
-        assert!(v.footer.contains("[q]"), "got {:?}", v.footer);
         assert!(v.footer.contains("[q] force-kill"), "got {:?}", v.footer);
-        // The hint rides the single 3-space run; peel the suffix and no other remains.
-        let prose = v.footer.strip_suffix("   [q] force-kill").expect("suffix");
+        assert!(v.footer.contains("[a] abort"), "got {:?}", v.footer);
+        // The hints ride the single 3-space run; peel the suffix and no other remains.
+        let prose = v
+            .footer
+            .strip_suffix("   [q] force-kill  [a] abort")
+            .expect("suffix");
         assert!(
             !prose.contains("   "),
             "only one 3-space run guards the peel: {:?}",

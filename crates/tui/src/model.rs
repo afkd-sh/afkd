@@ -151,16 +151,18 @@ impl Badge {
 /// was meaningless). The header renders via a total `match` over this, so no illegal
 /// pair can reach the screen.
 ///
-/// The transitions are a one-way DAG: a run begins [`Running`](RunState::Running), `q`
-/// moves it to [`Quitting`](RunState::Quitting) (one-way — a second `q` raises the
-/// force-confirm modal that sequels it), and a config that never armed any service (a
-/// refused build) is seeded [`Stopped`](RunState::Stopped). There is no path back to
-/// `Running`.
+/// The transitions are a small DAG: a run begins [`Running`](RunState::Running), `q` moves
+/// it to [`Quitting`](RunState::Quitting) (a second `q` raises the force-confirm modal that
+/// sequels it), `a` moves it back Quitting → Running via
+/// [`abort_quitting`](DashboardModel::abort_quitting) (the escape hatch from the drain), and
+/// a config that never armed any service (a refused build) is seeded
+/// [`Stopped`](RunState::Stopped).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     /// The supervisor is live; services are armed and firing.
     Running,
-    /// `q` was pressed: the graceful drain is in flight (ADR-0026). One-way.
+    /// `q` was pressed: the graceful drain is in flight (ADR-0026). `a` aborts it back to
+    /// `Running` (the drain escape hatch); a second `q` raises the force-confirm modal.
     Quitting,
     /// The run never started (a refused build) or has fully stopped — the dashboard is
     /// shown only to surface the pinned refusal flash, with no live supervisor behind it.
@@ -918,7 +920,8 @@ impl DashboardModel {
 
     /// Enter **quitting** mode (`q`, ADR-0026): the graceful drain has begun. Pure UI
     /// state — it moves [`run_state`](Self::run_state) to [`Quitting`](RunState::Quitting)
-    /// (one-way; there is no transition back to `Running`) so the layout renders each
+    /// (reversible only by [`abort_quitting`](Self::abort_quitting), the `a` escape hatch) so
+    /// the layout renders each
     /// service's real per-card drain progress (`stopping`/`stopped`, driven by the engine's
     /// per-service `service_paused(true)` as each thread joins) and the footer becomes the
     /// force-quit prompt. It also
@@ -940,6 +943,24 @@ impl DashboardModel {
         // The drain frame owns the screen: drop both overlays. Only the force-confirm
         // modal may re-appear, and only via `request_force` (which re-checks the invariant).
         self.ui.help_open = false;
+        self.ui.confirm_force = false;
+    }
+
+    /// Abort the graceful quit (`a`, ADR-0026): the clean inverse of
+    /// [`begin_quitting`](Self::begin_quitting). A **no-op unless** currently
+    /// [`Quitting`](RunState::Quitting); otherwise it returns
+    /// [`run_state`](Self::run_state) to [`Running`](RunState::Running) and clears the
+    /// force-confirm modal — the `Quitting → Running` edge in the DAG. That alone restores
+    /// the live dashboard: the selection cursor, real per-card badges, and intent routing
+    /// all key off [`is_quitting`](Self::is_quitting), so they revert for free (no per-card
+    /// reporter replay). It does **not** restart anything — the engine's abort leaves
+    /// drained services parked `Stopped`; the user restarts by hand. Idempotent (a second
+    /// `a`, or an `a` while already Running, is inert), mirroring `begin_quitting`.
+    pub fn abort_quitting(&mut self) {
+        if !self.is_quitting() {
+            return;
+        }
+        self.run_state = RunState::Running;
         self.ui.confirm_force = false;
     }
 
@@ -3088,6 +3109,36 @@ mod tests {
                 | Badge::Stopped
                 | Badge::Crashed
         )));
+    }
+
+    #[test]
+    fn abort_quitting_is_the_clean_inverse_of_begin_quitting() {
+        // `abort_quitting` reverses `begin_quitting` — `run_state` back to
+        // `Running` and the force-confirm modal cleared. It is a no-op when not quitting
+        // (idempotent), mirroring `begin_quitting`.
+        let mut m = five();
+        m.begin_quitting();
+        m.request_force(); // raise the modal so we prove abort clears it too
+        assert!(m.is_quitting());
+        assert!(m.is_confirming_force());
+
+        m.abort_quitting();
+        assert!(!m.is_quitting(), "abort returns to running");
+        assert_eq!(m.run_state, RunState::Running);
+        assert!(
+            !m.is_confirming_force(),
+            "abort clears the force-confirm modal"
+        );
+
+        // A second abort (already Running) is a no-op.
+        m.abort_quitting();
+        assert_eq!(m.run_state, RunState::Running);
+        // A fresh Running model: abort is inert.
+        let mut fresh = five();
+        assert!(!fresh.is_quitting());
+        fresh.abort_quitting();
+        assert!(!fresh.is_quitting());
+        assert_eq!(fresh.run_state, RunState::Running);
     }
 
     #[test]

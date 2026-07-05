@@ -387,24 +387,51 @@ impl Supervisor {
 
         spawn_forwarders(&tx, &signals, self.control);
 
-        // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
-        // first interrupt arrives. The reporter is threaded through so a recipe-carrying
-        // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
-        if run_until_interrupt(&rx, &tx, &mut services, &self.reporter).is_none() {
-            // Every sender gone without an interrupt (cannot happen while a forwarder
-            // holds a sender): treat as a completed drain.
-            return Shutdown::Graceful;
+        // The run is a **phase loop**: Phase 1 (running) → Phase 2 (drain), where an
+        // aborted drain (`a`, ADR-0026) returns to Phase 1 with the **same** service
+        // table rather than exiting. `services` stays owned here across the whole loop;
+        // `rx`/`tx` are shared by reference. Headless (`control: None`) can never receive
+        // an `AbortShutdown`, so the drain only ever exits `Graceful`/`Forced` and the
+        // loop breaks after the first drain — byte-for-byte unchanged.
+        loop {
+            // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
+            // first interrupt arrives. The reporter is threaded through so a recipe-carrying
+            // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
+            if run_until_interrupt(&rx, &tx, &mut services, &self.reporter).is_none() {
+                // Every sender gone without an interrupt (cannot happen while a forwarder
+                // holds a sender): treat as a completed drain.
+                return Shutdown::Graceful;
+            }
+
+            notify(
+                "Interrupt received: stopping after current work. \
+                 Press interrupt again to force quit.",
+            );
+
+            // Phase 2 — Drain: broadcast the graceful stop and race the join against a
+            // second interrupt (or an abort). An abort resumes Phase 1 with the retained
+            // (now `Stopped`/`Stopping`) table; graceful/forced end the run.
+            match drain_or_force(&rx, &tx, &mut services, groups) {
+                DrainOutcome::Graceful => return Shutdown::Graceful,
+                DrainOutcome::Forced => return Shutdown::Forced,
+                DrainOutcome::Aborted => continue,
+            }
         }
-
-        notify(
-            "Interrupt received: stopping after current work. \
-             Press interrupt again to force quit.",
-        );
-
-        // Phase 2 — Drain: broadcast the graceful stop and race the join against a
-        // second interrupt.
-        drain_or_force(rx, tx, services, groups)
     }
+}
+
+/// How a single [`drain_or_force`] pass ended — internal to the supervisor. Graceful and
+/// Forced map onto the two [`Shutdown`] outcomes; Aborted is not a shutdown at all but a
+/// signal to [`Supervisor::run`] to resume Phase 1 with the retained table (the `a` abort,
+/// ADR-0026). Keeping abort **out** of [`Shutdown`] preserves the "abort is not a shutdown
+/// outcome" invariant — the run simply keeps going.
+enum DrainOutcome {
+    /// Every drained/adopted service settled: exit `Shutdown::Graceful`.
+    Graceful,
+    /// A second interrupt won the race: `kill_all`, exit `Shutdown::Forced`.
+    Forced,
+    /// The user aborted the drain (`AbortShutdown`): resume Phase 1 with the retained table.
+    Aborted,
 }
 
 /// Build the run's single service table. Each [`SupervisedService`] becomes
@@ -550,8 +577,12 @@ fn run_until_interrupt(
     loop {
         match rx.recv() {
             Ok(Event::Control(command)) => dispatch_control(command, services, tx, reporter),
-            // An off-loaded control-`Stop`'s join completed: finish the transition.
-            Ok(Event::Stopped(name)) => finish_stop(&name, services),
+            // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
+            // completed: finish the transition. Phase 1 tracks no count, so the settle
+            // return is ignored here.
+            Ok(Event::Stopped(name)) => {
+                finish_stop(&name, services);
+            }
             // The first interrupt: move to draining.
             Ok(Event::Interrupt) => return Some(()),
             // `Drained` only arises during the drain phase; ignore it defensively here.
@@ -562,98 +593,99 @@ fn run_until_interrupt(
 }
 
 /// Phase 2 — Drain: broadcast the graceful stop to every still-running service and race
-/// the join against a second interrupt — but report each service's stop **per card** as
-/// its own thread joins (ADR-0026 quit frame), not as one aggregate "all drained".
+/// the join against a second interrupt (or an abort) — but report each service's stop
+/// **per card** as its own thread joins (ADR-0026 quit frame), not as one aggregate "all
+/// drained".
 ///
-/// Each still-`Running` service has its token flipped and its join off-loaded to its own
-/// `supervisor-drain-{name}` joiner thread, which posts [`Event::Stopped(name)`] when
-/// that thread (and its `cleanup`) has finished. One joiner per service (not a single
-/// sequential joiner) is what makes each card prompt: a sequential join could block on a
-/// busy service first, delaying every idle card behind it.
+/// The service **table is retained** (`&mut services`), not consumed: each still-`Running`
+/// entry is transitioned to `Stopping` in place (its `Service`/spec staying in the table),
+/// its token flipped, and its join off-loaded to its own `supervisor-drain-{name}` joiner
+/// thread, which posts [`Event::Stopped(name)`] when that thread (and its `cleanup`) has
+/// finished. Retaining the table is what makes **abort** possible: on
+/// [`Event::Control(AbortShutdown)`] the drain returns [`DrainOutcome::Aborted`] and the
+/// table is already a valid Phase-1 table — drained services are `Stopped` (un-armed, spec
+/// retained), still-`Stopping` ones keep their in-flight joiners, which Phase 1's
+/// `run_until_interrupt` settles via the same `finish_stop`. No `Start` is issued; nothing
+/// re-arms.
 ///
-/// Completion is keyed to `remaining` — the `name → report` map of services whose
-/// `Running` handle this drain actually took:
+/// Completion is keyed to a `draining` counter — the number of services this drain is
+/// still waiting to settle:
 ///
 /// - A service already `Stopping` (its control-`Stop` join in flight) carries no handle
-///   here — it was moved into a detached joiner at `Stop` dispatch — but it **is** adopted
-///   into `remaining` by name with its `report`, so the graceful drain waits for it. That
-///   dispatch-time joiner already posts the terminal [`Event::Stopped(name)`] on this same
-///   channel, so the loop settles its card once and decrements `remaining` uniformly with a
-///   drained `Running` service — no new joiner is spawned for it. A `Stopped` service has
-///   already joined and contributes nothing.
-/// - A `Stopped` event for a `name` **not** in `remaining` is a genuinely late/racing or
-///   unknown report — the two name sets are no longer disjoint (a `Stopping` service's
-///   `Stopped` is now expected and consumed), but a `Stopped` can still arrive for a name
-///   this drain does not track (e.g. one already transitioned via `finish_stop` before the
-///   drain began).
-/// - **Vacuous completion**: `remaining` is empty only when there is genuinely nothing to
-///   wait on — no `Running` and no `Stopping` service (every service already `Stopped`, or
-///   there were none). Then no per-service joiner will post a `Stopped` to wake `rx.recv()`
-///   (only the detached interrupt forwarder holds a sender), so an empty drain would
-///   otherwise block forever. A spawned barrier posts a terminal [`Event::Drained`] —
-///   **through the channel, not a synchronous return** — so the loop still ends gracefully
-///   *and* a racing second interrupt can still escalate to [`ProcessGroups::kill_all`].
-///   Note that force-quit reachability when the only remaining services are `Stopping`
-///   (P0-A) no longer relies on this barrier: those services are now in `remaining`, no
-///   barrier spawns, and the loop stays in `rx.recv()`, so a second interrupt still
-///   escalates to `kill_all`. Mirrors the pre-rewrite empty-handles → `Drained`.
+///   here — it was moved into a detached joiner at `Stop` dispatch — but it **is** counted,
+///   left in place, so the graceful drain waits for it. That dispatch-time joiner already
+///   posts the terminal [`Event::Stopped(name)`] on this same channel, so the loop settles
+///   its card once and decrements uniformly with a drained `Running` service — no new joiner
+///   is spawned for it. A `Stopped` service has already joined and contributes nothing.
+/// - **Vacuous completion**: `draining == 0` only when there is genuinely nothing to wait on
+///   — no `Running` and no `Stopping` service (every service already `Stopped`, or there were
+///   none). Then no per-service joiner will post a `Stopped` to wake `rx.recv()` (only the
+///   detached interrupt forwarder holds a sender), so an empty drain would otherwise block
+///   forever. A spawned barrier posts a terminal [`Event::Drained`] — **through the channel,
+///   not a synchronous return** — so the loop still ends gracefully *and* a racing second
+///   interrupt can still escalate to [`ProcessGroups::kill_all`]. Mirrors the pre-rewrite
+///   empty-handles → `Drained`.
 ///
-/// A second interrupt during this race escalates to `kill_all` — reachable promptly
-/// because the loop is always back in `rx.recv()` (P0-A).
+/// A second interrupt during this race escalates to `kill_all` — reachable promptly because
+/// the loop is always back in `rx.recv()` (P0-A). `rx`/`tx` are shared by reference so
+/// [`Supervisor::run`]'s phase loop can re-enter Phase 1 on abort with the same channel.
 fn drain_or_force(
-    rx: mpsc::Receiver<Event>,
-    tx: mpsc::Sender<Event>,
-    services: HashMap<String, Service>,
+    rx: &mpsc::Receiver<Event>,
+    tx: &mpsc::Sender<Event>,
+    services: &mut HashMap<String, Service>,
     groups: &dyn ProcessGroups,
-) -> Shutdown {
-    // The services whose `Running` handle this drain took, keyed name → report so each
-    // card can be settled (`service_paused(true)`) the instant *its* thread joins.
-    let mut remaining: HashMap<String, ReportHandle> = HashMap::new();
-    for (name, service) in services {
-        let Service { spec, state } = service;
-        match state {
-            ServiceState::Running { stop, handle } => {
-                // Flip this service's token, then off-load its join to a per-service
-                // joiner thread that posts `Event::Stopped(name)` when the thread (and
-                // its cleanup) has finished. One joiner per service keeps each card's
-                // settle independent of the slowest, while completion (below) stays gated
-                // on the whole `remaining` set, so exit timing is unchanged.
+) -> DrainOutcome {
+    // The count of services this drain is still waiting to settle. Each `Running` entry is
+    // transitioned to `Stopping` in place and off-loaded to a joiner; each already-`Stopping`
+    // entry is counted and left to its dispatch-time joiner. `finish_stop` decrements as each
+    // settles (the "who settles which card" job the old `remaining` map held).
+    let mut draining: usize = 0;
+    for service in services.values_mut() {
+        match service.state {
+            ServiceState::Running { .. } => {
+                // Take the Running state out (leaving a Stopping placeholder in the retained
+                // entry), flip this service's token, then off-load its join to a per-service
+                // joiner thread that posts `Event::Stopped(name)` when the thread (and its
+                // cleanup) has finished. One joiner per service keeps each card's settle
+                // independent of the slowest; completion (below) stays gated on `draining`,
+                // so exit timing is unchanged. The `Service`/spec stays in the table so an
+                // abort leaves a valid Phase-1 table behind.
+                let ServiceState::Running { stop, handle } =
+                    std::mem::replace(&mut service.state, ServiceState::Stopping)
+                else {
+                    unreachable!("state matched Running above");
+                };
                 stop.stop();
-                let report = spec.report.clone();
                 let done_tx = tx.clone();
-                let joined_name = name.clone();
+                let joined_name = service.spec.name.clone();
                 let _ = thread::Builder::new()
-                    .name(format!("supervisor-drain-{name}"))
+                    .name(format!("supervisor-drain-{joined_name}"))
                     .spawn(move || {
                         let _ = handle.join();
                         let _ = done_tx.send(Event::Stopped(joined_name));
                     });
-                remaining.insert(name, report);
+                draining += 1;
             }
-            // A control-`Stop` is in flight: its token is already flipped and its handle
-            // was off-loaded to a detached joiner thread at dispatch — there is no handle
-            // here to take. Adopt it into `remaining` by name with its `report` so the
-            // graceful drain waits for it: that dispatch-time joiner already posts
-            // `Event::Stopped(name)` on this same channel, so the loop below settles its
-            // card and decrements `remaining` uniformly with the drained `Running`
-            // services. The loop never blocks on the join (only a map entry is added), so
-            // a second interrupt still escalates to `kill_all` below.
-            ServiceState::Stopping => {
-                remaining.insert(name, spec.report.clone());
-            }
+            // A control-`Stop` is in flight: its token is already flipped and its handle was
+            // off-loaded to a detached joiner thread at dispatch — there is no handle here to
+            // take. Count it and leave it in place so the graceful drain waits for it: that
+            // dispatch-time joiner already posts `Event::Stopped(name)` on this same channel,
+            // so the loop below settles its card via `finish_stop` and decrements uniformly
+            // with the drained `Running` services.
+            ServiceState::Stopping => draining += 1,
             // Already joined via its off-loaded joiner; contributes nothing.
             ServiceState::Stopped => {}
         }
     }
 
-    // Vacuous completion: with nothing drained there is no per-service joiner to post a
+    // Vacuous completion: with nothing draining there is no per-service joiner to post a
     // terminal `Stopped`. Spawn a barrier that posts `Drained` through the channel — not a
     // synchronous return — so the loop still ends gracefully AND a racing second interrupt
     // can still escalate to `kill_all` (P0-A: force-quit stays reachable even when every
     // service was already `Stopping`/`Stopped`). Spawned, like the per-service joiners, so
     // a queued second interrupt wins the race — matching the pre-rewrite empty-handles
     // joiner.
-    if remaining.is_empty() {
+    if draining == 0 {
         let done_tx = tx.clone();
         let _ = thread::Builder::new()
             .name("supervisor-drain".into())
@@ -664,49 +696,60 @@ fn drain_or_force(
 
     loop {
         match rx.recv() {
-            // A drained or adopted-`Stopping` service's thread joined: settle THIS card
-            // now — after its thread and cleanup have finished, mirroring `finish_stop` —
-            // then finish once every tracked name has reported. A `name` not in `remaining`
-            // is a genuinely late/racing or unknown `Stopped` (e.g. one already
-            // transitioned via `finish_stop` before the drain began): `remove` is `None`
-            // and it is ignored (no decrement, no double settle).
+            // A drained or adopted-`Stopping` service's thread joined: settle THIS card now
+            // via `finish_stop` (transition `Stopping → Stopped`, emit `service_paused(true)`
+            // — after its thread and cleanup have finished), then finish once every in-flight
+            // service has settled. A `name` that no longer transitions (already `Stopped`/
+            // unknown) is a genuinely late/racing `Stopped`: `finish_stop` is `false` and it
+            // is ignored (no decrement, no double settle).
             Ok(Event::Stopped(name)) => {
-                if let Some(report) = remaining.remove(&name) {
-                    report.service_paused(true);
-                    if remaining.is_empty() {
-                        return Shutdown::Graceful;
+                if finish_stop(&name, services) {
+                    draining -= 1;
+                    if draining == 0 {
+                        return DrainOutcome::Graceful;
                     }
                 }
             }
             // The vacuous-drain barrier: nothing was drained, so finish gracefully.
-            Ok(Event::Drained) => return Shutdown::Graceful,
+            Ok(Event::Drained) => return DrainOutcome::Graceful,
             // A second interrupt won the race: forced shutdown.
             Ok(Event::Interrupt) => {
                 groups.kill_all();
-                return Shutdown::Forced;
+                return DrainOutcome::Forced;
             }
-            // A control command during the drain: ignored — the run is shutting down (no
-            // new starts), one shutdown mechanism only (ADR-0026).
+            // The abort (`a`, ADR-0026): cancel the drain and resume Phase 1 with the
+            // retained table. The still-`Stopping` services keep their in-flight joiners,
+            // which `run_until_interrupt` settles via `finish_stop`; nothing re-arms.
+            Ok(Event::Control(ServiceControl::AbortShutdown)) => return DrainOutcome::Aborted,
+            // Any other control during the drain: ignored — the run is shutting down (no new
+            // starts), one shutdown mechanism only (ADR-0026).
             Ok(Event::Control(_)) => {}
             // Senders gone without a stop/interrupt message: treat as drained.
-            Err(_) => return Shutdown::Graceful,
+            Err(_) => return DrainOutcome::Graceful,
         }
     }
 }
 
-/// Finish an off-loaded control-`Stop` (P0-A): its joiner thread reported the join
-/// complete via [`Event::Stopped`], so transition `Stopping → Stopped` and emit the
-/// badge-driving `service_paused(true)` **now** — after the thread (and its `cleanup`)
-/// has finished, never before. A `Stopped` that races a global shutdown (the entry is
-/// gone / no longer `Stopping`) is ignored.
-fn finish_stop(name: &str, services: &mut HashMap<String, Service>) {
+/// Finish an off-loaded control-`Stop` **or** graceful-drain settle (P0-A / ADR-0026): its
+/// joiner thread reported the join complete via [`Event::Stopped`], so transition
+/// `Stopping → Stopped` and emit the badge-driving `service_paused(true)` **now** — after
+/// the thread (and its `cleanup`) has finished, never before.
+///
+/// Returns `true` iff it actually transitioned `Stopping → Stopped`, so the drain loop
+/// decrements its `draining` counter only on a **real** settle (mirroring the old
+/// `remaining.remove` → `Some`). A `Stopped` that races a global shutdown — the entry is
+/// gone, or no longer `Stopping` — returns `false` and is ignored. Phase 1's caller
+/// ignores the return (it tracks no completion count).
+fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
     let Some(service) = services.get_mut(name) else {
-        return;
+        return false;
     };
     if matches!(service.state, ServiceState::Stopping) {
         service.state = ServiceState::Stopped;
         service.spec.report.service_paused(true);
+        return true;
     }
+    false
 }
 
 /// Dispatch one [`ServiceControl`] against the service table (ADR-0026), the
@@ -807,6 +850,11 @@ fn dispatch_control(
                 },
             );
         }
+        // Abort only bites inside a drain (`drain_or_force`'s own arm). Reaching Phase 1
+        // means either no drain is in flight or an abort already resumed us — a no-op
+        // either way, kept explicit so the match is total and a late abort landing after
+        // resume is defensively inert.
+        ServiceControl::AbortShutdown => {}
     }
 }
 
@@ -1228,6 +1276,107 @@ mod tests {
         signals.release();
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    #[test]
+    fn abort_returns_to_phase1_parks_drained_stopped_and_keeps_force_reachable() {
+        // ADR-0026 abort (`a`): a mid-drain `AbortShutdown` cancels the drain and resumes
+        // Phase 1 WITHOUT ending the supervisor thread; the drained service is parked
+        // `Stopped` and is NOT re-armed; a later `Start` re-arms it (re-running `init`); and
+        // a subsequent second interrupt still forces `kill_all`. Fails before the change (no
+        // `AbortShutdown` variant; the drain is not cancellable).
+        let drainer_runner = RecordingRunner::new();
+        let drainer_log = drainer_runner.log();
+        // drainer: drains cooperatively on the first stop (UntilStop wakes on the flip),
+        // then — after a manual re-arm — parks (Park) so the *fresh* drain stays in-flight.
+        let drainer = recording_service(
+            "drainer",
+            drainer_runner,
+            vec![Tick::UntilStop, Tick::Park],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        // keeper: parks forever, ignoring the stop — it holds every drain in-flight so the
+        // abort (and later the second interrupt) land deterministically before completion.
+        let keeper = recording_service(
+            "keeper",
+            RecordingRunner::new(),
+            vec![Tick::Park],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![drainer, keeper])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Both armed at boot; drainer ran init once.
+        wait_for(&events, "armed:drainer");
+        wait_for(&events, "armed:keeper");
+        wait_for_count(&drainer_log, "init", 1);
+
+        // First interrupt → drain: drainer wakes and drains to a parked `Stopped`; keeper
+        // parks, holding the drain in-flight so the abort lands before completion.
+        signals.release();
+        wait_for(&events, "paused:drainer:true");
+
+        // The drained service is `Stopped`, and the drain re-armed nothing — no
+        // second `armed:drainer`, and `init` still ran exactly once. (Abort has not run yet.)
+        assert_eq!(
+            drainer_log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "init")
+                .count(),
+            1,
+            "the drain did not re-run init",
+        );
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "armed:drainer")
+                .count(),
+            1,
+            "the drain did not re-arm drainer",
+        );
+
+        // Abort mid-drain: the drain returns to Phase 1. The thread does NOT end — proven
+        // by the manual `Start` below re-arming on the still-live supervisor.
+        sender.send(ServiceControl::AbortShutdown);
+
+        // A manual `Start` re-arms drainer normally and re-runs `init` — proof the
+        // supervisor is alive in Phase 1 after the abort (not restarted by abort;
+        // restarted by hand).
+        sender.send(ServiceControl::Start {
+            name: "drainer".into(),
+            recipe: None,
+        });
+        wait_for_count(&events, "armed:drainer", 2);
+        wait_for_count(&drainer_log, "init", 2);
+
+        // A fresh drain (drainer now parks on Park, keeper still parks — neither joins),
+        // then a second interrupt → `kill_all` (force-quit reachable after resuming).
+        signals.release();
+        signals.release();
+
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Forced);
+        assert!(groups.killed(), "force-quit reachable after an abort");
     }
 
     #[test]
