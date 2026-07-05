@@ -178,27 +178,20 @@ pub fn list_view(
             // The ring is `VecDeque`-backed (it can wrap), so collect its small window
             // (≤ the card's ring capacity) into a contiguous `Vec` for the sparkline.
             let magnitudes: Vec<u32> = card.ring.iter().copied().collect();
-            // While quitting, render each card by its REAL drain state (ADR-0026 quit
-            // frame): the engine emits `service_paused(true)` per service as its thread
-            // joins, settling its card to `Badge::Stopped` via the normal fold. A card
-            // that has already settled stays `stopped`; every other card is still
-            // draining (or not yet confirmed stopped — an idle card whose `Paused(true)`
-            // has not landed) and renders `stopping`. Not quitting → the stored badge.
-            // `elapsed_cell` is left to key off `in_flight_since`, so a still-draining
-            // busy card keeps its elapsed time and a settled card shows an empty elapsed cell.
-            let badge = if model.is_quitting() {
-                match card.badge {
-                    Badge::Stopped => Badge::Stopped,
-                    _ => Badge::Stopping,
-                }
-            } else {
-                card.badge
-            };
-            // Gate the sparkline baseline on the DISPLAY badge (ADR-0036): an alive lane
-            // renders a baseline low line and fills the column; a stopped/dead lane may go
-            // blank. Deriving from the display badge keeps it consistent with the row —
-            // while quitting a settled card (`Stopped`) goes blank, a still-draining one
-            // (`Stopping`) keeps its baseline.
+            // Render each card by its REAL badge, including during a drain (ADR-0026 quit
+            // frame): the engine emits `service_stopping` at the `Running → Stopping`
+            // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
+            // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
+            // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
+            // remap — the model already carries the truthful drain state, and abort is a
+            // badge no-op by construction. `elapsed_cell` keys off `in_flight_since`, so a
+            // still-draining busy card keeps its elapsed time and a settled card shows an
+            // empty elapsed cell.
+            let badge = card.badge;
+            // Gate the sparkline baseline on the badge (ADR-0036): an alive lane renders a
+            // baseline low line and fills the column; a stopped/dead lane may go blank. A
+            // genuinely-`Stopping` card is still alive (`Badge::Stopping.is_alive()`), so a
+            // draining card keeps its baseline; a settled `Stopped` card goes blank.
             let alive = badge.is_alive();
             let activity = sparkline(&magnitudes, style, activity_width, alive);
             let elapsed = elapsed_cell(card, now);
@@ -1253,11 +1246,12 @@ mod tests {
 
     #[test]
     fn quitting_renders_draining_cards_stopping_and_settled_cards_stopped() {
-        // ADR-0026 quit frame: while quitting, each row renders its REAL drain state, not
-        // a uniform quit-drain frame. A still-draining busy card reads `stopping` and keeps
-        // its elapsed time; a card the engine has settled (`Paused(true)` → `Stopped`) reads
-        // `stopped` with an empty elapsed cell. The header still announces the drain with the in-flight
-        // count.
+        // ADR-0026 quit frame: while quitting, each row renders its REAL drain state (no
+        // `is_quitting()` remap — the engine's `service_stopping` puts a genuine `Stopping`
+        // in the model via `ServiceEvent::Draining`). A still-draining busy card reads
+        // `stopping` and keeps its elapsed time; a card the engine has settled
+        // (`Paused(true)` → `Stopped`) reads `stopped` with an empty elapsed cell. The
+        // header still announces the drain with the in-flight count.
         let mut m = model();
         // deploy_stage busy (in-flight), nightly_docs armed then idle.
         m.apply(
@@ -1279,6 +1273,21 @@ mod tests {
             m.started,
         );
         m.begin_quitting();
+        // The engine drains every running service: `service_stopping` flips each card to a
+        // real `Stopping` (folded from `ServiceEvent::Draining`), exactly as `drain_or_force`
+        // now emits at the token-flip.
+        m.apply(
+            ServiceEvent::Draining {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Draining {
+                service: "nightly_docs".into(),
+            },
+            m.started,
+        );
         // The idle card settles first: the engine emits `service_paused(true)` for it as
         // its drain thread joins, while the busy card is still draining its in-flight fire.
         m.apply(
@@ -1303,6 +1312,12 @@ mod tests {
             busy.elapsed, "2m 14s",
             "a draining busy card keeps its elapsed"
         );
+        // The sparkline baseline reads the REAL badge (remap removed): a genuinely-
+        // `Stopping` card is still alive, so its lane keeps its baseline during the drain.
+        assert!(
+            busy.badge.is_alive(),
+            "a draining Stopping card keeps a live sparkline lane"
+        );
 
         // The settled idle card: `stopped`, with an empty elapsed cell (nothing in flight).
         let settled = v.rows.iter().find(|r| r.service == "nightly_docs").unwrap();
@@ -1321,10 +1336,11 @@ mod tests {
     }
 
     #[test]
-    fn quitting_shows_not_yet_stopped_card_as_stopping() {
-        // The prompt-settle path: an idle card whose `Paused(true)` has not yet arrived
-        // renders `stopping` while quitting (not `stopped`) — every non-`Stopped` card is
-        // treated as still draining until the engine confirms its stop.
+    fn quitting_shows_drained_card_as_stopping_until_settled() {
+        // The drain-then-settle path: a drained card whose `Paused(true)` has not yet
+        // arrived renders `stopping` (not `stopped`) — the engine's `service_stopping`
+        // (folded from `ServiceEvent::Draining`) has put a real `Stopping` in the model,
+        // held until the engine confirms its stop.
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
@@ -1333,22 +1349,30 @@ mod tests {
             m.started,
         );
         m.begin_quitting();
+        // The engine drains it: a real `Stopping` lands in the model.
+        m.apply(
+            ServiceEvent::Draining {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
         let v = view(&m, m.started);
         let row = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
         assert_eq!(row.badge, Badge::Stopping);
         assert_eq!(row.badge.label(), "Stopping");
         assert_eq!(row.badge.glyph(), '◐');
-        // The stored badge under the overlay is untouched (the fold is unchanged).
+        // The row renders the card's REAL badge (no remap): the stored badge is `Stopping`.
         let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
-        assert_eq!(card.badge, Badge::Idle);
+        assert_eq!(card.badge, Badge::Stopping);
     }
 
     #[test]
     fn global_quit_drives_every_unsettled_card_to_stopping() {
-        // No card ever renders as a distinct quit-drain state. Under the quit overlay
-        // every not-yet-settled card — busy or idle — displays `stopping` (glyph `◐`),
-        // and only a card the engine has settled (`Paused(true)` → `Stopped`) shows
-        // `stopped` (glyph `○`). A whole-view property, complementing the per-card render.
+        // No card ever renders as a distinct quit-drain state. As the engine drains
+        // every running service (`service_stopping` → `ServiceEvent::Draining`), every
+        // not-yet-settled card — busy or idle — displays `stopping` (glyph `◐`), and only a
+        // card the engine has settled (`Paused(true)` → `Stopped`) shows `stopped` (glyph
+        // `○`). A whole-view property, complementing the per-card render.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -1374,6 +1398,15 @@ mod tests {
             m.started,
         );
         m.begin_quitting();
+        // The engine drains every running service: each card takes a real `Stopping`.
+        for svc in ["deploy_stage", "nightly_docs", "weekly_report"] {
+            m.apply(
+                ServiceEvent::Draining {
+                    service: svc.into(),
+                },
+                m.started,
+            );
+        }
         // The engine settles weekly_report as its drain thread joins.
         m.apply(
             ServiceEvent::Paused {

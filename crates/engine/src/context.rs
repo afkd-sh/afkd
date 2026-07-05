@@ -369,6 +369,7 @@ mod tests {
         impl Reporter for Rec {
             fn service_armed(&self, _: &str) {}
             fn service_paused(&self, _: &str, _: bool) {}
+            fn service_stopping(&self, _: &str) {}
             fn fire_started(&self, s: &str) {
                 self.0.lock().unwrap().push(s.to_string());
             }

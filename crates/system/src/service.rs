@@ -612,6 +612,7 @@ mod tests {
         impl Reporter for Rec {
             fn service_armed(&self, _: &str) {}
             fn service_paused(&self, _: &str, _: bool) {}
+            fn service_stopping(&self, _: &str) {}
             fn fire_started(&self, _: &str) {}
             fn step_entered(&self, service: &str, breadcrumb: &str) {
                 self.0

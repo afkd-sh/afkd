@@ -457,6 +457,7 @@ mod tests {
     impl afkd_engine::report::Reporter for RecordingReporter {
         fn service_armed(&self, _: &str) {}
         fn service_paused(&self, _: &str, _: bool) {}
+        fn service_stopping(&self, _: &str) {}
         fn fire_started(&self, _: &str) {}
         fn step_entered(&self, _: &str, _: &str) {}
         fn fire_ok(&self, _: &str, _: std::time::Duration) {}

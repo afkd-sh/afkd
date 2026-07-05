@@ -1476,6 +1476,15 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
+            ServiceEvent::Draining { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The engine confirmed a graceful drain put this running service into
+                    // Stopping (ADR-0026): show `stopping` until `Paused(true)` settles it
+                    // `stopped`. Same badge/settle path as the optimistic `Stopping`; only
+                    // the taxonomy (engine-transcribed, not app-optimistic) differs.
+                    card.enter(Badge::Stopping, at);
+                }
+            }
             // --- optimistic transitional group (ADR-0026): app-synthesized, folded
             // here so the in-flight start/stop transition stays in the one reducer. ---
             ServiceEvent::Starting { service } => {
@@ -1959,6 +1968,48 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+    }
+
+    #[test]
+    fn draining_event_folds_to_stopping_and_abort_keeps_it() {
+        // The engine's graceful-drain transcription (`ServiceEvent::Draining`)
+        // folds a busy card to a genuine `Badge::Stopping` in the model — so aborting the
+        // quit is a badge NO-OP (the card stays `Stopping`, never jumps back to `Busy`),
+        // and a later `Paused(true)` settles it `Stopped` with no self-driven `Busy →
+        // Stopped`. This is the direct model-level proof of the regression fix.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Busy);
+        // The engine drains it (a `q`): the transcription lands a real `Stopping`.
+        m.begin_quitting();
+        m.apply(
+            ServiceEvent::Draining {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        // Abort (`a`): the badge is untouched — it must NOT read `Busy` again.
+        m.abort_quitting();
+        assert_eq!(
+            card(&m, "svc").badge,
+            Badge::Stopping,
+            "abort is a badge no-op: the card stays Stopping, never jumps back to Busy",
+        );
+        // The joiner settles it, exactly as the engine parks the drained stop.
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopped);
     }
 
     #[test]

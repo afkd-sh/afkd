@@ -587,3 +587,101 @@ fn interactive_abort_key_returns_to_dashboard_without_restarting() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The end-to-end **abort-state** proof: the regression is a
+/// still-running card jumping `Stopping → Busy` when `a` aborts the drain. With the model
+/// now holding a genuine `Stopping` (the engine's `service_stopping` → `ServiceEvent::
+/// Draining`, no `is_quitting()` remap), abort is a badge no-op: the drained `keeper` card
+/// stays `Stopping` and is **never** `Busy` across the post-abort frames. Modelled on
+/// `interactive_abort_key_returns_to_dashboard_without_restarting`: a slow-worker `keeper`
+/// (`run_agent` on the PATH-stub `claude`) holds its fire in flight across `q → a`, and a
+/// cooperative `drainer` (config row 0) drains to `Stopped`. After abort, `s` re-arms the
+/// drained `drainer` (start-again works); teardown `q q y` force-kills the still-parked
+/// keeper stub → 130.
+#[test]
+fn interactive_abort_keeps_a_drained_service_stopping_never_busy() {
+    let dir = dir_with_config(
+        r#"
+        agent worker { worker claude { } }
+
+        service drainer {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service keeper {
+          trigger interval { every 100ms }
+          on_trigger { run_agent worker }
+        }
+        "#,
+    );
+    let stub = slow_claude_dir();
+    let tui = spawn_with_stub_claude(dir.path(), stub.path());
+
+    // keeper's fire parks in flight (Busy); drainer arms Idle.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Busy") && s.contains("Idle")),
+        "keeper Busy + drainer Idle never reached; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `q` begins the drain: drainer drains cooperatively to `Stopped`; keeper's external fire
+    // is not reaped, so it flips to a real `Stopping` (the engine's `service_stopping`, folded
+    // from `ServiceEvent::Draining` — not the old remap) and holds the drain in-flight.
+    tui.send(b"q");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Stopping")
+            && s.contains("Stopped")
+            && s.contains("draining 1 in-flight")),
+        "the drain frame never showed keeper Stopping + drainer Stopped + `draining 1 \
+         in-flight`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `a` aborts: the header reverts to `Running` and keeper still reads `Stopping`.
+    tui.send(b"a");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Running")
+            && !s.contains("Quitting")
+            && s.contains("Stopping")),
+        "abort never returned to the running dashboard with keeper still Stopping; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // NEGATIVE (the regression): across the post-abort frames keeper must NEVER flash back to
+    // `Busy`. With the old `is_quitting()` remap, abort exposed keeper's stale `Busy` badge;
+    // with the truthful model it stays `Stopping`. Scan a bounded window of rendered frames.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        let s = tui.screen();
+        assert!(
+            !s.contains("Busy"),
+            "keeper flashed Busy after abort (the regression); screen:\n{s}"
+        );
+        assert!(
+            s.contains("Stopping"),
+            "keeper must stay Stopping after abort; screen:\n{s}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Start-again works: `s` (row 0 = drainer, `Stopped`) re-arms it, so it renders `Idle`.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")),
+        "`s` never re-armed drainer (Idle) after abort; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Teardown: `q q y` force-kills the still-parked keeper stub (SIGKILL) → forced exit 130.
+    tui.send(b"q");
+    tui.send(b"q");
+    tui.send(b"y");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(130),
+        "the forced quit exits 130; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

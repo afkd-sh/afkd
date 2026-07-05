@@ -109,6 +109,14 @@ pub enum ServiceEvent {
         /// The crash's message (the init-fault reason).
         reason: String,
     },
+    /// [`Reporter::service_stopping`]: a graceful drain is transitioning this running
+    /// service to stopping. Distinct from the optimistic `Stopping` below: this one is
+    /// engine-transcribed (the drain flipped the token), not an app-side guess, and it
+    /// folds to the same `Badge::Stopping` / `Paused(true) → Stopped` settle path.
+    Draining {
+        /// The service being drained to stopping.
+        service: String,
+    },
     // --- optimistic transitional group (ADR-0026): app-synthesized, never
     // Reporter-transcribed, never channel-carried. The dashboard owns the control
     // channel, so when it sends a `Start`/`Stop` it folds one of these to reflect the
@@ -201,6 +209,12 @@ impl Reporter for ChannelReporter {
         });
     }
 
+    fn service_stopping(&self, service: &str) {
+        self.emit(ServiceEvent::Draining {
+            service: service.to_string(),
+        });
+    }
+
     fn fire_started(&self, service: &str) {
         self.emit(ServiceEvent::FireStarted {
             service: service.to_string(),
@@ -275,6 +289,7 @@ mod tests {
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
         reporter.service_paused("svc", true);
+        reporter.service_stopping("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
         let got: Vec<ServiceEvent> = rx.try_iter().collect();
@@ -311,6 +326,9 @@ mod tests {
                 ServiceEvent::Paused {
                     service: "svc".into(),
                     paused: true
+                },
+                ServiceEvent::Draining {
+                    service: "svc".into()
                 },
                 ServiceEvent::Errored {
                     service: "svc".into(),

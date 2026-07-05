@@ -873,6 +873,13 @@ impl Reporter for RecordingReporter {
     fn service_paused(&self, service: &str, paused: bool) {
         lock(&self.events).push(format!("paused:{service}:{paused}"));
     }
+    fn service_stopping(&self, _service: &str) {
+        // Inert here: a graceful drain flips `Running → Stopping` and emits this
+        // before the joiner posts `paused`, so recording it would splice a
+        // `stopping:svc` entry into the drain-spanning exact-match vectors these
+        // supervisor tests assert. The drain-emission proof uses a dedicated
+        // `StoppingRecorder` (see the supervisor tests) instead.
+    }
     fn fire_started(&self, service: &str) {
         lock(&self.events).push(format!("fire_started:{service}"));
     }

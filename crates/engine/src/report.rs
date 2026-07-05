@@ -39,6 +39,12 @@ pub trait Reporter: Send + Sync {
     /// it, so the engine itself never calls this today.
     fn service_paused(&self, service: &str, paused: bool);
 
+    /// A graceful-drain interrupt (`q`, not a control `Stop`) is transitioning this
+    /// running service to `Stopping`. Emitted once per drained `Running` service at
+    /// the token-flip, never for an already-`Stopping` control-`Stop`, never on
+    /// init fault / crash / force-quit.
+    fn service_stopping(&self, service: &str);
+
     /// A fire began — the service's `on_trigger` body is about to run.
     fn fire_started(&self, service: &str);
 
@@ -90,6 +96,7 @@ pub struct NoopReporter;
 impl Reporter for NoopReporter {
     fn service_armed(&self, _service: &str) {}
     fn service_paused(&self, _service: &str, _paused: bool) {}
+    fn service_stopping(&self, _service: &str) {}
     fn fire_started(&self, _service: &str) {}
     fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
     fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
@@ -162,6 +169,11 @@ impl ReportHandle {
         self.reporter.service_paused(&self.service, paused);
     }
 
+    /// Forward [`Reporter::service_stopping`] for the bound service.
+    pub fn service_stopping(&self) {
+        self.reporter.service_stopping(&self.service);
+    }
+
     /// Forward [`Reporter::fire_started`] for the bound service.
     pub fn fire_started(&self) {
         self.reporter.fire_started(&self.service);
@@ -223,6 +235,9 @@ mod tests {
                 .unwrap()
                 .push(format!("paused:{service}:{paused}"));
         }
+        fn service_stopping(&self, service: &str) {
+            self.0.lock().unwrap().push(format!("stopping:{service}"));
+        }
         fn fire_started(&self, service: &str) {
             self.0.lock().unwrap().push(format!("started:{service}"));
         }
@@ -275,6 +290,7 @@ mod tests {
         let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
         let handle = ReportHandle::new(rec.clone(), "svc");
         handle.service_armed();
+        handle.service_stopping();
         handle.fire_started();
         handle.step_entered("in_worktree");
         handle.fire_ok(Duration::from_millis(29));
@@ -285,6 +301,7 @@ mod tests {
             *rec.0.lock().unwrap(),
             vec![
                 "armed:svc",
+                "stopping:svc",
                 "started:svc",
                 "step:svc:in_worktree",
                 // The engine-measured `elapsed` forwards verbatim through the handle.
@@ -304,6 +321,7 @@ mod tests {
         let reporter: &dyn Reporter = &NoopReporter;
         reporter.service_armed("svc");
         reporter.service_paused("svc", true);
+        reporter.service_stopping("svc");
         reporter.fire_started("svc");
         reporter.step_entered("svc", "in_worktree");
         reporter.fire_ok("svc", Duration::from_millis(29));

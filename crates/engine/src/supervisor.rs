@@ -656,6 +656,12 @@ fn drain_or_force(
                     unreachable!("state matched Running above");
                 };
                 stop.stop();
+                // The token flip is the real `Running → Stopping` transition: tell the
+                // front-end so the model holds a genuine `Stopping` for this drained
+                // service (ADR-0026), not an `is_quitting()` display remap. Emitted only
+                // here — the already-`Stopping` control-`Stop` arm below carries its
+                // `Stopping` from dispatch and must not re-emit.
+                service.spec.report.service_stopping();
                 let done_tx = tx.clone();
                 let joined_name = service.spec.name.clone();
                 let _ = thread::Builder::new()
@@ -2866,6 +2872,160 @@ mod tests {
             );
         }
         assert!(!groups.killed(), "a mixed graceful drain must not kill");
+    }
+
+    /// A private [`Reporter`] double for the drain-emission test: it records the events
+    /// that test synchronizes on — `service_stopping`, `service_armed`, and
+    /// `service_paused` — and no-ops the rest. Declared here rather than making
+    /// `testutil::RecordingReporter` record `service_stopping` (which stays inert) so
+    /// recording the drain's `Running → Stopping` flip perturbs no existing exact-match
+    /// event vector (`reporter_sees_armed_then_fire_started_then_fire_ok`).
+    struct StoppingRecorder {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StoppingRecorder {
+        fn new() -> Self {
+            Self {
+                events: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn events(&self) -> Arc<Mutex<Vec<String>>> {
+            Arc::clone(&self.events)
+        }
+    }
+
+    impl Reporter for StoppingRecorder {
+        fn service_armed(&self, service: &str) {
+            self.events.lock().unwrap().push(format!("armed:{service}"));
+        }
+        fn service_paused(&self, service: &str, paused: bool) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("paused:{service}:{paused}"));
+        }
+        fn service_stopping(&self, service: &str) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("stopping:{service}"));
+        }
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, _elapsed: std::time::Duration) {}
+        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: std::time::Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+    }
+
+    #[test]
+    fn drain_emits_service_stopping_for_each_running_not_for_control_stop() {
+        // `drain_or_force` emits `service_stopping` exactly once for each service it
+        // flips `Running → Stopping` at the token-flip, and NOT for a service already in
+        // `ServiceState::Stopping` (a control-`Stop` in flight — it carries its `Stopping`
+        // from dispatch). Modelled on `graceful_drain_waits_for_running_and_stopping...`:
+        //
+        // A: a `Stopping` service whose control-Stop join hangs on a closed gate — provably
+        //    `Stopping` (via `await_stop_flip`) before the drain runs, so the negative
+        //    (`stopping:A == 0`) cannot race.
+        // B: a `Running` service that drains on the single graceful `q`.
+        let runner_a = GatedFireRunner::new();
+        let entered_a = runner_a.entered_signal();
+        let gate_a = runner_a.gate();
+        let loop_stop_a = runner_a.loop_stop();
+        let a = SupervisedService {
+            name: "A".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner_a),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        };
+        let b = recording_service(
+            "B",
+            RecordingRunner::new(),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            SandboxStack::default(),
+        );
+
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![a, b])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let run = thread::spawn(move || {
+            let outcome = supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {});
+            let _ = done_tx.send(outcome);
+        });
+
+        // A's fire is in flight and stuck on the gate; Stop A so it is provably `Stopping`
+        // (join pending) BEFORE the drain runs — its `Stopping` arm must not emit.
+        wait_flag(&entered_a);
+        let stop_a = loop_stop_a
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("A's in-flight fire publishes its loop stop before signalling entered");
+        sender.send(ServiceControl::Stop("A".into()));
+        assert!(
+            await_stop_flip(&stop_a),
+            "the control-Stop on A must be dispatched (token flipped) before the single q",
+        );
+
+        // Exactly ONE interrupt: the single graceful `q`.
+        signals.release();
+
+        // B drains (it was `Running`): `service_stopping` then, on join, `paused`.
+        wait_for(&events, "stopping:B");
+        wait_for(&events, "paused:B:true");
+
+        // Release A's gate so its pending stop-join finishes and the drain completes.
+        set_flag(&gate_a);
+        let outcome = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the drain must complete once A's pending stop-join finishes");
+        assert_eq!(outcome, Shutdown::Graceful);
+        run.join().unwrap();
+
+        let seen = events.lock().unwrap();
+        // B was `Running` → drained → emitted exactly once.
+        assert_eq!(
+            seen.iter().filter(|e| **e == "stopping:B").count(),
+            1,
+            "the drained Running service B must emit service_stopping exactly once, got {seen:?}",
+        );
+        // A was already `Stopping` (control-Stop in flight) → the `Stopping` arm never emits.
+        assert_eq!(
+            seen.iter().filter(|e| **e == "stopping:A").count(),
+            0,
+            "an already-Stopping control-Stop must not emit service_stopping, got {seen:?}",
+        );
+        assert!(!groups.killed(), "a graceful drain must not kill");
     }
 
     #[test]

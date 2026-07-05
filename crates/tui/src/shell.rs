@@ -3972,6 +3972,17 @@ mod tests {
         let (w, h) = (100u16, 24u16);
         let mut m = multi_service_model();
         m.begin_quitting();
+        // The engine drains every running service on `q`: each card takes a real
+        // `Stopping` (folded from `ServiceEvent::Draining`), the drain frame this test
+        // renders.
+        for svc in ["alpha", "bravo", "charlie"] {
+            m.apply(
+                crate::event::ServiceEvent::Draining {
+                    service: svc.into(),
+                },
+                m.started,
+            );
+        }
         let terminal = render_list_buf(&m, w, h, true);
         let buf = terminal.backend().buffer();
 
