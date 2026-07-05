@@ -1299,6 +1299,84 @@ mod tests {
     }
 
     #[test]
+    fn start_and_navigation_are_inert_while_quitting() {
+        // AC-B2 (regression lock): while quitting, BOTH a navigation intent (`SelectDown`)
+        // and a start request (`StartSelected`) are no-ops — the existing
+        // `apply_intent_gated` / `!is_quitting()` guards keep the drain frame inert. No
+        // production change; this pins both halves in one place so a future refactor that
+        // folded the guards would trip here.
+        use afkd_tui::UiIntent;
+        let (sender, rx) = control_channel();
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        // Arm then stop deploy_stage (row 0) so `s` WOULD send Start were it not gated.
+        model.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::Paused {
+                service: "deploy_stage".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        assert!(
+            model.selected_card().unwrap().badge.can_start(),
+            "the selected service is startable"
+        );
+
+        // Sanity: before quitting, `s` on the stopped selected service is live (sends Start).
+        let live = dispatch_control(
+            Ok(Control::StartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(live.redraw, "StartSelected is live before quitting");
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::Start { name, .. } if name == "deploy_stage"
+        ));
+
+        begin_quit(&mut model, &inbox);
+        assert!(model.is_quitting());
+
+        // Navigation is inert: `SelectDown` neither moves the selection nor redraws.
+        let before = model.selected_index();
+        let nav = dispatch_control(
+            Ok(Control::Intent(UiIntent::SelectDown)),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(!nav.redraw, "SelectDown is gated while quitting");
+        assert_eq!(
+            model.selected_index(),
+            before,
+            "the selection is frozen while quitting"
+        );
+
+        // Start is inert: `StartSelected` raises no control and does not redraw.
+        let start = dispatch_control(
+            Ok(Control::StartSelected),
+            &mut model,
+            Some(&sender),
+            &inbox,
+            None,
+        );
+        assert!(!start.redraw, "StartSelected is gated while quitting");
+        assert!(
+            rx.try_recv().is_err(),
+            "no control is raised while quitting"
+        );
+    }
+
+    #[test]
     fn dispatch_i_opens_and_closes_the_info_view() {
         // ADR-0030: an `i` (InfoToggle) intent flows through dispatch_control →
         // apply_intent_gated → the model, opening then closing the info/detail view (no

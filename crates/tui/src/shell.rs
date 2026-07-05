@@ -2051,6 +2051,48 @@ mod tests {
     }
 
     #[test]
+    fn quitting_footer_whitens_only_the_q_glyph() {
+        // AC-C1: the drain footer is a legend — `styled_list_footer` peels the dim prose
+        // prefix (`Quitting…  <target>   `, brackets included) and whitens exactly the `q`
+        // glyph; the joined spans reproduce the footer byte-for-byte (guarding the peel).
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.begin_quitting();
+        let v = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
+        assert!(v.footer_is_legend, "the drain footer is a legend");
+        assert!(v.footer.contains("[q]"), "got {:?}", v.footer);
+
+        // color = true: exactly one white span, its content the bare `q`; all else dim.
+        let line = styled_list_footer(&v.footer, v.footer_is_legend, true);
+        let white: Vec<String> = line
+            .spans
+            .iter()
+            .filter(|s| s.style.fg == Some(Color::White))
+            .map(|s| s.content.to_string())
+            .collect();
+        assert_eq!(white, vec!["q".to_string()], "only the q glyph whitens");
+        let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(
+            joined, v.footer,
+            "the spans reproduce the footer byte-for-byte"
+        );
+
+        // color = false: no white; the single base span still carries the literal `[q]`.
+        let plain = styled_list_footer(&v.footer, v.footer_is_legend, false);
+        assert!(
+            plain.spans.iter().all(|s| s.style.fg != Some(Color::White)),
+            "NO_COLOR whitens nothing"
+        );
+        let joined_plain: String = plain.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(joined_plain, v.footer, "NO_COLOR reproduces the footer");
+    }
+
+    #[test]
     fn row_style_dims_unselected_and_bolds_selected() {
         // Unselected → DIM (both color values); selected → BOLD, with a White fg only
         // when color is on. Under NO_COLOR the selection is still bold-vs-dim.
@@ -3726,6 +3768,97 @@ mod tests {
         assert!(
             !edges_have_box_glyph(buf, w, h),
             "no outer frame survives, overlay or not"
+        );
+    }
+
+    #[test]
+    fn force_modal_counts_a_stopping_in_flight_service() {
+        // AC-A2: the force-confirm modal reads the same aggregate as the header/footer — a
+        // service stopped mid-fire still counts, so the prompt reads `1` and lists the
+        // service (not `0` / `(nothing still in flight)`).
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        m.request_force();
+        assert!(m.is_confirming_force(), "the force modal is raised");
+
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let text = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            text.contains("force-kill 1 in-flight service(s)?"),
+            "the modal counts the stopping in-flight service: {text:?}"
+        );
+        assert!(
+            text.contains("svc"),
+            "the modal lists the service: {text:?}"
+        );
+        assert!(
+            !text.contains("(nothing still in flight)"),
+            "the modal is not the empty-state: {text:?}"
+        );
+    }
+
+    #[test]
+    fn quitting_frame_draws_no_selection_marker() {
+        // AC-B1 render proof: with `selected == None` the drain frame paints no `> ` cursor,
+        // and the would-be selected row (`alpha`, row 0) carries no bold/bright modifier —
+        // it renders at the dim base like every other draining row.
+        let (w, h) = (100u16, 24u16);
+        let mut m = multi_service_model();
+        m.begin_quitting();
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        // No cell holds the ASCII selection marker glyph anywhere on the drain frame.
+        let marker = SELECTION_MARKER.trim();
+        assert!(
+            (0..h).all(|y| (0..w).all(|x| glyph(buf, x, y) != marker)),
+            "the drain frame draws no `> ` selection marker"
+        );
+        // The would-be selected row's leading name glyph is dim base, not the selected
+        // bold/White. The `alpha` row is the one whose flattened text carries "alpha"; its
+        // first `a` glyph is the name cell.
+        let (ax, ay) = (0..h)
+            .filter(|&y| {
+                (0..w)
+                    .map(|x| glyph(buf, x, y))
+                    .collect::<String>()
+                    .contains("alpha")
+            })
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| glyph(buf, x, y) == "a")
+            .expect("the alpha row renders");
+        let cell = buf.cell((ax, ay)).unwrap();
+        assert!(
+            !cell.modifier.contains(Modifier::BOLD),
+            "the unselected row is not bold"
+        );
+        assert_ne!(
+            cell.fg,
+            Color::White,
+            "the unselected row carries no selection brightening"
         );
     }
 }

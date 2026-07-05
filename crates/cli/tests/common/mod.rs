@@ -304,6 +304,19 @@ impl CapturedTui {
 /// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
 /// [`spawn_pty`] does, so a bare `afkd -i` resolves the seeded default config.
 pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
+    spawn_captured_with_env(dir, args, &[])
+}
+
+/// Like [`spawn_captured`], but sets each `(name, value)` in `extra_env` on the child in
+/// addition to the pinned `HOME` — the frame-capturing counterpart of
+/// [`spawn_pty_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
+/// stub `claude`, so a `run_agent` fire parks in flight while the drain frame is captured.
+/// [`spawn_captured`] delegates here with an empty slice, so existing callers are unchanged.
+pub fn spawn_captured_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> CapturedTui {
     let winsize = libc::winsize {
         ws_row: CAPTURE_ROWS,
         ws_col: CAPTURE_COLS,
@@ -317,6 +330,7 @@ pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
     let child = Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
+        .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::from(slave))
         .stdout(Stdio::from(slave_out))

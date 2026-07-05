@@ -352,6 +352,18 @@ impl CardModel {
             cost_total: 0.0,
         }
     }
+
+    /// Whether this card has a fire a force-kill would interrupt — the shared predicate
+    /// behind [`in_flight_count`](DashboardModel::in_flight_count) and
+    /// [`in_flight_services`](DashboardModel::in_flight_services), so the two can never
+    /// drift. A fire is live iff `in_flight_since.is_some()` (set with `Badge::Busy` at
+    /// `FireStarted`, cleared by `FireOk`/`FireFailed`); a card being stopped **mid-fire**
+    /// keeps that stamp while it wears `Badge::Stopping`, so it still counts. An
+    /// idle/armed card stopped without ever firing has `in_flight_since == None` and is
+    /// excluded, as are `Crashed`/`Idle`/`Stopped` cards.
+    fn is_in_flight(&self) -> bool {
+        self.in_flight_since.is_some() && matches!(self.badge, Badge::Busy | Badge::Stopping)
+    }
 }
 
 /// A pure UI intent: a key translated by the shell into a model operation. The
@@ -969,23 +981,29 @@ impl DashboardModel {
         self.ui.confirm_force = false;
     }
 
-    /// The names of every still-in-flight (busy) service, in config order — the body of
-    /// the force-confirm modal (the work a forced kill would interrupt). Mirrors
-    /// [`in_flight_count`](Self::in_flight_count) at the name level.
+    /// The names of every still-in-flight service, in config order — the body of the
+    /// force-confirm modal (the work a forced kill would interrupt). Counts a card whose
+    /// fire is live *and* whose badge is `Busy` **or** `Stopping`: a service stopped
+    /// mid-fire is still draining an agent a force-kill would interrupt. Mirrors
+    /// [`in_flight_count`](Self::in_flight_count) at the name level via the shared
+    /// [`is_in_flight`](CardModel::is_in_flight) predicate, so the two never drift.
     pub fn in_flight_services(&self) -> impl Iterator<Item = &str> {
         self.cards
             .iter()
-            .filter(|c| c.badge == Badge::Busy)
+            .filter(|c| c.is_in_flight())
             .map(|c| c.name.as_str())
     }
 
-    /// How many services are still **in-flight** (busy) — the drain count the quitting
-    /// header reports (`draining N in-flight`). Derived from the stored badges (a
-    /// service with a fire in flight is [`Busy`](Badge::Busy)); as each fire completes
-    /// the existing `FireOk`/`FireFailed` fold clears it, so the count falls without
-    /// any new engine event. Idle/stopped/starting services have no in-flight fire.
+    /// How many services are still **in-flight** — the drain count the quitting header
+    /// reports (`draining N in-flight`). A card counts when its fire is live
+    /// (`in_flight_since.is_some()`) and it is either [`Busy`](Badge::Busy) or being
+    /// stopped mid-fire ([`Stopping`](Badge::Stopping)) — the latter still counts because
+    /// a force-kill would interrupt its running agent. As each fire completes the existing
+    /// `FireOk`/`FireFailed` fold clears `in_flight_since`, so the count falls without any
+    /// new engine event. Idle/stopped/starting services (and an idle service merely
+    /// *stopping* with no live fire) have no in-flight fire and are excluded.
     pub fn in_flight_count(&self) -> usize {
-        self.cards.iter().filter(|c| c.badge == Badge::Busy).count()
+        self.cards.iter().filter(|c| c.is_in_flight()).count()
     }
 
     /// The session's total tokens consumed across **all** services (every card, not
@@ -3193,6 +3211,53 @@ mod tests {
         );
         let names: Vec<_> = m.in_flight_services().collect();
         assert_eq!(names, vec!["deploy_stage", "poll_inbox"]);
+    }
+
+    #[test]
+    fn stopping_with_live_fire_counts_as_in_flight() {
+        // A service stopped mid-fire wears `Badge::Stopping` but keeps its `in_flight_since`
+        // stamp — a force-kill would still interrupt its running agent, so it counts.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        assert_eq!(m.in_flight_count(), 1);
+        let names: Vec<_> = m.in_flight_services().collect();
+        assert_eq!(names, vec!["svc"]);
+    }
+
+    #[test]
+    fn stopping_without_a_fire_does_not_count() {
+        // An idle/armed service stopped without ever firing also passes through
+        // `Badge::Stopping`, but `in_flight_since == None` — no agent for a force-kill to
+        // interrupt, so it must not inflate the count (pins A1 vs "every Stopping").
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        assert!(card(&m, "svc").in_flight_since.is_none());
+        assert_eq!(m.in_flight_count(), 0);
+        assert_eq!(m.in_flight_services().count(), 0);
     }
 
     #[test]

@@ -222,7 +222,11 @@ pub fn list_view(
         })
         .collect();
 
-    let selected = if rows.is_empty() {
+    // No selection while quitting: the drain frame drops the `> ` cursor and bold
+    // highlight, returning the row to the dim base (the selection affordance is for an
+    // action already made inert by the input-side `!is_quitting()` gates). Render-side
+    // only — `selected_index()` itself is untouched.
+    let selected = if rows.is_empty() || model.is_quitting() {
         None
     } else {
         Some(model.selected_index())
@@ -276,11 +280,13 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// via early returns** (slice 5), so the four affordances coexist without ambiguity:
 ///
 /// 1. **quitting** (`model.is_quitting()`): the drain prompt
-///    `Quitting…  draining <N> service(s)   q again to force-kill` (ADR-0026 frame),
+///    `Quitting…  draining <N> service(s)   [q] force-kill` (ADR-0026 frame),
 ///    reporting the **count** still in flight (the same `in_flight_count()` aggregate the
 ///    header shows, so the two surfaces agree), pluralized, degrading to a bare
 ///    `draining…` at zero. It wins over everything — once the drain has begun, no other
-///    footer is relevant and a second `q` raises the force-confirm modal.
+///    footer is relevant and a second `q` raises the force-confirm modal. It is a legend
+///    (`is_legend == true`): the `[q]` key is bracketed and whitened like every other
+///    footer hint, the leading prose (`Quitting…  <target>   `) staying dim.
 /// 2. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
 ///    — so the user sees what they are typing and that a filter is on.
 /// 3. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
@@ -301,10 +307,11 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
 ///
-/// Returns the footer string alongside a `footer_is_legend` flag: `true` only for the
-/// contextual / no-selection branches (precedence 4), which are pure key legends the shell
-/// may whiten; `false` for the drain prompt, the filter-typing prompt, and a live flash
-/// (precedences 1–3), which carry dynamic text that must never be scanned for keys.
+/// Returns the footer string alongside a `footer_is_legend` flag: `true` for the drain
+/// prompt (precedence 1) and the contextual / no-selection branches (precedence 4) —
+/// legends the shell may scan for `[key]` hints and whiten; `false` for the filter-typing
+/// prompt and a live flash (precedences 2–3), which carry dynamic text that must never be
+/// scanned for keys.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -321,10 +328,7 @@ fn footer(
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
-        return (
-            format!("Quitting…  {target}   q again to force-kill"),
-            false,
-        );
+        return (format!("Quitting…  {target}   [q] force-kill"), true);
     }
     // Precedence 2 — while typing, the prompt owns the footer.
     if let Filter::Typing(needle) = model.ui.filter() {
@@ -1362,11 +1366,7 @@ mod tests {
         );
         assert!(!v.footer.contains("deploy_stage"), "got {:?}", v.footer);
         // The drain prompt now points at the confirm modal, not the old `Q` key.
-        assert!(
-            v.footer.contains("q again to force-kill"),
-            "got {:?}",
-            v.footer
-        );
+        assert!(v.footer.contains("[q] force-kill"), "got {:?}", v.footer);
         assert!(!v.footer.contains("[Q] force-quit"), "got {:?}", v.footer);
         assert!(!v.footer.contains("kill all now"), "got {:?}", v.footer);
     }
@@ -1414,7 +1414,95 @@ mod tests {
         let v = view(&m, m.started);
         assert!(v.footer.contains("draining…"), "got {:?}", v.footer);
         assert!(!v.footer.contains("draining 0"), "got {:?}", v.footer);
-        assert!(v.footer.contains("q again to force-kill"));
+        // Fix C: the zero-state drain footer is now a bracketed legend too.
+        assert!(v.footer.contains("[q] force-kill"));
+        assert!(
+            v.footer_is_legend,
+            "the zero-state drain footer is a legend"
+        );
+    }
+
+    // A service stopped mid-fire (`Stopping`, fire still in flight) that the header /
+    // footer aggregate must count as one in-flight service (AC-A2). Shared setup.
+    fn quitting_with_a_stopping_in_flight_service() -> DashboardModel {
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        m
+    }
+
+    #[test]
+    fn quitting_header_counts_a_stopping_in_flight_service() {
+        // AC-A2: a still-`Stopping` service with a live fire is one a force-kill would
+        // interrupt, so the header counts it — `draining 1 in-flight`, not `0`.
+        let m = quitting_with_a_stopping_in_flight_service();
+        let v = view(&m, m.started);
+        assert!(
+            v.header.contains("draining 1 in-flight"),
+            "got {:?}",
+            v.header
+        );
+    }
+
+    #[test]
+    fn quitting_footer_counts_a_stopping_in_flight_service() {
+        // AC-A2: the footer reads the same aggregate — `draining 1 service`, not the bare
+        // `draining…` it showed before Fix A dropped the `Stopping` card.
+        let m = quitting_with_a_stopping_in_flight_service();
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("draining 1 service"),
+            "got {:?}",
+            v.footer
+        );
+        assert!(!v.footer.contains("draining…"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn quitting_renders_no_selection() {
+        // AC-B1: the drain frame draws no selection — `selected` is `None` even on a
+        // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
+        let mut m = model();
+        // Sanity: the same model shows a selection while not quitting.
+        assert_eq!(view(&m, m.started).selected, Some(0));
+        m.begin_quitting();
+        assert_eq!(view(&m, m.started).selected, None);
+    }
+
+    #[test]
+    fn quitting_footer_is_a_bracketed_legend() {
+        // AC-C1: the quit footer is a legend (`is_legend == true`) carrying the bracketed
+        // `[q] force-kill` hint, and keeps exactly one 3-space prose→hints run (before
+        // `[q]`) so `styled_list_footer` peels the dim prose cleanly.
+        let m = quitting_with_a_stopping_in_flight_service();
+        let v = view(&m, m.started);
+        assert!(v.footer_is_legend, "the drain footer is a legend");
+        assert!(v.footer.contains("[q]"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[q] force-kill"), "got {:?}", v.footer);
+        // The hint rides the single 3-space run; peel the suffix and no other remains.
+        let prose = v.footer.strip_suffix("   [q] force-kill").expect("suffix");
+        assert!(
+            !prose.contains("   "),
+            "only one 3-space run guards the peel: {:?}",
+            v.footer
+        );
     }
 
     #[test]

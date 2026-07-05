@@ -24,6 +24,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::time::Duration;
 
 use common::*;
@@ -302,6 +303,112 @@ fn interactive_quit_key_drains_and_exits_zero() {
         out.status.code(),
         Some(0),
         "graceful quit exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Write an executable `claude` stub into a fresh tempdir and return it (kept alive by
+/// the caller). The stub answers the `--version` readiness probe cheaply, then — for a
+/// real invocation — `exec sleep 3600`, becoming an **external** worker process that
+/// blocks indefinitely. Unlike the DSL `sleep` step (which rides afkd's cooperative stop
+/// token), this external child does not cancel on a per-service stop, so `x` leaves the
+/// card `Stopping` with its fire genuinely in flight; only the force-kill reaps it. Reuses
+/// the PATH-stub-`claude` mechanism established in `e2e_pipeline.rs`.
+fn slow_claude_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().expect("tempdir for a slow stub claude");
+    let claude = dir.path().join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         exec sleep 3600\n",
+    )
+    .expect("write slow stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    dir
+}
+
+/// Spawn the captured TUI with `stub_dir` leading the child's `PATH` (so `claude` resolves
+/// to the slow stub) and the inherited tail preserved (so `sh`/`sleep` still resolve).
+fn spawn_with_stub_claude(dir: &Path, stub_dir: &Path) -> CapturedTui {
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{host_path}", stub_dir.display());
+    spawn_captured_with_env(dir, &["-i"], &[("PATH", &path)])
+}
+
+/// The end-to-end drain proof (AC-E2E): a service whose fire is genuinely in flight (a
+/// slow external `claude` worker) is `x`-ed so its card is `Stopping` at drain start, then
+/// `q … q` is driven over the controlling PTY. One drain-frame snapshot must show the
+/// header counting the still-in-flight service (`draining 1 in-flight`, Fix A), no `> `
+/// selection marker (Fix B), and the bracketed `[q]` footer hint (Fix C); the second `q`
+/// opens the force-confirm modal reading `force-kill 1 in-flight service(s)?` listing the
+/// service. The whitening is proven at unit level — screen text is the e2e-appropriate
+/// proxy. Teardown `y` force-kills the stub (SIGKILL), so the run exits the forced 130.
+#[test]
+fn interactive_quit_drain_counts_and_styles_a_stopping_service() {
+    let dir = dir_with_config(
+        r#"
+        agent worker { worker claude { } }
+
+        service svc {
+          trigger interval { every 100ms }
+          on_trigger { run_agent worker }
+        }
+        "#,
+    );
+    let stub = slow_claude_dir();
+
+    let tui = spawn_with_stub_claude(dir.path(), stub.path());
+    // The fire spawns the slow stub and parks in flight: the row renders `Busy`.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Busy")),
+        "svc never rendered Busy (fire in flight); last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` stops the service; the external fire is not reaped, so the row settles `Stopping`
+    // with its fire still in flight — the exact card a force-kill would interrupt.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Stopping")),
+        "svc never rendered Stopping after `x`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `q` begins the drain. One snapshot proves all three fixes at once: the header counts
+    // the stopping in-flight service, no selection marker is drawn, and the footer is the
+    // bracketed `[q]` legend.
+    tui.send(b"q");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| {
+            s.contains("draining 1 in-flight")
+                && s.contains("[q]")
+                && !s.lines().any(|l| l.starts_with("> "))
+        }),
+        "the drain frame never showed `draining 1 in-flight` + `[q]` + no selection marker; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // The second `q` raises the force-confirm modal, which reads the same aggregate.
+    tui.send(b"q");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s
+            .contains("force-kill 1 in-flight service(s)?")
+            && s.contains("svc")),
+        "the force modal never showed `force-kill 1 in-flight service(s)?` listing svc; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // `y` confirms the force-kill (SIGKILL the stub): a forced quit exits 130.
+    tui.send(b"y");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(130),
+        "the forced quit exits 130; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
