@@ -352,10 +352,16 @@ fn footer(
         Some(row) => {
             // The whole hint sequence is one joined vec so spacing stays correct by
             // construction for 0/1/2 live control keys: an empty `control_hints`
-            // leaves exactly the `· {label} · r restart …` prefix, no gap.
+            // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
+            // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
             let mut hints = control_hints(row.badge);
+            // Omit `[r] restart` while the card is mid-transition (Starting/Stopping), so
+            // the advertised hint matches the now-inert restart routing — mirrors how
+            // `control_hints` omits `[s]`/`[x]`. A settled orphan still shows it (drop).
+            if !matches!(row.badge, Badge::Starting | Badge::Stopping) {
+                hints.push("[r] restart");
+            }
             hints.extend([
-                "[r] restart",
                 "[ctrl-r] reload",
                 "[l] log",
                 "[i] info",
@@ -789,8 +795,15 @@ mod tests {
     #[test]
     fn footer_advertises_reload_and_restart() {
         // The overhaul re-labels reload to `ctrl-r` and keeps restart (`r`); the
-        // footer also advertises `? help` now.
-        let m = model();
+        // footer also advertises `? help` now. Arm the selected card to a settled
+        // (Idle) state first — `[r] restart` is now omitted while it is Starting.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
         let v = view(&m, m.started);
         assert!(v.footer.contains("quit"));
         assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
@@ -948,17 +961,18 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_hides_both_control_keys_for_starting() {
-        // The default seeded/selected card is `Starting` (both gates false): neither
-        // control key shows, the always-on keys do, and spacing stays clean — the empty
-        // control segment leaves exactly the 3-space `· Starting   r restart` prefix.
+    fn contextual_footer_hides_control_and_restart_keys_for_starting() {
+        // The default seeded/selected card is `Starting` (both control gates false, and
+        // restart now gated too): neither control key nor `[r] restart` shows, the
+        // always-on keys do, and spacing stays clean — the empty control segment leaves
+        // exactly the `· Starting · [ctrl-r] reload` prefix.
         let m = model();
         let v = view(&m, m.started);
         assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
         assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[r] restart"), "got {:?}", v.footer);
         assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
         assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
         // The contextual footer brackets every key.
@@ -968,13 +982,68 @@ mod tests {
             v.footer
         );
         assert!(
-            v.footer.contains("· Starting · [r] restart"),
+            v.footer.contains("· Starting · [ctrl-r] reload"),
             "got {:?}",
             v.footer
         );
         assert!(
             !v.footer.contains("    "),
             "no four-space gap: {:?}",
+            v.footer
+        );
+    }
+
+    #[test]
+    fn footer_omits_restart_for_a_stopping_card() {
+        // A selected `Stopping` card: `[r] restart` is gated out (matches the inert
+        // restart routing), but the global keys remain and spacing stays clean.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(!v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
+        assert!(
+            !v.footer.contains("    "),
+            "no four-space gap: {:?}",
+            v.footer
+        );
+    }
+
+    #[test]
+    fn footer_shows_restart_for_a_settled_card() {
+        // A settled (Idle) card advertises `[r] restart` again.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        // A settled orphan still advertises `[r] restart` (it does the drop).
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("[r] restart"),
+            "a settled orphan still shows restart: {:?}",
             v.footer
         );
     }

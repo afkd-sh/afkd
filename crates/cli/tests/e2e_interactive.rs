@@ -329,6 +329,28 @@ fn slow_claude_dir() -> tempfile::TempDir {
     dir
 }
 
+/// Like [`slow_claude_dir`], but the worker stays in flight only until a `release` sentinel
+/// appears in its working directory (the service root), then exits 0 cleanly. This lets a
+/// test hold the fire in flight across a `Stopping` transition and then *deterministically*
+/// settle it (by creating `release`) at a chosen moment — as opposed to `slow_claude_dir`'s
+/// `sleep 3600`, which never reaches the stop edge inside the render budget. Used to
+/// distinguish the fixed vs buggy `r`-on-`Stopping` behaviour at the stop edge.
+fn gated_claude_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().expect("tempdir for a gated stub claude");
+    let claude = dir.path().join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         while [ ! -f release ]; do sleep 0.05; done\n\
+         exit 0\n",
+    )
+    .expect("write gated stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    dir
+}
+
 /// Spawn the captured TUI with `stub_dir` leading the child's `PATH` (so `claude` resolves
 /// to the slow stub) and the inherited tail preserved (so `sh`/`sleep` still resolve).
 fn spawn_with_stub_claude(dir: &Path, stub_dir: &Path) -> CapturedTui {
@@ -411,6 +433,70 @@ fn interactive_quit_drain_counts_and_styles_a_stopping_service() {
         "the forced quit exits 130; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The end-to-end **restart-gate** proof: `r` on a `Stopping` service is a no-op. A service
+/// whose `init` touches `armed.marker` fires a gated worker; `x` leaves it `Stopping` with
+/// the fire in flight. We delete the marker, press `r`, then release the worker so the fire
+/// settles at the stop edge. Under the bug, `r` queues a `pending_restart` that fires at the
+/// edge → re-arm → `init` re-runs → `armed.marker` reappears and the row returns to a live
+/// badge; under the fix, `r` does nothing, so the row settles `Stopped` and the marker never
+/// comes back. The on-disk marker is the deterministic observable (over racing a badge flash).
+#[test]
+fn interactive_restart_key_is_a_no_op_on_a_stopping_service() {
+    let dir = dir_with_config(
+        r#"
+        agent worker { worker claude { } }
+
+        service svc {
+          init { run_cmd "touch armed.marker" }
+          trigger interval { every 100ms }
+          on_trigger { run_agent worker }
+        }
+        "#,
+    );
+    let stub = gated_claude_dir();
+
+    let tui = spawn_with_stub_claude(dir.path(), stub.path());
+    let marker = dir.path().join("armed.marker");
+    // The service arms (init touches the marker) and its first fire parks in flight: `Busy`.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Busy")) && marker.exists(),
+        "svc never rendered Busy with the init marker present; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Delete the first-arm marker so any reappearance can only come from a fresh re-arm.
+    std::fs::remove_file(&marker).expect("remove armed.marker");
+
+    // `x` stops the service; the external fire is not reaped, so the row settles `Stopping`.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Stopping")),
+        "svc never rendered Stopping after `x`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `r` on the `Stopping` card must be inert (no queued restart at the stop edge).
+    tui.send(b"r");
+    // Release the worker so its fire completes and the stop edge fires.
+    std::fs::write(dir.path().join("release"), b"").expect("write release sentinel");
+
+    // Under the fix nothing re-arms: the marker never reappears and the row settles `Stopped`.
+    assert!(
+        !wait_for(&marker, RENDER_BUDGET),
+        "`r` on a Stopping service re-armed it (armed.marker reappeared); last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Stopped")),
+        "svc never settled Stopped after the gated fire drained; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
 /// Two services make the abort land deterministically — a slow-worker `keeper` (`run_agent`

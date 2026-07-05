@@ -747,15 +747,22 @@ fn restart_selected(
         return;
     };
     let name = card.name.clone();
+    if matches!(card.badge, Badge::Starting | Badge::Stopping) {
+        // Mid-transition: uniform no-op, orphan or not. `r` never fires against a state
+        // that is itself the result of a control key mid-flight (mirrors the `s`/`x`
+        // gates); this wins over the orphan stop-and-drop below.
+        return;
+    }
     if card.orphan {
         // Orphan: gated stop-and-drop.
         if let Some(control) = control {
             control.send(ServiceControl::Stop(name.clone()));
         }
         rs.pending_drop.insert(name);
-    } else if is_running_badge(card.badge) {
-        // Running (idle/busy/starting/stopping): stop, then re-arm onto the current cor
-        // at the edge. Reflect the in-flight stop immediately (the `stopping` badge).
+    } else if matches!(card.badge, Badge::Idle | Badge::Busy) {
+        // Running (idle/busy): stop, then re-arm onto the current cor at the edge. Reflect
+        // the in-flight stop immediately (the `stopping` badge). The transitional states
+        // are gated out above, so this is a restart-local test, not `is_running_badge`.
         if let Some(control) = control {
             control.send(ServiceControl::Stop(name.clone()));
         }
@@ -2806,7 +2813,7 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
     }
 
     #[test]
-    fn a_second_restart_on_a_stopping_service_does_not_double_enqueue() {
+    fn a_second_restart_on_a_stopping_service_is_a_gated_no_op() {
         let (path, mut model, cor, groups) = reload_setup(
             "restart-double",
             r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
@@ -2823,14 +2830,156 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
             pending_drop: HashSet::new(),
         };
         let (sender, _rx) = control_channel();
+        // The first `r` (Idle) enqueues once and paints the optimistic `Stopping` badge.
         restart_selected(&mut rs, &mut model, Some(&sender));
-        // The badge is still running (no Paused edge yet); a second `r` does not add a
-        // second pending entry (the set dedups — no double-enqueue).
         restart_selected(&mut rs, &mut model, Some(&sender));
         assert_eq!(
             rs.pending_restart.len(),
             1,
-            "the pending restart is not double-enqueued"
+            "the second press on a Stopping card adds nothing"
+        );
+    }
+
+    #[test]
+    fn restart_on_a_stopping_service_is_a_no_op() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-stopping-noop",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]); // Idle, selected (row 0)
+        model.apply(
+            ServiceEvent::Stopping {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "`r` on a Stopping service sends nothing (no second Stop)"
+        );
+        assert!(rs.pending_restart.is_empty() && rs.pending_drop.is_empty());
+    }
+
+    #[test]
+    fn restart_on_a_starting_service_is_a_no_op() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-starting-noop",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        model.apply(
+            ServiceEvent::Starting {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "`r` on a Starting service sends nothing"
+        );
+        assert!(rs.pending_restart.is_empty() && rs.pending_drop.is_empty());
+    }
+
+    #[test]
+    fn restart_on_a_transitional_orphan_is_a_no_op() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-transitional-orphan",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        model.apply(
+            ServiceEvent::Orphaned {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        model.apply(
+            ServiceEvent::Stopping {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        // Transitional wins over the orphan stop-and-drop: no Stop, no pending_drop.
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "a transitional orphan sends nothing"
+        );
+        assert!(rs.pending_drop.is_empty());
+    }
+
+    #[test]
+    fn restart_on_a_stopped_service_starts_from_current_recipe() {
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-stopped-start",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        model.apply(
+            ServiceEvent::Paused {
+                service: "a".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 1, 0),
+            "`r` on a Stopped service sends exactly one Start"
+        );
+        assert_eq!(
+            model.selected_card().map(|c| c.badge),
+            Some(Badge::Starting),
+            "the optimistic Starting badge is painted"
         );
     }
 
