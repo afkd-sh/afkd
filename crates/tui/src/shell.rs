@@ -533,7 +533,7 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
     let fg = match run_state {
         RunState::Running => Color::Green,
         RunState::Stopped => Color::DarkGray,
-        RunState::Quitting => Color::Yellow,
+        RunState::Quitting => Color::Cyan,
     };
     Style::default().fg(fg)
 }
@@ -988,9 +988,9 @@ fn render_row(row: &Row, selected: bool, color: bool) -> TableRow<'_> {
     // any badge.
     let mut service = vec![Span::raw(row.service.as_str())];
     if row.stale {
-        service.push(Span::styled("*", tag_style(color, Color::Yellow)));
+        service.push(Span::styled("*", tag_style(color, Color::Blue)));
     } else if row.orphan {
-        service.push(Span::styled("!", tag_style(color, Color::Magenta)));
+        service.push(Span::styled("!", tag_style(color, Color::Gray)));
     }
     TableRow::new(vec![
         Cell::from(row.index.as_str()),
@@ -1831,7 +1831,7 @@ mod tests {
         );
         assert_eq!(
             header_accent_style(RunState::Quitting, true).fg,
-            Some(Color::Yellow)
+            Some(Color::Cyan)
         );
     }
 
@@ -2175,16 +2175,16 @@ mod tests {
     fn reconcile_tag_style_is_dim_baseline_with_optional_hue() {
         // ADR-0028 stale/orphan tags: DIM baseline (no-color quiet annotation), hue
         // layered only under color — the modifier is retained either way.
-        let off = tag_style(false, Color::Yellow);
+        let off = tag_style(false, Color::Blue);
         assert!(off.add_modifier.contains(Modifier::DIM));
         assert_eq!(off.fg, None, "no hue without color");
-        let on = tag_style(true, Color::Yellow);
+        let on = tag_style(true, Color::Blue);
         assert!(
             on.add_modifier.contains(Modifier::DIM),
             "DIM retained under color"
         );
-        assert_eq!(on.fg, Some(Color::Yellow));
-        assert_eq!(tag_style(true, Color::Magenta).fg, Some(Color::Magenta));
+        assert_eq!(on.fg, Some(Color::Blue));
+        assert_eq!(tag_style(true, Color::Gray).fg, Some(Color::Gray));
     }
 
     #[test]
@@ -3166,6 +3166,11 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The foreground colour at `(x, y)` in a render buffer (`None` off the grid).
+    fn cell_fg(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Option<Color> {
+        buf.cell((x, y)).map(|c| c.fg)
+    }
+
     /// Whether any cell on the four terminal edges (row 0, last row, col 0, last col)
     /// holds a box-drawing glyph — i.e. an outer frame survives.
     fn edges_have_box_glyph(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> bool {
@@ -3366,6 +3371,75 @@ mod tests {
             !orphan.contains("orphan"),
             "no spelled-out word tag in the row: {orphan:?}"
         );
+    }
+
+    #[test]
+    fn render_row_sigils_carry_new_hues_under_color() {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let (w, h) = (100u16, 24u16);
+
+        // The `fg` of the first body cell holding `sym`, scanning the rows above the footer
+        // (row h-1 spells `(stale)`/`(orphan)` out for the selected service by design).
+        let sigil_fg = |t: &Terminal<ratatui::backend::TestBackend>, sym: &str| -> Option<Color> {
+            let buf = t.backend().buffer();
+            (0..h - 1)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .find(|&(x, y)| glyph(buf, x, y) == sym)
+                .and_then(|(x, y)| cell_fg(buf, x, y))
+        };
+
+        // The stale `*` sigil carries the new Blue hue at its call site under color.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::StaleChanged {
+                service: "svc".into(),
+                stale: true,
+            },
+            m.started,
+        );
+        assert_eq!(
+            sigil_fg(&render_list_buf(&m, w, h, true), "*"),
+            Some(Color::Blue),
+            "stale `*` sigil renders Blue under color"
+        );
+
+        // The orphan `!` sigil carries the new Gray hue at its call site under color.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::Orphaned {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        assert_eq!(
+            sigil_fg(&render_list_buf(&m, w, h, true), "!"),
+            Some(Color::Gray),
+            "orphan `!` sigil renders Gray under color"
+        );
+
+        // The three chosen accents are pairwise distinct and distinct from every
+        // reserved palette slot, so all can coexist on screen without collision.
+        let chosen = [Color::Cyan, Color::Blue, Color::Gray];
+        for (i, a) in chosen.iter().enumerate() {
+            for b in &chosen[i + 1..] {
+                assert_ne!(a, b, "the three new accents must be mutually distinct");
+            }
+        }
+        let reserved = [Color::Green, Color::Red, Color::DarkGray, Color::White];
+        for a in &chosen {
+            for r in &reserved {
+                assert_ne!(a, r, "a new accent collides with a reserved palette slot");
+            }
+        }
     }
 
     #[test]
