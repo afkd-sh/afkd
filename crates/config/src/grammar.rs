@@ -659,24 +659,14 @@ impl<'t> Productions<'t> {
         }
     }
 
-    /// Recognize an `include "target"` directive, returning it as a deferred
-    /// target. The grammar does *not* read the referenced file.
+    /// Recognize an `include target` directive, returning it as a deferred
+    /// target. The operand is a quoted string *or* a bare word (like the path
+    /// verbs); the grammar does *not* read the referenced file.
     fn parse_include(&mut self) -> Result<Item, ConfigError> {
         let include_tok = self.cur.bump().cloned();
         let line = include_tok.map(|t| t.line).unwrap_or(0);
-        match self.cur.peek().cloned() {
-            Some(Token {
-                kind: TokKind::Str(s),
-                ..
-            }) => {
-                self.cur.bump();
-                Ok(Item::Include { target: s, line })
-            }
-            _ => Err(ConfigError::UnexpectedTopLevel {
-                word: "include".to_string(),
-                line,
-            }),
-        }
+        let target = read_value(&mut self.cur);
+        Ok(Item::Include { target, line })
     }
 
     fn parse_workflow_def(&mut self, line: usize) -> Result<Workflow, ConfigError> {
@@ -1511,10 +1501,11 @@ impl<'t> Productions<'t> {
             }
             "fail" => {
                 // `fail` / `fail "reason"` (ADR-0039 §2): abort the sequence with an
-                // explicit fault. The optional reason is a **same-line quoted string
-                // only** (D1): a bareword/`{`/`,` operand is rejected, while a
-                // newline/`;`/`}`/EOF ends the bare form (`reason: None`). `file` is
-                // stamped at splice; `line` is the `fail` keyword's line, as `break`.
+                // explicit fault. The optional reason is a same-line quoted string
+                // **or a bare single word** (D1): a `{`/`,` operand is still rejected,
+                // while a newline/`;`/`}`/EOF ends the bare form (`reason: None`).
+                // `file` is stamped at splice; `line` is the `fail` keyword's line,
+                // as `break`.
                 let reason = match self.cur.peek().cloned() {
                     Some(Token {
                         kind: TokKind::Str(s),
@@ -1522,6 +1513,13 @@ impl<'t> Productions<'t> {
                     }) => {
                         self.cur.bump();
                         Some(s)
+                    }
+                    Some(Token {
+                        kind: TokKind::Word(w),
+                        ..
+                    }) => {
+                        self.cur.bump();
+                        Some(w)
                     }
                     Some(Token {
                         kind: TokKind::Newline | TokKind::Semi | TokKind::RBrace,
@@ -2469,13 +2467,13 @@ mod tests {
         }
     }
 
-    /// A4: a non-string `fail` operand (a `{` or a bareword) is a load fault — the
-    /// reason must be a same-line quoted string (D1). Asserts the fault, not a
-    /// bespoke message.
+    /// A4: a non-`Word`, non-terminator `fail` operand (a `{` or a `,`) is a load
+    /// fault — only a quoted string or a bare single word is an accepted reason
+    /// (D1). Asserts the fault, not a bespoke message.
     #[test]
     fn malformed_fail_operand_is_a_load_fault() {
         assert!(load(r#"workflow w { fail { } }"#).is_err());
-        assert!(load(r#"workflow w { fail bareword }"#).is_err());
+        assert!(load(r#"workflow w { fail , }"#).is_err());
     }
 
     /// A5: `not` and `else` are recognized only positionally inside `if` — a bare
@@ -3726,22 +3724,23 @@ mod tests {
     // --- additional parse-fault and edge-case coverage -------------------------
 
     #[test]
-    fn include_without_a_string_target_is_unexpected() {
-        // `include` expecting a quoted target but meeting a bare word (or EOF) is
-        // an UnexpectedTopLevel, not a silent skip.
-        let err = load("include afkd.conf\n").unwrap_err();
-        match err {
-            ConfigError::UnexpectedTopLevel { word, line } => {
-                assert_eq!(word, "include");
-                assert_eq!(line, 1);
+    fn include_accepts_a_bare_word_target() {
+        // A bare-word operand yields the same target the quoted form does;
+        // both read through `read_value` like the path verbs. Parses at the grammar
+        // level (not `load`) to avoid the resolve walk needing the referenced file.
+        let only_include = |src: &str| {
+            let parsed = super::parse(&crate::lexer::lex(src)).expect("valid");
+            assert_eq!(parsed.items.len(), 1, "expected a single item");
+            match &parsed.items[0] {
+                super::Item::Include { target, .. } => target.clone(),
+                _ => panic!("expected an include item"),
             }
-            other => panic!("expected UnexpectedTopLevel, got {other:?}"),
-        }
-        // A dangling `include` at EOF takes the same path.
-        assert!(matches!(
-            load("include\n").unwrap_err(),
-            ConfigError::UnexpectedTopLevel { .. }
-        ));
+        };
+        assert_eq!(only_include("include afkd.conf\n"), "afkd.conf");
+        assert_eq!(only_include("include \"afkd.conf\"\n"), "afkd.conf");
+        // A dangling `include` at EOF now yields an empty target (mirrors `run_cmd
+        // ""`); the empty target fails later at resolve, not at parse.
+        assert_eq!(only_include("include\n"), String::new());
     }
 
     #[test]
@@ -5029,8 +5028,8 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
     }
 
     /// N127: `fail` with and without a reason, and the D1 rule that a reason is a
-    /// same-line quoted string only — a glued `fail"x"` still splits (quote is a
-    /// boundary), while a bareword operand after `fail` is rejected.
+    /// same-line quoted string **or a bare single word** — a glued `fail"x"` still
+    /// splits (quote is a boundary), and a bareword operand is an accepted reason.
     #[test]
     fn n127_fail_reason_rules() {
         assert!(matches!(&steps("fail")[0], Step::Fail { reason: None, .. }));
@@ -5043,8 +5042,22 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             Step::Fail { reason, .. } => assert_eq!(reason.as_deref(), Some("boom")),
             other => panic!("expected fail, got {other:?}"),
         }
-        // A bareword operand after `fail` is not an accepted reason shape.
-        assert!(load(r#"workflow w { fail boom }"#).is_err());
+        // A bareword operand after `fail` is now an accepted reason.
+        match &steps("fail boom")[0] {
+            Step::Fail { reason, .. } => assert_eq!(reason.as_deref(), Some("boom")),
+            other => panic!("expected fail, got {other:?}"),
+        }
+    }
+
+    /// A bare operand is exactly one token — the extra words are not slurped.
+    /// `read_value`/the `Word` arm each consume a single token, so a multi-word
+    /// operand still requires quotes; the leftover tokens fault downstream.
+    #[test]
+    fn a_bare_operand_is_not_slurped_past_one_token() {
+        // The `,` and trailing words after the reason are not folded into it.
+        assert!(load(r#"workflow w { fail damnit, the build broke }"#).is_err());
+        // `include a b`: `a` is the target, the stray `b` faults at top level.
+        assert!(load("include a b\n").is_err());
     }
 
     // --- property tests --------------------------------------------------------
