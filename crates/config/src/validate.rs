@@ -1774,18 +1774,20 @@ mod tests {
         assert!(matches!(err, ConfigError::DuplicateSparklineStyle { .. }));
     }
 
-    /// A quoted value (`sparkline_style "block"`) is a grammar fault — the style is
-    /// a case-sensitive bare word — surfaced as `UnexpectedTopLevel`, not silently
-    /// accepted as `Block` and not an `InvalidSparklineStyle`.
+    /// The value may be written bare or quoted — both spellings parse to the same
+    /// stored token. `sparkline_style "block"` (once a hard `UnexpectedTopLevel`)
+    /// now reads identically to the bare `sparkline_style block`.
     #[test]
-    fn quoted_sparkline_style_value_is_rejected() {
-        let err = load("sparkline_style \"block\"\n").unwrap_err();
-        match err {
-            ConfigError::UnexpectedTopLevel { word, line } => {
-                assert_eq!(word, "sparkline_style");
-                assert_eq!(line, 1);
-            }
-            other => panic!("expected UnexpectedTopLevel, got {other:?}"),
+    fn sparkline_style_accepts_bare_or_quoted() {
+        for token in ["block", "braille", "ascii"] {
+            let bare = load(&format!("sparkline_style {token}\n")).unwrap();
+            let quoted = load(&format!("sparkline_style \"{token}\"\n")).unwrap();
+            assert_eq!(bare.sparkline_style.unwrap().value, token, "bare {token}");
+            assert_eq!(
+                quoted.sparkline_style.unwrap().value,
+                token,
+                "quoted {token}"
+            );
         }
     }
 

@@ -36,8 +36,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::cursor::{
-    describe, expect_name, expect_open_brace, parse_duration, read_opt_value, read_u32, read_value,
-    read_word, skip_statement, Cursor,
+    describe, expect_name, expect_open_brace, expect_value, parse_duration, read_opt_value,
+    read_value, skip_statement, Cursor,
 };
 use crate::error::ConfigError;
 use crate::lexer::{TokKind, Token};
@@ -630,20 +630,18 @@ impl<'t> Productions<'t> {
                     self.parse_sandbox_def(tok.line)
                         .map(|sb| Some(Item::Sandbox(sb)))
                 }
-                // A top-level scalar directive: one keyword taking one bare-word
+                // A top-level scalar directive: one keyword taking one scalar
                 // value (`sparkline_style block`), the same shape as `include`.
-                // The value must be a bare word — `read_word` matches only
-                // `TokKind::Word`, so a missing operand (newline/EOF) and a
-                // *quoted* one (`sparkline_style "block"`, a `Str`) both yield
-                // `None` and fault immediately as `UnexpectedTopLevel`, exactly as
-                // a malformed `include` operand does. That makes "must be a bare
-                // word" a grammar rule; *which* bare word (the token↔style set)
-                // stays a wiring concern, so an unknown word reaches the app. The
-                // early `Err` return means the leftover `Str` is never re-entered
-                // as a dangling top-level token.
+                // The value is read through `read_opt_value`, so a bare or quoted
+                // value is accepted; only a *missing* operand (newline/`;`/`}`/EOF)
+                // yields `None` and faults immediately as `UnexpectedTopLevel`,
+                // exactly as a malformed `include` operand does. *Which* value is
+                // valid (the token↔style set) stays a wiring concern, so an unknown
+                // value reaches the app. The early `Err` return means a leftover
+                // token is never re-entered as a dangling top-level statement.
                 "sparkline_style" => {
                     self.cur.bump();
-                    match read_word(&mut self.cur) {
+                    match read_opt_value(&mut self.cur) {
                         Some(value) => Ok(Some(Item::SparklineStyle(SparklineStyleSetting {
                             value,
                             line: tok.line,
@@ -841,14 +839,15 @@ impl<'t> Productions<'t> {
                         let open = expect_open_brace(&mut self.cur, tok.line)?;
                         env = self.parse_env_bindings(open)?;
                     }
-                    // ADR-0043: the boot-arming flag, a bare-word boolean read through
-                    // the shared `parse_bool`. A quoted value lexes as `Str` (so
-                    // `read_word` yields `None`) and a missing value are both rejected
-                    // the same way — a hard `InvalidServiceProp`, matching the
+                    // ADR-0043: the boot-arming flag, a boolean read through the
+                    // shared `parse_bool`. The value is read via `read_opt_value`, so
+                    // a bare or quoted value is accepted; a truly-absent operand
+                    // (newline/`;`/`}`/EOF) yields `None` and is rejected the same way
+                    // a non-bool value is — a hard `InvalidServiceProp`, matching the
                     // step-level bool idiom (`detached`/`force`).
                     "autostart" => {
                         self.cur.bump();
-                        let raw = read_word(&mut self.cur);
+                        let raw = read_opt_value(&mut self.cur);
                         match raw.as_deref().and_then(crate::settings::parse_bool) {
                             Some(b) => autostart = b,
                             None => {
@@ -860,16 +859,16 @@ impl<'t> Productions<'t> {
                             }
                         }
                     }
-                    // ADR-0015 §2: the whole-service `sandbox NAME` sugar — a bare
-                    // NAME read through `read_word`. A quoted value lexes as `Str` (so
-                    // `read_word` yields `None`) and a missing value are both rejected
-                    // the same way — a hard `InvalidServiceProp`, matching the
-                    // `autostart` scalar idiom. A second `sandbox` line is recorded as
-                    // a duplicate (like a repeated `trigger`), turned into a
-                    // `DuplicateBlock` by `validate`'s `reject_duplicate_blocks`.
+                    // ADR-0015 §2: the whole-service `sandbox NAME` sugar — a NAME
+                    // read through `read_opt_value`, so a bare or quoted value is
+                    // accepted; only a truly-absent operand (newline/`;`/`}`/EOF)
+                    // yields `None` and is rejected — a hard `InvalidServiceProp`,
+                    // matching the `autostart` scalar idiom. A second `sandbox` line
+                    // is recorded as a duplicate (like a repeated `trigger`), turned
+                    // into a `DuplicateBlock` by `validate`'s `reject_duplicate_blocks`.
                     "sandbox" => {
                         self.cur.bump();
-                        let raw = read_word(&mut self.cur);
+                        let raw = read_opt_value(&mut self.cur);
                         let Some(value) = raw else {
                             return Err(ConfigError::InvalidServiceProp {
                                 prop: "sandbox",
@@ -1031,7 +1030,7 @@ impl<'t> Productions<'t> {
                     self.cur.bump();
                     match key.as_str() {
                         "timeout" => {
-                            timeout = read_word(&mut self.cur)
+                            timeout = read_opt_value(&mut self.cur)
                                 .as_deref()
                                 .and_then(parse_duration)
                                 .unwrap_or(Duration::from_secs(3600));
@@ -1087,19 +1086,20 @@ impl<'t> Productions<'t> {
         })
     }
 
-    /// Parse the tail of a `worker` statement: an optional bare-word kind followed
-    /// by an optional `{ … }` settings block. Returns the kind (empty when
-    /// omitted) and the block's settings (empty when no block is written).
+    /// Parse the tail of a `worker` statement: an optional bare-or-quoted kind
+    /// followed by an optional `{ … }` settings block. Returns the kind (empty
+    /// when omitted) and the block's settings (empty when no block is written).
+    ///
+    /// The kind is read through `read_opt_value`, so `worker "claude" { … }`
+    /// consumes the quoted kind and then reads the block (a `{`/newline still
+    /// yields `None` → an empty kind), where a bare-only reader would have left the
+    /// `Str` dangling and misparsed the block.
     ///
     /// The block, when present, must open on the same line as `worker` (a newline
     /// ends a block-less `worker` statement), so a bare `worker` and a following
     /// agent key never get mistaken for one statement.
     fn parse_worker_block(&mut self, line: usize) -> Result<(String, SettingsTree), ConfigError> {
-        let kind = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::Word(_))) {
-            read_word(&mut self.cur).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let kind = read_opt_value(&mut self.cur).unwrap_or_default();
         let settings = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
             self.consume_block(line)?
         } else {
@@ -1351,7 +1351,11 @@ impl<'t> Productions<'t> {
         self.cur.bump();
         match w.as_str() {
             "run_agent" => {
-                let name = expect_name(&mut self.cur, line)?;
+                // The call-site name is read bare-or-quoted via `expect_value`
+                // (`run_agent planner` == `run_agent "planner"`); a truly-absent
+                // name still faults exactly as `expect_name` did (a `{` ⇒
+                // UnexpectedBrace, EOF ⇒ UnclosedBlock).
+                let name = expect_value(&mut self.cur, line)?;
                 // The override block is optional (`run_agent NAME override?`,
                 // ADR-0007 §6). The `{` must open on the same line as the name (a
                 // newline ends a block-less call), mirroring `worker`'s optional
@@ -1446,32 +1450,29 @@ impl<'t> Productions<'t> {
                 })
             }
             "times" => {
-                // DECIDE B22/D51: the count is an optional leading bare *word*
-                // parsed as a `u32`. `times 0` is valid and means zero iterations
-                // (the body never runs) — 0 is a well-formed count, not a fault.
-                // A bad/missing count degrades to 1 (the lenient leaf-step idiom,
-                // shared with `sleep`/agent `timeout`). A *quoted* count
-                // (`times "3"`) is a `Str`, not a `Word`, so the count-peek reads
-                // no count (defaulting to 1) and the leftover `Str` then fails the
-                // mandatory `{` — a clean `UnexpectedBrace`, not a silent count.
-                let times = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::Word(_))) {
-                    read_u32(&mut self.cur).unwrap_or(1)
-                } else {
-                    1
-                };
+                // DECIDE B22/D51: the count is an optional leading scalar parsed
+                // as a `u32`, read bare or quoted through `read_opt_value`. `times 0`
+                // is valid and means zero iterations (the body never runs) — 0 is a
+                // well-formed count, not a fault. A missing count or a non-numeric
+                // value degrades to 1 (the lenient leaf-step idiom, shared with
+                // `sleep`/agent `timeout`): `times "3"` counts as 3 and `times abc`
+                // (or `times "abc"`) as 1, so bare and quoted spellings agree.
+                let times = read_opt_value(&mut self.cur)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(1);
                 let open = expect_open_brace(&mut self.cur, line)?;
                 let body = self.parse_steps(open, owner)?;
                 Ok(Step::Repeat { times, body })
             }
             "sleep" => {
-                // `sleep <duration>`: a value-only leaf (ADR-0009 §7). The bare
-                // word after `sleep` is parsed by the existing `parse_duration`
-                // (`10s`/`15m`/`1h`) — no new value syntax. A missing or malformed
-                // duration falls back to a zero wait (an immediate no-op), the same
-                // lenient leaf-step idiom `times`'s bad count (→ 1) and the agent
-                // `timeout`'s bad value (→ default) use: a typo degrades to a
+                // `sleep <duration>`: a value-only leaf (ADR-0009 §7). The value
+                // after `sleep` (bare or quoted) is parsed by the existing
+                // `parse_duration` (`10s`/`15m`/`1h`) — no new value syntax. A missing
+                // or malformed duration falls back to a zero wait (an immediate no-op),
+                // the same lenient leaf-step idiom `times`'s bad count (→ 1) and the
+                // agent `timeout`'s bad value (→ default) use: a typo degrades to a
                 // harmless default rather than minting a new error surface.
-                let dur = read_word(&mut self.cur)
+                let dur = read_opt_value(&mut self.cur)
                     .as_deref()
                     .and_then(parse_duration)
                     .unwrap_or(Duration::ZERO);
@@ -1591,7 +1592,9 @@ impl<'t> Productions<'t> {
                     self.cur.bump();
                     // Lenient like the agent-level `timeout`: a malformed value
                     // leaves the override's timeout unset (the definition's wins).
-                    over.timeout = read_word(&mut self.cur).as_deref().and_then(parse_duration);
+                    over.timeout = read_opt_value(&mut self.cur)
+                        .as_deref()
+                        .and_then(parse_duration);
                 }
                 TokKind::Word(w) if w == "worker" => {
                     let kline = tok.line;
@@ -1625,9 +1628,10 @@ impl<'t> Productions<'t> {
     /// `run_cmd`'s props are typed and command-bounding, so a missing or
     /// unparseable value is a hard [`ConfigError::InvalidStepProp`] (ADR-0037 §1 /
     /// ADR-0040 OQ1) rather than a silent default. `detached` (ADR-0040) is a
-    /// bare-word boolean read through the shared [`parse_bool`](crate::settings::parse_bool),
-    /// so a quoted value lexes as [`TokKind::Str`], `read_word` yields `None`, and the
-    /// prop is rejected the same way a bad bool value is. `detached` and `timeout`
+    /// boolean read (bare or quoted) through the shared
+    /// [`parse_bool`](crate::settings::parse_bool), so a truly-absent operand yields
+    /// `None` and the prop is rejected the same way a bad bool value is. `detached`
+    /// and `timeout`
     /// are **mutually exclusive** (a detached step never waits, so a deadline could
     /// never fire): setting the second of the two is a
     /// [`ConfigError::MutuallyExclusiveProps`], reported at that prop's line so
@@ -1657,7 +1661,7 @@ impl<'t> Productions<'t> {
                 }
                 TokKind::Word(w) if w == "timeout" => {
                     self.cur.bump();
-                    let raw = read_word(&mut self.cur);
+                    let raw = read_opt_value(&mut self.cur);
                     match raw.as_deref().and_then(parse_duration) {
                         // A detached step never waits, so a deadline is dead config:
                         // reject the pair at the second prop's line (OQ3).
@@ -1683,9 +1687,10 @@ impl<'t> Productions<'t> {
                 }
                 TokKind::Word(w) if w == "detached" => {
                     self.cur.bump();
-                    // A bare word only: a quoted value lexes as `Str`, so `read_word`
-                    // yields `None` and the prop is rejected as a bad boolean.
-                    let raw = read_word(&mut self.cur);
+                    // Read bare or quoted via `read_opt_value`; only a truly-absent
+                    // operand yields `None` and the prop is rejected as a bad boolean
+                    //.
+                    let raw = read_opt_value(&mut self.cur);
                     match raw.as_deref().and_then(crate::settings::parse_bool) {
                         // Only `detached true` contradicts a `timeout` (a detached
                         // step never waits, so the deadline is dead config).
@@ -1883,7 +1888,7 @@ impl<'t> Productions<'t> {
                 TokKind::Word(w) if declared.contains(&w.as_str()) => {
                     let key = w.clone();
                     self.cur.bump();
-                    let raw = read_word(&mut self.cur);
+                    let raw = read_opt_value(&mut self.cur);
                     match raw.as_deref().and_then(crate::settings::parse_bool) {
                         Some(_) => entries.push(SettingsEntry {
                             key,
@@ -2093,6 +2098,23 @@ mod tests {
         }
     }
 
+    /// A `run_cmd` `timeout` value may be bare or quoted; both parse to the same
+    /// typed duration — `{ timeout 30s }` == `{ timeout "30s" }`.
+    #[test]
+    fn run_cmd_timeout_accepts_bare_or_quoted() {
+        let bare = only_step(r#"workflow w { run_cmd "x" { timeout 30s } }"#);
+        let quoted = only_step(r#"workflow w { run_cmd "x" { timeout "30s" } }"#);
+        assert_eq!(bare, quoted);
+        assert_eq!(
+            bare,
+            Step::RunCmd {
+                cmd: "x".into(),
+                timeout: Some(Duration::from_secs(30)),
+                detached: false,
+            }
+        );
+    }
+
     /// A malformed (or missing) `timeout` duration is a hard load error — the
     /// one deliberate divergence from the lenient agent/`sleep` paths (ADR-0037).
     #[test]
@@ -2158,15 +2180,14 @@ mod tests {
         );
     }
 
-    /// ADR-0040: a `detached` value that is not a bare-word boolean is a
-    /// hard load error. A quoted `"true"` lexes as a `Str`, so `read_word` yields
-    /// `None`; a bare non-boolean word (`maybe`) fails `parse_bool`; a
-    /// key with no value at all is likewise rejected. All are `InvalidStepProp`
-    /// naming the `boolean` expectation.
+    /// ADR-0040: a `detached` value that is not a boolean is a hard load
+    /// error. A non-boolean value (`maybe`) fails `parse_bool`; a key with no
+    /// value at all is likewise rejected. Both are `InvalidStepProp` naming the
+    /// `boolean` expectation. (A *quoted* boolean like `detached "true"` is now
+    /// accepted — see `run_cmd_detached_accepts_bare_or_quoted`.)
     #[test]
     fn run_cmd_bad_detached_value_is_a_load_error() {
         for (src, value) in [
-            (r#"workflow w { run_cmd "x" { detached "true" } }"#, ""),
             (r#"workflow w { run_cmd "x" { detached maybe } }"#, "maybe"),
             (r#"workflow w { run_cmd "x" { detached } }"#, ""),
         ] {
@@ -2186,6 +2207,23 @@ mod tests {
                 other => panic!("expected InvalidStepProp for {src:?}, got {other:?}"),
             }
         }
+    }
+
+    /// A `run_cmd` `detached` value may be bare or quoted; both parse to the same
+    /// bool — `{ detached true }` == `{ detached "true" }`.
+    #[test]
+    fn run_cmd_detached_accepts_bare_or_quoted() {
+        let bare = only_step(r#"workflow w { run_cmd "x" { detached true } }"#);
+        let quoted = only_step(r#"workflow w { run_cmd "x" { detached "true" } }"#);
+        assert_eq!(bare, quoted);
+        assert_eq!(
+            bare,
+            Step::RunCmd {
+                cmd: "x".into(),
+                timeout: None,
+                detached: true,
+            }
+        );
     }
 
     /// ADR-0040: `detached` accepts the full shared `parse_bool` vocabulary —
@@ -2448,7 +2486,8 @@ mod tests {
     }
 
     /// A3: `fail` carries no reason; `fail "boom"` carries it; `line` is the `fail`
-    /// keyword's line (here line 3 of the source).
+    /// keyword's line (here line 3 of the source). A *bare-word* reason (`fail boom`)
+    /// is equivalent to the quoted form — the reason is a bare-or-quoted scalar.
     #[test]
     fn fail_bare_and_with_reason_parse() {
         assert!(matches!(
@@ -2465,6 +2504,11 @@ mod tests {
             }
             other => panic!("expected a fail, got {other:?}"),
         }
+        // A bare-word reason reads identically to the quoted one.
+        assert!(matches!(
+            only_step("workflow w { fail boom }"),
+            Step::Fail { reason: Some(r), .. } if r == "boom"
+        ));
     }
 
     /// A4: a non-`Word`, non-terminator `fail` operand (a `{` or a `,`) is a load
@@ -2799,6 +2843,21 @@ mod tests {
             cfg.workflows[0].steps,
             vec![Step::Sleep {
                 dur: Duration::ZERO
+            }]
+        );
+    }
+
+    /// The `sleep` duration may be bare or quoted; both parse to the same
+    /// `Duration` — `sleep 10s` == `sleep "10s"`.
+    #[test]
+    fn sleep_accepts_bare_or_quoted_duration() {
+        let bare = steps(r#"sleep 10s"#);
+        let quoted = steps(r#"sleep "10s""#);
+        assert_eq!(bare, quoted);
+        assert_eq!(
+            bare,
+            vec![Step::Sleep {
+                dur: Duration::from_secs(10)
             }]
         );
     }
@@ -3211,19 +3270,40 @@ mod tests {
         }
     }
 
-    /// A non-boolean, a quoted value (a `Str` token ⇒ `read_word`
-    /// yields `None`), and a bare `autostart` with no value are each a hard load error
-    /// (`InvalidServiceProp` naming the `autostart` prop), never a silent default.
+    /// The `autostart` bool may be written bare or quoted; both parse to the same
+    /// value — `autostart yes` == `autostart "yes"`, `autostart no` ==
+    /// `autostart "no"`.
+    #[test]
+    fn autostart_accepts_bare_or_quoted_bool() {
+        for (token, want) in [
+            ("yes", true),
+            ("true", true),
+            ("no", false),
+            ("false", false),
+        ] {
+            let bare = format!(
+                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+            );
+            let quoted = format!(
+                r#"service s {{ autostart "{token}"; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+            );
+            let bare_v = load(&bare).unwrap().services[0].autostart;
+            let quoted_v = load(&quoted).unwrap().services[0].autostart;
+            assert_eq!(bare_v, want, "bare {token}");
+            assert_eq!(quoted_v, bare_v, "quoted {token} must equal bare");
+        }
+    }
+
+    /// A non-boolean value and a bare `autostart` with no value are
+    /// each a hard load error (`InvalidServiceProp` naming the `autostart` prop),
+    /// never a silent default. (A *quoted* boolean like `autostart "true"` is now
+    /// accepted — see `autostart_accepts_bare_or_quoted_bool`.)
     #[test]
     fn autostart_bad_value_is_a_load_error() {
         for (src, value) in [
             (
                 r#"service s { autostart maybe trigger interval { } on_trigger { run_cmd "true" } }"#,
                 "maybe",
-            ),
-            (
-                r#"service s { autostart "true" trigger interval { } on_trigger { run_cmd "true" } }"#,
-                "",
             ),
             (
                 "service s { autostart\n trigger interval { } on_trigger { run_cmd \"true\" } }",
@@ -3418,6 +3498,42 @@ mod tests {
     fn agent_bad_timeout_falls_back_to_the_default() {
         let cfg = load(r#"agent a { timeout forever }"#).unwrap();
         assert_eq!(cfg.agents[0].timeout, Duration::from_secs(3600));
+    }
+
+    /// The agent `timeout` value may be bare or quoted; both parse to the same
+    /// `Duration` — `timeout 5m` == `timeout "5m"`.
+    #[test]
+    fn agent_timeout_accepts_bare_or_quoted() {
+        let bare = load(r#"agent a { worker w { }; timeout 5m }"#).unwrap();
+        let quoted = load(r#"agent a { worker w { }; timeout "5m" }"#).unwrap();
+        assert_eq!(bare.agents[0].timeout, Duration::from_secs(300));
+        assert_eq!(quoted.agents[0].timeout, bare.agents[0].timeout);
+    }
+
+    /// The `worker` kind may be bare or quoted; both parse to the same stored kind
+    /// — `worker claude { … }` == `worker "claude" { … }`.
+    #[test]
+    fn worker_kind_accepts_bare_or_quoted() {
+        let bare = load(r#"agent a { worker claude { model opus } }"#).unwrap();
+        let quoted = load(r#"agent a { worker "claude" { model opus } }"#).unwrap();
+        assert_eq!(bare.agents[0].worker_kind, "claude");
+        assert_eq!(quoted.agents[0].worker_kind, "claude");
+    }
+
+    /// A quoted worker kind consumes the `Str` as the kind and still reads the
+    /// following block, where it once left the `Str` dangling and misparsed the
+    /// block: `worker "claude" { model opus }` keeps both the kind and its settings.
+    #[test]
+    fn worker_quoted_kind_parses_and_keeps_its_block() {
+        let quoted = load(r#"agent a { worker "claude" { model opus } }"#).unwrap();
+        let bare = load(r#"agent a { worker claude { model opus } }"#).unwrap();
+        assert_eq!(quoted.agents[0].worker_kind, "claude");
+        assert_eq!(quoted.agents[0].settings.scalar("model").unwrap(), "opus");
+        assert_eq!(quoted.agents[0].worker_kind, bare.agents[0].worker_kind);
+        assert_eq!(
+            quoted.agents[0].settings.scalar("model"),
+            bare.agents[0].settings.scalar("model")
+        );
     }
 
     #[test]
@@ -4519,15 +4635,20 @@ workflow w { in_sandbox s { break } }"#,
         }
     }
 
-    /// D51 (DECIDE): a **quoted** count `times "3"` is a clean `UnexpectedBrace` —
-    /// the count-peek accepts only a bare word, so the leftover `Str` is neither a
-    /// count nor the mandatory `{`. (Not the "default count 1 with a body" the
-    /// interpretation guessed; the real behavior is pinned here.)
+    /// The `times` count is read bare or quoted through `read_opt_value`: `times "3"`
+    /// now parses to the same `Repeat { times: 3 }` as bare `times 3`, block still
+    /// attached. (Previously a quoted count was an `UnexpectedBrace`.)
     #[test]
-    fn d51_quoted_times_count_is_an_unexpected_brace() {
-        match load(r#"workflow w { times "3" { break } }"#).unwrap_err() {
-            ConfigError::UnexpectedBrace { .. } => {}
-            other => panic!("expected UnexpectedBrace, got {other:?}"),
+    fn times_count_accepts_bare_or_quoted() {
+        let bare = steps(r#"times 3 { break }"#);
+        let quoted = steps(r#"times "3" { break }"#);
+        assert_eq!(bare, quoted);
+        match &bare[0] {
+            Step::Repeat { times, body } => {
+                assert_eq!(*times, 3);
+                assert_eq!(body, &vec![Step::Break { line: 1 }]);
+            }
+            other => panic!("expected Repeat, got {other:?}"),
         }
     }
 
@@ -4571,12 +4692,56 @@ workflow w { in_sandbox s { break } }"#,
         }
     }
 
+    /// The `run_cmd` operand may be bare or quoted; both store the same command —
+    /// `run_cmd true` == `run_cmd "true"` (complements `d54`/`d53`).
+    #[test]
+    fn run_cmd_operand_bare_equals_quoted() {
+        let bare = steps(r#"run_cmd true"#);
+        let quoted = steps(r#"run_cmd "true""#);
+        assert_eq!(bare, quoted);
+        assert_eq!(
+            bare,
+            vec![Step::RunCmd {
+                cmd: "true".into(),
+                timeout: None,
+                detached: false,
+            }]
+        );
+    }
+
     /// D55: `run_agent`/`run_workflow` need a name. A `run_agent` with no name (the
     /// block or EOF where the name belongs) is a fault, never a nameless call.
     #[test]
     fn d55_run_agent_without_a_name_faults() {
         assert!(load("workflow w { run_agent { prompt \"x\" } }").is_err());
         assert!(load("workflow w { run_agent\n}").is_err());
+    }
+
+    /// The `run_agent` call-site name may be bare or quoted; both parse to the same
+    /// name and keep the override block — `run_agent planner { prompt "x" }` ==
+    /// `run_agent "planner" { prompt "x" }`.
+    #[test]
+    fn run_agent_name_accepts_bare_or_quoted() {
+        let bare = steps(r#"run_agent planner { prompt "x" }"#);
+        let quoted = steps(r#"run_agent "planner" { prompt "x" }"#);
+        assert_eq!(bare, quoted);
+        match &bare[0] {
+            Step::RunAgent { name, over } => {
+                assert_eq!(name, "planner");
+                assert_eq!(over.prompt, Prompt::Inline("x".into()));
+            }
+            other => panic!("expected run_agent, got {other:?}"),
+        }
+    }
+
+    /// `run_workflow`'s name may be bare or quoted — `run_workflow w` ==
+    /// `run_workflow "w"` — both storing the same name.
+    #[test]
+    fn run_workflow_name_bare_equals_quoted() {
+        let bare = steps(r#"run_workflow w"#);
+        let quoted = steps(r#"run_workflow "w""#);
+        assert_eq!(bare, quoted);
+        assert_eq!(bare, vec![Step::RunWorkflow { name: "w".into() }]);
     }
 
     // --- E. prompts ------------------------------------------------------------
@@ -4598,6 +4763,51 @@ workflow w { in_sandbox s { break } }"#,
             }
             other => panic!("expected run_agent, got {other:?}"),
         }
+    }
+
+    /// A `run_agent` override `prompt`/`prompt_file` value may be bare or quoted;
+    /// both parse to the same `Prompt` — `prompt hi` == `prompt "hi"` (Inline) and
+    /// `prompt_file f` == `prompt_file "f"` (File).
+    #[test]
+    fn run_agent_override_prompt_bare_equals_quoted() {
+        let over = |src: &str| match &steps(src)[0] {
+            Step::RunAgent { over, .. } => over.prompt.clone(),
+            other => panic!("expected run_agent, got {other:?}"),
+        };
+        assert_eq!(
+            over(r#"run_agent a { prompt hi }"#),
+            over(r#"run_agent a { prompt "hi" }"#),
+        );
+        assert_eq!(
+            over(r#"run_agent a { prompt hi }"#),
+            Prompt::Inline("hi".into())
+        );
+        assert_eq!(
+            over(r#"run_agent a { prompt_file f }"#),
+            over(r#"run_agent a { prompt_file "f" }"#),
+        );
+        assert_eq!(
+            over(r#"run_agent a { prompt_file f }"#),
+            Prompt::File("f".into())
+        );
+    }
+
+    /// A `run_agent` override `timeout` value may be bare or quoted; both parse to
+    /// the same `Some(Duration)` — `timeout 5m` == `timeout "5m"`.
+    #[test]
+    fn run_agent_override_timeout_accepts_bare_or_quoted() {
+        let timeout = |src: &str| match &steps(src)[0] {
+            Step::RunAgent { over, .. } => over.timeout,
+            other => panic!("expected run_agent, got {other:?}"),
+        };
+        assert_eq!(
+            timeout(r#"run_agent a { timeout 5m }"#),
+            timeout(r#"run_agent a { timeout "5m" }"#),
+        );
+        assert_eq!(
+            timeout(r#"run_agent a { timeout 5m }"#),
+            Some(Duration::from_secs(300))
+        );
     }
 
     // --- G. prop-bags ----------------------------------------------------------
@@ -4623,6 +4833,43 @@ workflow w { in_sandbox s { break } }"#,
                 }
                 other => panic!("expected delete_dir, got {other:?}"),
             }
+        }
+    }
+
+    /// The filesystem-verb bool props (`force`/`recurse`/`create_parents`) accept a
+    /// bare or quoted value; both read to the same bool through the stored tree.
+    #[test]
+    fn fs_verb_bool_props_accept_bare_or_quoted() {
+        // Read a bag bool off whichever fs-verb step the source produced.
+        fn bag_bool(step: &Step, key: &str) -> bool {
+            match step {
+                Step::DeleteDir { props, .. } | Step::CreateDir { props, .. } => {
+                    props.bool(key).unwrap()
+                }
+                other => panic!("expected a filesystem verb, got {other:?}"),
+            }
+        }
+        for (bare_src, quoted_src, key) in [
+            (
+                r#"delete_dir "p" { force yes }"#,
+                r#"delete_dir "p" { force "yes" }"#,
+                "force",
+            ),
+            (
+                r#"delete_dir "p" { recurse yes }"#,
+                r#"delete_dir "p" { recurse "yes" }"#,
+                "recurse",
+            ),
+            (
+                r#"create_dir "d" { create_parents yes }"#,
+                r#"create_dir "d" { create_parents "yes" }"#,
+                "create_parents",
+            ),
+        ] {
+            let bare = bag_bool(&steps(bare_src)[0], key);
+            let quoted = bag_bool(&steps(quoted_src)[0], key);
+            assert!(bare, "bare {key}");
+            assert_eq!(quoted, bare, "quoted {key} must equal bare");
         }
     }
 
@@ -4820,8 +5067,8 @@ workflow w { in_sandbox s { break } }"#,
         ));
     }
 
-    /// J99: `autostart` accepts a bare-word boolean (any `parse_bool` spelling),
-    /// defaults to `true` when absent, and rejects a quoted or non-boolean value.
+    /// J99: `autostart` accepts a boolean (any `parse_bool` spelling, bare or
+    /// quoted), defaults to `true` when absent, and rejects a non-boolean value.
     #[test]
     fn j99_autostart_boolean() {
         let cfg = load("service s { trigger interval { every 1h } autostart false }").unwrap();
@@ -4829,13 +5076,13 @@ workflow w { in_sandbox s { break } }"#,
         // Absent ⇒ the default true.
         let cfg = load("service s { trigger interval { every 1h } }").unwrap();
         assert!(cfg.services[0].autostart);
-        // A non-boolean / quoted value is a hard fault.
+        // A quoted boolean is accepted, equal to the bare form (see
+        // `autostart_accepts_bare_or_quoted_bool`).
+        let cfg = load("service s { trigger interval { every 1h } autostart \"false\" }").unwrap();
+        assert!(!cfg.services[0].autostart);
+        // A non-boolean value is a hard fault.
         assert!(matches!(
             load("service s { trigger interval { every 1h } autostart maybe }").unwrap_err(),
-            ConfigError::InvalidServiceProp { .. }
-        ));
-        assert!(matches!(
-            load("service s { trigger interval { every 1h } autostart \"true\" }").unwrap_err(),
             ConfigError::InvalidServiceProp { .. }
         ));
     }
@@ -4843,7 +5090,9 @@ workflow w { in_sandbox s { break } }"#,
     /// The service-level `sandbox NAME` property (ADR-0015 §2, strict sugar over an
     /// outermost `in_sandbox`) parses to `Some(name)`, defaults to `None` when absent,
     /// is rejected as a duplicate like other single-value service keys, and rejects a
-    /// missing/quoted value as a malformed scalar prop (mirrors `autostart`, J99).
+    /// missing value as a malformed scalar prop (mirrors `autostart`, J99). A quoted
+    /// value parses the same as the bare form (see
+    /// `service_sandbox_accepts_bare_or_quoted_name`).
     #[test]
     fn service_sandbox_property() {
         let cfg = load(
@@ -4869,15 +5118,37 @@ workflow w { in_sandbox s { break } }"#,
             ConfigError::DuplicateBlock { .. }
         ));
 
-        // A missing value, or a quoted (non-word) value, is a malformed scalar prop.
+        // A missing value is a malformed scalar prop.
         assert!(matches!(
             load("service s { trigger interval { } sandbox }").unwrap_err(),
             ConfigError::InvalidServiceProp { .. }
         ));
-        assert!(matches!(
-            load(r#"service s { trigger interval { } sandbox "locked" }"#).unwrap_err(),
-            ConfigError::InvalidServiceProp { .. }
-        ));
+
+        // A quoted value parses the same as the bare form (no longer rejected).
+        let cfg = load(
+            "sandbox locked { network none }\n\
+             service s { trigger interval { } sandbox \"locked\" }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].sandbox.as_deref(), Some("locked"));
+    }
+
+    /// The service-level `sandbox NAME` value may be bare or quoted; both store the
+    /// identical name — `sandbox repo-only` == `sandbox "repo-only"`.
+    #[test]
+    fn service_sandbox_accepts_bare_or_quoted_name() {
+        let bare = load(
+            "sandbox repo-only { network none }\n\
+             service s { trigger interval { } sandbox repo-only }",
+        )
+        .unwrap();
+        let quoted = load(
+            "sandbox repo-only { network none }\n\
+             service s { trigger interval { } sandbox \"repo-only\" }",
+        )
+        .unwrap();
+        assert_eq!(bare.services[0].sandbox.as_deref(), Some("repo-only"));
+        assert_eq!(quoted.services[0].sandbox, bare.services[0].sandbox);
     }
 
     /// J100: agent/worker settings tolerate `;`-separated entries on one line, the
@@ -5609,6 +5880,35 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         assert_eq!(preferred.0, alias);
         assert_eq!(alias.services[0].root, std::path::PathBuf::from("/tmp"));
         assert_eq!(alias.services[0].on_trigger.len(), 1);
+    }
+
+    /// The settings `work_dir` path (and its deprecated `root` alias) may be bare or
+    /// quoted; both lower to the same `root` field — `work_dir /srv/app` ==
+    /// `work_dir "/srv/app"`.
+    #[test]
+    fn service_work_dir_accepts_bare_or_quoted() {
+        let bare =
+            load(r#"service s { trigger interval { } work_dir /srv/app; run { run_cmd "true" } }"#)
+                .unwrap();
+        let quoted = load(
+            r#"service s { trigger interval { } work_dir "/srv/app"; run { run_cmd "true" } }"#,
+        )
+        .unwrap();
+        assert_eq!(bare.services[0].root, std::path::PathBuf::from("/srv/app"));
+        assert_eq!(quoted.services[0].root, bare.services[0].root);
+
+        // The deprecated `root` spelling accepts the same bare/quoted forms.
+        let bare_root =
+            load(r#"service s { trigger interval { } root /srv/app; run { run_cmd "true" } }"#)
+                .unwrap();
+        let quoted_root =
+            load(r#"service s { trigger interval { } root "/srv/app"; run { run_cmd "true" } }"#)
+                .unwrap();
+        assert_eq!(
+            bare_root.services[0].root,
+            std::path::PathBuf::from("/srv/app")
+        );
+        assert_eq!(quoted_root.services[0].root, bare_root.services[0].root);
     }
 
     /// A `root`-only service raises exactly one `DeprecatedServiceKey`

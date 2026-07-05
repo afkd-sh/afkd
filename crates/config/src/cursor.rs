@@ -146,6 +146,35 @@ pub(crate) fn expect_name(cur: &mut Cursor, line: usize) -> Result<String, Confi
     }
 }
 
+/// Read a required scalar value operand — the accept-both analogue of
+/// [`expect_name`]. A present value atom (bare `Word`, quoted `Str`, or a
+/// `Prompt`) is read *through [`read_opt_value`]*, so the accepted token kinds
+/// are exactly the ones the shared value reader accepts; the absence arms replay
+/// [`expect_name`]'s faults verbatim so a missing operand keeps its existing
+/// error surface (a `{` ⇒ UnexpectedBrace, another token ⇒ UnexpectedTopLevel,
+/// EOF ⇒ UnclosedBlock at the def line).
+pub(crate) fn expect_value(cur: &mut Cursor, line: usize) -> Result<String, ConfigError> {
+    match cur.peek().cloned() {
+        Some(Token {
+            kind: TokKind::Word(_) | TokKind::Str(_) | TokKind::Prompt(_),
+            ..
+        }) => {
+            // The peek guaranteed a value atom, so `read_opt_value` reads it as
+            // `Some`; the `unwrap_or_default` fallback is never taken.
+            Ok(read_opt_value(cur).unwrap_or_default())
+        }
+        Some(Token {
+            kind: TokKind::LBrace,
+            line,
+        }) => Err(ConfigError::UnexpectedBrace { line }),
+        Some(t) => Err(ConfigError::UnexpectedTopLevel {
+            word: describe(&t.kind),
+            line: t.line,
+        }),
+        None => Err(ConfigError::UnclosedBlock { line }),
+    }
+}
+
 pub(crate) fn expect_open_brace(cur: &mut Cursor, def_line: usize) -> Result<usize, ConfigError> {
     cur.skip_separators();
     match cur.peek().cloned() {
@@ -181,30 +210,6 @@ pub(crate) fn read_opt_value(cur: &mut Cursor) -> Option<String> {
 /// Read a single bare-word or quoted/prompt value; empty if none is present.
 pub(crate) fn read_value(cur: &mut Cursor) -> String {
     read_opt_value(cur).unwrap_or_default()
-}
-
-/// Read a single bare *word* token, consuming it; `None` when the next token is
-/// not a bare word. Used where a key takes a numeric or duration value (which is
-/// always written as a word) and the grammar wants the raw text both for the
-/// typed field and for the settings tree.
-pub(crate) fn read_word(cur: &mut Cursor) -> Option<String> {
-    match cur.peek().map(|t| t.kind.clone()) {
-        Some(TokKind::Word(w)) => {
-            cur.bump();
-            Some(w)
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn read_u32(cur: &mut Cursor) -> Option<u32> {
-    match cur.peek().map(|t| t.kind.clone()) {
-        Some(TokKind::Word(w)) => {
-            cur.bump();
-            w.parse().ok()
-        }
-        _ => None,
-    }
 }
 
 /// Parse a duration like `1s`, `10m`, `1h`.
@@ -344,6 +349,50 @@ mod tests {
         ));
     }
 
+    /// `expect_value` reads a present value atom through `read_opt_value`
+    /// (accepting a bare word *or* a quoted string), and replays `expect_name`'s
+    /// faults on absence: a `{` ⇒ UnexpectedBrace, EOF ⇒ UnclosedBlock at the
+    /// def line.
+    #[test]
+    fn expect_value_reads_bare_or_quoted_and_faults_otherwise() {
+        // A bare word is read verbatim.
+        let toks = [word("bare", 3)];
+        let mut cur = Cursor::new(&toks);
+        assert_eq!(expect_value(&mut cur, 1).unwrap(), "bare");
+
+        // A quoted value is accepted too — the accept-both path.
+        let toks = [tok(TokKind::Str("quoted".into()), 3)];
+        let mut cur = Cursor::new(&toks);
+        assert_eq!(expect_value(&mut cur, 1).unwrap(), "quoted");
+
+        // A leading `{` is an UnexpectedBrace at the brace's line.
+        let toks = [tok(TokKind::LBrace, 4)];
+        let mut cur = Cursor::new(&toks);
+        assert!(matches!(
+            expect_value(&mut cur, 1),
+            Err(ConfigError::UnexpectedBrace { line: 4 })
+        ));
+
+        // A stray non-value token (a `,`) is an UnexpectedTopLevel.
+        let toks = [tok(TokKind::Comma, 5)];
+        let mut cur = Cursor::new(&toks);
+        match expect_value(&mut cur, 1) {
+            Err(ConfigError::UnexpectedTopLevel { word, line }) => {
+                assert_eq!(word, ",");
+                assert_eq!(line, 5);
+            }
+            other => panic!("expected UnexpectedTopLevel, got {other:?}"),
+        }
+
+        // EOF reports the unclosed block at the passed def line.
+        let toks: [Token; 0] = [];
+        let mut cur = Cursor::new(&toks);
+        assert!(matches!(
+            expect_value(&mut cur, 9),
+            Err(ConfigError::UnclosedBlock { line: 9 })
+        ));
+    }
+
     /// `expect_open_brace` consumes a brace, and faults on a non-brace token
     /// (its line) or EOF (the def line).
     #[test]
@@ -367,23 +416,15 @@ mod tests {
         ));
     }
 
-    /// The value/word/u32 readers return `None` on a non-value lead token.
+    /// The value readers return `None`/empty on a non-value lead token.
     #[test]
     fn readers_return_none_on_a_non_value_token() {
-        // A `{` is neither a value, a word, nor a number.
+        // A `{` is not a value atom.
         let make = || [tok(TokKind::LBrace, 1)];
 
         let toks = make();
         let mut cur = Cursor::new(&toks);
         assert_eq!(read_opt_value(&mut cur), None);
-
-        let toks = make();
-        let mut cur = Cursor::new(&toks);
-        assert_eq!(read_word(&mut cur), None);
-
-        let toks = make();
-        let mut cur = Cursor::new(&toks);
-        assert_eq!(read_u32(&mut cur), None);
 
         // read_opt_value also accepts Str/Prompt atoms.
         let toks = [tok(TokKind::Prompt("p".into()), 1)];
