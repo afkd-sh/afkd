@@ -987,6 +987,13 @@ fn seed_dashboard(config: &Config, config_path: &Path) -> DashboardModel {
             // The expanded info-view trigger string is formatted app-side and handed
             // across pre-rendered (ADR-0034 §2): the settings tree never enters the core.
             card.trigger_detail = trigger_detail(svc);
+            // Mirror the reconcile-`Added` fold (model.rs): an `autostart false`
+            // service is parked `Stopped`, so seed it `Stopped` synchronously rather
+            // than flashing the `Starting` default until the async `service_paused(true)`
+            // round-trip lands.
+            if !svc.autostart {
+                card.badge = Badge::Stopped;
+            }
             card
         })
         .collect();
@@ -1914,6 +1921,34 @@ mod tests {
         assert_eq!(added.trigger_label, "watch");
         assert_eq!(added.trigger_detail, "watch · paths src");
         assert_eq!(added.fires, 0);
+    }
+
+    #[test]
+    fn seed_dashboard_parks_an_autostart_false_service_stopped() {
+        // Boot seed must mirror the reconcile-`Added` fold: an `autostart false`
+        // service renders `Stopped` from the first frame, not a `Starting` flash that
+        // waits on the async `service_paused(true)` round-trip. `autostart true`
+        // services keep the `Starting` seed (they settle `Idle` on `service_armed`).
+        let path = std::path::Path::new("afkd.conf");
+        let config = load_src(
+            r#"
+            service off { root "/repo"; autostart false; trigger interval { every "1s" } on_trigger { run_cmd "true" } }
+            service on { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }
+            "#,
+        );
+        let model = seed_dashboard(&config, path);
+        let off = model.cards.iter().find(|c| c.name == "off").unwrap();
+        assert_eq!(
+            off.badge,
+            Badge::Stopped,
+            "autostart false seeds Stopped, no Starting flash"
+        );
+        let on = model.cards.iter().find(|c| c.name == "on").unwrap();
+        assert_eq!(
+            on.badge,
+            Badge::Starting,
+            "autostart true keeps the Starting seed"
+        );
     }
 
     /// Build a one-service config with the given `trigger <body>` and return that
