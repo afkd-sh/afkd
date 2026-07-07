@@ -101,6 +101,11 @@ pub struct ListView {
     /// keys only when this is `true`, so a `[…]` a user typed into a filter needle — or one
     /// sitting in a service name or flash message — is never dressed up as a pressable key.
     pub footer_is_legend: bool,
+    /// Whether the dashboard is **dormant** (idle "naked" mode): the shell suppresses the
+    /// selected-row highlight (the `> ` marker + bold/white emphasis) when set. The
+    /// [`selected`](Self::selected) index is **unchanged** — only whether it is painted
+    /// highlighted — so the contextual footer and the underlying selection stay live.
+    pub dormant: bool,
 }
 
 /// Lay the dashboard out into a neutral [`ListView`]: a header (running state,
@@ -233,6 +238,7 @@ pub fn list_view(
         selected,
         footer,
         footer_is_legend,
+        dormant: model.is_dormant(),
     }
 }
 
@@ -1589,6 +1595,54 @@ mod tests {
         assert_eq!(view(&m, m.started).selected, Some(0));
         m.begin_quitting();
         assert_eq!(view(&m, m.started).selected, None);
+    }
+
+    #[test]
+    fn dormant_carries_onto_the_view_but_preserves_the_selection() {
+        // `go_dormant()` sets `view.dormant` so the shell
+        // suppresses the highlight, but — unlike quitting — the `selected` index is
+        // PRESERVED (D1: only whether it is *painted* highlighted changes, not which row is
+        // selected underneath, so the contextual footer stays live).
+        let mut m = model();
+        let v = view(&m, m.started);
+        assert!(!v.dormant, "a fresh model is awake");
+        assert_eq!(v.selected, Some(0));
+
+        m.go_dormant();
+        let v = view(&m, m.started);
+        assert!(v.dormant, "the view carries the dormant bit");
+        assert_eq!(
+            v.selected,
+            Some(0),
+            "the selection is preserved while dormant (only the highlight is dropped)"
+        );
+
+        m.wake();
+        assert!(!view(&m, m.started).dormant, "waking clears the bit");
+    }
+
+    #[test]
+    fn data_flows_while_dormant_and_stays_naked() {
+        // A background service-state change while dormant still folds into the model
+        // (the badge updates) and the board stays naked — dormancy is not cleared by data,
+        // and the selection is untouched. Only a key (the shell's wake) lifts it.
+        let mut m = model();
+        m.go_dormant();
+        // A background event: arm `deploy_stage` (its badge moves off the seed `Starting`).
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.dormant, "a data change does not wake the board");
+        assert_eq!(v.selected, Some(0), "the selection is untouched by data");
+        assert_eq!(
+            v.rows[0].badge,
+            Badge::Idle,
+            "the new service state renders while dormant (data keeps flowing)"
+        );
     }
 
     #[test]

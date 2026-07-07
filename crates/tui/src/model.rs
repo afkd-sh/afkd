@@ -742,6 +742,13 @@ pub struct UiState {
     /// [`DashboardModel`] (`request_force`/`cancel_force`/`begin_quitting`), which keep
     /// `confirm_force ⟹ is_quitting`; defaults closed.
     confirm_force: bool,
+    /// Whether the dashboard has gone **dormant** (idle "naked" mode): after
+    /// [`IDLE_TIMEOUT`](crate) of no key input on the plain list the driver sets this,
+    /// and the shell drops the selection highlight so the board reads as a calm status
+    /// surface. Pure render state — the driver owns the idle clock and sets/clears it;
+    /// [`selected`](Self::selected) is untouched (only whether it is *painted*
+    /// highlighted). Defaults awake (`false`).
+    dormant: bool,
 }
 
 impl UiState {
@@ -978,6 +985,29 @@ impl DashboardModel {
     /// Close the `?` help overlay (`Esc`); a no-op when it is not open.
     pub fn close_help(&mut self) {
         self.ui.help_open = false;
+    }
+
+    /// Whether the dashboard is **dormant** — the idle "naked" mode where the selection
+    /// highlight is suppressed (the board reads as a passive status surface). Pure render
+    /// state the shell keys the highlight off; the underlying selection is unchanged. The
+    /// driver owns the idle clock and drives this via [`go_dormant`](Self::go_dormant) /
+    /// [`wake`](Self::wake), so render stays a pure function of the model.
+    pub fn is_dormant(&self) -> bool {
+        self.ui.dormant
+    }
+
+    /// Enter **dormant** (naked) mode: drop the selection highlight after the driver's
+    /// idle timeout. Pure UI state — data keeps flowing (`apply`/`apply_intent` never
+    /// touch it) and the selection is preserved; only the *highlight* is suppressed.
+    pub fn go_dormant(&mut self) {
+        self.ui.dormant = true;
+    }
+
+    /// Leave dormant mode (re-arm interaction): the first key while dormant clears this
+    /// via the shell's wake-swallow, restoring the selection highlight. A no-op when
+    /// already awake.
+    pub fn wake(&mut self) {
+        self.ui.dormant = false;
     }
 
     /// Whether the force-confirm modal is up — the `ConfirmForce` state of the quit

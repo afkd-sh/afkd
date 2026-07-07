@@ -81,6 +81,11 @@ pub enum Control {
     RestartSelected,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
+    /// A key received while the dashboard is **dormant** (idle "naked" mode) — it only
+    /// re-arms interaction (clears dormant, redraws) and is **not** dispatched to its
+    /// normal handler; `Ctrl-C` is the one key that bypasses this and quits. Emitted only
+    /// by [`translate_key`] while `is_dormant`, and turned into `model.wake()` by the app.
+    Wake,
     /// No actionable control this tick.
     Continue,
 }
@@ -400,8 +405,11 @@ impl Shell {
         let run_state = model.run_state;
         let color = self.color;
         // Sync ratatui's TableState selection from the model's selection (the layout
-        // already clamped it to the visible set) — model stays the source of truth.
-        self.table_state.select(view.selected);
+        // already clamped it to the visible set) — model stays the source of truth. While
+        // dormant the `> ` marker is dropped (naked mode): the selection is preserved on
+        // the model, only its highlight is suppressed here.
+        self.table_state
+            .select(if view.dormant { None } else { view.selected });
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
@@ -467,9 +475,10 @@ impl Shell {
     /// cancels. With no key (or a not-yet-wired one) it returns [`Control::Continue`].
     ///
     /// `is_quitting` routes the `a` abort (ADR-0026) while the graceful drain owns the
-    /// surface. The surface flags are passed positionally (like `translate_key`), so this
-    /// carries one bool per surface — over clippy's arg cap, but the flat shape matches the
-    /// pure translator it delegates to.
+    /// surface; `is_dormant` (idle "naked" mode) makes the translator swallow the first key
+    /// as a wake before any surface routing. The surface flags are passed positionally
+    /// (like `translate_key`), so this carries one bool per surface — over clippy's arg cap,
+    /// but the flat shape matches the pure translator it delegates to.
     #[allow(clippy::too_many_arguments)]
     pub fn poll_control(
         &mut self,
@@ -480,6 +489,7 @@ impl Shell {
         is_log: bool,
         is_info: bool,
         is_quitting: bool,
+        is_dormant: bool,
     ) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
@@ -492,6 +502,7 @@ impl Shell {
                 is_log,
                 is_info,
                 is_quitting,
+                is_dormant,
                 key,
             )),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
@@ -726,12 +737,14 @@ fn render_list(
 
     // Each row is dimmed unless it is the selected one, which bolds (and brightens under
     // color) so the selection is unmistakable — the per-cell `badge_style` still patches
-    // the state cell's fg on top, so the badge accent survives a dimmed row.
+    // the state cell's fg on top, so the badge accent survives a dimmed row. While dormant
+    // (idle "naked" mode) no row is emphasized: every row renders at the dim base even
+    // though `selected` is still `Some` (the highlight is suppressed, not the selection).
     let body: Vec<TableRow> = view
         .rows
         .iter()
         .enumerate()
-        .map(|(i, r)| render_row(r, Some(i) == view.selected, color))
+        .map(|(i, r)| render_row(r, !view.dormant && Some(i) == view.selected, color))
         .collect();
 
     // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
@@ -1183,6 +1196,12 @@ fn bucket_boundary(anchor: Instant, bucket: u64, cadence: Duration) -> Instant {
 /// which binds only its own dismiss/confirm keys and returns [`Control::Continue`] for
 /// everything else. **Pure** (no terminal, no shell state), so it is unit-tested
 /// directly. The emitted [`UiIntent`]s are applied to the model by the caller.
+///
+/// `is_dormant` is checked **before** every surface: while dormant the first key only
+/// wakes (a swallowed [`Control::Wake`]), except `Ctrl-C` which still quits (decision 2).
+/// The surface flags are passed positionally, so this carries one bool per surface — over
+/// clippy's arg cap, but the flat shape matches the shell's `poll_control` caller.
+#[allow(clippy::too_many_arguments)]
 fn translate_key(
     is_confirm: bool,
     is_help: bool,
@@ -1190,8 +1209,20 @@ fn translate_key(
     is_log: bool,
     is_info: bool,
     is_quitting: bool,
+    is_dormant: bool,
     key: KeyEvent,
 ) -> Control {
+    if is_dormant {
+        // Idle "naked" mode: the first key only re-arms interaction (a swallowed wake),
+        // it is never dispatched to its normal handler — except `Ctrl-C`, the hard
+        // interrupt, which quits immediately regardless of dormancy (decision 2). This is
+        // the **first** check: dormancy can only be entered from the plain list (the
+        // driver gate), so no capturing overlay/base-view key is ever eaten here.
+        return match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+            _ => Control::Wake,
+        };
+    }
     if is_confirm {
         // The force-confirm modal captures the surface: only y/n/Esc act (ADR-0026). `a`
         // there falls through to `Continue` — inert, the modal is a hard gate (decision 2).
@@ -1386,40 +1417,46 @@ mod tests {
     }
 
     /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info view, not quitting.
+    /// log/info view, not quitting, not dormant.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, false, key)
+        translate_key(false, false, false, false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, false, false, key)
+        translate_key(false, false, true, false, false, false, false, key)
     }
 
     /// Translate while the log view is open (ADR-0027).
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, false, false, key)
+        translate_key(false, false, false, true, false, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, true, false, key)
+        translate_key(false, false, false, false, true, false, false, key)
     }
 
     /// Translate while the force-confirm modal is up (ADR-0026): the capturing surface.
     fn confirm(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, false, false, key)
+        translate_key(true, false, false, false, false, false, false, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface.
     fn help(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, false, false, key)
+        translate_key(false, true, false, false, false, false, false, key)
     }
 
     /// Translate while the graceful drain is in flight (ADR-0026): `a` aborts, every other
     /// key falls through to the list translator (app-gated while quitting).
     fn quitting(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, true, key)
+        translate_key(false, false, false, false, false, true, false, key)
+    }
+
+    /// Translate while the dashboard is dormant (idle "naked" mode): the first key is
+    /// swallowed as a wake, except `Ctrl-C` which quits (decision 2).
+    fn dormant(key: KeyEvent) -> Control {
+        translate_key(false, false, false, false, false, false, true, key)
     }
 
     #[test]
@@ -1463,6 +1500,33 @@ mod tests {
     }
 
     #[test]
+    fn dormant_swallows_the_first_key_as_a_wake_except_ctrl_c() {
+        // While dormant every key is swallowed into a
+        // `Wake` (re-arm only, no normal handler) — EXCEPT `Ctrl-C`, the hard interrupt,
+        // which still quits immediately. `q` does NOT bypass: it wakes.
+        assert_eq!(dormant(key('j')), Control::Wake, "a nav key only wakes");
+        assert_eq!(dormant(key('s')), Control::Wake, "a start key only wakes");
+        assert_eq!(
+            dormant(key('q')),
+            Control::Wake,
+            "q is swallowed, not a quit"
+        );
+        assert_eq!(
+            dormant(ctrl('c')),
+            Control::Quit,
+            "Ctrl-C bypasses and quits"
+        );
+        // Once awake (the wake cleared the flag app-side), the SECOND identical key performs
+        // its real action — the "first wakes, second acts" contract.
+        assert_eq!(
+            list(key('j')),
+            Control::Intent(UiIntent::SelectDown),
+            "the second j selects down"
+        );
+        assert_eq!(list(key('q')), Control::Quit, "the second q quits");
+    }
+
+    #[test]
     fn a_aborts_only_while_quitting() {
         // `a` maps to `AbortQuit` ONLY while the graceful drain is
         // in flight; a not-quitting `a` stays unbound (`Continue`).
@@ -1487,7 +1551,7 @@ mod tests {
         // inert (`Continue`), it must not pierce the hard gate even though the model is also
         // quitting (`is_confirm` takes precedence over `is_quitting`).
         assert_eq!(
-            translate_key(true, false, false, false, false, true, key('a')),
+            translate_key(true, false, false, false, false, true, false, key('a')),
             Control::Continue,
         );
     }
@@ -3317,8 +3381,9 @@ mod tests {
         // Mirror the model's selection into ratatui's state each frame, as `draw_list`
         // does, so the `> ` selection marker renders (it rides the reserved column-0
         // gutter). Only the scroll offset persists across frames; the model stays the
-        // source of truth for the selection.
-        state.select(view.selected);
+        // source of truth for the selection. The dormant gate mirrors `draw_list` so the
+        // naked-mode render tests exercise the same marker-suppression path.
+        state.select(if view.dormant { None } else { view.selected });
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_list(frame, &view, service_w, state, RunState::Running, color))
@@ -4014,6 +4079,55 @@ mod tests {
             cell.fg,
             Color::White,
             "the unselected row carries no selection brightening"
+        );
+    }
+
+    #[test]
+    fn dormant_frame_draws_no_selection_highlight() {
+        let (w, h) = (100u16, 24u16);
+        let mut m = multi_service_model();
+        m.go_dormant();
+        assert!(m.is_dormant(), "the model is dormant");
+        assert_eq!(
+            m.selected_index(),
+            0,
+            "the selection index is preserved while dormant (only its highlight is dropped)"
+        );
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        // No cell holds the ASCII selection marker glyph anywhere on the naked frame.
+        let marker = SELECTION_MARKER.trim();
+        assert!(
+            (0..h).all(|y| (0..w).all(|x| glyph(buf, x, y) != marker)),
+            "the dormant frame draws no `> ` selection marker"
+        );
+        // The would-be selected row's leading name glyph is the dim base, not selected
+        // bold/White. Locate the `alpha` row and the column where its name cell starts (the
+        // seed state label `Starting` also holds an `a`, so match the whole "alpha" run's
+        // start rather than the first stray `a`).
+        let name: Vec<&str> = "alpha".split("").filter(|s| !s.is_empty()).collect();
+        let (ax, ay) = (0..h)
+            .find_map(|y| {
+                let cols: Vec<String> = (0..w).map(|x| glyph(buf, x, y)).collect();
+                (0..w)
+                    .find(|&x| {
+                        name.iter()
+                            .enumerate()
+                            .all(|(k, g)| cols.get(x as usize + k).map(String::as_str) == Some(*g))
+                    })
+                    .map(|col| (col, y))
+            })
+            .expect("the alpha row renders");
+        let cell = buf.cell((ax, ay)).unwrap();
+        assert!(
+            !cell.modifier.contains(Modifier::BOLD),
+            "the would-be selected row is not bold while dormant"
+        );
+        assert_ne!(
+            cell.fg,
+            Color::White,
+            "the would-be selected row carries no selection brightening while dormant"
         );
     }
 }

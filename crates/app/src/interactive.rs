@@ -38,6 +38,12 @@ use crate::{
 /// How often the shell redraws / polls for a key when idle.
 const TICK: Duration = Duration::from_millis(100);
 
+/// How long the plain dashboard sits with **no key input** before it goes **dormant**
+/// (idle "naked" mode): the selection highlight drops so the board reads as a calm status
+/// surface, and the next key only re-arms interaction (ADR-0024). Reset by every
+/// dispatched key; re-nakeds after another full timeout.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The app-side cold-reload state (ADR-0028) the drive loop carries: the inputs a
 /// reload re-builds from (`config_path`, the **retained** chokepoint, the `sink_for`
 /// factory), the last-good [`ConfigOfRecord`], and the two deferred-action sets keyed
@@ -265,6 +271,10 @@ fn drive_shell(
     // promptly at startup — including a refused-config `pin_flash` — without waiting for
     // the first heartbeat.
     let mut pending_redraw = true;
+    // The idle clock for dormant "naked" mode (ADR-0024): the instant of the last
+    // dispatched key. Seeded at loop entry so a board left untouched from startup nakeds
+    // after `IDLE_TIMEOUT`; every dispatched key resets it below.
+    let mut last_input = Instant::now();
     loop {
         // Fold every pending observer event into the model, each stamped with its
         // arrival instant (the shell owns the clock; the engine seam is clock-free).
@@ -334,7 +344,14 @@ fn drive_shell(
         // again next tick) so a flaky write never tears the dashboard down.
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
-        if should_draw(pending_redraw, folded_event, log_visible, heartbeat) {
+        // Idle → dormant: after `IDLE_TIMEOUT` of no key input on the plain list, drop the
+        // selection highlight (naked mode). Entering forces a repaint so the un-highlighted
+        // frame lands immediately, not on the next heartbeat.
+        let entered_dormant = should_go_dormant(now, last_input, model);
+        if entered_dormant {
+            model.go_dormant();
+        }
+        if should_draw(pending_redraw, folded_event, log_visible, heartbeat) || entered_dormant {
             let _ = shell.draw(model, now);
         }
         // Poll one control and act on it. The decision logic lives in the pure
@@ -351,11 +368,19 @@ fn drive_shell(
                 model.is_log_view(),
                 model.is_info_view(),
                 model.is_quitting(),
+                model.is_dormant(),
             )
             .map_err(|_| ());
+        // Any real key resets the idle clock (so it re-nakeds only after a fresh
+        // `IDLE_TIMEOUT`); an idle poll tick (`Continue`) does not. `Wake` is a key too,
+        // so it resets — the swallowed wake re-arms interaction and restarts the clock.
+        let is_key = matches!(polled, Ok(ref c) if *c != Control::Continue);
         let d = dispatch_control(polled, model, control, inbox, reload.as_deref_mut());
         if d.step == Step::Stop {
             return;
+        }
+        if is_key {
+            last_input = now;
         }
         // Carry this control's mutation to the next iteration's paint (mirroring today's
         // draw-next-iteration ordering, so key-to-visible latency is unchanged).
@@ -392,6 +417,24 @@ struct Dispatched {
 /// not one per `TICK`. A **pure** decision, unit-tested without a TTY.
 fn should_draw(pending: bool, folded_event: bool, log_visible: bool, heartbeat: bool) -> bool {
     pending || folded_event || log_visible || heartbeat
+}
+
+/// Whether the dashboard should **enter** dormant (idle "naked") mode this iteration:
+/// it is not already dormant, it is on the **plain list** (no capturing overlay, filter
+/// typing, log/info view, or drain — so `dormant ⟹ plain list`, which keeps the shell's
+/// wake-swallow from ever eating a log/info/help key), and `IDLE_TIMEOUT` has elapsed
+/// since the last key input. A **pure** decision — the driver supplies both instants and
+/// the model, so the 30s clock is unit-tested without sleeping (the model owns the flag,
+/// the timer lives here app-side, per the ADR-0024/0030 boundary).
+fn should_go_dormant(now: Instant, last_input: Instant, model: &DashboardModel) -> bool {
+    !model.is_dormant()
+        && !model.is_log_view()
+        && !model.is_info_view()
+        && !model.is_help_open()
+        && !model.is_confirming_force()
+        && !model.is_filter_typing()
+        && !model.is_quitting()
+        && now.saturating_duration_since(last_input) >= IDLE_TIMEOUT
 }
 
 /// Whether a drained log line should trigger a repaint: only when at least one line
@@ -494,6 +537,14 @@ fn dispatch_control(
         // Only `q`/`Ctrl-C` stay live while quitting. `redraw` is the boolean
         // `apply_intent_gated` returns — `false` when gated out while quitting.
         Ok(Control::Intent(intent)) => apply_intent_gated(model, intent),
+        // A key received while dormant (idle "naked" mode): the shell swallowed it into a
+        // wake — clear dormant so the un-naked frame (with the selection highlight back)
+        // paints next iteration. No normal handler runs; only `Ctrl-C` bypasses (it maps
+        // to `Quit`, not `Wake`).
+        Ok(Control::Wake) => {
+            model.wake();
+            true
+        }
         // The gated start/stop/reload/restart controls while quitting, and a no-op tick:
         // nothing changed, so nothing to paint.
         Ok(Control::StartSelected)
@@ -1826,6 +1877,88 @@ mod tests {
             "line while list/info view → no paint"
         );
         assert!(!log_redraw(false, true), "no line → no paint");
+    }
+
+    #[test]
+    fn should_go_dormant_fires_after_the_idle_timeout_on_the_plain_list() {
+        // The plain dashboard nakeds exactly at `last_input + IDLE_TIMEOUT` — not
+        // before — and not once it is already dormant (the gate is one-shot per wake).
+        let mut model = control_model();
+        let last_input = Instant::now();
+        // Just short of the timeout: still awake.
+        let almost = last_input + IDLE_TIMEOUT - Duration::from_millis(1);
+        assert!(
+            !should_go_dormant(almost, last_input, &model),
+            "under the timeout stays awake"
+        );
+        // At the timeout: naked.
+        let due = last_input + IDLE_TIMEOUT;
+        assert!(
+            should_go_dormant(due, last_input, &model),
+            "the 30s timeout nakeds the plain list"
+        );
+        // Already dormant: the gate does not re-fire (the driver only enters once).
+        model.go_dormant();
+        assert!(
+            !should_go_dormant(due, last_input, &model),
+            "an already-dormant board does not re-enter"
+        );
+    }
+
+    #[test]
+    fn every_key_resets_the_idle_clock_before_re_nakeding() {
+        // With the idle clock reset to a keypress instant, the board holds awake right
+        // up to the fresh timeout and nakeds only after another full `IDLE_TIMEOUT` — the
+        // "every key resets; re-nakeds after another 30s" contract.
+        let model = control_model();
+        let t_key = Instant::now();
+        assert!(
+            !should_go_dormant(t_key + IDLE_TIMEOUT - Duration::from_secs(1), t_key, &model),
+            "a reset held it awake at 29s"
+        );
+        assert!(
+            should_go_dormant(t_key + IDLE_TIMEOUT, t_key, &model),
+            "it re-nakeds a full timeout after the reset"
+        );
+    }
+
+    #[test]
+    fn dormant_is_scoped_to_the_dashboard_not_the_log_or_info_views() {
+        // The log/info views never go dormant — the idle timer only nakeds
+        // the plain service dashboard, so the wake-swallow can never eat a log/info key.
+        let due = Instant::now();
+        let last_input = due - IDLE_TIMEOUT - Duration::from_secs(1); // well past the timeout
+
+        let mut logv = control_model();
+        logv.apply_intent(afkd_tui::UiIntent::LogToggle); // open the selected service's log
+        assert!(logv.is_log_view(), "the log view is open");
+        assert!(
+            !should_go_dormant(due, last_input, &logv),
+            "the log view never nakeds"
+        );
+
+        let mut infov = control_model();
+        infov.apply_intent(afkd_tui::UiIntent::InfoToggle);
+        assert!(infov.is_info_view(), "the info view is open");
+        assert!(
+            !should_go_dormant(due, last_input, &infov),
+            "the info view never nakeds"
+        );
+    }
+
+    #[test]
+    fn wake_clears_dormant_and_redraws() {
+        // A swallowed `Wake` (the first dormant key) clears the dormant bit
+        // and redraws, so the un-naked frame with the selection highlight back paints next
+        // iteration — no normal handler runs.
+        let inbox = Arc::new(InterruptInbox::new());
+        let mut model = control_model();
+        model.go_dormant();
+        assert!(model.is_dormant());
+        let woke = dispatch_control(Ok(Control::Wake), &mut model, None, &inbox, None);
+        assert!(!model.is_dormant(), "wake clears the dormant bit");
+        assert!(woke.redraw, "wake forces the un-naked repaint");
+        assert_eq!(woke.step, Step::Continue, "wake keeps driving the loop");
     }
 
     #[test]
