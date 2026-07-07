@@ -16,14 +16,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{
-    daily_config, hourly_config, monthly_config, watch_config, Agent, ConfigError, ConfigWarning,
-    EventKindToken, SettingsError, SettingsTree,
+    daily_config, hourly_config, manual_config, monthly_config, watch_config, Agent, ConfigError,
+    ConfigWarning, EventKindToken, SettingsError, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
-use afkd_engine::trigger::{DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, Trigger};
+use afkd_engine::trigger::{
+    DailyTrigger, HourlyTrigger, IntervalTrigger, ManualGate, ManualTrigger, MonthlyTrigger,
+    Trigger,
+};
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
@@ -33,7 +36,7 @@ use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock};
 use afkd_trello::{TrelloClient, TrelloTrigger};
 
-use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND};
+use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WATCH_KIND};
 
 /// Builds a worker provider for the agents of one `worker_kind`: validates each
 /// agent's settings and returns the boxed [`Worker`] **paired with the host
@@ -124,6 +127,7 @@ impl ProviderRegistry {
         triggers.insert(HOURLY_KIND, hourly_trigger_factory);
         triggers.insert(MONTHLY_KIND, monthly_trigger_factory);
         triggers.insert(WATCH_KIND, watch_trigger_factory);
+        triggers.insert(MANUAL_KIND, manual_trigger_factory);
         triggers.insert(afkd_trello::TRIGGER_KIND, trello_trigger_factory);
         triggers.insert(afkd_gitea::ISSUE_TRIGGER_KIND, gitea_issue_trigger_factory);
         triggers.insert(
@@ -361,6 +365,26 @@ fn watch_trigger_factory(
     );
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
+        prepares_scratch: false,
+        warnings: Vec::new(),
+    })
+}
+
+/// The built-in `manual` trigger's factory: a service that fires **only** on the
+/// operator's `t` key (no schedule). It takes no settings, so validation is the trivial
+/// reject-unknown seam ([`manual_config`], an unknown key ⇒ `InvalidSetting`); the
+/// [`ManualTrigger`] is built over a production [`ManualGate`] (the pending-fire Condvar
+/// the supervisor's `Fire` routes into). Like the interval trigger it prepares no scratch
+/// and raises no warnings.
+fn manual_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    manual_config(settings).map_err(|e| invalid_setting(MANUAL_KIND, e))?;
+    let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    Ok(BuiltTrigger {
+        trigger: Arc::new(ManualTrigger::new(Box::new(ManualGate::new()), base)),
         prepares_scratch: false,
         warnings: Vec::new(),
     })
@@ -752,6 +776,27 @@ mod tests {
         )
         .expect("day 1 last builds");
         assert!(built.warnings.is_empty());
+    }
+
+    #[test]
+    fn manual_trigger_factory_builds_on_empty_and_rejects_a_key() {
+        // A `manual` trigger takes no settings: an empty tree builds (no scratch, no
+        // warnings); an unknown key is an `InvalidSetting` tagged with the `manual` kind.
+        let groups = ChildProcessGroups::new();
+        let built = manual_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
+            .expect("empty manual settings build");
+        assert!(!built.prepares_scratch);
+        assert!(built.warnings.is_empty());
+
+        match manual_trigger_factory(&settings(&[("nope", "true")]), &ctx("deploy"), &groups) {
+            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
+                assert_eq!(kind, "manual");
+                assert_eq!(key, "nope");
+            }
+            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
+            // The Ok arm carries a `BuiltTrigger` (trait objects, not Debug), so name it.
+            Ok(_) => panic!("an unknown manual key must be refused"),
+        }
     }
 
     #[test]

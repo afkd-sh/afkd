@@ -25,6 +25,7 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[1–9]       jump to row",
             "[s]         start service",
             "[x]         stop service",
+            "[t]         trigger service (manual only)",
             "[r]         restart service",
             "[ctrl-r]    reload config",
             "[l]         log view",
@@ -68,8 +69,8 @@ mod tests {
 
         let list = joined(&ViewMode::List);
         for needle in [
-            "start", "stop", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "*", "!",
-            "stale", "orphan",
+            "start", "stop", "trigger", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "*",
+            "!", "stale", "orphan",
         ] {
             assert!(
                 list.contains(needle),

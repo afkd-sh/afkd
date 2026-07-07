@@ -92,8 +92,8 @@ service rebuild_docs {
 
 ## Triggers
 
-There are eight trigger kinds. `interval`, `daily`, `hourly`, `monthly`, and
-`watch` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
+There are nine trigger kinds. `interval`, `daily`, `hourly`, `monthly`, `watch`,
+and `manual` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
 **provider** triggers. Exactly one trigger per service.
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
@@ -218,6 +218,27 @@ trigger watch {
   debounce 500ms
 }
 ```
+
+### `manual`
+
+Fires **only on demand** — never on a schedule. A `manual` service arms and sits
+idle until the operator fires it by hand with the **`t`** key on the selected
+service in the interactive dashboard (`afkd run -i`). This is the way to express
+"run only when I say so, on no schedule at all": every other trigger needs *some*
+cadence, whereas `manual` has none.
+
+`manual` takes **no settings** — the block is optional, so both forms are legal:
+
+```conf
+service deploy { trigger manual         on_trigger { run_cmd "…" } }   # braceless
+service deploy { trigger manual { }     on_trigger { run_cmd "…" } }   # empty block
+```
+
+An empty block is valid; any key inside `manual { }` is rejected. `autostart`
+still applies: an `autostart false` manual service is parked `stopped` at boot
+(start it with `s`, then fire with `t`); by default it is armed and idle, waiting
+for `t`. The `[t] trigger` hint appears in the footer only while a `manual`
+service is selected.
 
 ### `trello`
 

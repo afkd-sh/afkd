@@ -138,6 +138,11 @@ const MONTHLY_KIND: &str = "monthly";
 /// `afkd-system`; this name is the engine-native `watch`.
 const WATCH_KIND: &str = "watch";
 
+/// The built-in `manual` trigger's kind: a service that fires **only** on the
+/// operator's `t` key (no schedule). Core, not a vendor — registered next to
+/// [`INTERVAL_KIND`].
+const MANUAL_KIND: &str = "manual";
+
 /// Load and validate the configuration rooted at `path` from the filesystem.
 ///
 /// A missing or unreadable main file surfaces as a structured

@@ -791,6 +791,17 @@ impl<'t> Productions<'t> {
                     "trigger" => {
                         self.cur.bump();
                         let parsed = self.parse_trigger()?;
+                        // A **braceless** trigger (`trigger manual`) ends on the kind word,
+                        // not a `}`. Its statement is complete and unambiguous — one word,
+                        // no value-list to run together with a following key — so let the
+                        // next service key compose with no separator, exactly as the
+                        // block-terminated `trigger KIND { }` already does via
+                        // `prev_is_close_brace`. Reset `first` so the next
+                        // `require_separator` skips its check for this one statement (and
+                        // only this one — a value-terminated statement stays guarded).
+                        if !self.cur.prev_is_close_brace() {
+                            first = true;
+                        }
                         match &trigger {
                             None => trigger = Some(parsed),
                             // A second trigger is parse-recoverable: keep the
@@ -1033,8 +1044,19 @@ impl<'t> Productions<'t> {
         // The grammar is vendor-blind, so at parse time empty settings are always
         // well-formed; whether a given provider *requires* a key (e.g. `interval`'s
         // `every`) is that provider's later validation, not a parse concern.
-        let open = expect_open_brace(&mut self.cur, line)?;
-        let settings = self.parse_settings_block(open)?;
+        //
+        // The `{ }` block is **optional** (the `manual` kind takes no settings, so a bare
+        // `trigger manual` is legal): if the next token opens a block, parse it; otherwise
+        // the trigger has an empty settings tree and the statement terminates by the
+        // normal separator/`}`/newline rule. Mirrors `parse_worker_block`'s optional-block
+        // idiom. Vendor-blind: a bare `trigger interval` etc. also becomes legal, falling
+        // back to that provider's defaults / its own required-setting validation — the
+        // same "an empty block is valid" stance the braced form already takes.
+        let settings = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
+            self.consume_block(line)?
+        } else {
+            SettingsTree::default()
+        };
         Ok(Trigger {
             kind,
             line,
@@ -4444,6 +4466,49 @@ workflow w { in_sandbox s { break } }"#,
         let cfg = load("service s { trigger interval { } }").unwrap();
         assert_eq!(cfg.services[0].trigger.kind, "interval");
         assert!(cfg.services[0].trigger.settings.is_empty());
+    }
+
+    /// The `manual` trigger's brace-optional grammar: both the braced `trigger manual
+    /// { }` and the **braceless** `trigger manual` parse to an empty settings tree, and
+    /// the braceless form composes with the next service key on the same line with no
+    /// separator (the load-bearing inline case — a naive optional-block change would fault
+    /// this with `MissingSeparator`).
+    #[test]
+    fn manual_trigger_brace_optional_both_forms_parse() {
+        // Inline braceless: `trigger manual` immediately before `on_trigger`, no separator.
+        let cfg = load(r#"service s { trigger manual on_trigger { run_cmd "true" } }"#).unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
+        assert!(cfg.services[0].trigger.settings.is_empty());
+        assert!(!cfg.services[0].on_trigger.is_empty());
+
+        // Braced empty block, then a following key.
+        let cfg =
+            load(r#"service s { trigger manual { } on_trigger { run_cmd "true" } }"#).unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
+        assert!(cfg.services[0].trigger.settings.is_empty());
+
+        // Braceless, newline-separated (the ordinary multi-line form).
+        let cfg = load("service s {\ntrigger manual\non_trigger { run_cmd \"true\" }\n}").unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
+
+        // Braceless trigger as the last statement (followed only by the service `}`).
+        let cfg = load("service s { on_trigger { break }\ntrigger manual }").unwrap();
+        assert_eq!(cfg.services[0].trigger.kind, "manual");
+    }
+
+    /// The braceless-trigger separator reset is scoped to the trigger statement only: a
+    /// genuine missing separator between two *value-terminated* statements elsewhere in
+    /// the service still faults `MissingSeparator` (the reset cannot mask it).
+    #[test]
+    fn braceless_trigger_reset_does_not_mask_a_later_missing_separator() {
+        // `trigger manual` then, on the next line, two value-terminated keys abutting
+        // (`autostart false work_dir "x"`) with no separator between them.
+        let err =
+            load("service s {\ntrigger manual\nautostart false work_dir \"x\"\n}").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::MissingSeparator { .. }),
+            "expected MissingSeparator, got {err:?}"
+        );
     }
 
     /// B33: an empty prop bag `{ }` equals *no bag* on every command step that

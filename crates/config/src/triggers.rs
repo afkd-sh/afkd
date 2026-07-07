@@ -37,6 +37,11 @@ const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
 const WATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
 
+/// The settings keys a `manual` trigger recognizes: **none**. A `manual` service fires
+/// only on the operator's `t` key, so it carries no schedule and no settings; an empty
+/// block is valid and any key inside is rejected.
+const MANUAL_KEYS: &[&str] = &[];
+
 /// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
 const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
@@ -173,6 +178,16 @@ pub fn watch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsErro
         ignore: settings.list("ignore"),
         debounce,
     })
+}
+
+/// Validate a `manual` trigger's settings: it takes **no** settings (a `manual` service
+/// fires only on the operator's `t` key, carrying no schedule), so an empty block is
+/// valid and any key is rejected with an "unknown setting" error. There is no typed
+/// output — this is purely the reject-unknown seam that keeps the strictness uniform
+/// with the other kinds. With zero valid keys there is no candidate to suggest, so the
+/// rejection carries no "did you mean?" hint.
+pub fn manual_config(settings: &SettingsTree) -> Result<(), SettingsError> {
+    settings.reject_unknown(MANUAL_KEYS)
 }
 
 /// Parse the optional `events` flag-list into [`EventKindToken`]s (absent ⇒ empty,
@@ -882,6 +897,28 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.key, "recursive");
         assert!(err.problem.contains("unknown setting"), "{}", err.problem);
+    }
+
+    // --- manual ------------------------------------------------------------
+
+    #[test]
+    fn manual_accepts_an_empty_block() {
+        // A `manual` trigger takes no settings: an empty tree validates.
+        assert!(manual_config(&tree(vec![])).is_ok());
+    }
+
+    #[test]
+    fn manual_rejects_any_key() {
+        // Any key is unknown (there are none valid); with no candidate to suggest, the
+        // rejection carries no "did you mean?" hint.
+        let err = manual_config(&tree(vec![scalar("nope", "x")])).unwrap_err();
+        assert_eq!(err.key, "nope");
+        assert!(err.problem.contains("unknown setting"), "{}", err.problem);
+        assert!(
+            !err.problem.contains("did you mean"),
+            "no candidate to suggest: {}",
+            err.problem
+        );
     }
 
     #[test]

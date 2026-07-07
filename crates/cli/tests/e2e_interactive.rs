@@ -219,6 +219,72 @@ fn interactive_reload_key_reloads_the_config() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
+/// A service with a `manual` trigger never fires on its own — it
+/// arms `Idle` and advertises the `[t] trigger` footer hint, but its `on_trigger` runs
+/// only when the operator presses **`t`**. The service's `run_cmd` appends a line to
+/// `fires.log`; before `t` the log does not exist, and one `t` produces **exactly one**
+/// line (which does not grow — a manual service does not re-fire on its own). Uses the
+/// braceless `trigger manual` form to prove it loads end-to-end. No worker stub is needed
+/// (a plain `run_cmd`), and a manual fire is deterministic, so there is no timing flake.
+#[test]
+fn interactive_trigger_key_fires_a_manual_service_once() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger manual
+          on_trigger { run_cmd "echo fired >> fires.log" }
+        }
+        "#,
+    );
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    let log = dir.path().join("fires.log");
+
+    // The manual service arms `Idle` and advertises `[t] trigger` (selected row 0), but
+    // fires nothing on its own: the log must not exist yet.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")
+            && s.contains("[t] trigger")),
+        "svc never armed Idle with the `[t] trigger` hint; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !log.exists(),
+        "a manual service fired without `t` (fires.log exists); last screen:\n{}",
+        tui.screen()
+    );
+
+    // `t` fires it once — the log appears.
+    tui.send(b"t");
+    assert!(
+        wait_for(&log, RENDER_BUDGET),
+        "`t` never fired the manual service (fires.log did not appear); last screen:\n{}",
+        tui.screen()
+    );
+
+    // Exactly one run, and the manual service does not re-fire on its own: over a bounded
+    // window the line count never exceeds one, and settles at exactly one.
+    let lines = || {
+        std::fs::read_to_string(&log)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            lines() <= 1,
+            "a manual service re-fired without `t`: {} lines",
+            lines()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(lines(), 1, "one `t` produces exactly one fire");
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
 /// The dropped-service repro at the PTY level: a service removed from the config while it
 /// is **not running** must leave the dashboard, with the flash reporting it as `removed`
 /// (never `no changes`). `beta` is seeded `autostart false`, which parks it `Stopped`

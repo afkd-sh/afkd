@@ -78,6 +78,9 @@ pub struct Row {
     /// the shell renders a trailing `!` sigil on the name. A flag, not a badge — the
     /// orphan keeps its running badge.
     pub orphan: bool,
+    /// Whether the service has a `manual` trigger — copied from the card so the
+    /// selected-service footer shows `[t] trigger` for it and omits it otherwise.
+    pub manual: bool,
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -216,6 +219,7 @@ pub fn list_view(
                 // drain frame, not a config-state surface).
                 stale: !model.is_quitting() && card.stale,
                 orphan: !model.is_quitting() && card.orphan,
+                manual: card.manual,
             }
         })
         .collect();
@@ -354,6 +358,11 @@ fn footer(
             // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
             // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
             let mut hints = control_hints(row.badge);
+            // A `manual` service advertises its on-demand fire key (`t`), contextual to
+            // the selected row exactly like `[s]`/`[x]` — bracket-whitening is automatic.
+            if row.manual {
+                hints.push("[t] trigger");
+            }
             // Omit `[r] restart` while the card is mid-transition (Starting/Stopping), so
             // the advertised hint matches the now-inert restart routing — mirrors how
             // `control_hints` omits `[s]`/`[x]`. A settled orphan still shows it (drop).
@@ -957,6 +966,46 @@ mod tests {
         assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn footer_shows_trigger_only_for_a_selected_manual_service() {
+        // The selected-service footer shows `[t] trigger` iff the selected service
+        // has a `manual` trigger, and omits it for every other selection.
+        let mut manual_card = CardModel::seed("deploy", "manual", false);
+        manual_card.manual = true;
+        let scheduled = CardModel::seed("nightly", "interval·1h", false);
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![manual_card, scheduled]);
+        // Arm both to Idle (the state `t` pairs with), so the hint is on a real fireable row.
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::Armed {
+                service: "nightly".into(),
+            },
+            m.started,
+        );
+
+        // Row 0 (manual) selected → the footer advertises `[t] trigger`.
+        let v = view(&m, m.started);
+        assert!(
+            v.footer.contains("[t] trigger"),
+            "manual footer: {:?}",
+            v.footer
+        );
+
+        // Select row 1 (non-manual) → the hint is omitted.
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        let v = view(&m, m.started);
+        assert!(
+            !v.footer.contains("[t] trigger"),
+            "non-manual footer: {:?}",
+            v.footer
+        );
     }
 
     #[test]

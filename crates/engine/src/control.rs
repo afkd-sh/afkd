@@ -32,6 +32,12 @@ use crate::supervisor::SupervisedService;
 /// - [`Stop`](ServiceControl::Stop) — flip *that* service's stop so its in-flight
 ///   fire drains, run its `cleanup`, then park the service. A no-op if it is
 ///   already stopped.
+/// - [`Fire`](ServiceControl::Fire) — deliver an **operator fire signal** to the named
+///   service's trigger (the `manual` kind's `t` key): route it to the running service's
+///   retained `Trigger` via [`Trigger::fire`](crate::trigger::Trigger::fire), so its
+///   blocked drive loop runs once. A no-op if the service is not currently running (a
+///   parked/again-arming service has no live drive to fire; the UI already gates it to a
+///   running, idle manual service).
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
@@ -57,6 +63,12 @@ pub enum ServiceControl {
     },
     /// Stop (drain → cleanup → park) the named service — only if it is running.
     Stop(String),
+    /// Deliver an operator fire signal to the named `manual` service's trigger — only
+    /// if it is currently running. A no-op otherwise (nothing to fire).
+    Fire {
+        /// The service whose trigger to fire.
+        name: String,
+    },
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
@@ -77,6 +89,7 @@ impl std::fmt::Debug for ServiceControl {
                 .field("recipe", &recipe.as_ref().map(|_| "<recipe>"))
                 .finish(),
             ServiceControl::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
+            ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
             ServiceControl::AbortShutdown => f.write_str("AbortShutdown"),
         }
@@ -140,6 +153,9 @@ mod tests {
         let stop = format!("{:?}", ServiceControl::Stop("web".into()));
         assert_eq!(stop, r#"Stop("web")"#);
 
+        let fire = format!("{:?}", ServiceControl::Fire { name: "web".into() });
+        assert_eq!(fire, r#"Fire { name: "web" }"#);
+
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);
 
@@ -174,11 +190,13 @@ mod tests {
         // than an `assert_eq!` by value (ADR-0028).
         let (sender, rx) = control_channel();
         sender.send(ServiceControl::Stop("svc".into()));
+        sender.send(ServiceControl::Fire { name: "svc".into() });
         sender.send(ServiceControl::Start {
             name: "svc".into(),
             recipe: None,
         });
         assert!(matches!(rx.recv().unwrap(), ServiceControl::Stop(name) if name == "svc"));
+        assert!(matches!(rx.recv().unwrap(), ServiceControl::Fire { name } if name == "svc"));
         assert!(matches!(
             rx.recv().unwrap(),
             ServiceControl::Start { name, recipe: None } if name == "svc"

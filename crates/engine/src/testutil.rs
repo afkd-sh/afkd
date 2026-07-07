@@ -641,6 +641,84 @@ fn block_until_stopped(stop: &StopToken) {
     }
 }
 
+/// One scripted step a [`FakeFireSource`] replays from a [`FireScript`], modelling what
+/// the operator-fire source does on the next `next_fire` call.
+#[derive(Debug, Clone, Copy)]
+enum FireStep {
+    /// An operator fire signal arrived: return [`FireOutcome::Fire`] immediately.
+    Fire,
+    /// The stop was flipped before a fire: return [`FireOutcome::Interrupted`].
+    Interrupted,
+}
+
+/// A builder for a [`FakeFireSource`]'s scripted [`FireStep`] sequence — reads in test
+/// order (`.fire().fire().interrupted()`), one step consumed per `next_fire` (mirrors
+/// [`WatchScript`] for the file-watch source).
+#[derive(Default)]
+pub struct FireScript {
+    steps: Vec<FireStep>,
+}
+
+impl FireScript {
+    /// An empty script (blocks on the first `next_fire` until the stop is flipped).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `next_fire` returns [`FireOutcome::Fire`] — an operator fire.
+    pub fn fire(mut self) -> Self {
+        self.steps.push(FireStep::Fire);
+        self
+    }
+
+    /// The next `next_fire` returns [`FireOutcome::Interrupted`] — a stop drains the loop.
+    pub fn interrupted(mut self) -> Self {
+        self.steps.push(FireStep::Interrupted);
+        self
+    }
+}
+
+/// A scripted, OS-free [`FireSource`] for the `manual` trigger tests: replays a
+/// [`FireScript`] of [`FireStep`]s, one per `next_fire` call, so the fire loop is
+/// exercised deterministically with **no threads or timing** (mirrors [`FakeFsWatch`]
+/// for the file-watch trigger). An exhausted script blocks until the stop is flipped,
+/// then returns `Interrupted`, so a drive loop never busy-spins past its script.
+///
+/// [`request`](FireSource::request) pushes a `Fire` onto the (remaining) script, keeping
+/// the producer path coherent so a test can prove `Trigger::fire` reaches the source.
+pub struct FakeFireSource {
+    steps: Mutex<VecDeque<FireStep>>,
+}
+
+impl FakeFireSource {
+    /// A fake source replaying `script`, one step per `next_fire` call.
+    pub fn new(script: FireScript) -> Self {
+        Self {
+            steps: Mutex::new(script.steps.into_iter().collect()),
+        }
+    }
+}
+
+impl crate::trigger::FireSource for FakeFireSource {
+    fn next_fire(&self, stop: &StopToken) -> crate::trigger::FireOutcome {
+        use crate::trigger::FireOutcome;
+        let step = lock(&self.steps).pop_front();
+        match step {
+            Some(FireStep::Fire) => FireOutcome::Fire,
+            Some(FireStep::Interrupted) => FireOutcome::Interrupted,
+            // Exhausted script: block until the stop drains it, then report Interrupted.
+            None => {
+                block_until_stopped(stop);
+                FireOutcome::Interrupted
+            }
+        }
+    }
+
+    fn request(&self) {
+        lock(&self.steps).push_back(FireStep::Fire);
+    }
+}
+
 /// A [`SignalSource`] that hands out a fixed number of interrupts, then blocks
 /// forever (so a watcher's extra read parks rather than panicking).
 pub struct ScriptedSignals {

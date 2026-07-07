@@ -10,6 +10,7 @@
 //! `run_once` out across background unit threads it joins before returning, which
 //! needs the shared reference to be `Send` (hence the runner `Sync`).
 
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::clock::{Clock, WaitOutcome};
@@ -25,6 +26,16 @@ pub trait Trigger {
     /// Run this service's loop, firing `runner` on the trigger's schedule and
     /// waiting via `clock`, until `stop` is flipped — then return once drained.
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken);
+
+    /// Deliver an **operator fire signal** to a trigger that fires on demand (the
+    /// `manual` kind). The default is a no-op, inherited by every scheduled/vendor
+    /// trigger — a fire signal to a service that fires on a schedule is meaningless.
+    /// Only [`ManualTrigger`] overrides it, pushing the fire onto its source so the
+    /// blocked drive loop runs once. Called by the supervisor's
+    /// [`ServiceControl::Fire`](crate::control::ServiceControl::Fire) dispatch, which
+    /// reaches it through the retained `Arc<dyn Trigger>` so it composes with stop/drain
+    /// and re-arm without new global state.
+    fn fire(&self) {}
 }
 
 /// Fires a service on a fixed interval: *interruptible wait → run once → wait*.
@@ -235,13 +246,163 @@ fn drive_wall_clock(
     }
 }
 
+/// How a [`FireSource::next_fire`] call ended (mirrors [`crate::fswatch::WatchOutcome`]
+/// for the file-watch source and [`WaitOutcome`] for the monotonic clock): either an
+/// operator fire signal was delivered, or the stop was flipped while blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireOutcome {
+    /// An operator fire signal arrived: run once.
+    Fire,
+    /// The stop token was flipped before a fire arrived: the trigger drains.
+    Interrupted,
+}
+
+/// A fakeable source of **operator fire signals** for the [`ManualTrigger`] — the
+/// on-demand analogue of the file-watch [`FsWatch`](crate::fswatch::FsWatch) source.
+///
+/// Defined here (pure engine), satisfied by the production [`ManualGate`], faked in
+/// tests. The trigger only asks "block until the next fire (or a stop)"; the supervisor
+/// pushes a fire in through [`request`](FireSource::request) when the operator presses
+/// `t`. Stop is honoured **at the source** ([`next_fire`](FireSource::next_fire) returns
+/// [`FireOutcome::Interrupted`] when the [`StopToken`] is flipped), exactly as `FsWatch`
+/// drains a watching service.
+pub trait FireSource {
+    /// Block until the next operator fire signal, or return [`FireOutcome::Interrupted`]
+    /// when `stop` is flipped. Wakes immediately on a [`request`](FireSource::request)
+    /// and promptly (within the source's stop-poll window) on a stop.
+    fn next_fire(&self, stop: &StopToken) -> FireOutcome;
+
+    /// Record one pending fire and wake a blocked [`next_fire`](FireSource::next_fire) —
+    /// the producer half, called from [`ManualTrigger::fire`] via the supervisor.
+    fn request(&self);
+}
+
+/// The production [`FireSource`] for the `manual` trigger: a pending-fire counter behind
+/// a [`Condvar`], so a [`request`](FireSource::request) wakes a blocked
+/// [`next_fire`](FireSource::next_fire) **immediately** (condvar notify) and a stop is
+/// honoured within [`STOP_POLL`](ManualGate::STOP_POLL) — the exact accepted idiom of
+/// `SystemFsWatch::next_events` (a `recv_timeout(STOP_POLL)` poll loop).
+///
+/// The count coalesces to a bounded pending value, so a burst of `t` presses that lands
+/// while a run is in flight collapses honestly — there is no debounce window and the
+/// drive loop is synchronous, so runs never overlap. Cloning the retained `Arc<dyn
+/// Trigger>` shares the same gate across re-arms, so a fire signalled after a `Stop`/
+/// `Start` cycle still lands on the live drive.
+pub struct ManualGate {
+    /// The pending-fire count and its wake condvar, shared so `request` (producer) and
+    /// `next_fire` (consumer) rendezvous on one lock.
+    inner: Arc<(Mutex<u64>, Condvar)>,
+}
+
+impl ManualGate {
+    /// How long a blocked [`next_fire`](FireSource::next_fire) parks between stop checks,
+    /// so a flipped [`StopToken`] is honoured promptly without busy-spinning the CPU.
+    /// Matches the `SystemFsWatch` precedent (`50ms`); a `request` wakes it sooner via
+    /// the condvar notify, so this only bounds the *stop* latency.
+    pub const STOP_POLL: Duration = Duration::from_millis(50);
+
+    /// A fresh gate with no pending fires.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new((Mutex::new(0), Condvar::new())),
+        }
+    }
+}
+
+impl Default for ManualGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FireSource for ManualGate {
+    fn next_fire(&self, stop: &StopToken) -> FireOutcome {
+        let (lock, cv) = &*self.inner;
+        let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            // Honour the stop first, then take a pending fire, then park until the next
+            // notify or poll. Stop-first matches the interval/watch convention: a stop
+            // **drains without firing** any still-pending work — a shutdown is not a fire.
+            if stop.is_stopped() {
+                return FireOutcome::Interrupted;
+            }
+            if *pending > 0 {
+                *pending -= 1;
+                return FireOutcome::Fire;
+            }
+            let (guard, _timeout) = cv
+                .wait_timeout(pending, Self::STOP_POLL)
+                .unwrap_or_else(|p| p.into_inner());
+            pending = guard;
+        }
+    }
+
+    fn request(&self) {
+        let (lock, cv) = &*self.inner;
+        let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
+        *pending += 1;
+        cv.notify_all();
+    }
+}
+
+/// Fires a service **only on operator demand** (the `manual` kind): *block on the source
+/// until a fire signal (or a stop) → run once → block again*. No schedule, no clock — a
+/// `manual` service performs **zero** automatic runs; its sole firing path is the `t`
+/// key routed in as a [`ServiceControl::Fire`](crate::control::ServiceControl::Fire).
+///
+/// The drive loop mirrors the interval/watch shape: a synchronous "block on a stop-aware
+/// source, run once, repeat" loop, so runs never overlap by construction (the run is a
+/// blocking call, so the next block cannot start until it returns). The supervisor
+/// delivers a fire through [`Trigger::fire`], which forwards to the source's
+/// [`request`](FireSource::request).
+pub struct ManualTrigger {
+    source: Box<dyn FireSource + Send + Sync>,
+    base: RunContext,
+}
+
+impl ManualTrigger {
+    /// A manual trigger over `source` (the production [`ManualGate`], or a scripted fake
+    /// in tests), building each run from `base`.
+    pub fn new(source: Box<dyn FireSource + Send + Sync>, base: RunContext) -> Self {
+        Self { source, base }
+    }
+}
+
+impl Trigger for ManualTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), _clock: &dyn Clock, stop: &StopToken) {
+        // `manual` never consults the clock: it blocks on the fire source until an
+        // operator signal (run once) or a stop (drain). The synchronous loop keeps runs
+        // strictly serialized — a second fire that lands mid-run is coalesced by the
+        // source and taken on the next iteration.
+        loop {
+            match self.source.next_fire(stop) {
+                // Stop drained the source: end the loop, no further run.
+                FireOutcome::Interrupted => return,
+                // An operator fired: run exactly once, stamping this loop's stop so the
+                // run observes a graceful-shutdown flip (ADR-0009 §8), then block again.
+                FireOutcome::Fire => {
+                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                }
+            }
+        }
+    }
+
+    fn fire(&self) {
+        // The operator pressed `t`: push a pending fire onto the source, waking the
+        // blocked `drive` loop to run once.
+        self.source.request();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::context::RunToken;
     use crate::schedule::{all_days, MonthlySchedule};
     use crate::sync::StopToken;
-    use crate::testutil::{CountingRunner, FakeClock, FakeWallClock, Tick};
+    use crate::testutil::{
+        CountingRunner, FakeClock, FakeFireSource, FakeWallClock, FireScript, Tick,
+    };
     use crate::wallclock::{CivilTime, Weekday};
 
     fn base() -> RunContext {
@@ -453,6 +614,84 @@ mod tests {
         trigger.drive(&runner, &clock, &stop);
 
         assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
+    }
+
+    // --- manual trigger (fire on operator demand) --------------------------
+
+    /// A manual trigger over a scripted [`FakeFireSource`], with a counting runner and a
+    /// fresh stop.
+    fn manual_with(script: FireScript) -> (ManualTrigger, CountingRunner, StopToken) {
+        let source = Box::new(FakeFireSource::new(script));
+        let trigger = ManualTrigger::new(source, base());
+        (trigger, CountingRunner::new(), StopToken::new())
+    }
+
+    #[test]
+    fn manual_never_fires_without_a_signal() {
+        // A manual service performs ZERO automatic runs. The trigger ignores the
+        // clock entirely, so even a clock full of Elapsed ticks yields no run: with
+        // nothing signalled the source drains and `drive` returns having fired nothing.
+        let (trigger, runner, stop) = manual_with(FireScript::new().interrupted());
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Elapsed]),
+            &stop,
+        );
+        assert_eq!(runner.runs(), 0, "no signal ⇒ no automatic run");
+    }
+
+    #[test]
+    fn manual_fires_once_per_signal_then_drains() {
+        // One run per fire signal. Two scripted fires → exactly two runs, then the
+        // interrupt drains the loop.
+        let (trigger, runner, stop) = manual_with(FireScript::new().fire().fire().interrupted());
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        assert_eq!(runner.runs(), 2, "one run per fire signal");
+    }
+
+    #[test]
+    fn manual_prompt_stop_runs_nothing() {
+        // A pre-flipped stop drains at once with no run — the prompt-stop path.
+        let (trigger, runner, stop) = manual_with(FireScript::new());
+        stop.stop();
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        assert_eq!(runner.runs(), 0);
+    }
+
+    #[test]
+    fn manual_trigger_fire_routes_a_signal_to_the_source() {
+        // `Trigger::fire` forwards to the source's `request`, so a subsequent `next_fire`
+        // yields a `Fire`. Driving after a fire runs once, then the exhausted script
+        // drains on the flipped stop.
+        let source = Box::new(FakeFireSource::new(FireScript::new()));
+        let trigger = ManualTrigger::new(source, base());
+        let runner = CountingRunner::new();
+        let stop = StopToken::new();
+        trigger.fire(); // operator pressed `t`
+                        // The exhausted script blocks until stop after replaying the one requested fire;
+                        // flip the stop up front so the post-run block returns Interrupted at once.
+        stop.stop();
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        assert_eq!(runner.runs(), 1, "a fired signal produces exactly one run");
+    }
+
+    #[test]
+    fn manual_gate_wakes_on_request_and_honours_a_mid_block_stop() {
+        // The production gate: a `request` before `next_fire` returns `Fire` at once; a
+        // second `next_fire` blocks (nothing pending) until a mid-block `stop` wakes it to
+        // `Interrupted` (mirrors the watch source's mid-block-stop test).
+        let gate = Arc::new(ManualGate::new());
+        let stop = StopToken::new();
+        gate.request();
+        assert_eq!(gate.next_fire(&stop), FireOutcome::Fire);
+
+        let g = Arc::clone(&gate);
+        let s = stop.clone();
+        let waiter = std::thread::spawn(move || g.next_fire(&s));
+        // Give the waiter time to park on the condvar, then flip the stop.
+        std::thread::sleep(Duration::from_millis(20));
+        stop.stop();
+        assert_eq!(waiter.join().unwrap(), FireOutcome::Interrupted);
     }
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect

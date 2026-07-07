@@ -774,6 +774,10 @@ fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
 ///   with `None` it re-arms from the retained spec (today's behaviour). A `Start` on a
 ///   `Running`, still-`Stopping`, or unknown service is a no-op — guarding against a
 ///   double-spawn and against racing a thread whose `cleanup` has not yet finished.
+/// - `Fire { name }`: route an operator fire signal to a `Running` service's retained
+///   trigger via [`Trigger::fire`](crate::trigger::Trigger::fire) (the `manual` kind's
+///   `t` key). A no-op for a `Stopping`/`Stopped`/unknown service — only a live drive can
+///   be fired.
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
@@ -814,6 +818,18 @@ fn dispatch_control(
                     let _ = handle.join();
                     let _ = done_tx.send(Event::Stopped(name));
                 });
+        }
+        ServiceControl::Fire { name } => {
+            // Route an operator fire signal (the `manual` kind's `t`) to the running
+            // service's retained trigger. Only a `Running` entry has a live drive loop to
+            // fire; a `Stopping`/`Stopped`/unknown service has none, so the fire is a
+            // defensive no-op (the UI already gates `t` to a running idle manual service).
+            // The fire never touches lifecycle state — it just wakes the blocked drive.
+            if let Some(service) = services.get(&name) {
+                if matches!(service.state, ServiceState::Running { .. }) {
+                    service.spec.trigger.fire();
+                }
+            }
         }
         ServiceControl::Start { name, recipe } => {
             let Some(service) = services.get_mut(&name) else {
@@ -994,10 +1010,25 @@ mod tests {
     use crate::testutil::{
         CountingRunner, FakeClock, MockProcessGroups, RecordingRunner, ScriptedSignals, Tick,
     };
-    use crate::trigger::IntervalTrigger;
+    use crate::trigger::{IntervalTrigger, ManualGate, ManualTrigger};
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+    }
+
+    /// Spin until `runner` has observed at least `n` runs, up to a generous deadline —
+    /// the [`CountingRunner`] sibling of [`wait_for`] for a fire that lands on the
+    /// supervisor thread (a manual `Fire` routed into the drive loop).
+    fn wait_for_runs(runner: &CountingRunner, n: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runner.runs() < n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {n} run(s); saw {}",
+                runner.runs()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     fn service(name: &str, ticks: Vec<Tick>) -> SupervisedService {
@@ -2097,6 +2128,71 @@ mod tests {
         );
 
         // End the run globally.
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+    }
+
+    #[test]
+    fn fire_runs_a_running_manual_service_once_and_ignores_a_stopped_one() {
+        // ServiceControl::Fire routes an operator signal to a Running manual service's
+        // trigger, firing exactly one run per signal; a Fire to a Stopped service fires
+        // nothing (it has no live drive to wake). The trigger is a real ManualTrigger over
+        // a real ManualGate, so this exercises the whole gate → drive path.
+        let runner = Arc::new(CountingRunner::new());
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(ManualTrigger::new(Box::new(ManualGate::new()), base())),
+            runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
+            // Manual ignores the clock, so an empty script suffices.
+            clock: Arc::new(FakeClock::new(Vec::new())),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        };
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Armed but idle: a manual service fires nothing on its own.
+        wait_for(&events, "armed:svc");
+        assert_eq!(
+            runner.runs(),
+            0,
+            "a manual service performs no automatic run"
+        );
+
+        // Fire it: exactly one run lands (the gate wakes the blocked drive immediately).
+        sender.send(ServiceControl::Fire { name: "svc".into() });
+        wait_for_runs(&runner, 1);
+
+        // Stop it, then Fire again: a Stopped service has no live drive, so the fire is a
+        // no-op — the count must not advance.
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "paused:svc:true");
+        sender.send(ServiceControl::Fire { name: "svc".into() });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            runner.runs(),
+            1,
+            "a Fire to a stopped service fires nothing"
+        );
+
         signals.release();
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
