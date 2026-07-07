@@ -208,12 +208,12 @@ fn probe_executable(
     probe_args: &[String],
     process_groups: &Arc<ChildProcessGroups>,
 ) -> (ProbeOutcome, String) {
-    let Some(resolved) = which_on_path(program) else {
+    if which_on_path(program).is_none() {
         return (
             ProbeOutcome::NotReady,
             format!("`{program}` was not found on PATH"),
         );
-    };
+    }
 
     // Spawn the benign probe through the single chokepoint (no second spawn path),
     // unsandboxed (an empty stack), capturing its output so an unattended probe
@@ -222,10 +222,7 @@ fn probe_executable(
         .args(probe_args.to_vec())
         .stdio(SpawnStdio::PipedCapture);
     match run_bounded(process_groups, &spec) {
-        Ok(()) => (
-            ProbeOutcome::Ready,
-            format!("resolved at {}, runnable", resolved.display()),
-        ),
+        Ok(stdout) => (ProbeOutcome::Ready, version_reason(&stdout)),
         Err(BoundedError::SpawnFailed(why)) => (
             ProbeOutcome::Indeterminate,
             format!("`{program}` is on PATH but could not be run: {why}"),
@@ -292,6 +289,20 @@ fn probe_confinable(
     }
 }
 
+/// Turn a benign `--version` probe's stdout into the reason shown on a ready row:
+/// the first non-empty line, trimmed (a tool's version banner). When stdout is
+/// empty or whitespace — a tool that prints its version to stderr only, or nothing
+/// at all — fall back to the plain word `runs` so a ready row is never blank and
+/// never leaks the resolved path.
+fn version_reason(stdout: &str) -> String {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "runs".to_string())
+}
+
 /// Why a bounded benign run did not complete cleanly.
 enum BoundedError {
     /// The spawn itself failed (the binary is present but could not be executed).
@@ -309,7 +320,7 @@ enum BoundedError {
 fn run_bounded(
     process_groups: &Arc<ChildProcessGroups>,
     spec: &SpawnSpec,
-) -> Result<(), BoundedError> {
+) -> Result<String, BoundedError> {
     run_bounded_with(process_groups, spec, PROBE_TIMEOUT)
 }
 
@@ -319,24 +330,28 @@ fn run_bounded_with(
     process_groups: &Arc<ChildProcessGroups>,
     spec: &SpawnSpec,
     timeout: Duration,
-) -> Result<(), BoundedError> {
+) -> Result<String, BoundedError> {
     let token = format!("doctor-probe-{}", std::process::id());
-    let (mut child, pgid) = process_groups
+    let (child, pgid) = process_groups
         .spawn_in_group(&token, spec, &SandboxStack::default())
         .map_err(|e| BoundedError::SpawnFailed(e.to_string()))?;
 
-    // Reap on a thread so the parent can bound the wait. The child's stdout/stderr
-    // are piped (and dropped here): a benign `--version` call writes little, so the
-    // pipe buffer never fills before the brief run exits.
+    // Reap on a thread so the parent can bound the wait, draining stdout as we go so
+    // the version banner comes back with the reaped status. A benign `--version`
+    // call writes little, so the pipe buffer never fills before the brief run exits.
     let (tx, rx) = mpsc::channel();
     let reaper = thread::spawn(move || {
-        let status = child.wait();
-        let _ = tx.send(status);
+        let stdout = child
+            .wait_with_output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let _ = tx.send(stdout);
     });
 
     let result = match rx.recv_timeout(timeout) {
-        // The child exited within the budget — any status counts as "ran".
-        Ok(_status) => Ok(()),
+        // The child exited within the budget — any received value counts as "ran";
+        // an inner wait error yields empty stdout (the `runs` fallback), the same
+        // leniency as before.
+        Ok(stdout) => Ok(stdout.unwrap_or_default()),
         // It hung: kill its group through the chokepoint's escalation (the same
         // single kill path a deadline uses) so the reaper unblocks and the probe
         // returns promptly rather than stalling the command.
@@ -522,6 +537,7 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         // Prepend the temp dir to PATH so the probe resolves it, then run.
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old_path = std::env::var_os("PATH");
         let new_path = match &old_path {
             Some(p) => {
@@ -542,6 +558,81 @@ mod tests {
 
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
         assert!(report.findings[0].reason.contains("could not be run"));
+    }
+
+    /// Serialises the tests that mutate the process-wide `PATH`: cargo runs tests
+    /// as threads in one process, so an unguarded overlap stomps each other's PATH.
+    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Plant a `+x` shell stub `prog` in a fresh temp dir, prepend that dir to
+    /// `PATH`, probe `prog --version`, then restore `PATH` — the resolve-then-run
+    /// path exercised end to end against a script whose output we control. Returns
+    /// the sole finding.
+    fn probe_stub(prog: &str, script: &str) -> ProbeFinding {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(prog);
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let old_path = std::env::var_os("PATH");
+        let new_path = match &old_path {
+            Some(p) => {
+                let mut paths = vec![dir.path().to_path_buf()];
+                paths.extend(std::env::split_paths(p));
+                std::env::join_paths(paths).unwrap()
+            }
+            None => dir.path().as_os_str().to_os_string(),
+        };
+        // SAFETY: single-threaded test mutation of PATH, restored below.
+        std::env::set_var("PATH", &new_path);
+        let pg = ChildProcessGroups::new();
+        let mut report = probe_host(&[exe(prog, &["--version"])], None, &pg);
+        match old_path {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+        report.findings.remove(0)
+    }
+
+    #[test]
+    fn a_ready_executable_reason_is_its_version_not_the_path() {
+        // A stub whose `--version` prints a known banner: the ready reason is that
+        // version, never the resolved path nor the old "runnable" wording.
+        let finding = probe_stub("afkd-versioned-probe", "#!/bin/sh\necho 'stubtool 9.9.9'\n");
+        assert_eq!(finding.outcome, ProbeOutcome::Ready);
+        assert_eq!(finding.reason, "stubtool 9.9.9");
+        assert!(!finding.reason.contains("resolved at"));
+        assert!(!finding.reason.contains("runnable"));
+        assert!(!finding.reason.contains('/'));
+    }
+
+    #[test]
+    fn a_version_only_on_stderr_or_empty_falls_back_to_runs() {
+        // stdout is empty (version to stderr only) — a ready row must still read
+        // sensibly, never blank and never a path: the plain `runs` fallback.
+        let finding = probe_stub(
+            "afkd-stderr-probe",
+            "#!/bin/sh\necho 'stubtool 9.9.9' >&2\nexit 0\n",
+        );
+        assert_eq!(finding.outcome, ProbeOutcome::Ready);
+        assert_eq!(finding.reason, "runs");
+    }
+
+    #[test]
+    fn version_reason_takes_the_first_non_empty_trimmed_line() {
+        assert_eq!(version_reason("git version 2.43.0\n"), "git version 2.43.0");
+        assert_eq!(
+            version_reason("\n  \n  claude 2.1.4  \nignored second line\n"),
+            "claude 2.1.4"
+        );
+    }
+
+    #[test]
+    fn version_reason_falls_back_to_runs_when_empty_or_blank() {
+        assert_eq!(version_reason(""), "runs");
+        assert_eq!(version_reason("   \n\t\n"), "runs");
     }
 
     #[test]

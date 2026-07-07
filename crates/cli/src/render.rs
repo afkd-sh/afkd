@@ -878,7 +878,7 @@ mod tests {
         // Every row begins with `✓`/`✗` in a fixed column, even with wildly
         // unequal label and target widths.
         let rows = readiness_rows(&[
-            finding("x", ProbeOutcome::Ready, "resolved at /x, runnable"),
+            finding("x", ProbeOutcome::Ready, "x 1.0.0"),
             sandbox(
                 "a-much-longer-policy-name",
                 ProbeOutcome::NotReady,
@@ -900,7 +900,7 @@ mod tests {
         // same column as the `✓ <path>: valid` verdict and the readiness line, so
         // `doctor` and `validate` agree. Neither arm (target / no-target) is indented.
         let rows = readiness_rows(&[
-            finding("claude", ProbeOutcome::Ready, "resolved at /x, runnable"),
+            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
             sandbox(
                 "afkd_selfdev",
                 ProbeOutcome::NotReady,
@@ -943,11 +943,7 @@ mod tests {
         // the label column directly — it is not pushed out to the sandbox detail
         // column (no spurious empty target padding).
         let rows = readiness_rows(&[
-            finding(
-                "claude",
-                ProbeOutcome::Ready,
-                "resolved at /usr/bin/claude, runnable",
-            ),
+            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
             sandbox(
                 "afkd_selfdev",
                 ProbeOutcome::Ready,
@@ -956,11 +952,27 @@ mod tests {
         ]);
         // The exec detail starts at the target-column position (right after the label
         // column), strictly before where the sandbox row's `→` detail begins.
-        let exec_detail = rows[0].find("resolved").expect("exec detail present");
+        let exec_detail = rows[0].find("2.1.4").expect("exec detail present");
         let arrow = rows[1].find('→').expect("sandbox arrow present");
         assert!(
             exec_detail < arrow,
             "exec detail not pushed to the sandbox detail column: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn an_executable_row_renders_its_version_flush_left() {
+        // A ready executable's reason is now its version; it reads cleanly under the
+        // flush-left format — the glyph at column 0 and the version present in the row.
+        let rows = readiness_rows(&[finding("git", ProbeOutcome::Ready, "git 2.43.0")]);
+        assert_eq!(
+            glyph_offset(&rows[0]),
+            0,
+            "glyph sits at column 0: {rows:?}"
+        );
+        assert!(
+            rows[0].contains("2.43.0"),
+            "row carries the version: {rows:?}"
         );
     }
 
@@ -993,7 +1005,7 @@ mod tests {
         // once per check row plus once per summary line — never a stray third).
         let report = ReadinessReport {
             findings: vec![
-                finding("claude", ProbeOutcome::Ready, "resolved at /c, runnable"),
+                finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
                 sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
             ],
         };
@@ -1008,7 +1020,7 @@ mod tests {
     fn readiness_line_reports_all_passed_when_ready() {
         // An all-pass report's readiness line is `✓ ready — N of M` with N == M.
         let findings = vec![
-            finding("claude", ProbeOutcome::Ready, "runnable"),
+            finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
             sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
         ];
         assert_eq!(readiness_line(&findings), "✓ ready — 2 of 2 checks passed");
@@ -1021,7 +1033,7 @@ mod tests {
         // is `sandbox/<policy>` and the bare tool name, comma-joined in finding order.
         let report = ReadinessReport {
             findings: vec![
-                finding("true", ProbeOutcome::Ready, "resolved at /t, runnable"),
+                finding("true", ProbeOutcome::Ready, "true 8.32"),
                 sandbox(
                     "afkd_selfdev",
                     ProbeOutcome::NotReady,
