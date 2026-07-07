@@ -61,6 +61,37 @@ fn exhaustive_multi_error_reports_every_finding_and_a_count_verdict() {
 }
 
 #[test]
+fn an_included_files_error_is_attributed_to_the_include_not_the_main_config() {
+    // A well-formed main config that `include`s a broken file must locate the
+    // fault at the INCLUDED file (with an `(included by <root>)` trail) and must NOT
+    // brand the main config invalid — the verdict names the include instead. The main
+    // `afkd.conf` here only carries the `include`; the triggerless service lives wholly
+    // in `broken.conf`.
+    let dir = dir_with_config("include \"broken.conf\"\n");
+    write_sibling(
+        dir.path(),
+        "broken.conf",
+        "service s { run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "an include-only break still fails overall");
+    // The card row is located at the included file + its per-file line, with the fault
+    // wording flowing from the config core, and trails `(included by <…>/afkd.conf)`.
+    assert!(stderr.contains("broken.conf:1"), "{stderr}");
+    assert!(stderr.contains("service `s` has no trigger"), "{stderr}");
+    assert!(
+        stderr.contains("(included by ") && stderr.contains("afkd.conf)"),
+        "the row trails the including root: {stderr}"
+    );
+    // The verdict names the INCLUDE, and never brands the clean main config invalid.
+    assert!(stdout.contains("broken.conf: invalid"), "{stdout}");
+    assert!(
+        !stdout.contains("afkd.conf: invalid"),
+        "the main config is clean and must not be branded invalid: {stdout}"
+    );
+}
+
+#[test]
 fn a_fatal_structural_fault_reports_one_finding_stopped_early() {
     // AC B: a file missing one `}` reports EXACTLY ONE finding plus `(stopped early;
     // fix and re-run)`, exit 1 — the card carries a single `✗` (no `expected …`

@@ -7,8 +7,26 @@
 //! [`crate::grammar::RawService`] / [`crate::grammar::UnknownProperty`] flow
 //! forward into both stages.
 
+use std::path::PathBuf;
+
 use crate::grammar::{DeprecatedKey, DuplicateBlock, MissingBlock, RawService, UnknownProperty};
 use crate::model::{Agent, Sandbox, SparklineStyleSetting, Workflow};
+
+/// A definition (or directive) paired with the source file it was spliced in from.
+///
+/// [`Workflow`], [`Agent`], and [`SparklineStyleSetting`] are public model types
+/// constructed in fixtures across the workspace, so adding a `file` field to them
+/// would ripple through every struct-literal. `Located` keeps those public types
+/// byte-for-byte and carries the provenance in the config-internal DTO instead —
+/// the wrapper [`crate::validate`] reads (`.file`/`.item`) to locate a semantic
+/// fault at its origin file. Services carry their `file` inline on the crate-private
+/// [`RawService`], and sandboxes on [`Sandbox`], so only these three wrap.
+pub(crate) struct Located<T> {
+    /// The source file the item was spliced in from (stamped by [`crate::resolve`]).
+    pub file: PathBuf,
+    /// The wrapped definition or directive.
+    pub item: T,
+}
 
 /// The merged, *unvalidated* configuration the include walk assembles: model
 /// definitions spliced in encounter order, with services still carrying an
@@ -17,9 +35,9 @@ use crate::model::{Agent, Sandbox, SparklineStyleSetting, Workflow};
 /// [`crate::model::Config`].
 #[derive(Default)]
 pub(crate) struct RawConfig {
-    pub workflows: Vec<Workflow>,
+    pub workflows: Vec<Located<Workflow>>,
     pub services: Vec<RawService>,
-    pub agents: Vec<Agent>,
+    pub agents: Vec<Located<Agent>>,
     /// Named confinement-policy definitions, in encounter order, for
     /// [`crate::validate`] to name-check and for service references to resolve
     /// against.
@@ -41,5 +59,5 @@ pub(crate) struct RawConfig {
     /// files, for [`crate::validate`] to collapse: none ⇒ `None`, one ⇒ that
     /// setting, two or more ⇒ a `DuplicateSparklineStyle` fault (the process-global
     /// directive may appear at most once).
-    pub sparkline_styles: Vec<SparklineStyleSetting>,
+    pub sparkline_styles: Vec<Located<SparklineStyleSetting>>,
 }

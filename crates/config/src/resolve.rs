@@ -14,7 +14,7 @@ use crate::grammar::{self, Item};
 use crate::lexer::lex;
 use crate::loader::{normalize, resolve_include, FsLoader, SourceLoader};
 use crate::model::{Config, Step};
-use crate::raw::RawConfig;
+use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::validate;
 use crate::warning::ConfigWarning;
@@ -150,7 +150,7 @@ impl ConfigLoaderBuilder {
 
         // Append the semantic findings after the parse ones (source order: parse then
         // semantic). The config lowers only when BOTH phases were clean.
-        let semantic = validate::validate_collecting(walk.raw, &root);
+        let semantic = validate::validate_collecting(walk.raw);
         let mut errors = walk.errors;
         let LoadOutcome {
             config,
@@ -253,31 +253,9 @@ impl CollectingWalk<'_> {
     /// collecting counterpart of [`Walk::splice`], recursing into includes via the
     /// collecting [`Self::parse_file`] rather than `?`-propagating.
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) {
-        self.raw.unknown_props.extend(parsed.unknown_props);
-        self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
-        self.raw.missing_required.extend(parsed.missing_required);
-        for mut dep in parsed.deprecations {
-            dep.file = file.to_path_buf();
-            self.raw.deprecations.push(dep);
-        }
-        for item in parsed.items {
+        let items = stamp_flat_signals(&mut self.raw, parsed, file);
+        for item in items {
             match item {
-                Item::Workflow(mut wf) => {
-                    stamp_fail_file(&mut wf.steps, file);
-                    self.raw.workflows.push(wf);
-                }
-                Item::Service(mut svc) => {
-                    stamp_fail_file(&mut svc.init, file);
-                    stamp_fail_file(&mut svc.on_trigger, file);
-                    stamp_fail_file(&mut svc.cleanup, file);
-                    self.raw.services.push(svc);
-                }
-                Item::Agent(ag) => self.raw.agents.push(ag),
-                Item::Sandbox(mut sb) => {
-                    sb.file = file.to_path_buf();
-                    self.raw.sandboxes.push(sb);
-                }
-                Item::SparklineStyle(sel) => self.raw.sparkline_styles.push(sel),
                 Item::Include { target, line } => {
                     if self.stopped_early {
                         break;
@@ -285,6 +263,7 @@ impl CollectingWalk<'_> {
                     let resolved = resolve_include(file, Path::new(&target));
                     self.parse_file(&resolved, Origin::Include { line });
                 }
+                other => stamp_definition(&mut self.raw, other, file),
             }
         }
     }
@@ -357,46 +336,93 @@ impl Walk<'_> {
     /// definitions are appended; an `include` is resolved relative to the
     /// referencing file and walked depth-first at its point of reference.
     fn splice(&mut self, parsed: grammar::ParsedFile, file: &Path) -> Result<(), ConfigError> {
-        self.raw.unknown_props.extend(parsed.unknown_props);
-        self.raw.duplicate_blocks.extend(parsed.duplicate_blocks);
-        self.raw.missing_required.extend(parsed.missing_required);
-        // Stamp each deprecation with the including file before pushing — the same
-        // seam `stamp_fail_file` fills `Step::Fail`'s file slot at, and the only
-        // place the file identity is available. `deprecations` is a flat list, so a
-        // straight loop suffices (no recursion into step bodies).
-        for mut dep in parsed.deprecations {
-            dep.file = file.to_path_buf();
-            self.raw.deprecations.push(dep);
-        }
-        for item in parsed.items {
+        let items = stamp_flat_signals(&mut self.raw, parsed, file);
+        for item in items {
             match item {
-                Item::Workflow(mut wf) => {
-                    stamp_fail_file(&mut wf.steps, file);
-                    self.raw.workflows.push(wf);
-                }
-                Item::Service(mut svc) => {
-                    // Stamp every lifecycle body: `fail` may live in any of them.
-                    stamp_fail_file(&mut svc.init, file);
-                    stamp_fail_file(&mut svc.on_trigger, file);
-                    stamp_fail_file(&mut svc.cleanup, file);
-                    self.raw.services.push(svc);
-                }
-                Item::Agent(ag) => self.raw.agents.push(ag),
-                Item::Sandbox(mut sb) => {
-                    // Stamp the including file, like a deprecation, so a diagnostic
-                    // pointing at the sandbox def (the widening warning) renders a
-                    // usable `path:line` even across includes.
-                    sb.file = file.to_path_buf();
-                    self.raw.sandboxes.push(sb);
-                }
-                Item::SparklineStyle(sel) => self.raw.sparkline_styles.push(sel),
                 Item::Include { target, line } => {
                     let resolved = resolve_include(file, Path::new(&target));
                     self.parse_file(&resolved, Origin::Include { line })?;
                 }
+                other => stamp_definition(&mut self.raw, other, file),
             }
         }
         Ok(())
+    }
+}
+
+/// Stamp the including `file`'s path onto every file-flat signal `parsed` carries —
+/// the unknown properties, duplicate blocks, missing-required blocks, and deprecated
+/// keys the grammar recorded with a `PathBuf::new()` placeholder — and extend `raw`
+/// with them, returning the file's items for the caller to splice in source order.
+///
+/// Shared by both splice paths ([`Walk`] and [`CollectingWalk`]) so the (now larger)
+/// stamping cannot drift. Only the `include` recursion differs between the two (one
+/// `?`-propagates its first fault, the other is best-effort), so the items loop —
+/// interleaving definitions with includes at their reference point — stays per-walk;
+/// each non-include item is stamped by the shared [`stamp_definition`].
+fn stamp_flat_signals(raw: &mut RawConfig, parsed: grammar::ParsedFile, file: &Path) -> Vec<Item> {
+    for mut prop in parsed.unknown_props {
+        prop.file = file.to_path_buf();
+        raw.unknown_props.push(prop);
+    }
+    for mut dup in parsed.duplicate_blocks {
+        dup.file = file.to_path_buf();
+        raw.duplicate_blocks.push(dup);
+    }
+    for mut mb in parsed.missing_required {
+        mb.file = file.to_path_buf();
+        raw.missing_required.push(mb);
+    }
+    // Stamp each deprecation with the including file — the same seam `stamp_fail_file`
+    // fills `Step::Fail`'s file slot at, and the only place the file identity is
+    // available (a flat list, so a straight loop suffices — no step-body recursion).
+    for mut dep in parsed.deprecations {
+        dep.file = file.to_path_buf();
+        raw.deprecations.push(dep);
+    }
+    parsed.items
+}
+
+/// Splice one non-include definition (or directive) into `raw`, stamping the
+/// including `file` onto its provenance: every `fail` step's file slot, the service
+/// or sandbox's own inline `file`, and the [`Located`] wrapper carrying a workflow /
+/// agent / sparkline directive's origin. Shared by both splice paths; the `Include`
+/// arm is handled by the caller (its recursion differs between the two walks).
+fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
+    match item {
+        Item::Workflow(mut wf) => {
+            stamp_fail_file(&mut wf.steps, file);
+            raw.workflows.push(Located {
+                file: file.to_path_buf(),
+                item: wf,
+            });
+        }
+        Item::Service(mut svc) => {
+            svc.file = file.to_path_buf();
+            // Stamp every lifecycle body: `fail` may live in any of them.
+            stamp_fail_file(&mut svc.init, file);
+            stamp_fail_file(&mut svc.on_trigger, file);
+            stamp_fail_file(&mut svc.cleanup, file);
+            raw.services.push(svc);
+        }
+        Item::Agent(ag) => raw.agents.push(Located {
+            file: file.to_path_buf(),
+            item: ag,
+        }),
+        Item::Sandbox(mut sb) => {
+            // Stamp the including file, like a deprecation, so a diagnostic pointing
+            // at the sandbox def (the widening warning) renders a usable `path:line`
+            // even across includes.
+            sb.file = file.to_path_buf();
+            raw.sandboxes.push(sb);
+        }
+        Item::SparklineStyle(sel) => raw.sparkline_styles.push(Located {
+            file: file.to_path_buf(),
+            item: sel,
+        }),
+        Item::Include { .. } => {
+            unreachable!("includes are spliced by the caller, not stamp_definition")
+        }
     }
 }
 
@@ -526,6 +552,100 @@ mod tests {
             }
             other => panic!("expected two deprecation warnings, got {other:?}"),
         }
+    }
+
+    /// Drive a collecting load over a two-file include graph (`main.conf` includes
+    /// `child.conf`), returning the outcome so a test can inspect each finding's file.
+    fn collect_include(main: &str, child: &str) -> crate::LoadOutcome {
+        let loader = MemoryLoader::new()
+            .with("main.conf", main)
+            .with("child.conf", child);
+        ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting()
+    }
+
+    /// The first finding matching `pred`, or a panic naming the outcome.
+    fn find_error(
+        outcome: &crate::LoadOutcome,
+        pred: impl Fn(&ConfigError) -> bool,
+    ) -> &crate::Finding {
+        outcome
+            .errors
+            .iter()
+            .find(|f| pred(&f.error))
+            .unwrap_or_else(|| panic!("no matching finding in {:?}", outcome.errors))
+    }
+
+    #[test]
+    fn a_parse_fault_in_an_included_file_is_located_at_that_file() {
+        // A parse-phase fault (an unknown step) inside an included
+        // file already attributes correctly — its finding names the included file and
+        // the per-file line (each file parses independently), not the main config.
+        let outcome = collect_include(
+            "include \"child.conf\"\n",
+            "workflow w {\n  frobnicate\n  run_cmd \"true\"\n}\n",
+        );
+        let finding = find_error(&outcome, |e| matches!(e, ConfigError::UnknownStep { .. }));
+        assert_eq!(finding.file, std::path::Path::new("child.conf"));
+        assert_eq!(
+            finding.error.line(),
+            Some(2),
+            "the per-file line in child.conf"
+        );
+    }
+
+    #[test]
+    fn a_semantic_fault_in_an_included_file_is_located_at_that_file() {
+        // A semantic-phase fault (a service with no trigger) inside an
+        // included file must name the INCLUDED file and its per-file line — the current
+        // tree mis-stamps this with the main config. Raised in `lower_services` over the
+        // `RawService`, which carries the origin file.
+        let outcome = collect_include(
+            "include \"child.conf\"\n",
+            "\nservice s { run { run_cmd \"true\" } }\n",
+        );
+        let finding = find_error(&outcome, |e| {
+            matches!(e, ConfigError::ServiceWithoutTrigger { .. })
+        });
+        assert_eq!(finding.file, std::path::Path::new("child.conf"));
+        assert_eq!(
+            finding.error.line(),
+            Some(2),
+            "the per-file line in child.conf"
+        );
+    }
+
+    #[test]
+    fn a_service_body_walk_fault_in_an_included_file_is_located_at_that_file() {
+        // A fault surfaced by a service-BODY dispatcher
+        // (`reject_unknown_in_sandbox_refs`), not by `lower_services`, is still stamped
+        // with the service's origin file — proving the `Located<Service>` batch-wrap
+        // threads the file through the body walks, not just the raw-service checks.
+        let outcome = collect_include(
+            "include \"child.conf\"\n",
+            "service s {\n  trigger interval { }\n  \
+             on_trigger { in_sandbox missingg { run_cmd \"true\" } }\n}\n",
+        );
+        let finding = find_error(&outcome, |e| {
+            matches!(e, ConfigError::UnknownSandbox { .. })
+        });
+        assert_eq!(finding.file, std::path::Path::new("child.conf"));
+    }
+
+    #[test]
+    fn a_fault_in_the_main_file_stays_on_the_main_file() {
+        // A semantic fault written in the ROOT config is located at the
+        // root, not spuriously reattributed — the root-preference case stays correct.
+        let outcome = collect_include(
+            "service s { run { run_cmd \"true\" } }\ninclude \"child.conf\"\n",
+            "workflow w { run_cmd \"true\" }\n",
+        );
+        let finding = find_error(&outcome, |e| {
+            matches!(e, ConfigError::ServiceWithoutTrigger { .. })
+        });
+        assert_eq!(finding.file, std::path::Path::new("main.conf"));
     }
 
     #[test]

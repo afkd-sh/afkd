@@ -199,6 +199,12 @@ pub(crate) struct UnknownProperty {
     pub context: &'static str,
     /// The nearest valid key for this block, when `key` is a plausible typo.
     pub suggestion: Option<String>,
+    /// The source file the key was written in. A `PathBuf::new()` placeholder at
+    /// parse time (the grammar sees no file identity), overwritten by
+    /// [`crate::resolve`]'s splice with the including file — the same seam that
+    /// stamps [`DeprecatedKey::file`], so a typo in an `include`d file is located
+    /// at that file, not the root.
+    pub file: PathBuf,
 }
 
 /// Recorded (not raised) at the close of the definition, keyed on the parser's own
@@ -213,6 +219,10 @@ pub(crate) struct MissingBlock {
     pub block: &'static str,
     /// Line of the definition header the block should sit in.
     pub line: usize,
+    /// The source file the definition was written in. A `PathBuf::new()`
+    /// placeholder at parse time, overwritten by [`crate::resolve`]'s splice with
+    /// the including file (the same seam as [`DeprecatedKey::file`]).
+    pub file: PathBuf,
 }
 
 /// A deprecated-but-accepted `service` key spelling encountered by the grammar,
@@ -253,6 +263,10 @@ pub(crate) struct DuplicateBlock {
     pub first_line: usize,
     /// Line of the repeated block.
     pub second_line: usize,
+    /// The source file the owning definition was written in. A `PathBuf::new()`
+    /// placeholder at parse time, overwritten by [`crate::resolve`]'s splice with
+    /// the including file (the same seam as [`DeprecatedKey::file`]).
+    pub file: PathBuf,
 }
 
 /// A top-level item: a file-local definition or a deferred `include` target.
@@ -294,6 +308,11 @@ pub(crate) struct RawService {
     pub name: String,
     /// Source line of the definition header.
     pub line: usize,
+    /// The source file the service was written in. A `PathBuf::new()` placeholder at
+    /// parse time, overwritten by [`crate::resolve`]'s splice with the including file
+    /// (the same seam as [`DeprecatedKey::file`]), so a semantic fault raised over a
+    /// service defined in an `include`d file is located at that file, not the root.
+    pub file: PathBuf,
     /// Working location; defaults to the current directory (`.`). Declared with the
     /// preferred key `work_dir` (deprecated alias: `root`).
     pub root: PathBuf,
@@ -510,6 +529,8 @@ impl<'t> Productions<'t> {
             line,
             context,
             suggestion,
+            // Overwritten with the including file in `splice`.
+            file: PathBuf::new(),
         });
         skip_statement(&mut self.cur);
     }
@@ -531,6 +552,8 @@ impl<'t> Productions<'t> {
             name: name.to_string(),
             first_line,
             second_line,
+            // Overwritten with the including file in `splice`.
+            file: PathBuf::new(),
         });
     }
 
@@ -905,12 +928,16 @@ impl<'t> Productions<'t> {
                 name: name.clone(),
                 block: "run",
                 line,
+                // Overwritten with the including file in `splice`.
+                file: PathBuf::new(),
             });
         }
 
         Ok(RawService {
             name,
             line,
+            // Overwritten with the including file in `splice`.
+            file: PathBuf::new(),
             root,
             // The two spellings are mutually exclusive (declaring both is the eager
             // `ConflictingServiceKeys` fault above), so `.or()` collapses them to the
@@ -1073,6 +1100,8 @@ impl<'t> Productions<'t> {
                 name: name.clone(),
                 block: "worker",
                 line,
+                // Overwritten with the including file in `splice`.
+                file: PathBuf::new(),
             });
         }
 

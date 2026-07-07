@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use crate::error::ConfigError;
 use crate::grammar::RawService;
 use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
-use crate::raw::RawConfig;
+use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
 use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
@@ -35,9 +35,10 @@ pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), C
     let (config, errors, warnings) = collect_semantic(raw);
     match errors.into_iter().next() {
         // The **first** fault in the fixed precedence — the run-path banner's single
-        // error, byte-for-byte as before (accumulation only changes what the
-        // `validate` surface consumes, never this first-`Err` path).
-        Some(first) => Err(first),
+        // error, byte-for-byte as before. `collect_semantic` now locates each fault
+        // in its origin file, but the run path discards that (the banner never showed
+        // a file), so the first finding's `error` is returned exactly as before.
+        Some(first) => Err(first.error),
         None => match config {
             Some(config) => Ok((config, warnings)),
             // `collect_semantic` guarantees a lowered config whenever it produced no
@@ -51,32 +52,30 @@ pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), C
 /// The **accumulating** semantic pass over the merged config: the same checks as
 /// [`validate`], but each keeps walking after a fault so every independent semantic
 /// error surfaces together (AC H). Only reached by the `validate` surface; the run
-/// path and `doctor` keep [`validate`]'s first-`Err`.
-pub(crate) fn validate_collecting(raw: RawConfig, root: &Path) -> LoadOutcome {
+/// path and `doctor` keep [`validate`]'s first-`Err`. Each finding is already located
+/// at its origin file — parse-phase faults by [`crate::resolve`], semantic-phase faults
+/// by [`collect_semantic`] and the matrix checks below — so an `include`-sourced fault
+/// carries the included file, not the root.
+pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     // The required/optional matrix (AC F) is enforced **on the validate surface**: a
     // service without a `run`/`on_trigger` body, an agent without `worker`, an empty
     // `sandbox`. Run first (borrowing `raw`) so `collect_semantic` can then consume it.
-    let mut matrix_errors: Vec<ConfigError> = Vec::new();
-    reject_missing_required_blocks(&raw.missing_required, &mut matrix_errors);
-    reject_empty_sandboxes(&raw.sandboxes, &mut matrix_errors);
+    // Each iterates a slice whose elements may come from different files, so the file
+    // is stamped per-signal (`MissingBlock.file` / `Sandbox.file`), not one batch.
+    let mut matrix_findings: Vec<Finding> = Vec::new();
+    reject_missing_required_blocks(&raw.missing_required, &mut matrix_findings);
+    reject_empty_sandboxes(&raw.sandboxes, &mut matrix_findings);
     // The empty-workflow **nudge** (a warning, not a fault) is likewise validate-surface
     // only, so the run path's warning stream is unchanged.
-    let matrix_warnings = collect_empty_workflow_warnings(&raw.workflows, root);
+    let matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
 
     let (config, mut errors, mut warnings) = collect_semantic(raw);
     // Append the matrix faults after the core semantic ones (the card sorts findings
     // by `file:line` for display, so ordering here is not user-visible).
-    errors.append(&mut matrix_errors);
+    errors.append(&mut matrix_findings);
     warnings.extend(matrix_warnings);
     // The config lowers only when *no* fault — core or matrix — was raised.
     let config = if errors.is_empty() { config } else { None };
-    let errors = errors
-        .into_iter()
-        .map(|error| Finding {
-            file: root.to_path_buf(),
-            error,
-        })
-        .collect();
     LoadOutcome {
         config,
         errors,
@@ -94,8 +93,8 @@ pub(crate) fn validate_collecting(raw: RawConfig, root: &Path) -> LoadOutcome {
 /// properties, then the required-block/empty-sandbox matrix, then the body walks — is
 /// the same order [`validate`] short-circuited in, so the first accumulated fault is
 /// the one the run-path banner always reported (D2 precedence).
-fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<ConfigError>, Vec<ConfigWarning>) {
-    let mut errors: Vec<ConfigError> = Vec::new();
+fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
+    let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
     reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
     // Must run over the raw services before `lower_services` consumes the vec: the
@@ -135,10 +134,13 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<ConfigError>, Vec<Co
     ));
 
     let config = if errors.is_empty() {
+        // Unwrap the `Located` provenance the raw DTO carried for the fault locations:
+        // the public `Config` holds the model types plain (`.item`) — a clean lower
+        // needs no origin file.
         Some(Config {
-            workflows: raw.workflows,
-            services,
-            agents: raw.agents,
+            workflows: raw.workflows.into_iter().map(|l| l.item).collect(),
+            services: services.into_iter().map(|l| l.item).collect(),
+            agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
             sparkline_style,
         })
@@ -146,6 +148,19 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<ConfigError>, Vec<Co
         None
     };
     (config, errors, warnings)
+}
+
+/// Wrap each accumulated [`ConfigError`] in `batch` as a [`Finding`] located in
+/// `file`, extending `out`. The batch-wrap the body-walk dispatchers use: a deep
+/// recursive `walk_*` helper pushes into a *local* `Vec<ConfigError>` under one
+/// construct (a service body or workflow lives entirely in one file — an `include`
+/// splices whole definitions), then that whole batch is stamped with the construct's
+/// origin file in one shot, keeping the deep walkers' signatures file-free.
+fn extend_located(out: &mut Vec<Finding>, file: &Path, batch: Vec<ConfigError>) {
+    out.extend(batch.into_iter().map(|error| Finding {
+        file: file.to_path_buf(),
+        error,
+    }));
 }
 
 /// Lower one recorded [`DeprecatedKey`](crate::grammar::DeprecatedKey) into its
@@ -163,16 +178,17 @@ fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
 
 /// The empty-workflow nudges for a config: one [`ConfigWarning::EmptyWorkflow`] per
 /// zero-step workflow . A no-op, harmless — a
-/// warning, never a fault, so a config that is warnings-only stays `✓ valid`. Stamped
-/// with the root config path (the sanctioned single-main-file form).
-fn collect_empty_workflow_warnings(workflows: &[Workflow], root: &Path) -> Vec<ConfigWarning> {
+/// warning, never a fault, so a config that is warnings-only stays `✓ valid`. Located
+/// at each workflow's own origin file (stamped through `include`s), so an empty workflow
+/// pulled in from an included file points at that file, not the root.
+fn collect_empty_workflow_warnings(workflows: &[Located<Workflow>]) -> Vec<ConfigWarning> {
     workflows
         .iter()
-        .filter(|wf| wf.steps.is_empty())
+        .filter(|wf| wf.item.steps.is_empty())
         .map(|wf| ConfigWarning::EmptyWorkflow {
-            name: wf.name.clone(),
-            line: wf.line,
-            file: root.to_path_buf(),
+            name: wf.item.name.clone(),
+            line: wf.item.line,
+            file: wf.file.clone(),
         })
         .collect()
 }
@@ -184,18 +200,23 @@ fn collect_empty_workflow_warnings(workflows: &[Workflow], root: &Path) -> Vec<C
 /// repeat). The directive is process-global, so a second one — in the same file or
 /// pulled in via an `include` — is a mistake, not a silent override.
 fn collapse_sparkline_style(
-    styles: Vec<SparklineStyleSetting>,
-    errors: &mut Vec<ConfigError>,
+    styles: Vec<Located<SparklineStyleSetting>>,
+    errors: &mut Vec<Finding>,
 ) -> Option<SparklineStyleSetting> {
     let mut iter = styles.into_iter();
     let first = iter.next()?;
     if let Some(second) = iter.next() {
-        errors.push(ConfigError::DuplicateSparklineStyle {
-            first_line: first.line,
-            second_line: second.line,
+        // Located at the first directive's file — the duplicate names both source lines
+        // but the card row points at the file the (kept) first directive lives in.
+        errors.push(Finding {
+            file: first.file.clone(),
+            error: ConfigError::DuplicateSparklineStyle {
+                first_line: first.item.line,
+                second_line: second.item.line,
+            },
         });
     }
-    Some(first)
+    Some(first.item)
 }
 
 /// Reject the first repeated single-instance block (a second `worker` in an
@@ -204,15 +225,18 @@ fn collapse_sparkline_style(
 /// semantic one surfaced here.
 fn reject_duplicate_blocks(
     duplicates: &[crate::grammar::DuplicateBlock],
-    errors: &mut Vec<ConfigError>,
+    errors: &mut Vec<Finding>,
 ) {
     for dup in duplicates {
-        errors.push(ConfigError::DuplicateBlock {
-            keyword: dup.keyword.to_string(),
-            owner: dup.owner.to_string(),
-            name: dup.name.clone(),
-            first_line: dup.first_line,
-            second_line: dup.second_line,
+        errors.push(Finding {
+            file: dup.file.clone(),
+            error: ConfigError::DuplicateBlock {
+                keyword: dup.keyword.to_string(),
+                owner: dup.owner.to_string(),
+                name: dup.name.clone(),
+                first_line: dup.first_line,
+                second_line: dup.second_line,
+            },
         });
     }
 }
@@ -222,14 +246,17 @@ fn reject_duplicate_blocks(
 /// a semantic fault, not a syntactic one.
 fn reject_unknown_properties(
     unknown: &[crate::grammar::UnknownProperty],
-    errors: &mut Vec<ConfigError>,
+    errors: &mut Vec<Finding>,
 ) {
     for prop in unknown {
-        errors.push(ConfigError::UnknownProperty {
-            key: prop.key.clone(),
-            line: prop.line,
-            context: prop.context.to_string(),
-            suggestion: prop.suggestion.clone(),
+        errors.push(Finding {
+            file: prop.file.clone(),
+            error: ConfigError::UnknownProperty {
+                key: prop.key.clone(),
+                line: prop.line,
+                context: prop.context.to_string(),
+                suggestion: prop.suggestion.clone(),
+            },
         });
     }
 }
@@ -240,14 +267,17 @@ fn reject_unknown_properties(
 /// signal, so an empty-but-written block records nothing and never fires here.
 fn reject_missing_required_blocks(
     missing: &[crate::grammar::MissingBlock],
-    errors: &mut Vec<ConfigError>,
+    errors: &mut Vec<Finding>,
 ) {
     for mb in missing {
-        errors.push(ConfigError::MissingRequiredBlock {
-            owner: mb.owner.to_string(),
-            name: mb.name.clone(),
-            block: mb.block,
-            line: mb.line,
+        errors.push(Finding {
+            file: mb.file.clone(),
+            error: ConfigError::MissingRequiredBlock {
+                owner: mb.owner.to_string(),
+                name: mb.name.clone(),
+                block: mb.block,
+                line: mb.line,
+            },
         });
     }
 }
@@ -258,14 +288,17 @@ fn reject_missing_required_blocks(
 /// and its fix names the explicit `network none` deny form so a deliberate intent stays
 /// expressible. Reads only presence of the three structural keys; no policy meaning is
 /// interpreted (that is the `afkd-sandbox` algebra's job, ADR-0011 §6).
-fn reject_empty_sandboxes(sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
+fn reject_empty_sandboxes(sandboxes: &[Sandbox], errors: &mut Vec<Finding>) {
     for sb in sandboxes {
         let states_a_policy =
             sb.policy.has("network") || sb.policy.has("read_only") || sb.policy.has("read_write");
         if !states_a_policy {
-            errors.push(ConfigError::EmptySandbox {
-                name: sb.name.clone(),
-                line: sb.line,
+            errors.push(Finding {
+                file: sb.file.clone(),
+                error: ConfigError::EmptySandbox {
+                    name: sb.name.clone(),
+                    line: sb.line,
+                },
             });
         }
     }
@@ -279,21 +312,39 @@ fn reject_empty_sandboxes(sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) 
 /// then sandboxes) — the order the include walk spliced them in. A `sandbox`
 /// name shares this one flat namespace, exactly like every other definition kind
 /// (ADR-0008 §3).
-fn check_unique_names(raw: &RawConfig, errors: &mut Vec<ConfigError>) {
+fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
     let mut seen: HashMap<&str, usize> = HashMap::new();
+    // Each construct carries its own origin file (workflows/agents via `Located.file`,
+    // services via `RawService.file`, sandboxes via `Sandbox.file`), so the redefinition
+    // is located at the *second* (colliding) occurrence's file — the one the user edits.
     let names = raw
         .workflows
         .iter()
-        .map(|w| (w.name.as_str(), w.line))
-        .chain(raw.services.iter().map(|s| (s.name.as_str(), s.line)))
-        .chain(raw.agents.iter().map(|a| (a.name.as_str(), a.line)))
-        .chain(raw.sandboxes.iter().map(|s| (s.name.as_str(), s.line)));
-    for (name, line) in names {
+        .map(|w| (w.item.name.as_str(), w.item.line, &w.file))
+        .chain(
+            raw.services
+                .iter()
+                .map(|s| (s.name.as_str(), s.line, &s.file)),
+        )
+        .chain(
+            raw.agents
+                .iter()
+                .map(|a| (a.item.name.as_str(), a.item.line, &a.file)),
+        )
+        .chain(
+            raw.sandboxes
+                .iter()
+                .map(|s| (s.name.as_str(), s.line, &s.file)),
+        );
+    for (name, line, file) in names {
         if let Some(&first) = seen.get(name) {
-            errors.push(ConfigError::DuplicateDefinition {
-                name: name.to_string(),
-                first_line: first,
-                second_line: line,
+            errors.push(Finding {
+                file: file.clone(),
+                error: ConfigError::DuplicateDefinition {
+                    name: name.to_string(),
+                    first_line: first,
+                    second_line: line,
+                },
             });
         } else {
             seen.insert(name, line);
@@ -308,31 +359,41 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<ConfigError>) {
 /// [`reject_unknown_in_sandbox_refs`].
 fn lower_services(
     raw: Vec<crate::grammar::RawService>,
-    errors: &mut Vec<ConfigError>,
-) -> Vec<Service> {
+    errors: &mut Vec<Finding>,
+) -> Vec<Located<Service>> {
     let mut services = Vec::with_capacity(raw.len());
     for svc in raw {
         // Best-effort: a triggerless service records the fault and is skipped (the
         // subsequent body walks have nothing trustworthy to check on it), so every
-        // service that *can* lower still surfaces its own faults.
+        // service that *can* lower still surfaces its own faults. The fault is located
+        // at the service's own origin file (stamped through `include`s).
         let Some(trigger) = svc.trigger else {
-            errors.push(ConfigError::ServiceWithoutTrigger {
-                name: svc.name,
-                line: svc.line,
+            errors.push(Finding {
+                file: svc.file.clone(),
+                error: ConfigError::ServiceWithoutTrigger {
+                    name: svc.name,
+                    line: svc.line,
+                },
             });
             continue;
         };
-        services.push(Service {
-            name: svc.name,
-            line: svc.line,
-            root: svc.root,
-            trigger,
-            autostart: svc.autostart,
-            env: svc.env,
-            sandbox: svc.sandbox,
-            init: svc.init,
-            on_trigger: svc.on_trigger,
-            cleanup: svc.cleanup,
+        // Carry the service's origin file forward on the `Located` wrapper so the
+        // body-walk dispatchers can batch-wrap a service-body fault with it (the public
+        // `Service` deliberately gains no `file`).
+        services.push(Located {
+            file: svc.file,
+            item: Service {
+                name: svc.name,
+                line: svc.line,
+                root: svc.root,
+                trigger,
+                autostart: svc.autostart,
+                env: svc.env,
+                sandbox: svc.sandbox,
+                init: svc.init,
+                on_trigger: svc.on_trigger,
+                cleanup: svc.cleanup,
+            },
         });
     }
     services
@@ -348,25 +409,31 @@ fn lower_services(
 /// one) and a "did you mean …?" hint over the defined sandbox names. No policy
 /// key is interpreted — only the name is checked.
 fn reject_unknown_in_sandbox_refs(
-    workflows: &[Workflow],
-    services: &[Service],
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
     sandboxes: &[Sandbox],
-    errors: &mut Vec<ConfigError>,
+    errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
-        walk_for_unknown_sandbox(&wf.steps, sandboxes, errors);
+        let mut batch = Vec::new();
+        walk_for_unknown_sandbox(&wf.item.steps, sandboxes, &mut batch);
+        extend_located(errors, &wf.file, batch);
     }
     for svc in services {
+        let mut batch = Vec::new();
         // The whole-service `sandbox NAME` property resolves against a defined
         // top-level sandbox exactly as an `in_sandbox` step does (it *is* sugar over
-        // one), so an unknown name is the same `UnknownSandbox` fault. Checked before
-        // the body walk so the property and the step share one fault class.
-        if let Some(name) = &svc.sandbox {
-            reject_unknown_sandbox_name(name, sandboxes, errors);
+        // one), so an unknown name is the same `UnknownSandbox` fault. Written in the
+        // service block, so it is located at the service's origin file like the body
+        // faults. Checked before the body walk so the property and the step share one
+        // fault class.
+        if let Some(name) = &svc.item.sandbox {
+            reject_unknown_sandbox_name(name, sandboxes, &mut batch);
         }
-        walk_for_unknown_sandbox(&svc.init, sandboxes, errors);
-        walk_for_unknown_sandbox(&svc.on_trigger, sandboxes, errors);
-        walk_for_unknown_sandbox(&svc.cleanup, sandboxes, errors);
+        walk_for_unknown_sandbox(&svc.item.init, sandboxes, &mut batch);
+        walk_for_unknown_sandbox(&svc.item.on_trigger, sandboxes, &mut batch);
+        walk_for_unknown_sandbox(&svc.item.cleanup, sandboxes, &mut batch);
+        extend_located(errors, &svc.file, batch);
     }
 }
 
@@ -435,17 +502,20 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox], errors: &mut 
 /// relative), never policy MEANING (the meet/network semantics stay
 /// `afkd-sandbox`'s job); naming a grammar key it already owns to read the shape
 /// of that key's value is not interpreting the sandbox axes.
-fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
+fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding>) {
     for sb in sandboxes {
         for key in ["read_only", "read_write"] {
             for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
                 for path in entry_atoms(entry.value.as_ref()) {
                     if !Path::new(path).is_absolute() {
-                        errors.push(ConfigError::RelativeSandboxPath {
-                            sandbox: sb.name.clone(),
-                            key: key.to_string(),
-                            path: path.to_string(),
-                            line: sb.line,
+                        errors.push(Finding {
+                            file: sb.file.clone(),
+                            error: ConfigError::RelativeSandboxPath {
+                                sandbox: sb.name.clone(),
+                                key: key.to_string(),
+                                path: path.to_string(),
+                                line: sb.line,
+                            },
                         });
                     }
                 }
@@ -466,14 +536,17 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<ConfigE
 /// value is not absolute — never on the absent-key default `.`, which every service
 /// that omits the key shares. A *declared* relative path, including `work_dir "."`,
 /// does fault.
-fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<ConfigError>) {
+fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Finding>) {
     for svc in services {
         if let Some(line) = svc.work_dir_line {
             if !svc.root.is_absolute() {
-                errors.push(ConfigError::RelativeServiceWorkDir {
-                    service: svc.name.clone(),
-                    path: svc.root.display().to_string(),
-                    line,
+                errors.push(Finding {
+                    file: svc.file.clone(),
+                    error: ConfigError::RelativeServiceWorkDir {
+                        service: svc.name.clone(),
+                        path: svc.root.display().to_string(),
+                        line,
+                    },
                 });
             }
         }
@@ -551,16 +624,17 @@ enum FsOuter {
 /// property (if any) seeded as the **outermost** scope. Runs on the Ok path only —
 /// after every fault (incl. unknown-ref resolution) has passed — and never faults.
 fn collect_sandbox_widening_warnings(
-    workflows: &[Workflow],
-    services: &[Service],
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
     sandboxes: &[Sandbox],
 ) -> Vec<ConfigWarning> {
     let mut out = Vec::new();
     for wf in workflows {
         let mut stack: Vec<PolicySummary> = Vec::new();
-        walk_for_widening(&wf.steps, sandboxes, &mut stack, &mut out);
+        walk_for_widening(&wf.item.steps, sandboxes, &mut stack, &mut out);
     }
     for svc in services {
+        let svc = &svc.item;
         // The service `sandbox NAME` property is strict sugar over an *outermost*
         // `in_sandbox NAME` around each lifecycle body (ADR-0015 §2), so it seeds the
         // enclosing stack before the bodies are walked — a body's inner `in_sandbox`
@@ -813,20 +887,24 @@ fn detect_widening(inner: &PolicySummary, stack: &[PolicySummary]) -> Vec<Config
 /// whose nearest enclosing loop lies outside the parallel (or that has none) is
 /// rejected.
 fn reject_break_escaping_parallel(
-    workflows: &[Workflow],
-    services: &[Service],
-    errors: &mut Vec<ConfigError>,
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
+    errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
-        walk_for_escaping_break(&wf.steps, false, errors);
+        let mut batch = Vec::new();
+        walk_for_escaping_break(&wf.item.steps, false, &mut batch);
+        extend_located(errors, &wf.file, batch);
     }
     for svc in services {
         // All three lifecycle bodies reuse the Step grammar (ADR-0012 §2), so the
         // break-in-parallel rule applies to each — `init`/`cleanup` can hold an
         // `in_parallel` just as `on_trigger` can.
-        walk_for_escaping_break(&svc.init, false, errors);
-        walk_for_escaping_break(&svc.on_trigger, false, errors);
-        walk_for_escaping_break(&svc.cleanup, false, errors);
+        let mut batch = Vec::new();
+        walk_for_escaping_break(&svc.item.init, false, &mut batch);
+        walk_for_escaping_break(&svc.item.on_trigger, false, &mut batch);
+        walk_for_escaping_break(&svc.item.cleanup, false, &mut batch);
+        extend_located(errors, &svc.file, batch);
     }
 }
 
@@ -883,18 +961,22 @@ fn walk_for_escaping_break(
 /// `init`/`on_trigger`/`cleanup` for `in_env` blocks. Only the name's *shape* and
 /// intra-block uniqueness are config facts checked here.
 fn reject_bad_env_bindings(
-    workflows: &[Workflow],
-    services: &[Service],
-    errors: &mut Vec<ConfigError>,
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
+    errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
-        walk_for_env(&wf.steps, errors);
+        let mut batch = Vec::new();
+        walk_for_env(&wf.item.steps, &mut batch);
+        extend_located(errors, &wf.file, batch);
     }
     for svc in services {
-        validate_env_block(&svc.env, errors);
-        walk_for_env(&svc.init, errors);
-        walk_for_env(&svc.on_trigger, errors);
-        walk_for_env(&svc.cleanup, errors);
+        let mut batch = Vec::new();
+        validate_env_block(&svc.item.env, &mut batch);
+        walk_for_env(&svc.item.init, &mut batch);
+        walk_for_env(&svc.item.on_trigger, &mut batch);
+        walk_for_env(&svc.item.cleanup, &mut batch);
+        extend_located(errors, &svc.file, batch);
     }
 }
 
