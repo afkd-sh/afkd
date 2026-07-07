@@ -237,6 +237,64 @@ fn a_recognized_model_prints_no_unknown_model_warning() {
 }
 
 #[test]
+fn monthly_day_31_is_a_warning_and_stays_valid() {
+    // ADR-0048: a `day 31` overshoot is a NUDGE, not a fault — one aligned `⚠`
+    // line naming the overshoot and the skipped months, but the config is still valid
+    // (exit 0, `✓ … valid`). This exercises the no-error render path end-to-end.
+    let dir = dir_with_config(
+        "service month_end { trigger monthly { day 31; at \"09:00\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "an overshoot warning never changes the exit code"
+    );
+    assert!(
+        stderr.contains(
+            "monthly day `31` in `month_end` overshoots short months  \
+             → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn monthly_day_32_is_an_error() {
+    // ADR-0048: an out-of-range `day 32` is a hard fault (not an overshoot warning) —
+    // it faults at wiring with an aligned `✗`, exit 1, `✗ … invalid`.
+    let dir = dir_with_config(
+        "service s { trigger monthly { day 32; at \"09:00\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "an out-of-range day is a fault");
+    assert!(stderr.contains("day-of-month"), "{stderr}");
+    assert!(stderr.contains('✗'), "an aligned ✗ line: {stderr}");
+    assert!(stdout.contains(": invalid"), "{stdout}");
+}
+
+#[test]
+fn monthly_day_1_is_silent() {
+    // ADR-0048: a `day 1` monthly (no overshoot) loads silently — no `⚠` line, clean
+    // `✓ … valid`, nothing about a monthly overshoot on stderr.
+    let dir = dir_with_config(
+        "service s { trigger monthly { day 1; at \"09:00\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stderr.contains("overshoots"),
+        "a non-overshoot monthly is silent: {stderr:?}"
+    );
+}
+
+#[test]
 fn an_empty_trello_trigger_block_is_now_rejected() {
     // AC F: the `trigger trello { }` hole is closed — a cred-less block faults at
     // wiring (the required `board` is missing), exit 1.

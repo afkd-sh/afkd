@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fire::FireSlot;
-use crate::schedule::{DailySchedule, HourlySchedule};
+use crate::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::wallclock::WallClock;
@@ -147,7 +147,44 @@ impl Trigger for HourlyTrigger {
     }
 }
 
-/// The shared wall-clock drive loop both [`DailyTrigger`] and [`HourlyTrigger`] use.
+/// Fires a service on given day(s)-of-month at given time(s) (ADR-0048). Same shape as
+/// [`DailyTrigger`]: pure [`MonthlySchedule`] arithmetic (calendar-accurate month
+/// walking), an owned [`WallClock`], a wait on the monotonic [`Clock`], edge-triggered.
+/// Serial firing, DST lean, and the long-gap drift cap are all inherited unchanged from
+/// the shared [`drive_wall_clock`] loop.
+pub struct MonthlyTrigger {
+    schedule: MonthlySchedule,
+    wall: Box<dyn WallClock + Send + Sync>,
+    base: RunContext,
+}
+
+impl MonthlyTrigger {
+    /// A monthly trigger firing on `schedule`, reading civil time through `wall` and
+    /// building each run from `base`.
+    pub fn new(
+        schedule: MonthlySchedule,
+        wall: Box<dyn WallClock + Send + Sync>,
+        base: RunContext,
+    ) -> Self {
+        Self {
+            schedule,
+            wall,
+            base,
+        }
+    }
+}
+
+impl Trigger for MonthlyTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        drive_wall_clock(runner, clock, stop, &self.base, || {
+            let now = self.wall.civil_now(self.schedule.tz());
+            self.schedule.next_gap(&now)
+        });
+    }
+}
+
+/// The shared wall-clock drive loop [`DailyTrigger`], [`HourlyTrigger`], and
+/// [`MonthlyTrigger`] use.
 ///
 /// Each iteration asks `next_gap` for the (already drift-capped, ADR-0016 §9) gap to
 /// the next firing instant, waits it on the monotonic `clock`, and — only when the
@@ -202,7 +239,7 @@ fn drive_wall_clock(
 mod tests {
     use super::*;
     use crate::context::RunToken;
-    use crate::schedule::all_days;
+    use crate::schedule::{all_days, MonthlySchedule};
     use crate::sync::StopToken;
     use crate::testutil::{CountingRunner, FakeClock, FakeWallClock, Tick};
     use crate::wallclock::{CivilTime, Weekday};
@@ -367,6 +404,55 @@ mod tests {
 
         // Only the second (reaching) step fired.
         assert_eq!(runner.runs(), 1);
+    }
+
+    #[test]
+    fn monthly_fires_once_when_a_target_is_reached_then_stops() {
+        // day 24 at 13:00 (=780); civil_now says June 24 12:59:30 (30s away → reaching).
+        // The first Elapsed fires once; the second tick interrupts. (The `civ` helper's
+        // fixed date is June 24, so day 24 is the current day-of-month.)
+        let sched = MonthlySchedule::new(vec![780], vec![24], false, "Europe/Amsterdam".into());
+        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
+        let trigger = MonthlyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 1);
+    }
+
+    #[test]
+    fn monthly_capped_drift_step_does_not_fire() {
+        // day 24 at 13:00, but civil_now says 10:00 (3h away → capped, not reaching): the
+        // Elapsed wait is a drift recheck, NO fire. The next tick interrupts.
+        let sched = MonthlySchedule::new(vec![780], vec![24], false, String::new());
+        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 10, 0, 0)]));
+        let trigger = MonthlyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 0);
+    }
+
+    #[test]
+    fn monthly_threads_the_configured_zone_into_civil_now() {
+        let sched = MonthlySchedule::new(vec![780], vec![24], false, "Europe/Amsterdam".into());
+        let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
+        let wall_handle = std::sync::Arc::new(wall);
+        let driver = WallClockProbe(std::sync::Arc::clone(&wall_handle));
+        let trigger = MonthlyTrigger::new(sched, Box::new(driver), base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
     }
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect

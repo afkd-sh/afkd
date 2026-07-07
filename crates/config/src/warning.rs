@@ -6,7 +6,9 @@
 //! structured data a note is about, and the `Display` impl owns the **canonical
 //! one-line message**, exactly as [`ConfigError`](crate::ConfigError) phrases a
 //! fault once: presentation layers only print the `Display`, they never re-phrase
-//! it. The only current warning is a deprecated `service` key still being used.
+//! it. The variants cover a deprecated `service` key, a sandbox scope that widens
+//! against its enclosing policy, an empty `workflow`, an unrecognized worker `model`,
+//! and a `monthly` day-of-month that overshoots short months (ADR-0048).
 
 use std::path::PathBuf;
 
@@ -89,6 +91,27 @@ pub enum ConfigWarning {
         suggestion: Option<String>,
         /// The source file the setting was written in — **empty** as produced by the
         /// vendor crate, stamped with the root config path at the wiring seam that owns
+        /// it ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
+    /// A `monthly` trigger's `day` list names a numeric day-of-month `> 28` (i.e.
+    /// `29`/`30`/`31`), which does not occur in every month (ADR-0048 §overshoot). This
+    /// is **non-fatal**: the value is accepted and the schedule simply fires only in
+    /// months where the day exists (no clamp, no shift), so `day 31` runs seven months a
+    /// year and silently skips the short ones. The nudge names the overshooting day(s),
+    /// the service, and which months are skipped. `last` never overshoots, so it never
+    /// produces this. Built by the app factory (which knows the service name via
+    /// `ServiceCtx`) with an **empty** `file`, stamped with the root config path at the
+    /// wiring seam (as [`ConfigWarning::UnknownModel`] is).
+    MonthlyDayOvershoot {
+        /// Name of the service whose `monthly` trigger overshoots.
+        service: String,
+        /// The overshooting numeric days (`> 28`), sorted ascending.
+        days: Vec<u8>,
+        /// Line the `day` setting appears on.
+        line: usize,
+        /// The source file the setting was written in — **empty** as produced by the
+        /// app factory, stamped with the root config path at the wiring seam that owns
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
@@ -176,7 +199,8 @@ impl ConfigWarning {
             ConfigWarning::DeprecatedServiceKey { file, line, .. }
             | ConfigWarning::SandboxWidening { file, line, .. }
             | ConfigWarning::EmptyWorkflow { file, line, .. }
-            | ConfigWarning::UnknownModel { file, line, .. } => {
+            | ConfigWarning::UnknownModel { file, line, .. }
+            | ConfigWarning::MonthlyDayOvershoot { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -193,7 +217,8 @@ impl ConfigWarning {
             ConfigWarning::DeprecatedServiceKey { file, .. }
             | ConfigWarning::SandboxWidening { file, .. }
             | ConfigWarning::EmptyWorkflow { file, .. }
-            | ConfigWarning::UnknownModel { file, .. } => *file = source,
+            | ConfigWarning::UnknownModel { file, .. }
+            | ConfigWarning::MonthlyDayOvershoot { file, .. } => *file = source,
         }
         self
     }
@@ -211,6 +236,14 @@ impl ConfigWarning {
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
                 "unrecognized model `{model}` in agent `{agent}` — forwarded to claude as-is"
             ),
+            ConfigWarning::MonthlyDayOvershoot { service, days, .. } => {
+                let joined = days
+                    .iter()
+                    .map(|d| d.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("monthly day `{joined}` in `{service}` overshoots short months")
+            }
         }
     }
 
@@ -227,6 +260,11 @@ impl ConfigWarning {
                 Some(s) => format!("did you mean `{s}`?"),
                 None => String::new(),
             },
+            ConfigWarning::MonthlyDayOvershoot { days, .. } => {
+                let max = days.iter().copied().max().unwrap_or(0);
+                let months = skipped_months(days).join("/");
+                format!("day {max} does not occur in {months}; those months are skipped")
+            }
         }
     }
 
@@ -318,6 +356,35 @@ impl ConfigWarning {
     }
 }
 
+/// The common-year (non-leap) month names shorter than the largest overshoot day —
+/// the months a `monthly` `day` list's overshoot is skipped in (ADR-0048 §skipped). A
+/// month lacks the configured day iff its length is `< max(days)`, so `max = 31`
+/// yields `Feb/Apr/Jun/Sep/Nov` and `max ∈ {29, 30}` yields `Feb` alone. Feb is judged
+/// on a non-leap basis — a `day 29` in a leap February does occur, but the nudge is
+/// conservatively phrased "skipped in Feb"; the runtime schedule is exact regardless.
+fn skipped_months(days: &[u8]) -> Vec<&'static str> {
+    let max = days.iter().copied().max().unwrap_or(0);
+    const MONTHS: [(&str, u8); 12] = [
+        ("Jan", 31),
+        ("Feb", 28),
+        ("Mar", 31),
+        ("Apr", 30),
+        ("May", 31),
+        ("Jun", 30),
+        ("Jul", 31),
+        ("Aug", 31),
+        ("Sep", 30),
+        ("Oct", 31),
+        ("Nov", 30),
+        ("Dec", 31),
+    ];
+    MONTHS
+        .iter()
+        .filter(|(_, len)| *len < max)
+        .map(|(name, _)| *name)
+        .collect()
+}
+
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -358,6 +425,18 @@ impl std::fmt::Display for ConfigWarning {
                     write!(f, "{}  {}  → {}", self.location(), self.card_body(), fix)
                 }
             }
+            // A monthly overshoot reads `<file>:<line>  monthly day `31` in `svc`
+            // overshoots short months  → day 31 does not occur in Feb/Apr/Jun/Sep/Nov;
+            // those months are skipped` — the `DeprecatedServiceKey` body→fix shape,
+            // composed from the same pieces the aligned card reuses via
+            // `card_body`/`card_fix`, so the two surfaces stay in lockstep.
+            ConfigWarning::MonthlyDayOvershoot { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
         }
     }
 }
@@ -498,6 +577,64 @@ mod tests {
             no_hint.to_string(),
             "afkd.conf:7  unrecognized model `gpt-5` in agent `a` — forwarded to claude as-is",
         );
+    }
+
+    /// The wording is an AC: the message names the overshooting day(s) + service, and
+    /// the fix names the largest day and the months it is skipped in. `day 31` skips
+    /// `Feb/Apr/Jun/Sep/Nov`; the shorter `day 30` skips only `Feb`. `location()` is the
+    /// shared `<file>:<line>`; the deprecation-only accessors stay empty.
+    #[test]
+    fn monthly_day_overshoot_renders() {
+        let w = ConfigWarning::MonthlyDayOvershoot {
+            service: "month_end".to_string(),
+            days: vec![29, 31],
+            line: 12,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:12");
+        assert_eq!(
+            w.card_body(),
+            "monthly day `29 31` in `month_end` overshoots short months"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:12  monthly day `29 31` in `month_end` overshoots short months  \
+             → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped",
+        );
+        // The deprecation-only accessors never fire for this variant.
+        assert_eq!(w.deprecation_note(), "");
+        assert_eq!(w.fix_note(), "");
+
+        // A `day 30` overshoot is only skipped in February.
+        let d30 = ConfigWarning::MonthlyDayOvershoot {
+            service: "svc".to_string(),
+            days: vec![30],
+            line: 4,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            d30.card_fix(),
+            "day 30 does not occur in Feb; those months are skipped"
+        );
+    }
+
+    /// A monthly overshoot is produced by the app factory with an empty `file`, stamped
+    /// at the wiring seam via `with_source_file` (like `UnknownModel`).
+    #[test]
+    fn monthly_day_overshoot_stamps_the_source_file() {
+        let unstamped = ConfigWarning::MonthlyDayOvershoot {
+            service: "svc".to_string(),
+            days: vec![31],
+            line: 9,
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":9");
+        let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
+        assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
     /// A warning produced without a source path (the vendor crate builds `UnknownModel`

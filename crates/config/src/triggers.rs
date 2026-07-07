@@ -1,5 +1,5 @@
 //! Parse + validate the **core** host-native trigger settings (`watch`/`daily`/
-//! `hourly`) from the generic settings tree (ADR-0016 §3/§7).
+//! `hourly`/`monthly`) from the generic settings tree (ADR-0016 §3/§7, ADR-0048).
 //!
 //! These are core triggers, not vendor providers, so — like `interval`'s defaults —
 //! their settings grammar is owned by the config layer rather than a provider crate.
@@ -28,6 +28,10 @@ const DAILY_KEYS: &[&str] = &["at", "days", "timezone"];
 
 /// The settings keys an `hourly` trigger recognizes (ADR-0016 §3).
 const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
+
+/// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
+/// with the weekday `days` swapped for a day-of-month `day` list.
+const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
 
 /// The settings keys a `watch` trigger recognizes (ADR-0016 §3). Note there is **no
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
@@ -68,6 +72,41 @@ pub struct HourlyConfig {
     pub days: Vec<u8>,
     /// IANA zone name (empty ⇒ system-local). Opaque to config.
     pub timezone: String,
+}
+
+/// A validated `monthly` trigger configuration (ADR-0048): fire at one or more
+/// times of day, on a set of days-of-month, in a named zone. Mirrors [`DailyConfig`]
+/// with the weekday set swapped for a day-of-month list plus a `last` keyword.
+///
+/// `at` is minutes since midnight (`0..=1439`), always non-empty; `days` is the
+/// numeric day-of-month set (`1..=31`), sorted/de-duplicated; `last` records that the
+/// `last` keyword (⇒ the actual last day of each month) was present. The combined
+/// firing set (`days` ∪ `last`) is always non-empty after validation. `day_line` is
+/// the source line of the `day` setting — carried so the app factory (which knows the
+/// service name) can build the overshoot warning at a usable `path:line`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MonthlyConfig {
+    /// Target times of day, minutes since midnight. Always non-empty after validation.
+    pub at: Vec<u32>,
+    /// Numeric days-of-month (`1..=31`), sorted and de-duplicated (empty ⇒ `last`-only).
+    pub days: Vec<u8>,
+    /// Whether the `last` keyword was present (⇒ fire on each month's real last day).
+    pub last: bool,
+    /// IANA zone name (empty ⇒ system-local). Opaque to config.
+    pub timezone: String,
+    /// Source line of the `day` setting, for the overshoot warning's `location()`.
+    pub day_line: usize,
+}
+
+impl MonthlyConfig {
+    /// The **overshooting** numeric days — those `> 28`, i.e. `29`/`30`/`31`, which do
+    /// not occur in every month (ADR-0048 §overshoot). The `28` threshold lives here
+    /// so the app factory that builds the warning does not re-encode it. `last` never
+    /// overshoots (it resolves to whatever the month's real last day is), so it is not
+    /// counted here.
+    pub fn overshoot_days(&self) -> Vec<u8> {
+        self.days.iter().copied().filter(|&d| d > 28).collect()
+    }
 }
 
 /// The coarse event kinds a `watch` trigger fires on (ADR-0016 §3) — the
@@ -201,6 +240,72 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
             .unwrap_or_default()
             .to_string(),
     })
+}
+
+/// Validate a `monthly` trigger's settings into a [`MonthlyConfig`], or report the
+/// first bad setting (ADR-0048). Mirrors [`daily_config`]: `at` is required and each
+/// entry must be a `"HH:MM"` time of day; `day` is a required list of days-of-month
+/// (`1..=31` or the `last` keyword); `timezone` is an optional opaque string. Both
+/// `at` and the combined day set are required and non-empty (a `monthly` with no fire
+/// time, or no day-of-month, can never fire — a fault, not a default).
+pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
+    settings.reject_unknown(MONTHLY_KEYS)?;
+    let at = parse_times_of_day(settings, "at")?;
+    require_non_empty(&at, "at", settings.block_line())?;
+    let (days, last) = parse_days_of_month(settings)?;
+    // The combined firing set (numerics ∪ `last`) must be non-empty, like `at`: a
+    // `monthly` with no day-of-month can never fire.
+    if days.is_empty() && !last {
+        return Err(bad(
+            "day",
+            settings.block_line(),
+            "setting `day` is required and must list at least one day-of-month (1..=31 or `last`)"
+                .to_string(),
+        ));
+    }
+    Ok(MonthlyConfig {
+        at,
+        days,
+        last,
+        timezone: settings
+            .opt_scalar("timezone")
+            .unwrap_or_default()
+            .to_string(),
+        day_line: setting_line(settings, "day"),
+    })
+}
+
+/// Parse the required `day` flag-list into a numeric day-of-month set plus a `last`
+/// flag. Each token is either the `last` keyword (⇒ set the flag) or a `1..=31`
+/// integer; `0`, `>=32`, and any non-numeric-non-`last` token are faults. The
+/// numerics are de-duplicated and sorted, mirroring [`parse_days`].
+fn parse_days_of_month(settings: &SettingsTree) -> Result<(Vec<u8>, bool), SettingsError> {
+    let tokens = settings.list("day");
+    let line = setting_line(settings, "day");
+    let mut days: Vec<u8> = Vec::with_capacity(tokens.len());
+    let mut last = false;
+    for tok in tokens {
+        if tok == "last" {
+            last = true;
+            continue;
+        }
+        let day = tok
+            .parse::<u8>()
+            .ok()
+            .filter(|d| (1..=31).contains(d))
+            .ok_or_else(|| {
+                bad(
+                    "day",
+                    line,
+                    format!("`{tok}` is not a day-of-month (1..=31 or `last`)"),
+                )
+            })?;
+        if !days.contains(&day) {
+            days.push(day);
+        }
+    }
+    days.sort_unstable();
+    Ok((days, last))
 }
 
 /// Read `key` as a list of `"HH:MM"` times, each parsed to minutes since midnight.
@@ -488,6 +593,112 @@ mod tests {
         ]))
         .expect("valid");
         assert_eq!(cfg.days, vec![0, 1]);
+    }
+
+    // --- monthly -----------------------------------------------------------
+
+    #[test]
+    fn monthly_reads_day_at_and_timezone() {
+        let cfg = monthly_config(&tree(vec![
+            list("day", &["1", "15", "last"]),
+            list("at", &["09:00", "17:00"]),
+            scalar("timezone", "Europe/Amsterdam"),
+        ]))
+        .expect("valid monthly");
+        assert_eq!(cfg.days, vec![1, 15]);
+        assert!(cfg.last);
+        assert_eq!(cfg.at, vec![540, 1020]);
+        assert_eq!(cfg.timezone, "Europe/Amsterdam");
+    }
+
+    #[test]
+    fn monthly_dedupes_and_sorts_days() {
+        let cfg = monthly_config(&tree(vec![
+            list("day", &["5", "1", "5"]),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.days, vec![1, 5]);
+        assert!(!cfg.last);
+    }
+
+    #[test]
+    fn monthly_requires_at() {
+        let err = monthly_config(&tree(vec![scalar("day", "1")])).unwrap_err();
+        assert_eq!(err.key, "at");
+        assert!(err.problem.contains("required"), "{}", err.problem);
+    }
+
+    #[test]
+    fn monthly_requires_day() {
+        let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
+        assert_eq!(err.key, "day");
+        assert!(err.problem.contains("required"), "{}", err.problem);
+    }
+
+    #[test]
+    fn monthly_rejects_an_unknown_key() {
+        let err = monthly_config(&tree(vec![
+            scalar("day", "1"),
+            scalar("at", "09:00"),
+            scalar("dya", "x"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "dya");
+        assert!(
+            err.problem.contains("did you mean `day`"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn monthly_accepts_day_31() {
+        // An overshoot day is legal at parse time (it warns, but does not fault).
+        let cfg = monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")]))
+            .expect("day 31 parses");
+        assert_eq!(cfg.days, vec![31]);
+        assert_eq!(cfg.overshoot_days(), vec![31]);
+    }
+
+    #[test]
+    fn monthly_rejects_day_0_and_32() {
+        let zero =
+            monthly_config(&tree(vec![scalar("day", "0"), scalar("at", "09:00")])).unwrap_err();
+        assert_eq!(zero.key, "day");
+        assert!(zero.problem.contains("day-of-month"), "{}", zero.problem);
+        let over =
+            monthly_config(&tree(vec![scalar("day", "32"), scalar("at", "09:00")])).unwrap_err();
+        assert_eq!(over.key, "day");
+        assert!(over.problem.contains("day-of-month"), "{}", over.problem);
+    }
+
+    #[test]
+    fn monthly_rejects_garbage_day() {
+        let err = monthly_config(&tree(vec![
+            scalar("day", "eleventh"),
+            scalar("at", "09:00"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "day");
+    }
+
+    #[test]
+    fn monthly_last_alone_parses() {
+        // `day last` with no numerics: the combined set is non-empty, and there is no
+        // overshoot (`last` never warns).
+        let cfg = monthly_config(&tree(vec![scalar("day", "last"), scalar("at", "09:00")]))
+            .expect("day last parses");
+        assert!(cfg.days.is_empty());
+        assert!(cfg.last);
+        assert!(cfg.overshoot_days().is_empty());
+    }
+
+    #[test]
+    fn monthly_carries_the_day_line() {
+        let cfg =
+            monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")])).expect("valid");
+        assert_eq!(cfg.day_line, 5); // the test `scalar`/`list` helpers stamp line 5
     }
 
     // --- hourly ------------------------------------------------------------

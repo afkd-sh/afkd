@@ -16,14 +16,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{
-    daily_config, hourly_config, watch_config, Agent, ConfigError, ConfigWarning, EventKindToken,
-    SettingsError, SettingsTree,
+    daily_config, hourly_config, monthly_config, watch_config, Agent, ConfigError, ConfigWarning,
+    EventKindToken, SettingsError, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
-use afkd_engine::schedule::{DailySchedule, HourlySchedule};
-use afkd_engine::trigger::{DailyTrigger, HourlyTrigger, IntervalTrigger, Trigger};
+use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
+use afkd_engine::trigger::{DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, Trigger};
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
@@ -33,7 +33,7 @@ use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock};
 use afkd_trello::{TrelloClient, TrelloTrigger};
 
-use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, WATCH_KIND};
+use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND};
 
 /// Builds a worker provider for the agents of one `worker_kind`: validates each
 /// agent's settings and returns the boxed [`Worker`] **paired with the host
@@ -76,6 +76,11 @@ pub(crate) struct BuiltTrigger {
     // (ADR-0026): the trigger is shared across re-arms.
     pub(crate) trigger: Arc<dyn Trigger + Send + Sync>,
     pub(crate) prepares_scratch: bool,
+    /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
+    /// `monthly` day-of-month overshoot, ADR-0048), with an **empty** `file` — stamped
+    /// with the root config path at the `collect_wiring_errors` seam, exactly as the
+    /// worker warnings are. Empty for every trigger that raises none.
+    pub(crate) warnings: Vec<ConfigWarning>,
 }
 
 /// The per-service context a trigger factory needs (the working location and the
@@ -88,6 +93,9 @@ pub(crate) struct BuiltTrigger {
 pub(crate) struct ServiceCtx {
     pub(crate) root: PathBuf,
     pub(crate) scratch_root: PathBuf,
+    /// The service's name — carried so a trigger factory can attribute a settings
+    /// warning to it (the `monthly` overshoot names its service, ADR-0048).
+    pub(crate) service_name: String,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
     /// The service's report handle (ADR-0024): the no-op handle headless, the
@@ -114,6 +122,7 @@ impl ProviderRegistry {
         triggers.insert(INTERVAL_KIND, interval_trigger_factory);
         triggers.insert(DAILY_KIND, daily_trigger_factory);
         triggers.insert(HOURLY_KIND, hourly_trigger_factory);
+        triggers.insert(MONTHLY_KIND, monthly_trigger_factory);
         triggers.insert(WATCH_KIND, watch_trigger_factory);
         triggers.insert(afkd_trello::TRIGGER_KIND, trello_trigger_factory);
         triggers.insert(afkd_gitea::ISSUE_TRIGGER_KIND, gitea_issue_trigger_factory);
@@ -216,6 +225,7 @@ fn interval_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(IntervalTrigger::new(every, base)),
         prepares_scratch: false,
+        warnings: Vec::new(),
     })
 }
 
@@ -239,6 +249,7 @@ fn daily_trigger_factory(
             base,
         )),
         prepares_scratch: false,
+        warnings: Vec::new(),
     })
 }
 
@@ -265,6 +276,45 @@ fn hourly_trigger_factory(
             base,
         )),
         prepares_scratch: false,
+        warnings: Vec::new(),
+    })
+}
+
+/// The built-in `monthly` wall-clock trigger's factory (ADR-0048): validate the
+/// `day`/`at`/`timezone` settings through the config layer and assemble a
+/// [`MonthlyTrigger`] wired to the real system [`SystemWallClock`]. A numeric `day`
+/// that overshoots short months (`> 28`) is accepted but earns a non-fatal
+/// [`ConfigWarning::MonthlyDayOvershoot`] — built **here**, where the service name is
+/// known (via `ctx.service_name`), from the overshoot data the config exposes; its
+/// `file` is left empty and stamped at the `collect_wiring_errors` seam, mirroring the
+/// worker-warning split. `last` never overshoots, so it raises none.
+fn monthly_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = monthly_config(settings).map_err(|e| invalid_setting(MONTHLY_KIND, e))?;
+    let overshoot = cfg.overshoot_days();
+    let day_line = cfg.day_line;
+    let schedule = MonthlySchedule::new(cfg.at, cfg.days, cfg.last, cfg.timezone);
+    let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    let mut warnings = Vec::new();
+    if !overshoot.is_empty() {
+        warnings.push(ConfigWarning::MonthlyDayOvershoot {
+            service: ctx.service_name.clone(),
+            days: overshoot,
+            line: day_line,
+            file: PathBuf::new(),
+        });
+    }
+    Ok(BuiltTrigger {
+        trigger: Arc::new(MonthlyTrigger::new(
+            schedule,
+            Box::new(SystemWallClock::new()),
+            base,
+        )),
+        prepares_scratch: false,
+        warnings,
     })
 }
 
@@ -312,6 +362,7 @@ fn watch_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: false,
+        warnings: Vec::new(),
     })
 }
 
@@ -371,6 +422,7 @@ fn trello_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -394,6 +446,7 @@ fn gitea_issue_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -414,6 +467,7 @@ fn gitea_pr_review_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -435,6 +489,7 @@ fn gitlab_issue_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -455,6 +510,7 @@ fn gitlab_mr_review_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -475,6 +531,7 @@ fn github_issue_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -495,6 +552,7 @@ fn github_pr_review_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -620,6 +678,80 @@ mod tests {
         .expect("the claude agent builds a router");
         let task = WorkerTask::new("planner", "not-a-registered-kind", "hi", ".");
         assert_eq!(router.run(&task).unwrap(), RunOutcome::NoReply);
+    }
+
+    /// A minimal never-emitting [`ServiceCtx`] naming `service` — enough to drive a
+    /// trigger factory's construct + warning path without a live sink/report.
+    fn ctx(service: &str) -> ServiceCtx {
+        ServiceCtx {
+            root: PathBuf::from("/work"),
+            scratch_root: PathBuf::from("/scratch"),
+            service_name: service.to_string(),
+            sink: afkd_engine::log::stdio_sink(),
+            report: afkd_engine::report::ReportHandle::noop(),
+        }
+    }
+
+    /// A settings tree whose entries carry whitespace-split flag-lists, for driving a
+    /// trigger factory directly (`"1 last"` ⇒ the two-token `day` list).
+    fn settings(entries: &[(&str, &str)]) -> SettingsTree {
+        use afkd_config::{SettingsEntry, SettingsValue};
+        SettingsTree::from_entries(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| SettingsEntry {
+                    key: (*k).to_string(),
+                    line: 10 + i,
+                    value: Some(SettingsValue::List(
+                        v.split_whitespace().map(str::to_string).collect(),
+                    )),
+                    block: None,
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn monthly_trigger_factory_warns_once_on_an_overshoot_day() {
+        // `day 31` builds the trigger AND raises exactly one overshoot warning naming
+        // the service and the day (`file` empty, stamped later at the wiring seam).
+        let groups = ChildProcessGroups::new();
+        let built = monthly_trigger_factory(
+            &settings(&[("day", "31"), ("at", "09:00")]),
+            &ctx("month_end"),
+            &groups,
+        )
+        .expect("day 31 builds");
+        assert!(!built.prepares_scratch);
+        assert_eq!(built.warnings.len(), 1);
+        match &built.warnings[0] {
+            ConfigWarning::MonthlyDayOvershoot {
+                service,
+                days,
+                line,
+                file,
+            } => {
+                assert_eq!(service, "month_end");
+                assert_eq!(days, &vec![31]);
+                assert_eq!(*line, 10); // the `day` entry's line in the tree above
+                assert!(file.as_os_str().is_empty()); // stamped later at the seam
+            }
+            other => panic!("expected MonthlyDayOvershoot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn monthly_trigger_factory_last_raises_no_warning() {
+        // `day 1 last` fires every month and never overshoots ⇒ zero warnings.
+        let groups = ChildProcessGroups::new();
+        let built = monthly_trigger_factory(
+            &settings(&[("day", "1 last"), ("at", "09:00")]),
+            &ctx("reconcile"),
+            &groups,
+        )
+        .expect("day 1 last builds");
+        assert!(built.warnings.is_empty());
     }
 
     #[test]

@@ -184,6 +184,25 @@ service standup_digest {
 }
 ```
 
+**A month-end report on a calendar day** — `monthly` fires on given day(s)-of-month
+([`19-monthly-report.conf`](examples/gallery/19-monthly-report.conf)):
+
+```conf
+service month_end_reconcile {
+  work_dir "/path/to/repo"
+  trigger monthly {
+    day      last                   # 1..=31 and/or `last` (each month's real last day)
+    at       "18:00"                # one or more 24h wall-clock times
+    timezone "Europe/Amsterdam"     # IANA zone name
+  }
+  run {
+    run_agent reviewer {
+      prompt """Reconcile the month's ledger and flag anything unbalanced."""
+    }
+  }
+}
+```
+
 **A self-healing test loop** — cut a throwaway worktree, let an agent edit, and
 stop as soon as the suite is green
 ([`07-worktree.conf`](examples/gallery/07-worktree.conf)):

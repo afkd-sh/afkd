@@ -1,8 +1,9 @@
-//! Pure schedule arithmetic for the wall-clock triggers (`daily`/`hourly`) and the
-//! shared no-overlap fire helper — all engine-side, all fakeable (ADR-0016 §2/§4/§5).
+//! Pure schedule arithmetic for the wall-clock triggers (`daily`/`hourly`/`monthly`)
+//! and the shared no-overlap fire helper — all engine-side, all fakeable (ADR-0016
+//! §2/§4/§5, ADR-0048).
 //!
-//! The arithmetic answers one question: given the configured `at`/`days`/`between`
-//! settings and the current [`CivilTime`] (from the [`WallClock`] seam), how long
+//! The arithmetic answers one question: given the configured `at`/`days`/`between`/
+//! `day` settings and the current [`CivilTime`] (from the [`WallClock`] seam), how long
 //! until the next firing instant? It returns a [`Duration`] gap the `drive` loop
 //! hands to the monotonic [`Clock::wait`], so determinism and stop-responsiveness
 //! carry over from the interval trigger unchanged. The arithmetic touches no real
@@ -59,6 +60,16 @@ pub struct NextFire {
 /// week plus one for the same-day wrap), so a config that somehow allows no day at
 /// all degrades to a bounded re-poll rather than looping forever.
 const SEARCH_DAYS: u32 = 8;
+
+/// The horizon the `monthly` search scans before giving up and waiting one capped
+/// step (ADR-0048). Unlike the day-stepping `daily`/`hourly` search, the calendar
+/// worst case spans **months**: a `day 31`-only schedule at `now = Jan 31` (just past
+/// today's fire) skips Jan (past) and Feb (no 31) and lands on Mar 31 — offset 2, so 3
+/// is the proven floor; 4 keeps a margin without unbounding the search (as
+/// `SEARCH_DAYS = 8` does for the day-stepping kinds). A degenerate all-overshoot
+/// schedule with no `last` that reaches no real day in the horizon degrades to the
+/// capped re-poll, never an infinite loop.
+const SEARCH_MONTHS: u32 = 4;
 
 /// A validated `daily` schedule: fire at one or more wall-clock times of day, on an
 /// allowed set of weekdays, in a named zone (ADR-0016 §3).
@@ -203,6 +214,127 @@ impl HourlySchedule {
             Some((start, end)) => minute_of_day >= start && minute_of_day < end,
         }
     }
+}
+
+/// A validated `monthly` schedule: fire at one or more wall-clock times of day, on an
+/// allowed set of days-of-month (numeric `1..=31` plus an optional `last` = each
+/// month's real last day), in a named zone (ADR-0048).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthlySchedule {
+    /// Target times of day, minutes since midnight (`0..=1439`), sorted/de-duplicated.
+    /// Always non-empty (a monthly with no `at` is a config fault).
+    at: Vec<u32>,
+    /// Numeric target days-of-month (`1..=31`), sorted/de-duplicated. May be empty when
+    /// only `last` is configured.
+    days: Vec<u8>,
+    /// Whether to also fire on each month's real last day (`day last`).
+    last: bool,
+    /// The IANA zone name passed to `civil_now` (empty ⇒ system-local).
+    tz: String,
+}
+
+impl MonthlySchedule {
+    /// Build a monthly schedule from target minutes-of-day, target days-of-month, the
+    /// `last` flag, and a zone. `at` and `days` are sorted/de-duplicated here so the
+    /// search is monotonic.
+    pub fn new(at: Vec<u32>, days: Vec<u8>, last: bool, tz: String) -> Self {
+        let at = sorted_unique_u32(at);
+        let days = sorted_unique_u8(days);
+        Self { at, days, last, tz }
+    }
+
+    /// The IANA zone name this schedule reads `civil_now` in.
+    pub fn tz(&self) -> &str {
+        &self.tz
+    }
+
+    /// The gap from `now` to the next firing instant.
+    ///
+    /// Walks forward **month by month** over a bounded [`SEARCH_MONTHS`] horizon: for
+    /// each month it resolves that month's real firing days (`{d ∈ days : d ≤ dim}`
+    /// plus `dim` when `last`, where `dim` is the days in that month), then for each
+    /// firing day (ascending) × each `at` (ascending) computes the whole-minute gap via
+    /// a serial day-number and takes the **first candidate strictly after now**
+    /// (edge-skipping a target exactly at `now`, matching daily's `t > day_minutes`).
+    /// A month lacking a configured day is simply skipped — no clamp, no shift
+    /// (ADR-0048). Returns a capped, non-reaching step when the true gap exceeds
+    /// [`MAX_WAIT`] or — defensively — when no day is reachable in the horizon.
+    pub fn next_gap(&self, now: &CivilTime) -> NextFire {
+        let now_serial = days_from_civil(now.year, now.month, now.day);
+        let now_minutes = i64::from(now.minutes_of_day());
+        for offset in 0..SEARCH_MONTHS {
+            let (year, month) = advance_month(now.year, now.month, offset);
+            let dim = days_in_month(year, month);
+            // This month's firing days: numerics that exist this month, plus the real
+            // last day when `last`. Sorted/unique so the day loop is chronological.
+            let mut fire_days: Vec<u8> = self.days.iter().copied().filter(|&d| d <= dim).collect();
+            if self.last {
+                fire_days.push(dim);
+            }
+            fire_days.sort_unstable();
+            fire_days.dedup();
+            for day in fire_days {
+                let target_serial = days_from_civil(year, month, day);
+                for &at in &self.at {
+                    // Whole minutes from `now` to this candidate instant. Day loop is
+                    // ascending and `at` is ascending, so the first strictly-positive
+                    // gap is the soonest firing instant.
+                    let gap = (target_serial - now_serial) * 1440 + i64::from(at) - now_minutes;
+                    if gap > 0 {
+                        return gap_to_minute_boundary(gap as u32, now.seconds_into_minute());
+                    }
+                }
+            }
+        }
+        // No reachable day inside the horizon (a degenerate all-overshoot set with no
+        // `last`): wait one capped step and re-evaluate rather than loop forever.
+        NextFire {
+            gap: MAX_WAIT,
+            reached: false,
+        }
+    }
+}
+
+/// The `(year, month)` reached by advancing `(year, month)` forward by `offset`
+/// months (month is `1..=12`), rolling the year over as needed.
+fn advance_month(year: i32, month: u8, offset: u32) -> (i32, u8) {
+    let zero_based = u32::from(month - 1) + offset;
+    let year = year + (zero_based / 12) as i32;
+    let month = (zero_based % 12) as u8 + 1;
+    (year, month)
+}
+
+/// The number of days in `month` of `year` (`1..=12`), accounting for leap Februaries.
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 30, // unreachable (month is validated 1..=12); defensive.
+    }
+}
+
+/// The proleptic-Gregorian leap-year rule: divisible by 4, except centuries not
+/// divisible by 400.
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// A serial day number for a proleptic-Gregorian date (Howard Hinnant's
+/// `days_from_civil`; standard, no external crate). Days are counted from the
+/// 1970-01-01 epoch, but the schedule only ever uses **differences**, so the epoch is
+/// immaterial — what matters is that consecutive civil days differ by exactly one.
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let month = i64::from(month);
+    let day = i64::from(day);
+    // Shift the year so March is the first month (leap day lands at the year's end).
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // year of era, [0, 399]
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // day of era, [0, 146096]
+    era * 146097 + doe - 719468
 }
 
 /// The shared forward search both schedules use: starting at `now`, find the next
@@ -478,6 +610,176 @@ mod tests {
         // Without a window, every hour's :30 is a target (24 of them).
         let sched = HourlySchedule::new(vec![30], None, all_days(), String::new());
         assert_eq!(sched.day_targets().len(), 24);
+    }
+
+    // --- monthly -----------------------------------------------------------
+
+    /// A `CivilTime` at a given calendar date + h:m:s. The weekday is arbitrary (the
+    /// monthly arithmetic reads only the date and time-of-day, never the weekday).
+    fn civ_on(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> CivilTime {
+        CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday: Weekday::Mon,
+        }
+    }
+
+    #[test]
+    fn monthly_fires_on_a_configured_day() {
+        // day 1/15 at 09:00; now Jan 15 08:59:30 → the 15th's 09:00 is 30s away.
+        let sched = MonthlySchedule::new(vec![540], vec![1, 15], false, String::new());
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 1, 15, 8, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_edge_skips_target_at_now() {
+        // day 15 at 09:00; now exactly Jan 15 09:00:00 → the 09:00 fire is edge-skipped,
+        // next is Feb 15 (far → capped).
+        let sched = MonthlySchedule::new(vec![540], vec![15], false, String::new());
+        assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 9, 0, 0)), capped());
+    }
+
+    #[test]
+    fn monthly_picks_the_next_at_the_same_day() {
+        // day 15 at 09:00/17:00; now Jan 15 16:59:30 → 09:00 is past, 17:00 is 30s away.
+        let sched = MonthlySchedule::new(vec![540, 1020], vec![15], false, String::new());
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 1, 15, 16, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_rolls_into_the_next_month() {
+        // day 1 at 00:00; now Jan 31 23:59:30 → no day-1 left in Jan, next is Feb 1 00:00
+        // (30s away, crossing the month boundary).
+        let sched = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 1, 31, 23, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_rolls_into_the_next_year() {
+        // day 1 at 00:00; now Dec 31 23:59:30 → next is Jan 1 next year 00:00, 30s away
+        // (crossing the year boundary via the serial day-number arithmetic).
+        let sched = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_day_31_fires_in_a_31_day_month() {
+        // day 31 at 09:00; now Jan 31 08:59:30 → the 31st exists in January, 30s away.
+        let sched = MonthlySchedule::new(vec![540], vec![31], false, String::new());
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 1, 31, 8, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_day_31_skips_short_months() {
+        // day 31 at 09:00; now Feb 28 08:59:30 (the last day of a non-leap Feb) → day 31
+        // does NOT occur in Feb, so it is skipped, not clamped to the 28th: no fire today
+        // (next is Mar 31, far → capped). Contrast with `monthly_last_fires_every_month`,
+        // where `last` DOES fire on Feb 28.
+        let sched = MonthlySchedule::new(vec![540], vec![31], false, String::new());
+        assert_eq!(sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)), capped());
+    }
+
+    #[test]
+    fn monthly_last_fires_every_month() {
+        // `day last` at 09:00 fires on each month's real last day, whatever its length.
+        let sched = MonthlySchedule::new(vec![540], Vec::new(), true, String::new());
+        // Non-leap February: the 28th.
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)),
+            reaching(30)
+        );
+        // Leap February: the 29th.
+        assert_eq!(
+            sched.next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
+            reaching(30)
+        );
+        // April: the 30th.
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 4, 30, 8, 59, 30)),
+            reaching(30)
+        );
+        // January: the 31st.
+        assert_eq!(
+            sched.next_gap(&civ_on(2026, 1, 31, 8, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_no_reachable_day_degrades_to_capped_repoll() {
+        // A degenerate empty numeric set with no `last` (cannot arise from the config,
+        // which requires a non-empty day set, but the search must still terminate):
+        // no firing day anywhere in the horizon → a capped, non-reaching wait.
+        let sched = MonthlySchedule::new(vec![540], Vec::new(), false, String::new());
+        assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 10, 0, 0)), capped());
+    }
+
+    #[test]
+    fn monthly_at_and_days_sorted_and_deduped() {
+        let sched =
+            MonthlySchedule::new(vec![540, 120, 540], vec![15, 1, 15], false, String::new());
+        assert_eq!(sched.at, vec![120, 540]);
+        assert_eq!(sched.days, vec![1, 15]);
+    }
+
+    #[test]
+    fn monthly_tz_is_carried() {
+        let sched = MonthlySchedule::new(vec![540], vec![1], false, "Europe/Amsterdam".into());
+        assert_eq!(sched.tz(), "Europe/Amsterdam");
+    }
+
+    // --- calendar helpers --------------------------------------------------
+
+    #[test]
+    fn days_in_month_covers_every_month_and_leap_feb() {
+        let lengths: Vec<u8> = (1..=12).map(|m| days_in_month(2026, m)).collect();
+        assert_eq!(
+            lengths,
+            vec![31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        );
+        assert_eq!(days_in_month(2024, 2), 29); // divisible by 4
+        assert_eq!(days_in_month(2000, 2), 29); // divisible by 400
+        assert_eq!(days_in_month(1900, 2), 28); // century, not by 400
+    }
+
+    #[test]
+    fn days_from_civil_counts_consecutive_days() {
+        // Consecutive civil dates differ by exactly one, across month and year rollovers.
+        let jan31 = days_from_civil(2026, 1, 31);
+        assert_eq!(days_from_civil(2026, 2, 1) - jan31, 1);
+        let dec31 = days_from_civil(2026, 12, 31);
+        assert_eq!(days_from_civil(2027, 1, 1) - dec31, 1);
+        // Jan 31 → Mar 31 spans a non-leap February: 28 (Feb) + 31 (Mar) = 59 days.
+        assert_eq!(days_from_civil(2026, 3, 31) - jan31, 59);
+        // The epoch anchor (differences are what matter, but pin the known value).
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    #[test]
+    fn advance_month_rolls_over_the_year() {
+        assert_eq!(advance_month(2026, 6, 0), (2026, 6));
+        assert_eq!(advance_month(2026, 11, 2), (2027, 1));
+        assert_eq!(advance_month(2026, 12, 1), (2027, 1));
+        assert_eq!(advance_month(2026, 1, 13), (2027, 2));
     }
 
     // --- the day-search degenerate guard -----------------------------------

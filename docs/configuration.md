@@ -92,9 +92,9 @@ service rebuild_docs {
 
 ## Triggers
 
-There are seven trigger kinds. `interval`, `daily`, `hourly`, and `watch` are
-**core** triggers; `trello`, `gitea`, and `gitea_pr_review` are **provider**
-triggers. Exactly one trigger per service.
+There are eight trigger kinds. `interval`, `daily`, `hourly`, `monthly`, and
+`watch` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
+**provider** triggers. Exactly one trigger per service.
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
 block's body on as a generic settings tree. The wiring layer (the provider
@@ -161,6 +161,34 @@ trigger hourly {
   at      ":15"
   between "09:00" "17:00"
   days    mon tue wed thu fri
+}
+```
+
+### `monthly`
+
+Fires at wall-clock times, on chosen day(s)-of-month.
+
+| Key        | Value                          | Notes                                       |
+|------------|--------------------------------|---------------------------------------------|
+| `day`      | `1`..`31` and/or `last` (one or more) | required; `last` = each month's real last day |
+| `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
+| `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
+
+**Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
+catch-up**, fires once on each target's first real occurrence, runs serialized.
+
+**Overshoot.** A numeric `day` above 28 (`29`/`30`/`31`) is accepted but does not
+occur in every month: it earns a load-time **warning** and at runtime simply fires
+only in the months where that day exists — **no clamp, no shift**. So `day 31` runs
+seven months a year and silently skips Feb/Apr/Jun/Sep/Nov. Use `day last` when you
+mean "the last day of every month" — it fires every month (28/29/30/31 as
+appropriate) and never warns.
+
+```conf
+trigger monthly {
+  day      1 15 last
+  at       "09:00"
+  timezone "Europe/Amsterdam"
 }
 ```
 

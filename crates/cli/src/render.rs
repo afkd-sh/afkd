@@ -216,6 +216,9 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     for line in unknown_model_lines(&report.warnings) {
         eprintln!("{line}");
     }
+    for line in monthly_overshoot_lines(&report.warnings) {
+        eprintln!("{line}");
+    }
     println!("{}", valid_verdict(path));
     if let Some(caveat) = deprecation_caveat(&report.warnings) {
         eprintln!("{caveat}");
@@ -527,6 +530,19 @@ pub(crate) fn unknown_model_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
         .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each [`ConfigWarning::MonthlyDayOvershoot`] as a standalone `  ⚠ <message>`
+/// line (its own [`Display`] owns the wording, incl. the `→ day N does not occur in …`
+/// tail), for the warnings-only `✓` path (ADR-0048). Empty for a config with no
+/// overshoot, so a config that raises none is byte-for-byte unchanged. Mirrors
+/// [`unknown_model_lines`].
+pub(crate) fn monthly_overshoot_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1520,6 +1536,29 @@ mod tests {
         );
         // A non-empty-workflow warning contributes nothing here.
         assert!(empty_workflow_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+    }
+
+    #[test]
+    fn monthly_overshoot_lines_renders_the_variant() {
+        // A `MonthlyDayOvershoot` renders as one self-contained `  ⚠ …` line whose text
+        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
+        // glyph — the no-error render path the `day 31` e2e exercises end-to-end.
+        let w = ConfigWarning::MonthlyDayOvershoot {
+            service: "month_end".into(),
+            days: vec![31],
+            line: 4,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            monthly_overshoot_lines(&[w]),
+            vec![
+                "  ⚠ afkd.conf:4  monthly day `31` in `month_end` overshoots short months  \
+                 → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
+                    .to_string()
+            ]
+        );
+        // A slice with no monthly overshoot contributes nothing.
+        assert!(monthly_overshoot_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
     }
 
     #[test]

@@ -32,7 +32,7 @@ use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, Ser
 use crate::{
     build_first, build_reload, outcome_of, reconcile, sandbox_registry, spark_style,
     uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor,
-    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, WATCH_KIND,
+    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -1053,6 +1053,8 @@ fn trigger_detail(service: &Service) -> String {
             ("days", true),
             ("timezone", false),
         ]
+    } else if kind == MONTHLY_KIND {
+        &[("day", true), ("at", true), ("timezone", false)]
     } else if kind == WATCH_KIND {
         &[
             ("paths", true),
@@ -1987,6 +1989,12 @@ mod tests {
         assert_eq!(
             detail_of(r#"hourly { at ":15"; between "08:00" "20:00" }"#),
             "hourly · at :15 · between 08:00 20:00"
+        );
+        assert_eq!(
+            detail_of(
+                r#"monthly { day "1" "15" "last"; at "09:00"; timezone "Europe/Amsterdam" }"#
+            ),
+            "monthly · day 1 15 last · at 09:00 · timezone Europe/Amsterdam"
         );
         assert_eq!(
             detail_of(

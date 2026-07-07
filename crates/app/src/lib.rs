@@ -129,6 +129,10 @@ const DAILY_KIND: &str = "daily";
 /// vendor — registered next to [`INTERVAL_KIND`].
 const HOURLY_KIND: &str = "hourly";
 
+/// The built-in `monthly` wall-clock trigger's kind (ADR-0048). Core, not a
+/// vendor — registered next to [`INTERVAL_KIND`].
+const MONTHLY_KIND: &str = "monthly";
+
 /// The built-in `watch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`]. The watch *library* lives only in
 /// `afkd-system`; this name is the engine-native `watch`.
@@ -323,8 +327,16 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // credential-less `trigger trello { }`) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
-        if let Err(e) = build_service_trigger(&providers, service, &process_groups) {
-            errors.push(e);
+        match build_service_trigger(&providers, service, &process_groups) {
+            // Stamp each trigger warning with the root config `path` (the factory left
+            // `file` empty), exactly as the worker warnings are stamped above, so a
+            // `monthly` overshoot renders a usable `path:line` (ADR-0048).
+            Ok(trigger_warnings) => warnings.extend(
+                trigger_warnings
+                    .into_iter()
+                    .map(|w| w.with_source_file(path.to_path_buf())),
+            ),
+            Err(e) => errors.push(e),
         }
     }
 
@@ -342,12 +354,14 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
 /// step, factored out of [`build_service`] so `validate`'s accumulating pass and the
 /// run path cannot drift): look the kind up (an unknown one is [`ConfigError::UnknownKind`])
 /// and construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
-/// discarding the result. Hermetic — a minimal, never-emitting context.
+/// **returning the trigger's non-fatal [`ConfigWarning`]s** (today a `monthly` overshoot,
+/// ADR-0048) with an empty `file` for the caller to stamp. Hermetic — a minimal,
+/// never-emitting context.
 fn build_service_trigger(
     providers: &ProviderRegistry,
     service: &Service,
     process_groups: &Arc<ChildProcessGroups>,
-) -> Result<(), ConfigError> {
+) -> Result<Vec<ConfigWarning>, ConfigError> {
     let kind = service.trigger.kind.clone();
     let factory = providers
         .trigger(&kind)
@@ -360,11 +374,12 @@ fn build_service_trigger(
     let ctx = ServiceCtx {
         root: service.root.clone(),
         scratch_root: scratch_root(service),
+        service_name: service.name.clone(),
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
     };
-    factory(&service.trigger.settings, &ctx, process_groups)?;
-    Ok(())
+    let built = factory(&service.trigger.settings, &ctx, process_groups)?;
+    Ok(built.warnings)
 }
 
 /// The shared front-half both [`validate`] and [`doctor`] drive: load the config
@@ -1236,9 +1251,14 @@ fn build_service(
     let ctx = ServiceCtx {
         root: service.root.clone(),
         scratch_root: scratch_root(service),
+        service_name: service.name.clone(),
         sink: Arc::clone(&sink),
         report,
     };
+    // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
+    // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
+    // doctor would double-print — the same documented drop `build_services` applies to
+    // the worker warnings.
     let built = factory(&service.trigger.settings, &ctx, process_groups)?;
 
     // The named confinement policies the engine resolves `in_sandbox NAME` scopes
@@ -1703,7 +1723,9 @@ mod tests {
     /// file is caught. The ADR rationale once carried by the per-file example
     /// tests now lives here:
     /// - `afkd.conf` (`include`s `agents.conf`) is the canonical service set
-    ///   spanning every trigger kind (ADR-0006 Q-2: braced lifecycle form).
+    ///   spanning the braced-lifecycle trigger kinds (ADR-0006 Q-2: braced lifecycle
+    ///   form). `monthly` (ADR-0048) is exercised by `gallery/19-monthly-report.conf`
+    ///   rather than added here.
     /// - `gallery/08-service-lifecycle.conf` exercises the migrated
     ///   `delete_file "…" { force true }` idiom and an `if`-guarded `init`
     ///   (ADR-0033 §6).
@@ -1805,6 +1827,10 @@ mod tests {
         ExpectedConfig {
             file: "gallery/18-gitlab-workflow.conf",
             disposition: Disposition::Standalone(&["gitlab", "gitlab_mr_review"]),
+        },
+        ExpectedConfig {
+            file: "gallery/19-monthly-report.conf",
+            disposition: Disposition::Standalone(&["monthly", "monthly"]),
         },
     ];
 
@@ -2155,6 +2181,81 @@ mod tests {
         assert_eq!(agent, "bot");
         assert_eq!(model, "fable");
         assert_eq!(suggestion.as_deref(), Some("claude-fable-5"));
+        assert_eq!(file, &path, "the wiring seam stamped the root config path");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn build_services_wires_a_monthly_trigger() {
+        // The real construction path: a `monthly` trigger (mixed numerics + `last`)
+        // validates cleanly through `build_services` — no error, no warning (day 1/15
+        // do not overshoot).
+        let dir =
+            std::env::temp_dir().join(format!("afkd-validate-monthly-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("monthly.conf");
+        std::fs::write(
+            &path,
+            r#"
+            service s {
+              root "/repo"
+              trigger monthly { day 1 15 last; at "09:00"; timezone "Europe/Amsterdam" }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. })),
+            "day 1/15/last does not overshoot"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_report_carries_a_monthly_overshoot_warning_stamped_with_the_path() {
+        let dir = std::env::temp_dir().join(format!("afkd-validate-over-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("overshoot.conf");
+        std::fs::write(
+            &path,
+            r#"
+            service month_end {
+              root "/repo"
+              trigger monthly { day 31; at "09:00" }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        assert!(
+            report.errors.is_empty(),
+            "warning-only: {:?}",
+            report.errors
+        );
+        let overshoots: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. }))
+            .collect();
+        assert_eq!(overshoots.len(), 1, "exactly one overshoot warning");
+        let ConfigWarning::MonthlyDayOvershoot {
+            service,
+            days,
+            file,
+            ..
+        } = overshoots[0]
+        else {
+            unreachable!("filtered to MonthlyDayOvershoot");
+        };
+        assert_eq!(service, "month_end");
+        assert_eq!(days, &vec![31]);
         assert_eq!(file, &path, "the wiring seam stamped the root config path");
         let _ = std::fs::remove_file(&path);
     }
