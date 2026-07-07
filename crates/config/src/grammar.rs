@@ -125,6 +125,7 @@ const SERVICE_KEYS: &[&str] = &[
     "env",
     "autostart",
     "sandbox",
+    "instances",
 ];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
@@ -327,6 +328,12 @@ pub(crate) struct RawService {
     /// Whether the service is armed and running at process boot (`autostart`,
     /// ADR-0043); defaults to `true` (an absent key ⇒ today's always-armed service).
     pub autostart: bool,
+    /// How many byte-identical copies this service materializes (`instances N`,
+    /// ADR-0047); defaults to `1` (an absent key ⇒ today's single service, no
+    /// suffix). The parsed count is unbounded here — the `1..=MAX_INSTANCES` range
+    /// is a `validate` bounds check ([`crate::validate`]) reporting against this one
+    /// authored block, and the N-fold textual expansion happens at lower/resolve time.
+    pub instances: usize,
     /// The service-level environment baseline (`env { … }`, ADR-0023); empty by
     /// default.
     pub env: Vec<EnvBinding>,
@@ -712,6 +719,8 @@ impl<'t> Productions<'t> {
         let mut cleanup: Vec<Step> = Vec::new();
         // ADR-0043: absent ⇒ `true`, byte-for-byte today's always-armed service.
         let mut autostart = true;
+        // ADR-0047: absent ⇒ `1`, a single service with no `(N)` suffix.
+        let mut instances = 1;
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
         // second `sandbox` line is an unambiguous duplicate service key, recorded
         // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
@@ -909,6 +918,26 @@ impl<'t> Productions<'t> {
                             ),
                         }
                     }
+                    // ADR-0047: the instance count, a whole number read through
+                    // `read_opt_value` (a bare or quoted value is accepted). A
+                    // truly-absent operand (newline/`;`/`}`/EOF) yields `None`, and a
+                    // non-numeric operand fails the `usize` parse — both are the hard
+                    // `InvalidInstances` fault, mirroring the `autostart` scalar idiom.
+                    // Only the shape (whole number) is enforced here; the `1..=MAX`
+                    // range is `validate`'s job (ADR-0047 decision #6).
+                    "instances" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        match raw.as_deref().and_then(|v| v.parse::<usize>().ok()) {
+                            Some(n) => instances = n,
+                            None => {
+                                return Err(ConfigError::InvalidInstances {
+                                    value: raw.unwrap_or_default(),
+                                    line: tok.line,
+                                })
+                            }
+                        }
+                    }
                     other => {
                         let key = other.to_string();
                         self.cur.bump();
@@ -945,6 +974,7 @@ impl<'t> Productions<'t> {
             work_dir_line: saw_work_dir.or(saw_root),
             trigger,
             autostart,
+            instances,
             env,
             sandbox,
             init,

@@ -338,6 +338,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::DuplicateEnvKey { .. } => "DuplicateEnvKey",
         ConfigError::InvalidStepProp { .. } => "InvalidStepProp",
         ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
+        ConfigError::InvalidInstances { .. } => "InvalidInstances",
         ConfigError::ConflictingServiceKeys { .. } => "ConflictingServiceKeys",
         ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
         ConfigError::GuardNotCommand { .. } => "GuardNotCommand",

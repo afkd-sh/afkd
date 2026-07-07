@@ -4181,6 +4181,29 @@ from . import helper
     }
 
     #[test]
+    fn reconcile_instance_count_change_is_ordinary_add_remove() {
+        // ADR-0047: a changed `instances` count maps onto reconcile as plain
+        // add/remove of the suffixed copies — no reconcile code knows `instances`.
+        // `4→6` adds `bosse (5)`, `bosse (6)`; `6→3` drops `bosse (4..6)`.
+        let svc = |n: usize| {
+            format!(
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+            )
+        };
+        let four = cor(&svc(4));
+        let six = load_src(&svc(6));
+        let mut r = reconcile(&four, &six, &running(&[]));
+        r.added.sort();
+        assert_eq!(r.added, vec!["bosse (5)", "bosse (6)"]);
+
+        let six = cor(&svc(6));
+        let three = load_src(&svc(3));
+        let mut r = reconcile(&six, &three, &running(&[]));
+        r.dropped.sort();
+        assert_eq!(r.dropped, vec!["bosse (4)", "bosse (5)", "bosse (6)"]);
+    }
+
+    #[test]
     fn reconcile_present_in_both_replaces_recipe() {
         let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
         let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x2" } }"#);

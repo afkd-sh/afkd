@@ -22,6 +22,19 @@ use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
 use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
 
+/// The inclusive upper bound on a service's `instances N` count (ADR-0047 decision
+/// #6). Held as a named constant so raising the cap is a one-line bump; `0` and
+/// anything above this are hard `InvalidInstances` faults. Referenced by
+/// [`crate::error::ConfigError::InvalidInstances`]'s message/hint too.
+pub(crate) const MAX_INSTANCES: usize = 10;
+
+/// The two env vars baked onto each expanded instance copy's `env` baseline
+/// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
+/// is the 1-based index matching the visible `(N)` name suffix; `AFKD_INSTANCE_COUNT`
+/// is the total count.
+const ENV_INSTANCE: &str = "AFKD_INSTANCE";
+const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
+
 /// Validate the merged configuration and lower it into a [`Config`], returning it
 /// paired with any non-fatal [`ConfigWarning`]s (currently deprecated `service`-key
 /// spellings) the load raised.
@@ -97,11 +110,24 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
     reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
-    // Must run over the raw services before `lower_services` consumes the vec: the
-    // lowered `Service` drops the "was `work_dir` declared" signal (by design), so the
-    // absoluteness rule can only distinguish a declared relative path from the
-    // absent-key default `.` here.
+    // Capture each authored service's `instances` count keyed by name before
+    // `lower_services` moves the vec: the lowered `Service` is deliberately
+    // instance-ignorant (ADR-0047 decision #1), so the count can only be read off the
+    // raw services here. Names are unique on the clean path where the `Config` is
+    // actually built (a duplicate is a `check_unique_names` fault, and expansion runs
+    // only when `errors.is_empty()`), so the last-write-wins collapse is harmless.
+    let instance_counts: HashMap<String, usize> = raw
+        .services
+        .iter()
+        .map(|s| (s.name.clone(), s.instances))
+        .collect();
+    // Both must run over the raw services before `lower_services` consumes the vec:
+    // the lowered `Service` drops the "was `work_dir` declared" signal (by design), so
+    // the absoluteness rule can only distinguish a declared relative path from the
+    // absent-key default `.` here; and the `instances` bounds fault must cite the one
+    // authored block, not the N in-memory copies (decision #7).
     reject_relative_service_work_dir(&raw.services, &mut errors);
+    reject_bad_instances(&raw.services, &mut errors);
     let services = lower_services(raw.services, &mut errors);
     reject_unknown_properties(&raw.unknown_props, &mut errors);
     reject_break_escaping_parallel(&raw.workflows, &services, &mut errors);
@@ -139,7 +165,11 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         // needs no origin file.
         Some(Config {
             workflows: raw.workflows.into_iter().map(|l| l.item).collect(),
-            services: services.into_iter().map(|l| l.item).collect(),
+            // ADR-0047: the very last step on the clean-config path — each authored
+            // service becomes N byte-identical copies. All prior validation ran over
+            // the single authored block (decision #7); nothing downstream sees
+            // `instances` (decision #1).
+            services: expand_instances(services, &instance_counts),
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
             sparkline_style,
@@ -551,6 +581,71 @@ fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Fi
             }
         }
     }
+}
+
+/// Reject each service whose `instances N` count is outside the accepted range
+/// (`1..=MAX_INSTANCES`) — `0` (nothing to run) or `> MAX_INSTANCES` (ADR-0047
+/// decision #6). Static and config-only: it reads the parsed count, never the
+/// filesystem or environment. Runs over the **raw** services (one per authored
+/// block) so the `InvalidInstances` fault cites the single block at its source line,
+/// never the N in-memory copies (decision #7), and before `lower_services` moves the
+/// vec (`[[validate-consumes-raw-services]]`).
+fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
+    for svc in services {
+        if svc.instances == 0 || svc.instances > MAX_INSTANCES {
+            errors.push(Finding {
+                file: svc.file.clone(),
+                error: ConfigError::InvalidInstances {
+                    value: svc.instances.to_string(),
+                    line: svc.line,
+                },
+            });
+        }
+    }
+}
+
+/// Materialize each lowered service into its `instances` copies (ADR-0047) — the
+/// final transformation on the clean-config path, after all validation ran over the
+/// single authored block. A count of `1` (or absent, the default) pushes the service
+/// unchanged; `N >= 2` pushes N byte-identical copies named `base (1)…(N)` (1-based,
+/// space + parens, decision #2), each with two extra `env` bindings baked onto its
+/// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
+/// (decision #5). Every other field — `line`, `root`, `trigger`, `autostart`,
+/// `sandbox`, `init`, `on_trigger`, `cleanup` — is cloned verbatim; the shared
+/// authored `line` keeps all copies going stale/reload together under reconcile
+/// (`[[effectivedef-includes-source-line]]`). Counts come from `counts` (keyed by the
+/// authored name), defaulting to `1` for any service not present.
+fn expand_instances(
+    services: Vec<Located<Service>>,
+    counts: &HashMap<String, usize>,
+) -> Vec<Service> {
+    let mut out = Vec::with_capacity(services.len());
+    for located in services {
+        let svc = located.item;
+        let count = counts.get(&svc.name).copied().unwrap_or(1);
+        if count <= 1 {
+            // `instances 1` / absent ⇒ byte-for-byte today's service (decision #3):
+            // no suffix, no injected vars.
+            out.push(svc);
+            continue;
+        }
+        for i in 1..=count {
+            let mut copy = svc.clone();
+            copy.name = format!("{} ({i})", svc.name);
+            copy.env.push(EnvBinding {
+                name: ENV_INSTANCE.to_string(),
+                value: i.to_string(),
+                line: svc.line,
+            });
+            copy.env.push(EnvBinding {
+                name: ENV_INSTANCE_COUNT.to_string(),
+                value: count.to_string(),
+                line: svc.line,
+            });
+            out.push(copy);
+        }
+    }
+    out
 }
 
 /// The path atoms a `read_only`/`read_write` settings value carries: a scalar is
@@ -2018,5 +2113,190 @@ mod tests {
         assert!(outcome.errors.is_empty());
         assert!(outcome.warnings.is_empty());
         assert!(outcome.config.is_some());
+    }
+
+    // --- ADR-0047 service `instances N` property --------------------------------
+
+    /// The value bound to `name` in a service's `env` baseline, if any.
+    fn env_of<'a>(svc: &'a Service, name: &str) -> Option<&'a str> {
+        svc.env
+            .iter()
+            .find(|b| b.name == name)
+            .map(|b| b.value.as_str())
+    }
+
+    #[test]
+    fn instances_expands_to_n_suffixed_copies_with_identical_bodies() {
+        // Decisions #1 (pure expansion) + #2 (naming): `instances 4` materializes
+        // exactly four services `bosse (1)…(4)`, 1-based, space + parens, and every
+        // body field is byte-identical across the copies.
+        let cfg = load(
+            r#"
+            service bosse {
+              instances 4
+              work_dir "/repo"
+              autostart false
+              trigger interval { every 1h }
+              init { run_cmd "setup" }
+              on_trigger { run_cmd "work" }
+              cleanup { run_cmd "teardown" }
+            }
+            "#,
+        )
+        .unwrap();
+        let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["bosse (1)", "bosse (2)", "bosse (3)", "bosse (4)"]);
+        // Bodies are byte-identical to the first copy (comparing everything but the
+        // per-copy `name` and the injected `env` vars).
+        let first = &cfg.services[0];
+        for copy in &cfg.services[1..] {
+            assert_eq!(copy.line, first.line);
+            assert_eq!(copy.root, first.root);
+            assert_eq!(copy.trigger, first.trigger);
+            assert_eq!(copy.autostart, first.autostart);
+            assert_eq!(copy.sandbox, first.sandbox);
+            assert_eq!(copy.init, first.init);
+            assert_eq!(copy.on_trigger, first.on_trigger);
+            assert_eq!(copy.cleanup, first.cleanup);
+        }
+    }
+
+    #[test]
+    fn instances_one_and_absent_are_byte_for_byte_todays_service() {
+        // Decision #3: `instances 1` and an absent key both yield a single service
+        // named `bosse` (no suffix) with NO injected `AFKD_INSTANCE` var.
+        for src in [
+            r#"service bosse { instances 1; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+            r#"service bosse { trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+        ] {
+            let cfg = load(src).unwrap();
+            assert_eq!(cfg.services.len(), 1, "for {src:?}");
+            assert_eq!(cfg.services[0].name, "bosse", "for {src:?}");
+            assert_eq!(
+                env_of(&cfg.services[0], "AFKD_INSTANCE"),
+                None,
+                "for {src:?}"
+            );
+            assert_eq!(
+                env_of(&cfg.services[0], "AFKD_INSTANCE_COUNT"),
+                None,
+                "for {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_instance_copy_gets_its_index_and_count_env_vars() {
+        // Decision #5: every expanded copy's `env` carries `AFKD_INSTANCE` (1-based,
+        // matching its suffix) and `AFKD_INSTANCE_COUNT` (the total N). The copy→spawn
+        // hop is already covered by the service_env baseline test in the system crate,
+        // since these are ordinary `service_env` bindings.
+        let cfg = load(
+            r#"service bosse { instances 3; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+        )
+        .unwrap();
+        for (idx, svc) in cfg.services.iter().enumerate() {
+            let one_based = (idx + 1).to_string();
+            assert_eq!(env_of(svc, "AFKD_INSTANCE"), Some(one_based.as_str()));
+            assert_eq!(env_of(svc, "AFKD_INSTANCE_COUNT"), Some("3"));
+        }
+        // Spot-check: copy `(2)` reads `AFKD_INSTANCE=2`.
+        assert_eq!(cfg.services[1].name, "bosse (2)");
+        assert_eq!(env_of(&cfg.services[1], "AFKD_INSTANCE"), Some("2"));
+    }
+
+    #[test]
+    fn instances_out_of_range_is_a_config_error() {
+        // Decision #6: `0` and `> super::MAX_INSTANCES` are hard `InvalidInstances` faults; the
+        // boundary values `1` and `super::MAX_INSTANCES` load cleanly.
+        for n in [0, super::MAX_INSTANCES + 1] {
+            let src = format!(
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+            );
+            match load(&src).unwrap_err() {
+                ConfigError::InvalidInstances { value, .. } => assert_eq!(value, n.to_string()),
+                other => panic!("expected InvalidInstances for {n}, got {other:?}"),
+            }
+        }
+        for n in [1, super::MAX_INSTANCES] {
+            let src = format!(
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+            );
+            assert!(load(&src).is_ok(), "instances {n} should be accepted");
+        }
+    }
+
+    #[test]
+    fn instances_bounds_message_is_numeric_not_boolean() {
+        // Drift-A guard: the bounds fault renders a numeric message, NOT the
+        // boolean-hardcoded `InvalidServiceProp` one ("isn't a boolean").
+        let err = load(
+            r#"service bosse { instances 0; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+        )
+        .unwrap_err();
+        let msg = err.card_message();
+        assert!(msg.contains("whole number"), "message was: {msg}");
+        assert!(!msg.contains("boolean"), "message was: {msg}");
+    }
+
+    #[test]
+    fn instances_non_numeric_or_absent_value_is_a_config_error() {
+        // A non-numeric operand and a bare `instances` with no value are each a hard
+        // `InvalidInstances` fault (parse-shape reuses the same variant).
+        for (src, value) in [
+            (
+                r#"service bosse { instances abc trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+                "abc",
+            ),
+            (
+                "service bosse { instances\n trigger interval { every 1h } on_trigger { run_cmd \"x\" } }",
+                "",
+            ),
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidInstances { value: got, .. } => {
+                    assert_eq!(got, value, "for source {src:?}")
+                }
+                other => panic!("expected InvalidInstances for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_fault_under_instances_is_reported_once_at_the_authored_block() {
+        // Decision #7: validation runs pre-expansion, so a body fault on a service with
+        // `instances 3` yields EXACTLY ONE finding (at the authored block), not three.
+        // Driven through the collecting surface so every finding accumulates.
+        let outcome = collect(
+            "service bosse {\n\
+             instances 3\n\
+             trigger interval { every 1h }\n\
+             env { 1bad \"v\" }\n\
+             on_trigger { run_cmd \"x\" }\n\
+             }\n",
+        );
+        let bad: Vec<_> = outcome
+            .errors
+            .iter()
+            .filter(|f| matches!(f.error, ConfigError::BadEnvName { .. }))
+            .collect();
+        assert_eq!(bad.len(), 1, "{:?}", outcome.errors);
+    }
+
+    #[test]
+    fn a_hand_declared_name_colliding_with_an_expanded_copy_is_a_duplicate() {
+        // #Collision (Drift B): two same-base `service bosse` blocks are caught
+        // pre-expansion by the existing duplicate-name guard — no new collision code.
+        let err = load(
+            r#"
+            service bosse { instances 2; trigger interval { every 1h } on_trigger { run_cmd "x" } }
+            service bosse { trigger interval { every 1h } on_trigger { run_cmd "y" } }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition { name, .. } => assert_eq!(name, "bosse"),
+            other => panic!("expected DuplicateDefinition, got {other:?}"),
+        }
     }
 }

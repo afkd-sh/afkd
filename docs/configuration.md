@@ -58,6 +58,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `cleanup`      | `{ <steps> }`                  | runs once at service stop                      |
 | `env`          | `{ <bindings> }`               | service-level environment baseline             |
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
+| `instances`    | `N` (1–10)                     | materialize N independent copies `name (1)…(N)`; each copy's `env` gets `AFKD_INSTANCE` (1-based) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars) |
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.

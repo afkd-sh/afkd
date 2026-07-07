@@ -395,6 +395,24 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A service's `instances N` property named a count outside the accepted range
+    /// (`1..=MAX_INSTANCES`), or a non-numeric / absent operand (ADR-0047). A
+    /// load-time error in the same shape as the `autostart` prop fault above — a
+    /// hard fault, not a warning, carrying the offending value and the authored
+    /// line. It is a sibling of [`ConfigError::InvalidServiceProp`] rather than a
+    /// reuse of it because that variant's message is hardcoded to "is not a
+    /// boolean"; a numeric prop needs a numeric message.
+    #[error(
+        "invalid instances value on service: `{value}` must be a whole number from 1 to {} (line {line})",
+        crate::validate::MAX_INSTANCES
+    )]
+    InvalidInstances {
+        /// The offending value as written (empty when none was given).
+        value: String,
+        /// Line on which the `instances` key appears.
+        line: usize,
+    },
+
     /// Two mutually-exclusive props were both set on one command step — currently
     /// `run_cmd`'s `detached` together with `timeout` (ADR-0040 OQ3). A detached
     /// step never waits, so a `timeout` deadline could never fire; rather than
@@ -585,6 +603,7 @@ impl ConfigError {
             | ConfigError::InvalidStepProp { line, .. }
             | ConfigError::ConflictingServiceKeys { line, .. }
             | ConfigError::InvalidServiceProp { line, .. }
+            | ConfigError::InvalidInstances { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
             | ConfigError::GuardNotCommand { line, .. }
             | ConfigError::DuplicateSparklineStyle {
@@ -707,6 +726,12 @@ impl ConfigError {
             ConfigError::InvalidServiceProp { prop, value, .. } => {
                 format!("{prop} `{value}` isn't a boolean")
             }
+            ConfigError::InvalidInstances { value, .. } => {
+                format!(
+                    "instances `{value}` must be a whole number from 1 to {}",
+                    crate::validate::MAX_INSTANCES
+                )
+            }
             ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
                 format!("{step}: `{a}` and `{b}` conflict")
             }
@@ -793,6 +818,9 @@ impl ConfigError {
             ConfigError::InvalidStepProp { .. } => "use e.g. 30s, 5m, 2h".to_string(),
             ConfigError::ConflictingServiceKeys { preferred, .. } => format!("keep `{preferred}`"),
             ConfigError::InvalidServiceProp { .. } => "use yes/no/true/false".to_string(),
+            ConfigError::InvalidInstances { .. } => {
+                format!("set instances to 1–{}", crate::validate::MAX_INSTANCES)
+            }
             ConfigError::MutuallyExclusiveProps { b, .. } => {
                 format!("a detached step never waits; drop `{b}`")
             }
@@ -1041,6 +1069,10 @@ mod tests {
             ConfigError::InvalidServiceProp {
                 prop: "autostart",
                 value: "maybe".into(),
+                line: 1,
+            },
+            ConfigError::InvalidInstances {
+                value: "0".into(),
                 line: 1,
             },
             ConfigError::MutuallyExclusiveProps {
