@@ -1,7 +1,7 @@
-//! Drive scaffolding shared by both GitLab triggers (ADR-0041): the in-flight slot
-//! discipline, the env/scratch spellings, the credentials-env builder, the
-//! lifecycle-action executor over the [`GitlabClient`] seam, and the native
-//! assignee + `afkd::claimed`-label claim with its pure race decision.
+//! Drive scaffolding shared by both GitLab triggers (ADR-0041): the env/scratch
+//! spellings, the credentials-env builder, the lifecycle-action executor over the
+//! [`GitlabClient`] seam, and the native assignee + `afkd::claimed`-label claim with
+//! its pure race decision.
 //!
 //! These are vendor-internal names and decisions — the engine names none of them
 //! (ADR-0006). The two triggers differ only in their eligibility/watermark logic
@@ -13,7 +13,7 @@
 //! note-author watermark (in the triggers) compare usernames. This is the one deep
 //! divergence from Gitea's login-only `me: &str`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Project, User};
@@ -65,27 +65,11 @@ pub fn unit_key(project: &Project, iid: u64) -> String {
     format!("{}#{iid}", project.raw())
 }
 
-/// Lock a mutex, recovering the guard if a previous holder panicked (the set is
-/// plain data, so a poisoned lock carries no torn invariant).
+/// Lock a mutex, recovering the guard if a previous holder panicked (the guarded
+/// state is plain data, so a poisoned lock carries no torn invariant). Used by the
+/// triggers' test doubles to serialize their scripted state.
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Holds a unit's in-flight slot for the duration of its run, releasing it on drop.
-/// As an RAII guard it frees the slot on *every* exit path — normal return and
-/// unwind alike — so a panic can never permanently consume the only slot under
-/// `max_in_flight = 1`.
-pub struct SlotGuard<'a> {
-    /// The shared in-flight set the slot lives in.
-    pub in_flight: &'a Mutex<HashSet<String>>,
-    /// This unit's key in that set.
-    pub key: String,
-}
-
-impl Drop for SlotGuard<'_> {
-    fn drop(&mut self) {
-        lock(self.in_flight).remove(&self.key);
-    }
 }
 
 /// Reduce a unit key to a slug safe for a scratch dir / run token name.

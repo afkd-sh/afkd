@@ -66,8 +66,6 @@ pub struct BoardConfig {
     pub token: String,
     /// Named list new tasks are drawn from (empty when not given).
     pub pick_from: String,
-    /// How many tasks are worked at once; defaults to one.
-    pub max_in_flight: u32,
     /// How many attempts are made per task; defaults to one.
     pub max_attempts: u32,
     /// How often the board is polled; defaults to ten seconds.
@@ -93,7 +91,6 @@ impl std::fmt::Debug for BoardConfig {
             .field("api_key", &redact(&self.api_key))
             .field("token", &redact(&self.token))
             .field("pick_from", &self.pick_from)
-            .field("max_in_flight", &self.max_in_flight)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
             .field("on_pick", &self.on_pick)
@@ -111,7 +108,6 @@ const ALLOWED_KEYS: &[&str] = &[
     "api_key",
     "token",
     "pick_from",
-    "max_in_flight",
     "max_attempts",
     "poll_interval",
     "on_pick",
@@ -143,7 +139,6 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .opt_scalar("pick_from")
             .unwrap_or_default()
             .to_string(),
-        max_in_flight: settings.opt_u32("max_in_flight", 1)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
         on_pick: parse_actions(settings.block("on_pick"))?,
@@ -334,7 +329,6 @@ mod tests {
     fn defaults_apply_when_settings_absent() {
         // The now-required creds are present; every *other* key defaults.
         let cfg = board_config(&SettingsTree::from_entries(creds())).expect("valid");
-        assert_eq!(cfg.max_in_flight, 1);
         assert_eq!(cfg.max_attempts, 1);
         assert_eq!(cfg.poll_interval, Duration::from_secs(10));
         assert!(cfg.on_pick.is_empty());
@@ -347,14 +341,14 @@ mod tests {
             scalar("api_key", "k"),
             scalar("token", "t"),
             scalar("pick_from", "Up for Grabs"),
-            scalar("max_in_flight", "2"),
+            scalar("max_attempts", "2"),
             scalar("poll_interval", "30s"),
         ]))
         .expect("valid");
         assert_eq!(cfg.board_id, "BID");
         assert_eq!(cfg.api_key, "k");
         assert_eq!(cfg.pick_from, "Up for Grabs");
-        assert_eq!(cfg.max_in_flight, 2);
+        assert_eq!(cfg.max_attempts, 2);
         assert_eq!(cfg.poll_interval, Duration::from_secs(30));
     }
 
@@ -515,15 +509,15 @@ mod tests {
     }
 
     #[test]
-    fn malformed_max_in_flight_faults() {
-        // A bad `max_in_flight` faults on THAT key even though the creds are also absent
+    fn malformed_max_attempts_faults() {
+        // A bad `max_attempts` faults on THAT key even though the creds are also absent
         // (the cred check runs LAST — D5 ordering), so the fixture needs no creds.
         let err = board_config(&SettingsTree::from_entries(vec![scalar(
-            "max_in_flight",
+            "max_attempts",
             "lots",
         )]))
         .unwrap_err();
-        assert_eq!(err.key, "max_in_flight");
+        assert_eq!(err.key, "max_attempts");
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //! service's [`afkd_engine::step::StepsRunner`]; [`GithubPrReviewTrigger`] polls
 //! the bot's own open pull requests and re-fires whenever a human leaves feedback
 //! newer than the bot's last word. Both reflect lifecycle back via GitHub's native
-//! assignee/label/state primitives and enforce `max_in_flight` with the same
-//! in-flight `HashSet` + `SlotGuard` discipline `crates/gitea` uses.
+//! assignee/label/state primitives. Each trigger's `drive` is strictly serial —
+//! one claimed unit runs to completion before the next poll (no fan-out), the same
+//! model `crates/gitea` uses.
 //!
 //! The network REST mapping lives behind a mockable [`client::GithubClient`] seam
 //! (with an in-memory `MockClient` for offline tests), so both triggers'

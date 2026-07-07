@@ -56,7 +56,6 @@ fn cfg(
         token: "PAT".into(),
         source_label: "afkd::ready".into(),
         author_me: false,
-        max_in_flight: 1,
         max_attempts,
         poll_interval: Duration::from_millis(1),
         on_pick,

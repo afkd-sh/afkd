@@ -51,8 +51,6 @@ pub struct GithubConfig {
     pub source_label: String,
     /// Restrict the PR-review trigger to the bot's own PRs (PR trigger only).
     pub author_me: bool,
-    /// How many work units run at once; defaults to one.
-    pub max_in_flight: u32,
     /// How many attempts are made per unit; defaults to one.
     pub max_attempts: u32,
     /// How often the forge is polled; defaults to thirty seconds.
@@ -76,7 +74,6 @@ impl std::fmt::Debug for GithubConfig {
             .field("token", &redact(&self.token))
             .field("source_label", &self.source_label)
             .field("author_me", &self.author_me)
-            .field("max_in_flight", &self.max_in_flight)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
             .field("on_pick", &self.on_pick)
@@ -92,7 +89,6 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "repo",
     "token",
     "source_label",
-    "max_in_flight",
     "max_attempts",
     "poll_interval",
     "on_pick",
@@ -107,7 +103,6 @@ const ALLOWED_PR_KEYS: &[&str] = &[
     "repo",
     "token",
     "author_me",
-    "max_in_flight",
     "max_attempts",
     "poll_interval",
     "on_pick",
@@ -158,7 +153,6 @@ fn shared_config(settings: &SettingsTree) -> Result<GithubConfig, SettingsError>
         token: settings.opt_scalar("token").unwrap_or_default().to_string(),
         source_label: String::new(),
         author_me: false,
-        max_in_flight: settings.opt_u32("max_in_flight", 1)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(30))?,
         on_pick: parse_actions(settings.block("on_pick"))?,
@@ -279,17 +273,15 @@ mod tests {
             scalar("repo", "acme/widgets"),
             scalar("token", "PAT"),
             scalar("source_label", "afkd/ready"),
-            scalar("max_in_flight", "2"),
+            scalar("max_attempts", "2"),
             scalar("poll_interval", "1m"),
         ]))
         .expect("valid");
         assert_eq!(cfg.host, "github.com");
         assert_eq!(cfg.repo, "acme/widgets");
         assert_eq!(cfg.source_label, "afkd/ready");
-        assert_eq!(cfg.max_in_flight, 2);
+        assert_eq!(cfg.max_attempts, 2);
         assert_eq!(cfg.poll_interval, Duration::from_secs(60));
-        // Unspecified attempts default to one.
-        assert_eq!(cfg.max_attempts, 1);
     }
 
     #[test]
@@ -423,20 +415,20 @@ mod tests {
     }
 
     #[test]
-    fn malformed_max_in_flight_faults() {
+    fn malformed_max_attempts_faults() {
         let err = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
-            scalar("max_in_flight", "lots"),
+            scalar("max_attempts", "lots"),
         ]))
         .unwrap_err();
-        assert_eq!(err.key, "max_in_flight");
+        assert_eq!(err.key, "max_attempts");
     }
 
     #[test]
     fn token_is_required_present_ok_absent_faults() {
         // AC F: the forge `token` is required. Present ⇒ Ok; absent ⇒ a `SettingsError`
         // on `token`, reported at the block line (never `0`). The cred check runs LAST,
-        // so a bad `max_in_flight` preempts an absent token.
+        // so a bad `max_attempts` preempts an absent token.
         assert!(issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
             scalar("token", "PAT")
@@ -451,9 +443,9 @@ mod tests {
         assert_eq!(err.line, 4, "the block line, never 0");
         let earlier = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
-            scalar("max_in_flight", "lots"),
+            scalar("max_attempts", "lots"),
         ]))
         .unwrap_err();
-        assert_eq!(earlier.key, "max_in_flight");
+        assert_eq!(earlier.key, "max_attempts");
     }
 }

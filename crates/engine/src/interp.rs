@@ -888,11 +888,11 @@ impl<'a> Interpreter<'a> {
     /// Run an `in_parallel` block: each direct child step is one concurrent
     /// branch, joined fail-fast (ADR-0009 §4/§8).
     ///
-    /// This is the Trello trigger's `std::thread::scope` + `scope.spawn` + join
-    /// shape (`crates/trello/src/trigger.rs`) one level down — fanning *steps
-    /// within a run* instead of *units within a drive*. `scope` lets each branch
-    /// borrow the interpreter's seams and the per-branch context without `Arc`;
-    /// the `Worker`/`Clock` seams are `Sync` for exactly this.
+    /// A `std::thread::scope` + `scope.spawn` + join shape, fanning *steps within a
+    /// run*. (Triggers themselves are strictly serial — one unit at a time — so this
+    /// step is the only fan-out left in the engine.) `scope` lets each branch borrow
+    /// the interpreter's seams and the per-branch context without `Arc`; the
+    /// `Worker`/`Clock` seams are `Sync` for exactly this.
     ///
     /// **Outcome.** All branches `Proceed` (a branch `Break` — only reachable via
     /// a `run_workflow` body, never a lexical `break`, which is a load-time error

@@ -203,7 +203,6 @@ the provider layer.
 | `token`         | `"<token>"`          | Trello token                           |
 | `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
-| `max_in_flight` | `<n>`                | default `1`                            |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`                          |
 | `on_pick`       | `{ <actions> }`      | card-lifecycle actions when work starts |
@@ -219,7 +218,7 @@ The actions inside an `on_pick` / `on_done` / `on_fail` block are:
 | `archive`                           | archive the card                        |
 
 **Cadence.** **Polls** the board every `poll_interval` and fires for cards in
-`pick_from`; `max_in_flight` bounds how many cards are worked at once and
+`pick_from`; a service works **one card at a time, to completion**, and
 `max_attempts` bounds the retries per card. The lifecycle blocks move, complete,
 or archive the card as work starts, finishes, or fails.
 
@@ -249,7 +248,6 @@ provider trigger; its token stays in the provider layer.
 | `org`           | `"<org>"`         | every repository of an org; **exactly one** of `repo`/`org` |
 | `token`         | `"<token>"`       | personal access token                              |
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
-| `max_in_flight` | `<n>`             | default `1`                                         |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`)         |
 | `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -276,9 +274,9 @@ vocabulary from trello's — they act through Gitea's native primitives:
 
 **Cadence.** Polls the forge every `poll_interval` for open issues — optionally
 narrowed to those carrying `source_label` — across a single `repo` or every repo
-of an `org`; `max_in_flight` bounds concurrency and `max_attempts` bounds the
-per-issue retries. The `on_*` actions are applied to the issue as work begins,
-finishes, or fails.
+of an `org`; a service works **one issue at a time, to completion**, and
+`max_attempts` bounds the per-issue retries. The `on_*` actions are applied to the
+issue as work begins, finishes, or fails.
 
 ```conf
 trigger gitea {
@@ -299,9 +297,9 @@ human leaves feedback newer than the bot's last word, for an automated
 review loop.
 
 It takes the **same shared keys, lifecycle blocks, and `repo`/`org` "exactly one"
-rule and defaults** (`max_in_flight` `1`, `max_attempts` `1`, `poll_interval`
-`30s`) as [`gitea`](#gitea-issues) above. The one difference is the key it adds
-in place of `source_label`:
+rule and defaults** (`max_attempts` `1`, `poll_interval` `30s`) as
+[`gitea`](#gitea-issues) above. The one difference is the key it adds in place of
+`source_label`:
 
 | Key         | Value    | Notes                                                       |
 |-------------|----------|-------------------------------------------------------------|
@@ -336,7 +334,6 @@ shared forge abstraction (ADR-0041).
 | `project`       | `"<id-or-path>"`  | **required**: a numeric id or a path-with-namespace (`group/widgets`) |
 | `token`         | `"<token>"`       | personal/project access token (`PRIVATE-TOKEN`)    |
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
-| `max_in_flight` | `<n>`             | default `1`                                         |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s`                                      |
 | `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -374,10 +371,10 @@ trigger gitlab {
 Fires on open merge requests — optionally only the bot's own — and re-fires when a
 human leaves a note newer than the bot's last word, for an automated review loop.
 
-It takes the **same shared keys, lifecycle blocks, and defaults** (`max_in_flight`
-`1`, `max_attempts` `1`, `poll_interval` `30s`) and the required single `project`
-as [`gitlab`](#gitlab-issues) above. The one difference is the key it adds in place
-of `source_label`:
+It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
+`1`, `poll_interval` `30s`) and the required single `project` as
+[`gitlab`](#gitlab-issues) above. The one difference is the key it adds in place of
+`source_label`:
 
 | Key         | Value    | Notes                                                       |
 |-------------|----------|-------------------------------------------------------------|
@@ -408,7 +405,6 @@ stays in the provider layer. Independent of the Gitea provider (ADR-0041).
 | `repo`          | `"owner/name"`    | **required**: a single repository                  |
 | `token`         | `"<token>"`       | personal access token (`Authorization: Bearer`)    |
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
-| `max_in_flight` | `<n>`             | default `1`                                         |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s`                                      |
 | `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -445,8 +441,8 @@ trigger github {
 Fires on open pull requests — optionally only the bot's own — and re-fires when a
 human leaves feedback newer than the bot's last word, for an automated review loop.
 
-It takes the **same shared keys, lifecycle blocks, and defaults** (`max_in_flight`
-`1`, `max_attempts` `1`, `poll_interval` `30s`) and the required single `repo` as
+It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
+`1`, `poll_interval` `30s`) and the required single `repo` as
 [`github`](#github-issues) above. The one difference is the key it adds in place of
 `source_label`:
 

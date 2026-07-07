@@ -1,11 +1,11 @@
 //! The card-board trigger: an effectful provider adapter implementing the engine's
 //! [`Trigger`] seam (ADR-0005 decision 6).
 //!
-//! It polls a board through the mockable [`BoardClient`] seam and, when there is
-//! capacity, launches one card as a tracked background unit. Its logic — the
-//! comment-based claim lock, attempt counting, lifecycle actions, the in-flight
-//! set — is unit-tested with no network by driving it against an in-memory mock
-//! board (`board::MockBoard`) and a fake clock.
+//! It polls a board through the mockable [`BoardClient`] seam and, on each poll,
+//! claims one source card and runs it to completion inline before polling again —
+//! strictly one card at a time, no fan-out. Its logic — the comment-based claim
+//! lock, attempt counting, lifecycle actions — is unit-tested with no network by
+//! driving it against an in-memory mock board (`board::MockBoard`) and a fake clock.
 //!
 //! Work is only ever *claimed from the source list*; a card already in the
 //! in-progress list is never picked up. That card may be a human's work, or one
@@ -19,8 +19,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -104,7 +103,6 @@ pub struct TrelloTrigger {
     poll_interval: Duration,
     settle: Duration,
     claim_lifetime: Duration,
-    max_in_flight: usize,
     max_attempts: u32,
     on_pick: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -152,7 +150,6 @@ impl TrelloTrigger {
             poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
-            max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
             on_pick: cfg.on_pick.clone(),
             on_done: cfg.on_done.clone(),
@@ -195,24 +192,13 @@ impl TrelloTrigger {
         self.report.service_error(msg);
     }
 
-    /// One poll's bookkeeping: when below the in-flight ceiling, claim the next
-    /// source card. Returns the unit to launch (already recorded in
-    /// `in_flight`), or `None`. A card already in progress is never picked up —
-    /// only cards this process can claim from the source list are worked, so a
-    /// human's in-progress card (or one a crashed run left mid-flight) is left
-    /// untouched. Board failures are logged with their stage and swallowed
-    /// (returning `None`).
-    fn poll(
-        &self,
-        clock: &dyn Clock,
-        stop: &StopToken,
-        in_flight: &Mutex<HashSet<String>>,
-    ) -> Option<Unit> {
-        let busy = lock(in_flight).clone();
-        if busy.len() >= self.max_in_flight {
-            return None;
-        }
-        match self.try_claim_next(clock, stop, &busy, in_flight) {
+    /// One poll's bookkeeping: claim the next source card. Returns the unit to
+    /// run, or `None`. A card already in progress is never picked up — only cards
+    /// this process can claim from the source list are worked, so a human's
+    /// in-progress card (or one a crashed run left mid-flight) is left untouched.
+    /// Board failures are logged with their stage and swallowed (returning `None`).
+    fn poll(&self, clock: &dyn Clock, stop: &StopToken) -> Option<Unit> {
+        match self.try_claim_next(clock, stop) {
             Ok(unit) => unit,
             Err(e) => {
                 self.log_board(&e);
@@ -227,12 +213,10 @@ impl TrelloTrigger {
         &self,
         clock: &dyn Clock,
         stop: &StopToken,
-        busy: &HashSet<String>,
-        in_flight: &Mutex<HashSet<String>>,
     ) -> Result<Option<Unit>, BoardError> {
         let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
         let cards = self.board.list_cards(&list_id)?;
-        let Some(card) = cards.into_iter().find(|c| !busy.contains(&c.id)) else {
+        let Some(card) = cards.into_iter().next() else {
             return Ok(None);
         };
 
@@ -257,7 +241,6 @@ impl TrelloTrigger {
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
             self.apply_actions(&self.on_pick, &card);
-            lock(in_flight).insert(card.id.clone());
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
             // just-posted claim is present but dropped by `is_afkd`; this
@@ -279,29 +262,16 @@ impl TrelloTrigger {
         }
     }
 
-    /// Run one unit, guaranteeing the in-flight slot is released on every exit
-    /// path. The [`SlotGuard`] frees the slot on both a normal return and an
-    /// unwind, so a panic anywhere in the run or wind-down can never strand the
-    /// only slot under `max_in_flight = 1`. A caught panic is surfaced as a
-    /// non-fire diagnostic (the loop keeps polling) rather than propagated to the
-    /// scope-join at shutdown. The `catch_unwind` runs inside a
+    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
+    /// poll loop keeps going rather than the panic propagating out of `drive`. The
+    /// `catch_unwind` runs inside a
     /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
     /// front-end's global panic hook stands down — the swallowed panic must not
     /// tear the live dashboard's terminal down mid-session.
-    fn run_unit(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        in_flight: &Mutex<HashSet<String>>,
-    ) {
-        let _slot = SlotGuard {
-            in_flight,
-            card_id: unit.card.id.clone(),
-        };
-        // `AssertUnwindSafe` is sound here: the only shared mutable state is the
-        // in-flight set, which is plain data behind `lock()`'s poison-recovering
-        // guard, so a panic leaves no torn invariant to observe.
+    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
+        // `AssertUnwindSafe` is sound here: the run touches no shared mutable
+        // state (the loop is strictly serial), so a panic leaves no torn
+        // invariant to observe.
         //
         // Mark this `catch_unwind` window as a recovery scope: the panic hook runs
         // mid-unwind, before the `Err` lands here, so an interactive front-end's
@@ -321,12 +291,10 @@ impl TrelloTrigger {
                 panic_message(payload.as_ref())
             ));
         }
-        // `_slot` drops here on both the Ok and Err paths, freeing the slot.
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle and lease release. Slot release is the caller's
-    /// [`SlotGuard`]'s job, so this never touches `in_flight`.
+    /// lifecycle and lease release.
     fn run_unit_inner(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
         let clean = self.run_attempts(runner, stop, unit);
         // Terminal lifecycle: run the moment's actions; release the lease only
@@ -472,21 +440,19 @@ impl TrelloTrigger {
 
 impl Trigger for TrelloTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
-        // Scoped threads: every launched unit is joined when the scope ends, so
-        // `drive` returns only once all in-flight work has drained.
-        thread::scope(|scope| loop {
+        // Strictly serial: each poll claims at most one card and runs it to
+        // completion inline before the next `wait`, so a service provably has one
+        // live unit at a time and `drive` returns only once the loop breaks.
+        loop {
             match clock.wait(self.poll_interval, stop) {
-                // Stop polling; the scope then drains in-flight units.
                 WaitOutcome::Interrupted => break,
                 WaitOutcome::Elapsed => {
-                    if let Some(unit) = self.poll(clock, stop, &in_flight) {
-                        let in_flight = &in_flight;
-                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight));
+                    if let Some(unit) = self.poll(clock, stop) {
+                        self.run_unit(runner, stop, &unit);
                     }
                 }
             }
-        });
+        }
     }
 }
 
@@ -506,28 +472,6 @@ fn sanitize(id: &str) -> String {
         "card".to_string()
     } else {
         slug
-    }
-}
-
-/// Lock a mutex, recovering the guard if a previous holder panicked (the set is
-/// plain data, so a poisoned lock carries no torn invariant).
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Holds a unit's in-flight slot for the duration of its run, releasing it on
-/// drop. As an RAII guard it frees the slot on *every* exit path — normal return
-/// and unwind alike — so a panic can never permanently consume the only slot
-/// under `max_in_flight = 1`. `lock()` recovers a poisoned mutex, so the removal
-/// still lands even if the panic happened while the set's lock was held.
-struct SlotGuard<'a> {
-    in_flight: &'a Mutex<HashSet<String>>,
-    card_id: String,
-}
-
-impl Drop for SlotGuard<'_> {
-    fn drop(&mut self) {
-        lock(self.in_flight).remove(&self.card_id);
     }
 }
 
@@ -852,9 +796,16 @@ mod tests {
     use crate::board::{Action, MockBoard};
     use crate::settings::ListPosition;
     use std::collections::VecDeque;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Instant, UNIX_EPOCH};
     use tempfile::TempDir;
+
+    /// Lock a mutex, recovering the guard if a previous holder panicked (the
+    /// scripted-double state is plain data, so a poisoned lock carries no torn
+    /// invariant). The doubles below serialize their state behind this.
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|p| p.into_inner())
+    }
 
     // --- Test doubles (the engine's are private to its crate). ---
 
@@ -948,7 +899,6 @@ mod tests {
     }
 
     fn cfg(
-        max_in_flight: u32,
         max_attempts: u32,
         on_pick: Vec<LifecycleAction>,
         on_done: Vec<LifecycleAction>,
@@ -961,7 +911,6 @@ mod tests {
             api_key: "k".into(),
             token: "t".into(),
             pick_from: "Up for Grabs".into(),
-            max_in_flight,
             max_attempts,
             poll_interval: Duration::from_secs(10),
             on_pick,
@@ -994,10 +943,6 @@ mod tests {
                 trigger,
             }
         }
-    }
-
-    fn empty_in_flight() -> Mutex<HashSet<String>> {
-        Mutex::new(HashSet::new())
     }
 
     // --- Pure helpers ---
@@ -1516,21 +1461,16 @@ mod tests {
     }
 
     #[test]
-    fn claim_wins_runs_on_pick_and_tracks_in_flight() {
-        let h = Harness::new(
-            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+    fn claim_wins_runs_on_pick() {
+        let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(!unit.claim_id.is_empty());
-        assert!(lock(&in_flight).contains("card1"));
         // on_pick moved the card into In Progress.
         assert!(h
             .board
@@ -1543,16 +1483,15 @@ mod tests {
     fn claim_captures_feedback_delta_on_the_unit() {
         // A human comment with no prior watermark is captured on the unit at
         // claim time; the just-posted claim comment is excluded from the delta.
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "h1", "please also fix the typo", 500);
         h.board.set_clock(1000);
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
         // The unit carries the full claim-read set; the delta is derived from it.
         let delta = feedback_comments(&unit.comments);
         let texts: Vec<&str> = delta.iter().map(|c| c.text.as_str()).collect();
@@ -1567,7 +1506,7 @@ mod tests {
 
     #[test]
     fn claim_loses_to_earlier_live_claim_and_deletes_own() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         // A rival's earlier, still-live claim already sits on the card.
         h.board
@@ -1575,10 +1514,8 @@ mod tests {
         h.board.set_clock(1000); // our claim posts later than the rival's
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
-        assert!(lock(&in_flight).is_empty());
+        assert!(h.trigger.poll(&clock, &stop).is_none());
         // Our own claim comment was deleted; the rival's remains.
         let ids: Vec<String> = h
             .board
@@ -1591,49 +1528,15 @@ mod tests {
 
     #[test]
     fn stale_rival_claim_lets_us_win() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "rival1", &claim_text("rival"), 10);
         h.board.set_clock(10 + 7200); // 2h later: rival aged out
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
-    }
-
-    #[test]
-    fn in_flight_card_is_not_claimed_again() {
-        let h = Harness::new(cfg(2, 1, vec![], vec![], vec![]), "me");
-        seed_source_card(&h.board, "card1");
-        h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
-        let stop = StopToken::new();
-        let in_flight = empty_in_flight();
-
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
-        // Second poll: the only card is already in flight, so nothing is claimed
-        // and no second claim comment is posted.
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
-        let claims = h
-            .board
-            .comments_on("card1")
-            .into_iter()
-            .filter(|c| is_claim(&c.text))
-            .count();
-        assert_eq!(claims, 1);
-    }
-
-    #[test]
-    fn max_in_flight_bounds_concurrency() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
-        seed_source_card(&h.board, "card1");
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("other".to_string()); // already at the ceiling
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
-        let stop = StopToken::new();
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        assert!(h.trigger.poll(&clock, &stop).is_some());
     }
 
     // --- A card already in progress is never picked up ---
@@ -1643,22 +1546,17 @@ mod tests {
         // Regression: the trigger must only claim from the source list. A card
         // sitting in the in-progress list (a human's work, or one a crashed run
         // left mid-flight) must be left untouched — never resumed.
-        let h = Harness::new(
-            cfg(1, 3, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+        let h = Harness::new(cfg(3, vec![move_to("In Progress")], vec![], vec![]), "me");
         h.board.add_list("Up for Grabs"); // source list: empty
         h.board.add_list("In Progress");
         h.board.add_card("In Progress", "card1", "T", "B");
         h.board.set_clock(1000);
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
         // Nothing to claim from the source list, so the poll yields no unit and
         // the in-progress card stays put and unclaimed.
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
-        assert!(lock(&in_flight).is_empty());
+        assert!(h.trigger.poll(&clock, &stop).is_none());
         assert!(h.board.comments_on("card1").is_empty());
     }
 
@@ -1680,20 +1578,14 @@ mod tests {
 
     #[test]
     fn attempts_stop_on_first_clean_and_post_markers_on_fault() {
-        let h = Harness::new(cfg(1, 3, vec![], vec![move_to("Review")], vec![]), "me");
+        let h = Harness::new(cfg(3, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         // Two attempts ran (fault, then clean); one marked failure comment.
         assert_eq!(runner.seen().len(), 2);
@@ -1712,26 +1604,19 @@ mod tests {
         assert!(acts
             .iter()
             .any(|a| matches!(a, Action::DeleteComment { comment, .. } if comment == "myclaim")));
-        assert!(!lock(&in_flight).contains("card1"));
     }
 
     #[test]
     fn all_attempts_failing_runs_on_fail_then_releases_lease() {
-        let h = Harness::new(cfg(1, 2, vec![], vec![], vec![move_to("Backlog")]), "me");
+        let h = Harness::new(cfg(2, vec![], vec![], vec![move_to("Backlog")]), "me");
         seed_source_card(&h.board, "card1");
         h.board.add_list("Backlog");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         let runner = ScriptRunner::new([Signal::Fault("a".into()), Signal::Fault("b".into())]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         assert_eq!(runner.seen().len(), 2);
         let acts = h.board.actions();
@@ -1753,7 +1638,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 1,
-                1,
                 vec![],
                 vec![move_to_at("Review", ListPosition::Bottom)],
                 vec![],
@@ -1764,15 +1648,9 @@ mod tests {
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         // The clean run reached on_done and moved the card to Review at the bottom.
         assert!(
@@ -1787,21 +1665,15 @@ mod tests {
 
     #[test]
     fn failed_terminal_action_leaves_the_lease_to_age_out() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![move_to("Review")], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         h.board.fail("move card"); // the on_done move fails
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         // The terminal move failed first, so the claim comment is NOT deleted.
         assert!(h
@@ -1820,20 +1692,14 @@ mod tests {
     fn run_unit_posts_ran_marker_on_release() {
         // At run end the durable `[afkd-ran]` watermark is posted and left in
         // place (the claim comment, by contrast, is deleted on lease release).
-        let h = Harness::new(cfg(1, 1, vec![], vec![move_to("Review")], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         let comments = h.board.comments_on("card1");
         // The watermark is present and not removed; the claim is gone.
@@ -1848,7 +1714,7 @@ mod tests {
         // Guards criterion 4: attempt budgeting is purely in-memory. Pre-existing
         // `[afkd-attempt]` markers (e.g. from a card moved back for rework) do
         // not eat into the fresh budget — a fault then a clean run both fire.
-        let h = Harness::new(cfg(1, 2, vec![], vec![move_to("Review")], vec![]), "me");
+        let h = Harness::new(cfg(2, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
@@ -1861,15 +1727,9 @@ mod tests {
             );
         }
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
 
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &claimed_unit("card1"),
-            &in_flight,
-        );
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         // The full in-memory budget ran (fault, then clean) despite three stale
         // attempt markers on the card.
@@ -1883,7 +1743,7 @@ mod tests {
 
     #[test]
     fn attempt_writes_task_text_and_env() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),
@@ -1924,7 +1784,7 @@ mod tests {
         // A non-empty comment set surfaces in the written brief: the standing
         // description, then the `## New comments` section with the comment text
         // role-labelled (no prior watermark, so the comment is "new").
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),
@@ -1947,18 +1807,17 @@ mod tests {
 
     #[test]
     fn a_poll_board_error_is_swallowed() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         h.board.fail("list cards");
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
         // No panic, no card.
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        assert!(h.trigger.poll(&clock, &stop).is_none());
         // After the transient failure clears, a later poll claims as normal.
         h.board.clear_failure();
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_some());
+        assert!(h.trigger.poll(&clock, &stop).is_some());
     }
 
     // --- The trigger's own diagnostics route to the sink + status signal -------
@@ -2068,15 +1927,14 @@ mod tests {
         // board poll error is delivered to the capturing sink as one `afkd:`-framed
         // Stderr line (never a raw terminal write — only the capture sees it) AND raises
         // exactly one non-fire `service_error`; no `fire_failed` is emitted.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         h.board.fail("list cards");
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&clock, &stop, &in_flight).is_none());
+        assert!(h.trigger.poll(&clock, &stop).is_none());
 
         let lines = h.captured();
         assert_eq!(lines.len(), 1);
@@ -2100,7 +1958,7 @@ mod tests {
         // (the interactive-scrollback stand-in), naming the card title, the
         // configured list name, and the effective placement (top *and* bottom).
         // The lines carry no error signal.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         h.board.add_list("In Progress");
         h.board.add_list("Review");
         let card = Card {
@@ -2134,7 +1992,7 @@ mod tests {
 
     #[test]
     fn mark_complete_logs_friendly_line() {
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
             title: "Ship it".into(),
@@ -2156,7 +2014,7 @@ mod tests {
 
     #[test]
     fn archive_logs_friendly_line() {
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
             title: "Old card".into(),
@@ -2179,7 +2037,7 @@ mod tests {
         // When an action fails, no success line is emitted and the existing
         // failure diagnostic still routes through `diagnose`/`log_board`: one
         // `afkd:`-framed Stderr line and exactly one non-fire `service_error`.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         h.board.add_list("In Progress");
         h.board.fail("move card");
         let card = Card {
@@ -2209,14 +2067,13 @@ mod tests {
         // Stretch: a won claim narrates a tagged line naming the card title,
         // routed through the same sink, with no error signal. `on_pick` is empty
         // here so the claim line is the only narration.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1"); // title "Title"
         h.board.set_clock(1000);
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        h.trigger.poll(&clock, &stop, &in_flight).expect("claimed");
+        h.trigger.poll(&clock, &stop).expect("claimed");
 
         let outs = stdout_lines(&h);
         assert_eq!(outs, vec![format!("{ACTION_TAG} claimed card \"Title\"")]);
@@ -2227,13 +2084,11 @@ mod tests {
     fn releasing_the_lease_logs_a_friendly_line() {
         // Stretch: releasing the lease narrates a tagged line naming the card
         // title. `on_done` is empty, so the only narration is the release line.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("card1".into());
         let unit = Unit {
             card: Card {
                 id: "card1".into(),
@@ -2246,8 +2101,7 @@ mod tests {
             delivered_upto: UNIX_EPOCH,
         };
 
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit, &in_flight);
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
 
         let outs = stdout_lines(&h);
         assert_eq!(
@@ -2257,45 +2111,33 @@ mod tests {
         assert!(h.events().is_empty());
     }
 
-    // --- In-flight slot release is guaranteed on every wind-down exit path -----
+    // --- The serial poll loop survives a unit's wind-down faults -----
 
     fn seed_second_source_card(board: &MockBoard, id: &str) {
         board.add_card("Up for Grabs", id, "Title", "Body");
     }
 
     #[test]
-    fn a_unit_panic_in_wind_down_releases_the_slot_and_surfaces_a_service_error() {
+    fn a_unit_panic_in_wind_down_is_swallowed_and_the_loop_polls_on() {
         // `on_pick` moves the claimed card out of the pick list so the next poll
         // unambiguously claims `card2`.
-        let h = DiagHarness::new(
-            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card1");
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
         assert_eq!(unit.card.id, "card1");
-        assert!(lock(&in_flight).contains("card1"));
 
-        // A board call panics mid-wind-down, after the claim is recorded.
+        // A board call panics mid-wind-down, after the claim.
         h.board.panic_on("delete comment");
         // `run_unit` catches the panic; it must not propagate out here.
-        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+        h.trigger.run_unit(&runner, &stop, &unit);
 
-        assert!(lock(&in_flight).is_empty());
-        let next = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card2");
+        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
@@ -2312,63 +2154,41 @@ mod tests {
     }
 
     #[test]
-    fn b_clean_completion_releases_the_slot_so_the_next_card_is_claimed() {
-        // A regression guard for the happy path, not a gate.
-        let h = DiagHarness::new(
-            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+    fn b_clean_completion_lets_the_next_card_be_claimed() {
+        // A regression guard for the happy path.
+        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card1");
-        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
-        assert!(lock(&in_flight).is_empty());
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
+        h.trigger.run_unit(&runner, &stop, &unit);
 
-        let next = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card2");
+        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
         // The clean path raises no diagnostics.
         assert!(h.events().is_empty());
     }
 
     #[test]
-    fn c_wind_down_board_error_releases_the_slot_and_surfaces_a_service_error() {
-        let h = DiagHarness::new(
-            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+    fn c_wind_down_board_error_surfaces_a_service_error_and_the_loop_polls_on() {
+        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card1");
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
         h.board.fail("delete comment");
-        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+        h.trigger.run_unit(&runner, &stop, &unit);
         h.board.clear_failure();
 
-        assert!(lock(&in_flight).is_empty());
-        let next = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card2");
+        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Filter to the diagnostic stream this test is about: the claimed/on_pick
@@ -2392,10 +2212,7 @@ mod tests {
         // mid-poll. Observed on-thread at panic time (race-free, no global hook):
         // the marker is thread-local and stable from scope entry through the
         // panic, so reading it in the panicking body is what the hook would read.
-        let h = DiagHarness::new(
-            cfg(1, 1, vec![move_to("In Progress")], vec![], vec![]),
-            "me",
-        );
+        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         let recovering_at_run = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2404,21 +2221,16 @@ mod tests {
         };
         let clock = StepClock::new([WaitOutcome::Elapsed]);
         let stop = StopToken::new();
-        let in_flight = empty_in_flight();
 
-        let unit = h
-            .trigger
-            .poll(&clock, &stop, &in_flight)
-            .expect("claimed card1");
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
         // The panic during the run is caught; it must not propagate out here.
-        h.trigger.run_unit(&runner, &stop, &unit, &in_flight);
+        h.trigger.run_unit(&runner, &stop, &unit);
 
         assert!(
             recovering_at_run.load(std::sync::atomic::Ordering::SeqCst),
             "the unit body must run inside a RecoveryScope so the panic hook stands down"
         );
-        // And the swallowed panic still frees the slot + surfaces as a service_error.
-        assert!(lock(&in_flight).is_empty());
+        // And the swallowed panic still surfaces as a service_error.
         let events = h.events();
         assert_eq!(events.len(), 1);
         assert!(events[0].starts_with("service_error:svc:afkd:"));
@@ -2430,7 +2242,7 @@ mod tests {
         // A scratch-prep failure surfaces the same way: one captured line + one
         // service_error. Force the failure by planting a FILE where the per-attempt
         // scratch directory must be created, so `create_dir_all` faults.
-        let h = DiagHarness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let scratch_root = h._tmp.path().join("scratch");
         std::fs::create_dir_all(&scratch_root).unwrap();
         std::fs::write(scratch_root.join("card1-1"), b"blocker").unwrap();
@@ -2456,7 +2268,7 @@ mod tests {
 
     #[test]
     fn drive_loops_through_a_board_error_then_stops_on_interrupt() {
-        let h = Harness::new(cfg(1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.fail("resolve list");
         let runner = ScriptRunner::new([]);
@@ -2493,7 +2305,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 1,
-                1,
                 vec![move_to("In Progress")],
                 vec![move_to("Review")],
                 vec![],
@@ -2503,7 +2314,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        // poll (Elapsed) -> claim -> settle (Elapsed) -> launch; next poll Interrupt.
+        // poll (Elapsed) -> claim -> settle (Elapsed) -> run; next poll Interrupt.
         let clock = StepClock::new([
             WaitOutcome::Elapsed,
             WaitOutcome::Elapsed,
@@ -2526,5 +2337,64 @@ mod tests {
         assert!(acts
             .iter()
             .any(|a| matches!(a, Action::DeleteComment { .. })));
+    }
+
+    #[test]
+    fn drive_runs_two_cards_strictly_one_after_another() {
+        // The serialization lock: with the fan-out gone, two claimable cards over
+        // two poll ticks are run STRICTLY sequentially — the first card's full
+        // lifecycle (its on_done move to Review) lands before the second is even
+        // claimed (its on_pick move to In Progress). No `scope.spawn`, so the two
+        // units provably never overlap. Observed via the run order the runner
+        // records AND the board action log's ordering.
+        let h = Harness::new(
+            cfg(
+                1,
+                vec![move_to("In Progress")],
+                vec![move_to("Review")],
+                vec![],
+            ),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        seed_second_source_card(&h.board, "card2");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
+        // Two full poll+claim cycles (each consumes a poll-interval tick then a
+        // settle tick), then a stop.
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        // Both units ran, in claim order: card1's run_once precedes card2's.
+        let ran: Vec<String> = runner
+            .seen()
+            .iter()
+            .map(|c| c.extra_env.get(ENV_CARD_ID).cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(ran, vec!["card1".to_string(), "card2".to_string()]);
+
+        // card1 completed (its on_done Review move) before card2 was claimed (its
+        // on_pick In Progress move) — the units never overlapped.
+        let acts = h.board.actions();
+        let card1_done = acts
+            .iter()
+            .position(|a| matches!(a, Action::Move { card, list, .. } if card == "card1" && list == "Review"))
+            .expect("card1 reached on_done");
+        let card2_started = acts
+            .iter()
+            .position(|a| matches!(a, Action::Move { card, list, .. } if card == "card2" && list == "In Progress"))
+            .expect("card2 reached on_pick");
+        assert!(
+            card1_done < card2_started,
+            "card1 must finish before card2 begins: {acts:?}"
+        );
     }
 }

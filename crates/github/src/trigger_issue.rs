@@ -4,10 +4,10 @@
 //! It polls a repository through the mockable [`GithubClient`] seam for issues that
 //! are **open** and carry the configured **source label**, claims one via the
 //! native assignee + `afkd/claimed`-label claim (the race-detecting add + re-read
-//! runs here, before `on_pick`), and launches it as a tracked background unit. Its
-//! logic — eligibility, the claim, lifecycle reflection, the in-flight set — is
-//! unit-tested with **no network** by driving it against
-//! [`MockClient`](crate::client::MockClient) and a fake clock.
+//! runs here, before `on_pick`), and runs it to completion inline before polling
+//! again — strictly one issue at a time, no fan-out. Its logic — eligibility, the
+//! claim, lifecycle reflection — is unit-tested with **no network** by driving it
+//! against [`MockClient`](crate::client::MockClient) and a fake clock.
 //!
 //! Work is only ever claimed from the source-labelled, unclaimed set; an issue
 //! already carrying `afkd/claimed` is never re-picked (a human's or a crashed
@@ -16,10 +16,9 @@
 //! Unlike Gitea there is **no org-wide polling** — a GitHub trigger addresses a
 //! single `repo`; a malformed `repo` degrades to a target that claims nothing.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -33,8 +32,8 @@ use afkd_engine::trigger::Trigger;
 
 use crate::client::{GithubClient, GithubError, Issue, Repo};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, lock, panic_message, sanitize, unit_key, SlotGuard,
-    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, creds_env, panic_message, sanitize, unit_key, CLAIMED_LABEL,
+    ENV_ISSUE_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -54,7 +53,6 @@ pub struct GithubIssueTrigger {
     repo: Option<Repo>,
     source_label: String,
     poll_interval: Duration,
-    max_in_flight: usize,
     max_attempts: u32,
     on_pick: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -89,7 +87,6 @@ impl GithubIssueTrigger {
             repo: Repo::parse(&cfg.repo),
             source_label: cfg.source_label.clone(),
             poll_interval: cfg.poll_interval,
-            max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
             on_pick: cfg.on_pick.clone(),
             on_done: cfg.on_done.clone(),
@@ -145,15 +142,10 @@ impl GithubIssueTrigger {
         self.repo.clone().into_iter().collect()
     }
 
-    /// One poll's bookkeeping: when below the ceiling, claim the next eligible
-    /// issue. Returns the unit to launch (already recorded in `in_flight`), or
-    /// `None`. Forge failures are logged with their stage and swallowed.
-    fn poll(&self, in_flight: &Mutex<HashSet<String>>, me: &str) -> Option<Unit> {
-        let busy = lock(in_flight).clone();
-        if busy.len() >= self.max_in_flight {
-            return None;
-        }
-        match self.try_claim_next(&busy, in_flight, me) {
+    /// One poll's bookkeeping: claim the next eligible issue. Returns the unit to
+    /// run, or `None`. Forge failures are logged with their stage and swallowed.
+    fn poll(&self, me: &str) -> Option<Unit> {
+        match self.try_claim_next(me) {
             Ok(unit) => unit,
             Err(e) => {
                 self.log_err(&e);
@@ -163,16 +155,11 @@ impl GithubIssueTrigger {
     }
 
     /// Find the first eligible issue in the polled repo and claim it.
-    fn try_claim_next(
-        &self,
-        busy: &HashSet<String>,
-        in_flight: &Mutex<HashSet<String>>,
-        me: &str,
-    ) -> Result<Option<Unit>, GithubError> {
+    fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GithubError> {
         for repo in self.repos() {
             let issues = self.client.list_issues(&repo, "open", &self.source_label)?;
             for issue in issues {
-                if !self.eligible(&issue, &repo, busy) {
+                if !self.eligible(&issue) {
                     continue;
                 }
                 if claim_issue(&*self.client, &repo, issue.number, me)? {
@@ -182,7 +169,6 @@ impl GithubIssueTrigger {
                     {
                         self.log_err(&e);
                     }
-                    lock(in_flight).insert(unit_key(&repo, issue.number));
                     return Ok(Some(Unit {
                         repo,
                         number: issue.number,
@@ -196,33 +182,19 @@ impl GithubIssueTrigger {
         Ok(None)
     }
 
-    /// Whether `issue` is claimable: open, not already `afkd/claimed`, not in
-    /// flight. (The `state`/`labels` filter is also applied server-side, but the
-    /// mock returns the seeded set, so the guard is enforced here too.)
-    fn eligible(&self, issue: &Issue, repo: &Repo, busy: &HashSet<String>) -> bool {
-        issue.state == "open"
-            && !issue.has_label(CLAIMED_LABEL)
-            && !busy.contains(&unit_key(repo, issue.number))
+    /// Whether `issue` is claimable: open and not already `afkd/claimed`. (The
+    /// `state`/`labels` filter is also applied server-side, but the mock returns
+    /// the seeded set, so the guard is enforced here too.)
+    fn eligible(&self, issue: &Issue) -> bool {
+        issue.state == "open" && !issue.has_label(CLAIMED_LABEL)
     }
 
-    /// Run one unit, guaranteeing the in-flight slot is released on every exit
-    /// path. The [`SlotGuard`] frees the slot on a normal return and on an unwind,
-    /// so a panic can never strand the only slot under `max_in_flight = 1`. A
-    /// caught panic is surfaced as a non-fire diagnostic; the `catch_unwind` runs
-    /// inside a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an
-    /// interactive front-end's global panic hook stands down (ADR-0024).
-    fn run_unit(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        in_flight: &Mutex<HashSet<String>>,
-        me: &str,
-    ) {
-        let _slot = SlotGuard {
-            in_flight,
-            key: unit_key(&unit.repo, unit.number),
-        };
+    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
+    /// serial poll loop keeps going rather than the panic propagating out of
+    /// `drive`; the `catch_unwind` runs inside a
+    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
+    /// front-end's global panic hook stands down (ADR-0024).
+    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit, me: &str) {
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -238,8 +210,7 @@ impl GithubIssueTrigger {
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle (`on_done` clean, `on_fail` otherwise). Slot release is the
-    /// caller's [`SlotGuard`]'s job, so this never touches `in_flight`.
+    /// lifecycle (`on_done` clean, `on_fail` otherwise).
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -316,11 +287,12 @@ impl GithubIssueTrigger {
 
 impl Trigger for GithubIssueTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         // The claim identity, resolved lazily once (so the factory stays
         // network-free and hermetic `validate` is preserved).
         let mut me: Option<String> = None;
-        thread::scope(|scope| loop {
+        // Strictly serial: each poll claims at most one issue and runs it to
+        // completion inline before the next `wait` (no fan-out).
+        loop {
             match clock.wait(self.poll_interval, stop) {
                 WaitOutcome::Interrupted => break,
                 WaitOutcome::Elapsed => {
@@ -330,13 +302,12 @@ impl Trigger for GithubIssueTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
-                    if let Some(unit) = self.poll(&in_flight, &me) {
-                        let in_flight = &in_flight;
-                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight, &me));
+                    if let Some(unit) = self.poll(&me) {
+                        self.run_unit(runner, stop, &unit, &me);
                     }
                 }
             }
-        });
+        }
     }
 }
 
@@ -356,8 +327,10 @@ mod tests {
 
     use super::*;
     use crate::client::{Action, MockClient};
+    use crate::common::lock;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
     use std::time::Instant;
     use tempfile::TempDir;
 
@@ -456,7 +429,6 @@ mod tests {
 
     fn cfg(
         repo: &str,
-        max_in_flight: u32,
         max_attempts: u32,
         on_pick: Vec<LifecycleAction>,
         on_done: Vec<LifecycleAction>,
@@ -468,7 +440,6 @@ mod tests {
             token: "PAT".into(),
             source_label: "afkd/ready".into(),
             author_me: false,
-            max_in_flight,
             max_attempts,
             poll_interval: Duration::from_secs(30),
             on_pick,
@@ -522,10 +493,6 @@ mod tests {
         }
     }
 
-    fn empty_in_flight() -> Mutex<HashSet<String>> {
-        Mutex::new(HashSet::new())
-    }
-
     fn repo() -> Repo {
         Repo {
             owner: "acme".into(),
@@ -546,19 +513,17 @@ mod tests {
 
     #[test]
     fn only_open_source_labelled_unclaimed_issues_are_eligible() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         // Eligible.
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         // Already claimed → never re-picked.
         h.client
             .add_issue(2, "Other", "", &["afkd/ready", "afkd/claimed"]);
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, "me").expect("claimed");
+        let unit = h.trigger.poll("me").expect("claimed");
         assert_eq!(unit.number, 1);
-        assert!(lock(&in_flight).contains(&unit_key(&repo(), 1)));
         // The claimed issue (2) is never picked even on a second poll.
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     #[test]
@@ -566,7 +531,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
-                1,
                 1,
                 vec![
                     LifecycleAction::AssignMe,
@@ -578,9 +542,8 @@ mod tests {
             "me",
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let in_flight = empty_in_flight();
 
-        h.trigger.poll(&in_flight, "me").expect("claimed");
+        h.trigger.poll("me").expect("claimed");
         // The claim assigned us and added the claimed label (recorded actions).
         assert!(h
             .client
@@ -596,14 +559,12 @@ mod tests {
 
     #[test]
     fn lost_claim_race_releases_and_skips() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         // A rival lands alongside our claim add: the re-read shows a rival assigned.
         h.client.rival_claims_next("rival");
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
-        assert!(lock(&in_flight).is_empty());
+        assert!(h.trigger.poll("me").is_none());
         // We released the claim label rather than seizing the issue.
         assert!(!h.client.has_label(1, "afkd/claimed"));
         // And removed only ourselves; the rival keeps their assignment.
@@ -611,20 +572,10 @@ mod tests {
     }
 
     #[test]
-    fn max_in_flight_bounds_concurrency() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("other#9".to_string()); // already at the ceiling
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
-    }
-
-    #[test]
     fn a_malformed_repo_claims_nothing() {
-        let h = Harness::new(cfg("not-a-repo", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     // --- Lifecycle on terminal outcomes (run_unit) ---
@@ -635,7 +586,6 @@ mod tests {
             cfg(
                 "acme/widgets",
                 1,
-                1,
                 vec![],
                 vec![LifecycleAction::Close],
                 vec![],
@@ -644,18 +594,15 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 1));
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
 
         assert!(h
             .client
             .actions()
             .iter()
             .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
-        assert!(!lock(&in_flight).contains(&unit_key(&repo(), 1)));
     }
 
     #[test]
@@ -663,7 +610,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
-                1,
                 1,
                 vec![],
                 vec![],
@@ -677,11 +623,9 @@ mod tests {
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
         let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 1));
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
 
         // on_fail removed the claimed label BY NAME (not the all-clearing path) and
         // removed the bot from the assignees.
@@ -703,7 +647,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
-                1,
                 3,
                 vec![],
                 vec![LifecycleAction::Close],
@@ -713,11 +656,9 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 1));
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
         // Two attempts ran (fault, then clean), then on_done closed.
         assert_eq!(runner.seen().len(), 2);
         assert!(h
@@ -727,19 +668,16 @@ mod tests {
             .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
     }
 
-    // --- Slot release on panic + diagnostics ---
+    // --- Unit panic is swallowed + diagnosed, the serial loop survives ---
 
     #[test]
-    fn a_unit_panic_releases_the_slot_and_surfaces_a_service_error() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+    fn a_unit_panic_is_swallowed_and_surfaces_a_service_error() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 1));
         // A forge call panics mid-wind-down (the on_done close), after the run.
         h.client.panic_on("set state");
         let cfg_close = cfg(
             "acme/widgets",
-            1,
             1,
             vec![],
             vec![LifecycleAction::Close],
@@ -759,11 +697,10 @@ mod tests {
         ));
         let runner = ScriptRunner::new([Signal::Proceed]);
 
-        trigger.run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
+        trigger.run_unit(&runner, &StopToken::new(), &unit(1), "me");
 
-        // The slot is freed despite the panic.
-        assert!(lock(&in_flight).is_empty());
-        // Exactly one captured line + one non-fire service_error; no fire_failed.
+        // The panic is caught, not propagated: one captured line + one non-fire
+        // service_error; no fire_failed.
         assert!(h.captured().iter().any(|l| l.contains("panicked")));
         let events = h.events();
         assert!(events.iter().any(|e| e.starts_with("service_error:svc:")));
@@ -772,22 +709,19 @@ mod tests {
 
     #[test]
     fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let recovering = Arc::new(AtomicBool::new(false));
         let runner = PanicRunner {
             recovering_at_run: recovering.clone(),
         };
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 1));
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &in_flight, "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
 
         assert!(
             recovering.load(Ordering::SeqCst),
             "the unit body must run inside a RecoveryScope so the panic hook stands down"
         );
-        assert!(lock(&in_flight).is_empty());
         assert!(h.events().iter().any(|e| e.contains("panicked")));
     }
 
@@ -795,7 +729,7 @@ mod tests {
 
     #[test]
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let signal = h
             .trigger
@@ -834,14 +768,13 @@ mod tests {
 
     #[test]
     fn a_poll_forge_error_is_swallowed_and_logged() {
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("list issues");
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
         h.client.clear_failure();
-        assert!(h.trigger.poll(&in_flight, "me").is_some());
+        assert!(h.trigger.poll("me").is_some());
         assert!(h
             .events()
             .iter()
@@ -853,7 +786,6 @@ mod tests {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
-                1,
                 1,
                 vec![
                     LifecycleAction::AssignMe,
@@ -884,10 +816,9 @@ mod tests {
     fn an_unparseable_repo_claims_nothing() {
         // A `repo` with no `owner/name` shape resolves to no repos: a poll claims
         // nothing (rather than panicking).
-        let h = Harness::new(cfg("not-a-repo", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     #[test]
@@ -899,7 +830,6 @@ mod tests {
             cfg(
                 "acme/widgets",
                 1,
-                1,
                 vec![LifecycleAction::Close],
                 vec![],
                 vec![],
@@ -908,9 +838,8 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("set state");
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, "me").expect("claimed anyway");
+        let unit = h.trigger.poll("me").expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
             .events()
@@ -921,7 +850,7 @@ mod tests {
     #[test]
     fn a_bodyless_issue_briefs_with_just_the_title() {
         // An issue whose body is blank writes the title alone as the brief.
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let bare = Unit {
             repo: repo(),
@@ -942,7 +871,7 @@ mod tests {
     fn drive_with_an_unresolvable_user_claims_nothing() {
         // If `current_user` fails, the claim identity never resolves, so the loop
         // polls nothing and drains cleanly (no panic, no claim).
-        let h = Harness::new(cfg("acme/widgets", 1, 1, vec![], vec![], vec![]), "me");
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("current user");
         let runner = ScriptRunner::new([]);

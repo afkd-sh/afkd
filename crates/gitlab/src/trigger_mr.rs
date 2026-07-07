@@ -17,10 +17,9 @@
 //! eligibility/claim/lifecycle logic is unit-tested with **no network** by driving
 //! the [`MockClient`](crate::client::MockClient) and a fake clock.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -34,8 +33,8 @@ use afkd_engine::trigger::Trigger;
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
-    apply_actions, claim_item, creds_env, lock, panic_message, sanitize, unit_key, SlotGuard,
-    ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, MR_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_item, creds_env, panic_message, sanitize, unit_key, ENV_MR_BRANCH,
+    ENV_MR_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, MR_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -54,7 +53,6 @@ pub struct GitlabMrReviewTrigger {
     /// Restrict to the bot's own MRs (the `author_me` flag).
     author_me: bool,
     poll_interval: Duration,
-    max_in_flight: usize,
     max_attempts: u32,
     on_pick: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -79,7 +77,6 @@ impl GitlabMrReviewTrigger {
             project: Project::new(cfg.project.clone()),
             author_me: cfg.author_me,
             poll_interval: cfg.poll_interval,
-            max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
             on_pick: cfg.on_pick.clone(),
             on_done: cfg.on_done.clone(),
@@ -126,14 +123,10 @@ impl GitlabMrReviewTrigger {
         }
     }
 
-    /// One poll's bookkeeping: when below the ceiling, claim the next MR with new
-    /// feedback. Forge failures are logged with their stage and swallowed.
-    fn poll(&self, in_flight: &Mutex<HashSet<String>>, me: &User) -> Option<Unit> {
-        let busy = lock(in_flight).clone();
-        if busy.len() >= self.max_in_flight {
-            return None;
-        }
-        match self.try_claim_next(&busy, in_flight, me) {
+    /// One poll's bookkeeping: claim the next MR with new feedback. Forge failures
+    /// are logged with their stage and swallowed.
+    fn poll(&self, me: &User) -> Option<Unit> {
+        match self.try_claim_next(me) {
             Ok(unit) => unit,
             Err(e) => {
                 self.log_err(&e);
@@ -142,17 +135,9 @@ impl GitlabMrReviewTrigger {
         }
     }
 
-    fn try_claim_next(
-        &self,
-        busy: &HashSet<String>,
-        in_flight: &Mutex<HashSet<String>>,
-        me: &User,
-    ) -> Result<Option<Unit>, GitlabError> {
+    fn try_claim_next(&self, me: &User) -> Result<Option<Unit>, GitlabError> {
         for mr in self.client.list_open_mrs(&self.project)? {
             if self.author_me && mr.author.username != me.username {
-                continue;
-            }
-            if busy.contains(&unit_key(&self.project, mr.iid)) {
                 continue;
             }
             let notes = self.client.list_mr_notes(&self.project, mr.iid)?;
@@ -176,7 +161,6 @@ impl GitlabMrReviewTrigger {
                 ) {
                     self.log_err(&e);
                 }
-                lock(in_flight).insert(unit_key(&self.project, mr.iid));
                 return Ok(Some(Unit {
                     iid: mr.iid,
                     source_branch: mr.source_branch.clone(),
@@ -187,19 +171,15 @@ impl GitlabMrReviewTrigger {
         Ok(None)
     }
 
-    /// Run one unit with the same panic-safe slot discipline as the issue trigger.
+    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
+    /// serial poll loop keeps going, exactly as the issue trigger's `run_unit`.
     fn run_unit(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-        in_flight: &Mutex<HashSet<String>>,
         me: &User,
     ) {
-        let _slot = SlotGuard {
-            in_flight,
-            key: unit_key(&self.project, unit.iid),
-        };
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -302,9 +282,10 @@ impl GitlabMrReviewTrigger {
 
 impl Trigger for GitlabMrReviewTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         let mut me: Option<User> = None;
-        thread::scope(|scope| loop {
+        // Strictly serial: each poll claims at most one MR and runs it to
+        // completion inline before the next `wait` (no fan-out).
+        loop {
             match clock.wait(self.poll_interval, stop) {
                 WaitOutcome::Interrupted => break,
                 WaitOutcome::Elapsed => {
@@ -314,13 +295,12 @@ impl Trigger for GitlabMrReviewTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
-                    if let Some(unit) = self.poll(&in_flight, &me) {
-                        let in_flight = &in_flight;
-                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight, &me));
+                    if let Some(unit) = self.poll(&me) {
+                        self.run_unit(runner, stop, &unit, &me);
                     }
                 }
             }
-        });
+        }
     }
 }
 
@@ -379,7 +359,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Action, MockClient};
+    use crate::common::lock;
     use std::collections::VecDeque;
+    use std::sync::Mutex;
     use std::time::{Instant, UNIX_EPOCH};
     use tempfile::TempDir;
 
@@ -436,7 +418,6 @@ mod tests {
             token: "PAT".into(),
             source_label: String::new(),
             author_me: true,
-            max_in_flight: 1,
             max_attempts: 1,
             poll_interval: Duration::from_secs(60),
             on_pick: vec![
@@ -478,10 +459,6 @@ mod tests {
         }
     }
 
-    fn empty_in_flight() -> Mutex<HashSet<String>> {
-        Mutex::new(HashSet::new())
-    }
-
     /// A capturing [`LogSink`] recording the trigger's own diagnostics, so the
     /// `log_err`/`diagnose` arms can be asserted by the line they emit.
     #[derive(Clone, Default)]
@@ -497,8 +474,8 @@ mod tests {
         }
     }
 
-    /// A runner that panics on its first fire — the slot-stranding vector the
-    /// `run_unit` catch-and-diagnose arm must contain.
+    /// A runner that panics on its first fire — the vector the `run_unit`
+    /// catch-and-diagnose arm must contain so the serial loop survives.
     struct PanickyRunner;
     impl StepsRunner for PanickyRunner {
         fn run_once(&self, _base: &RunContext) -> Signal {
@@ -507,10 +484,6 @@ mod tests {
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
         }
-    }
-
-    fn project() -> Project {
-        Project::new("group/widgets")
     }
 
     fn note(id: u64, author: &str, secs: u64) -> Note {
@@ -590,12 +563,10 @@ mod tests {
         // Someone else's MR → filtered out by author_me.
         h.client.add_mr(8, 2, "other", "feature/y");
         h.client.add_note(8, 2, 99, "human", 100);
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, &me()).expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
-        assert!(lock(&in_flight).contains(&unit_key(&project(), 7)));
         // The claim assigned us + labelled (on_pick), on the MR path.
         assert!(h.client.actions().iter().any(|a| matches!(
             a,
@@ -610,8 +581,7 @@ mod tests {
         // The bot already replied last (t=200) and nothing newer arrived.
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.add_note(7, 2, 1, "me", 200);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+        assert!(h.trigger.poll(&me()).is_none());
     }
 
     #[test]
@@ -619,18 +589,7 @@ mod tests {
         // Modelled by the MR simply not being in `list_open_mrs`: a poll over an
         // empty open set claims nothing (no special "until closed" case).
         let h = Harness::new(cfg("group/widgets"), 1, "me");
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
-    }
-
-    #[test]
-    fn max_in_flight_bounds_concurrency() {
-        let h = Harness::new(cfg("group/widgets"), 1, "me");
-        h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("other#1".to_string());
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+        assert!(h.trigger.poll(&me()).is_none());
     }
 
     // --- Run threading + terminal lifecycle ---
@@ -672,23 +631,19 @@ mod tests {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&project(), 7));
         let unit = Unit {
             iid: 7,
             source_branch: "feature/x".into(),
             feedback: vec![],
         };
 
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, &me());
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
 
         assert!(!h
             .client
             .actions()
             .iter()
             .any(|a| matches!(a, Action::State { .. })));
-        assert!(!lock(&in_flight).contains(&unit_key(&project(), 7)));
     }
 
     #[test]
@@ -711,25 +666,10 @@ mod tests {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(8, 2, "other", "feature/y");
         h.client.add_note(8, 2, 99, "human", 100);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+        assert!(h.trigger.poll(&me()).is_none());
         assert!(
             h.client.actions().is_empty(),
             "a filtered-out MR is never claimed"
-        );
-    }
-
-    #[test]
-    fn an_mr_already_in_flight_is_skipped() {
-        let h = Harness::new(cfg("group/widgets"), 1, "me");
-        h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&project(), 7));
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
-        assert!(
-            h.client.actions().is_empty(),
-            "an in-flight MR is not re-claimed"
         );
     }
 
@@ -742,10 +682,8 @@ mod tests {
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.rival_claims_next(99);
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
-        assert!(!lock(&in_flight).contains(&unit_key(&project(), 7)));
+        assert!(h.trigger.poll(&me()).is_none());
         assert!(
             h.client
                 .actions()
@@ -768,9 +706,8 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         h.client.fail("set state");
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, &me()).expect("claimed anyway");
+        let unit = h.trigger.poll(&me()).expect("claimed anyway");
         assert_eq!(unit.iid, 7);
         assert!(
             sink.joined().contains("mock failure"),
@@ -784,9 +721,8 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         h.client.fail("list merge requests");
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, &me()).is_none());
+        assert!(h.trigger.poll(&me()).is_none());
         assert!(
             sink.joined().contains("list merge requests"),
             "the forge error names its stage"
@@ -807,12 +743,10 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_unit_is_caught_and_releases_its_slot() {
+    fn a_panicking_unit_is_caught_and_diagnosed() {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&project(), 7));
         let unit = Unit {
             iid: 7,
             source_branch: "feature/x".into(),
@@ -820,12 +754,8 @@ mod tests {
         };
 
         h.trigger
-            .run_unit(&PanickyRunner, &StopToken::new(), &unit, &in_flight, &me());
+            .run_unit(&PanickyRunner, &StopToken::new(), &unit, &me());
 
-        assert!(
-            !lock(&in_flight).contains(&unit_key(&project(), 7)),
-            "a panicking unit still releases its slot"
-        );
         assert!(
             sink.joined().contains("panicked"),
             "the panic was diagnosed, not propagated"
@@ -839,8 +769,6 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         let runner = ScriptRunner::new([Signal::Fault("nope".into())]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&project(), 7));
         h.client.fail("set assignees");
         let unit = Unit {
             iid: 7,
@@ -848,8 +776,7 @@ mod tests {
             feedback: vec![],
         };
 
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, &me());
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
         assert!(
             sink.joined().contains("set assignees"),
             "the on_fail failure names its stage"

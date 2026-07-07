@@ -16,10 +16,9 @@
 //! eligibility/claim/lifecycle logic is unit-tested with **no network** by driving
 //! the [`MockClient`](crate::client::MockClient) and a fake clock.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
@@ -33,8 +32,8 @@ use afkd_engine::trigger::Trigger;
 
 use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, lock, panic_message, sanitize, unit_key, SlotGuard,
-    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
+    apply_actions, claim_issue, creds_env, panic_message, sanitize, unit_key, ENV_PR_BRANCH,
+    ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -55,7 +54,6 @@ pub struct GithubPrReviewTrigger {
     /// Restrict to the bot's own PRs (the `author_me` flag).
     author_me: bool,
     poll_interval: Duration,
-    max_in_flight: usize,
     max_attempts: u32,
     on_pick: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -80,7 +78,6 @@ impl GithubPrReviewTrigger {
             repo: Repo::parse(&cfg.repo),
             author_me: cfg.author_me,
             poll_interval: cfg.poll_interval,
-            max_in_flight: cfg.max_in_flight.max(1) as usize,
             max_attempts: cfg.max_attempts.max(1),
             on_pick: cfg.on_pick.clone(),
             on_done: cfg.on_done.clone(),
@@ -131,14 +128,10 @@ impl GithubPrReviewTrigger {
         self.repo.clone().into_iter().collect()
     }
 
-    /// One poll's bookkeeping: when below the ceiling, claim the next PR with new
-    /// feedback. Forge failures are logged with their stage and swallowed.
-    fn poll(&self, in_flight: &Mutex<HashSet<String>>, me: &str) -> Option<Unit> {
-        let busy = lock(in_flight).clone();
-        if busy.len() >= self.max_in_flight {
-            return None;
-        }
-        match self.try_claim_next(&busy, in_flight, me) {
+    /// One poll's bookkeeping: claim the next PR with new feedback. Forge failures
+    /// are logged with their stage and swallowed.
+    fn poll(&self, me: &str) -> Option<Unit> {
+        match self.try_claim_next(me) {
             Ok(unit) => unit,
             Err(e) => {
                 self.log_err(&e);
@@ -147,18 +140,10 @@ impl GithubPrReviewTrigger {
         }
     }
 
-    fn try_claim_next(
-        &self,
-        busy: &HashSet<String>,
-        in_flight: &Mutex<HashSet<String>>,
-        me: &str,
-    ) -> Result<Option<Unit>, GithubError> {
+    fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GithubError> {
         for repo in self.repos() {
             for pr in self.client.list_open_pulls(&repo)? {
                 if self.author_me && pr.user.login != me {
-                    continue;
-                }
-                if busy.contains(&unit_key(&repo, pr.number)) {
                     continue;
                 }
                 let comments = self.client.list_issue_comments(&repo, pr.number)?;
@@ -172,7 +157,6 @@ impl GithubPrReviewTrigger {
                     {
                         self.log_err(&e);
                     }
-                    lock(in_flight).insert(unit_key(&repo, pr.number));
                     return Ok(Some(Unit {
                         repo,
                         number: pr.number,
@@ -185,19 +169,9 @@ impl GithubPrReviewTrigger {
         Ok(None)
     }
 
-    /// Run one unit with the same panic-safe slot discipline as the issue trigger.
-    fn run_unit(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        in_flight: &Mutex<HashSet<String>>,
-        me: &str,
-    ) {
-        let _slot = SlotGuard {
-            in_flight,
-            key: unit_key(&unit.repo, unit.number),
-        };
+    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
+    /// serial poll loop keeps going, exactly as the issue trigger's `run_unit`.
+    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit, me: &str) {
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -294,9 +268,10 @@ impl GithubPrReviewTrigger {
 
 impl Trigger for GithubPrReviewTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        let in_flight: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         let mut me: Option<String> = None;
-        thread::scope(|scope| loop {
+        // Strictly serial: each poll claims at most one PR and runs it to
+        // completion inline before the next `wait` (no fan-out).
+        loop {
             match clock.wait(self.poll_interval, stop) {
                 WaitOutcome::Interrupted => break,
                 WaitOutcome::Elapsed => {
@@ -306,13 +281,12 @@ impl Trigger for GithubPrReviewTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
-                    if let Some(unit) = self.poll(&in_flight, &me) {
-                        let in_flight = &in_flight;
-                        scope.spawn(move || self.run_unit(runner, stop, &unit, in_flight, &me));
+                    if let Some(unit) = self.poll(&me) {
+                        self.run_unit(runner, stop, &unit, &me);
                     }
                 }
             }
-        });
+        }
     }
 }
 
@@ -382,7 +356,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Action, MockClient, User};
+    use crate::common::lock;
     use std::collections::VecDeque;
+    use std::sync::Mutex;
     use std::time::{Instant, UNIX_EPOCH};
     use tempfile::TempDir;
 
@@ -439,7 +415,6 @@ mod tests {
             token: "PAT".into(),
             source_label: String::new(),
             author_me: true,
-            max_in_flight: 1,
             max_attempts: 1,
             poll_interval: Duration::from_secs(60),
             on_pick: vec![
@@ -474,10 +449,6 @@ mod tests {
         }
     }
 
-    fn empty_in_flight() -> Mutex<HashSet<String>> {
-        Mutex::new(HashSet::new())
-    }
-
     /// A capturing [`LogSink`] recording the trigger's own diagnostics, so the
     /// `log_err`/`diagnose` arms can be asserted by the line they emit.
     #[derive(Clone, Default)]
@@ -493,8 +464,8 @@ mod tests {
         }
     }
 
-    /// A runner that panics on its first fire — the slot-stranding vector the
-    /// `run_unit` catch-and-diagnose arm must contain.
+    /// A runner that panics on its first fire — the vector the `run_unit`
+    /// catch-and-diagnose arm must contain so the serial loop survives.
     struct PanickyRunner;
     impl StepsRunner for PanickyRunner {
         fn run_once(&self, _base: &RunContext) -> Signal {
@@ -607,12 +578,10 @@ mod tests {
         // Someone else's PR → filtered out by author_me.
         h.client.add_pull(8, "other", "feature/y");
         h.client.add_comment(8, 2, "human", 100);
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, "me").expect("claimed");
+        let unit = h.trigger.poll("me").expect("claimed");
         assert_eq!(unit.number, 7);
         assert_eq!(unit.head_branch, "feature/x");
-        assert!(lock(&in_flight).contains(&unit_key(&repo(), 7)));
         // The claim assigned us + labelled (on_pick).
         assert!(h
             .client
@@ -628,8 +597,7 @@ mod tests {
         // The bot already replied last (t=200) and nothing newer arrived.
         h.client.add_comment(7, 1, "human", 100);
         h.client.add_comment(7, 2, "me", 200);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     #[test]
@@ -637,18 +605,7 @@ mod tests {
         // Modelled by the PR simply not being in `list_open_pulls`: a poll over an
         // empty open set claims nothing (no special "until closed" case).
         let h = Harness::new(cfg("acme/widgets"), "me");
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
-    }
-
-    #[test]
-    fn max_in_flight_bounds_concurrency() {
-        let h = Harness::new(cfg("acme/widgets"), "me");
-        h.client.add_pull(7, "me", "feature/x");
-        h.client.add_comment(7, 1, "human", 100);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert("other#1".to_string());
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     // --- Run threading + terminal lifecycle ---
@@ -691,8 +648,6 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets"), "me");
         h.client.add_pull(7, "me", "feature/x");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 7));
         let unit = Unit {
             repo: repo(),
             number: 7,
@@ -700,15 +655,13 @@ mod tests {
             feedback: vec![],
         };
 
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, "me");
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, "me");
 
         assert!(!h
             .client
             .actions()
             .iter()
             .any(|a| matches!(a, Action::State { .. })));
-        assert!(!lock(&in_flight).contains(&unit_key(&repo(), 7)));
     }
 
     #[test]
@@ -731,25 +684,10 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets"), "me");
         h.client.add_pull(8, "other", "feature/y");
         h.client.add_comment(8, 2, "human", 100);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
         assert!(
             h.client.actions().is_empty(),
             "a filtered-out PR is never claimed"
-        );
-    }
-
-    #[test]
-    fn a_pr_already_in_flight_is_skipped() {
-        let h = Harness::new(cfg("acme/widgets"), "me");
-        h.client.add_pull(7, "me", "feature/x");
-        h.client.add_comment(7, 1, "human", 100);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 7));
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
-        assert!(
-            h.client.actions().is_empty(),
-            "an in-flight PR is not re-claimed"
         );
     }
 
@@ -762,10 +700,8 @@ mod tests {
         h.client.add_pull(7, "me", "feature/x");
         h.client.add_comment(7, 1, "human", 100);
         h.client.rival_claims_next("rival");
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
-        assert!(!lock(&in_flight).contains(&unit_key(&repo(), 7)));
+        assert!(h.trigger.poll("me").is_none());
         assert!(
             h.client
                 .actions()
@@ -788,9 +724,8 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         h.client.fail("set state");
-        let in_flight = empty_in_flight();
 
-        let unit = h.trigger.poll(&in_flight, "me").expect("claimed anyway");
+        let unit = h.trigger.poll("me").expect("claimed anyway");
         assert_eq!(unit.number, 7);
         assert!(
             sink.joined().contains("mock failure"),
@@ -804,9 +739,8 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         h.client.fail("list pulls");
-        let in_flight = empty_in_flight();
 
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
         assert!(
             sink.joined().contains("list pulls"),
             "the forge error names its stage"
@@ -833,17 +767,14 @@ mod tests {
         let h = Harness::new(cfg("not-a-repo"), "me");
         h.client.add_pull(7, "me", "feature/x");
         h.client.add_comment(7, 1, "human", 100);
-        let in_flight = empty_in_flight();
-        assert!(h.trigger.poll(&in_flight, "me").is_none());
+        assert!(h.trigger.poll("me").is_none());
     }
 
     #[test]
-    fn a_panicking_unit_is_caught_and_releases_its_slot() {
+    fn a_panicking_unit_is_caught_and_diagnosed() {
         let mut h = Harness::new(cfg("acme/widgets"), "me");
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 7));
         let unit = Unit {
             repo: repo(),
             number: 7,
@@ -852,12 +783,8 @@ mod tests {
         };
 
         h.trigger
-            .run_unit(&PanickyRunner, &StopToken::new(), &unit, &in_flight, "me");
+            .run_unit(&PanickyRunner, &StopToken::new(), &unit, "me");
 
-        assert!(
-            !lock(&in_flight).contains(&unit_key(&repo(), 7)),
-            "a panicking unit still releases its slot"
-        );
         assert!(
             sink.joined().contains("panicked"),
             "the panic was diagnosed, not propagated"
@@ -871,8 +798,6 @@ mod tests {
         let sink = CaptureSink::default();
         h.trigger.sink = Arc::new(sink.clone());
         let runner = ScriptRunner::new([Signal::Fault("nope".into())]);
-        let in_flight = empty_in_flight();
-        lock(&in_flight).insert(unit_key(&repo(), 7));
         // GitHub's unassign is the dedicated `remove assignees` endpoint.
         h.client.fail("remove assignees");
         let unit = Unit {
@@ -882,8 +807,7 @@ mod tests {
             feedback: vec![],
         };
 
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit, &in_flight, "me");
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, "me");
         assert!(
             sink.joined().contains("remove assignees"),
             "the on_fail failure names its stage"

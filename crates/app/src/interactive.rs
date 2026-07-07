@@ -1047,7 +1047,6 @@ fn trigger_detail(service: &Service) -> String {
             ("board", false),
             ("pick_from", false),
             ("poll_interval", false),
-            ("max_in_flight", false),
             ("max_attempts", false),
         ]
     } else {
@@ -1951,9 +1950,9 @@ mod tests {
         );
         assert_eq!(
             detail_of(
-                r#"trello { board "myboard"; pick_from "Inbox"; poll_interval "10s"; max_in_flight "1"; max_attempts "1" }"#
+                r#"trello { board "myboard"; pick_from "Inbox"; poll_interval "10s"; max_attempts "1" }"#
             ),
-            "trello · board myboard · pick_from Inbox · poll_interval 10s · max_in_flight 1 · max_attempts 1"
+            "trello · board myboard · pick_from Inbox · poll_interval 10s · max_attempts 1"
         );
     }
 
