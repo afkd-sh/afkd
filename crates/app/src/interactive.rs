@@ -980,12 +980,16 @@ fn seed_dashboard(config: &Config, config_path: &Path) -> DashboardModel {
     model
 }
 
-/// `"interval 30s"`), seeded from config — never probed.
+/// The cadence is the raw `every` scalar echoed exactly as written (`30s`, `1h`),
+/// matching `trigger_detail`; when `every` is absent the label degrades to the
+/// bare kind (`"interval"`).
 fn trigger_label(service: &Service) -> String {
     let kind = &service.trigger.kind;
     if kind == INTERVAL_KIND {
-        if let Ok(every) = service.trigger.settings.duration("every") {
-            return format!("interval {}s", every.as_secs());
+        if let Some(every) = service.trigger.settings.opt_scalar("every") {
+            if !every.is_empty() {
+                return format!("interval {every}");
+            }
         }
     }
     kind.clone()
@@ -1943,6 +1947,36 @@ mod tests {
         // gitea is excluded by scope → bare kind; an unknown kind degrades gracefully.
         assert_eq!(detail_of(r#"gitea { }"#), "gitea");
         assert_eq!(detail_of(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
+    }
+
+    /// Build a one-service config with the given `trigger <body>` and return that
+    /// service's compact dashboard-row trigger label.
+    fn label_of(trigger_body: &str) -> String {
+        let src = format!(
+            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+        );
+        let config = load_src(&src);
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        trigger_label(svc)
+    }
+
+    #[test]
+    fn trigger_label_echoes_written_interval_unit() {
+        // The cadence is the raw `every` scalar, not a seconds-normalised reformat: an
+        // `every 1h` reads `interval 1h`, never `interval 3600s`.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
+        assert_eq!(label_of(r#"interval { every "2m" }"#), "interval 2m");
+        assert_eq!(label_of(r#"interval { every "30s" }"#), "interval 30s");
+        // No `every` set ⇒ bare kind (the config carries no scalar to echo).
+        assert_eq!(label_of(r#"interval { }"#), "interval");
+    }
+
+    #[test]
+    fn trigger_label_and_detail_agree_on_interval_cadence() {
+        // Both renderers read the same raw `every` scalar (ADR-0034 verbatim echo), so the
+        // compact row label and the expanded info-view detail name the same cadence.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
+        assert!(detail_of(r#"interval { every "1h" }"#).contains("every 1h"));
     }
 
     // ---- ADR-0028 cold reload: reload / restart / stop-edge wiring ------------
