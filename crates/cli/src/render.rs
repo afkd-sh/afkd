@@ -523,7 +523,7 @@ fn write_report(out: &mut dyn Write, path: &str, report: &ReadinessReport) -> io
     writeln!(out, "{}", readiness_line(&report.findings))
 }
 
-/// The aligned readiness check rows — one `  {glyph} {label}  [{target}  → ]{detail}`
+/// The aligned readiness check rows — one `{glyph} {label}  [{target}  → ]{detail}`
 /// line per finding, returning strings so a unit test pins them exactly (mirrors
 /// [`deprecation_lines`]). Empty input renders no lines.
 ///
@@ -554,12 +554,12 @@ pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
             let glyph = if f.outcome.is_ready() { '✓' } else { '✗' };
             match &f.target {
                 Some(target) => format!(
-                    "  {glyph} {label:<label_w$}  {target:<target_w$}  → {reason}",
+                    "{glyph} {label:<label_w$}  {target:<target_w$}  → {reason}",
                     label = f.label,
                     reason = f.reason,
                 ),
                 None => format!(
-                    "  {glyph} {label:<label_w$}  {reason}",
+                    "{glyph} {label:<label_w$}  {reason}",
                     label = f.label,
                     reason = f.reason,
                 ),
@@ -810,8 +810,8 @@ mod tests {
 
     #[test]
     fn rows_share_a_fixed_glyph_column_regardless_of_label_or_target_width() {
-        // Every row begins (after indentation) with `✓`/`✗` in a fixed column,
-        // even with wildly unequal label and target widths.
+        // Every row begins with `✓`/`✗` in a fixed column, even with wildly
+        // unequal label and target widths.
         let rows = readiness_rows(&[
             finding("x", ProbeOutcome::Ready, "resolved at /x, runnable"),
             sandbox(
@@ -827,6 +827,28 @@ mod tests {
             glyph_offset(&rows[1]),
             "the glyph column is shared across the set: {rows:?}"
         );
+    }
+
+    #[test]
+    fn rows_render_flush_left_sharing_column_zero_with_the_summary() {
+        // Check rows are flush-left — the `✓`/`✗` gutter sits at column 0, the
+        // same column as the `✓ <path>: valid` verdict and the readiness line, so
+        // `doctor` and `validate` agree. Neither arm (target / no-target) is indented.
+        let rows = readiness_rows(&[
+            finding("claude", ProbeOutcome::Ready, "resolved at /x, runnable"),
+            sandbox(
+                "afkd_selfdev",
+                ProbeOutcome::NotReady,
+                "no confinement backend on this host",
+            ),
+        ]);
+        for row in &rows {
+            assert!(
+                !row.starts_with(' '),
+                "row carries no leading indent: {row:?}"
+            );
+            assert_eq!(glyph_offset(row), 0, "glyph sits at column 0: {row:?}");
+        }
     }
 
     #[test]
