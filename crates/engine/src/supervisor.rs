@@ -987,6 +987,7 @@ fn fault_line(sink: &dyn LogSink, name: &str, msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
 
     use crate::context::{RunContext, RunToken};
@@ -3315,6 +3316,218 @@ mod tests {
             seen.iter().filter(|e| *e == "paused:a:true").count(),
             1,
             "the already-stopped a settles exactly once (no drain double-settle); saw {seen:?}",
+        );
+    }
+
+    // ---- Concurrency audit: no two arms of a service ever overlap ----------------
+
+    /// A test-only [`StepsRunner`] that does two jobs for the concurrency audit
+    /// (docs/concurrency-audit-service-lifecycle.md sec. b/c):
+    ///
+    /// 1. **Overlap detector.** A single shared counter is bumped on entry to *every*
+    ///    `run_once`/`run_body`, so it spans `init` / fire / `cleanup` within an arm and,
+    ///    because the same runner `Arc` is reused across re-arms of the retained spec, the
+    ///    prior-arm-cleanup / next-arm-init boundary too. If the counter was already
+    ///    non-zero on entry, two runner bodies for the *same* service were live at once and
+    ///    `overlapped` latches. `yield_now` widens the (already-certain) window.
+    /// 2. **A gated fire.** Its one `run_once` publishes this loop's [`StopToken`] and then
+    ///    blocks on a gate, **ignoring** the stop token — the in-flight fire that pins the
+    ///    service in `Stopping` (its control-`Stop` join pending, `active == 1`) so the test
+    ///    can attempt a re-arm that *races* an unfinished arm. The Stopped-only `Start` guard
+    ///    must reject it; a relaxed guard would spawn the next arm and run its `init` while
+    ///    the prior arm's fire still holds the counter — caught deterministically by the "no
+    ///    re-arm while Stopping" assertion, and by `overlapped` when the window is hit.
+    struct OverlapGuardRunner {
+        active: Arc<AtomicUsize>,
+        overlapped: Arc<AtomicBool>,
+        entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        loop_stop: Arc<Mutex<Option<StopToken>>>,
+    }
+
+    impl OverlapGuardRunner {
+        fn new() -> Self {
+            Self {
+                active: Arc::new(AtomicUsize::new(0)),
+                overlapped: Arc::new(AtomicBool::new(false)),
+                entered: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+                gate: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+                loop_stop: Arc::new(Mutex::new(None)),
+            }
+        }
+
+        /// A shared handle to the "two bodies were live at once" flag.
+        fn overlapped_flag(&self) -> Arc<AtomicBool> {
+            Arc::clone(&self.overlapped)
+        }
+
+        /// A shared handle to the live-body counter (asserted `0` once the run has settled).
+        fn active_counter(&self) -> Arc<AtomicUsize> {
+            Arc::clone(&self.active)
+        }
+
+        /// Signalled once the fire is in flight (so the test stops *after* a fire enters).
+        fn entered_signal(&self) -> Arc<(Mutex<bool>, std::sync::Condvar)> {
+            Arc::clone(&self.entered)
+        }
+
+        /// The gate the in-flight fire blocks on until the test releases it.
+        fn gate(&self) -> Arc<(Mutex<bool>, std::sync::Condvar)> {
+            Arc::clone(&self.gate)
+        }
+
+        /// The handle through which the in-flight fire publishes this loop's stop token.
+        fn loop_stop(&self) -> Arc<Mutex<Option<StopToken>>> {
+            Arc::clone(&self.loop_stop)
+        }
+
+        fn bump(&self) {
+            if self.active.fetch_add(1, SeqCst) != 0 {
+                self.overlapped.store(true, SeqCst);
+            }
+        }
+    }
+
+    impl StepsRunner for OverlapGuardRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            // Publish this loop's stop token (the one a control `Stop` flips), bump the
+            // live-body counter, then block on the gate — holding `active == 1` — so the
+            // service is provably `Stopping` with an unfinished arm while the test attempts
+            // its racing re-arm.
+            *self.loop_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(base.stop.clone());
+            self.bump();
+            set_flag(&self.entered);
+            wait_flag(&self.gate);
+            self.active.fetch_sub(1, SeqCst);
+            Signal::Proceed
+        }
+
+        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+            self.bump();
+            std::thread::yield_now();
+            self.active.fetch_sub(1, SeqCst);
+            Signal::Proceed
+        }
+    }
+
+    #[test]
+    fn no_two_arms_overlap_under_control_spam() {
+        // The concurrency-audit lock (docs/concurrency-audit-service-lifecycle.md sec. b/c):
+        // a single service never has two runner bodies (init / fire / cleanup, across arms)
+        // live at once — not under a re-arm that races an unfinished arm, and not under
+        // repeated Stop/Start spam (the Stopped -> Start -> Running -> Stop ABA path).
+        let runner = OverlapGuardRunner::new();
+        let overlapped = runner.overlapped_flag();
+        let active = runner.active_counter();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let loop_stop = runner.loop_stop();
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            // Arm 1 fires once (gated), then parks; every later re-arm has an exhausted
+            // script and simply parks on `UntilStop` (no fire), so only arm 1 gates.
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner),
+            // Non-empty init/cleanup so each arm makes a real `run_body` call the detector
+            // counts on both sides of the arm/cleanup bracket.
+            init: RecordingRunner::body("init"),
+            cleanup: RecordingRunner::body("cleanup"),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        };
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // --- Phase A: a re-arm that RACES an unfinished arm --------------------------
+        // Pin the service `Stopping` with its fire in flight (`active == 1`), then attempt a
+        // `Start`. Only a fully `Stopped` entry re-arms, so this Start is rejected — no
+        // `paused:svc:false` (the re-arm un-pause) and no second `armed:svc` appear. A
+        // relaxed guard would re-arm here (emitting both) with the next arm's init
+        // overlapping the prior arm's still-gated fire — caught by this assertion and, on
+        // the window, by `overlapped`.
+        wait_flag(&entered);
+        sender.send(ServiceControl::Stop("svc".into()));
+        let stop = loop_stop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("the in-flight fire publishes its loop stop before signalling entered");
+        assert!(
+            await_stop_flip(&stop),
+            "the control-Stop must be dispatched (token flipped) before the racing Start",
+        );
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        // Release the fire so arm 1 drains into cleanup, joins, and settles `Stopped`.
+        set_flag(&gate);
+        wait_for(&events, "paused:svc:true");
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "paused:svc:false")
+                .count(),
+            0,
+            "a Start racing the unfinished arm (still Stopping) must be rejected - no re-arm; \
+             saw {:?}",
+            *events.lock().unwrap(),
+        );
+        assert!(
+            !overlapped.load(SeqCst),
+            "the rejected re-arm must not run a next-arm body over arm 1's in-flight fire",
+        );
+
+        // --- Phase B: clean Stop/Start spam (the ABA path) ---------------------------
+        // The service is now `Stopped`. Each cycle re-arms it from `Stopped` (Start), waits
+        // for it to arm, then Stops it back to `Stopped` — driving the arm boundary
+        // repeatedly. Every re-arm's `init` must begin only after the prior arm's `cleanup`
+        // joined, so the detector stays clean throughout. Event counts (not sleeps) order us.
+        let cycles = 3;
+        for i in 1..=cycles {
+            sender.send(ServiceControl::Start {
+                name: "svc".into(),
+                recipe: None,
+            });
+            wait_for_count(&events, "paused:svc:false", i);
+            // +1: the boot arm already emitted one `armed:svc`.
+            wait_for_count(&events, "armed:svc", i + 1);
+            sender.send(ServiceControl::Stop("svc".into()));
+            // +1: Phase A's settle already emitted one `paused:svc:true`.
+            wait_for_count(&events, "paused:svc:true", i + 1);
+        }
+
+        // End the run (the service is `Stopped`, so the drain is vacuous), then read the
+        // detector: the run returns only once every service thread has joined.
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert!(
+            !overlapped.load(SeqCst),
+            "no two runner bodies of the same service ran concurrently under control spam",
+        );
+        assert_eq!(
+            active.load(SeqCst),
+            0,
+            "every runner call balanced its enter/exit once the run settled",
         );
     }
 }

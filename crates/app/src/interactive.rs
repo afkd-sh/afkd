@@ -2972,6 +2972,112 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
     }
 
     #[test]
+    fn restart_spam_converges_to_a_single_stop_then_start() {
+        // The app-side concurrency-audit lock (docs/concurrency-audit-service-lifecycle.md
+        // sec. g): a `r` on a running service, then a burst of `r`/`s`/`x` spam while it is
+        // `Stopping`, converges to exactly one Stop then one Start. No key issues a control
+        // the engine would drop (still Stopping), and the pending set is consumed exactly
+        // once at the stop edge — so the app never re-arms before the engine's `Stopped`.
+        let (path, mut model, cor, groups) = reload_setup(
+            "restart-converge",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]); // Idle, selected (row 0)
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let (sender, rx) = control_channel();
+
+        // The first `r` on the Idle service: one Stop, a pending restart, the optimistic
+        // `Stopping` badge (which every subsequent key now gates against).
+        restart_selected(&mut rs, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 1),
+            "the running restart sends one Stop"
+        );
+        assert_eq!(
+            rs.pending_restart.len(),
+            1,
+            "one pending restart is recorded"
+        );
+        assert!(rs.pending_restart.contains("a"));
+        assert_eq!(
+            model.selected_card().map(|c| c.badge),
+            Some(Badge::Stopping),
+            "the optimistic Stopping badge is painted",
+        );
+
+        // Spam `r`/`s`/`x` while the card is `Stopping`: every one is a gated no-op — no
+        // second Stop, no premature Start, and `pending_restart` does not grow.
+        for _ in 0..5 {
+            restart_selected(&mut rs, &mut model, Some(&sender));
+            send_control(Some(&sender), &mut model, true, None); // `s`: can't start while Stopping
+            send_control(Some(&sender), &mut model, false, None); // `x`: can't stop while Stopping
+        }
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "no control is issued while the service is Stopping",
+        );
+        assert_eq!(
+            rs.pending_restart.len(),
+            1,
+            "the spam adds nothing to the pending set",
+        );
+        assert_eq!(
+            model.selected_card().map(|c| c.badge),
+            Some(Badge::Stopping),
+            "the badge stays Stopping through the spam",
+        );
+
+        // The engine's `Stopped` finally lands: the stop edge consumes the pending restart
+        // exactly once and re-arms onto the current cor recipe.
+        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        assert!(
+            matches!(action, EdgeAction::StartFrom(_)),
+            "a pending restart yields StartFrom at the edge",
+        );
+        apply_edge_action("a".into(), action, &mut model, Some(&sender));
+        assert_eq!(
+            classify(&rx),
+            (0, 1, 0),
+            "the deferred re-arm sends exactly one Start",
+        );
+        assert!(
+            rs.pending_restart.is_empty(),
+            "the pending restart is consumed once at the edge",
+        );
+        assert_eq!(
+            model.selected_card().map(|c| c.badge),
+            Some(Badge::Starting),
+            "the optimistic Starting badge is painted at the edge",
+        );
+
+        // The engine's `Armed` settles the terminal Idle; both pending sets are empty, and
+        // the channel carried exactly one Stop then one Start over the whole burst.
+        model.apply(
+            ServiceEvent::Armed {
+                service: "a".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(
+            model.selected_card().map(|c| c.badge),
+            Some(Badge::Idle),
+            "Armed settles the card back to Idle",
+        );
+        assert!(rs.pending_restart.is_empty() && rs.pending_drop.is_empty());
+    }
+
+    #[test]
     fn restart_on_a_stopping_service_is_a_no_op() {
         let (path, mut model, cor, groups) = reload_setup(
             "restart-stopping-noop",
