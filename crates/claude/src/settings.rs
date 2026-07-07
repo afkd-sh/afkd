@@ -11,10 +11,39 @@
 //! and `max_turns` is not a setting (ADR-0006 §7), so naming any of them is an
 //! unknown-setting fault here.
 
-use afkd_config::{Agent, SettingsError, SettingsTree};
+use std::path::PathBuf;
+
+use afkd_config::{Agent, ConfigWarning, SettingsError, SettingsTree};
 
 /// The effort levels the `claude` CLI accepts (`--effort`, verified v2.1.168).
 pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The Claude models afkd recognizes — a **living list** (the `PY_STDLIB_ALLOWLIST`
+/// pattern, no ADR), *not* a hard gate. Its only job is deciding warn-vs-silent for
+/// `worker claude { model … }`: unlike `EFFORTS`/`PERMISSION_MODES` (fixed afkd-owned
+/// enums that hard-reject an unknown value), an unrecognized model still forwards to
+/// `--model` verbatim — the runtime is the final judge of validity/access — so a
+/// brand-new model works before this list is updated; it only earns a non-fatal
+/// [`ConfigWarning::UnknownModel`]. Seeded from every alias + current full ID confirmed
+/// against claude v2.1.168 (the aliases have **no** `fable`; only the full ID
+/// `claude-fable-5` exists) plus the broader current catalog. Update membership as
+/// models ship.
+pub(crate) const KNOWN_MODELS: &[&str] = &[
+    "opus",
+    "sonnet",
+    "haiku",
+    "opusplan",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-opus-4-5",
+    "claude-opus-4-1",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+];
 
 /// The permission modes the `claude` CLI accepts (`--permission-mode`).
 pub(crate) const PERMISSION_MODES: [&str; 6] = [
@@ -82,11 +111,34 @@ pub struct ClaudeAgentConfig {
 
 /// Validate `agent`'s settings into a [`ClaudeAgentConfig`], or report the first
 /// bad setting as a [`SettingsError`] (key + source line + plain problem).
-pub fn validate(agent: &Agent) -> Result<ClaudeAgentConfig, SettingsError> {
+///
+/// Returns any non-fatal [`ConfigWarning`]s alongside the config: today only an
+/// unrecognized `model`, which — unlike `effort`/`permission_mode` — is **never** a
+/// hard error (the value still forwards to `--model` verbatim, ADR-0006 §3). The
+/// warning's `file` is left empty here (the vendor crate has no source path); the
+/// wiring seam stamps it (`ConfigWarning::with_source_file`).
+pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>), SettingsError> {
     let s = &agent.settings;
     s.reject_unknown(ALLOWED_KEYS)?;
-    Ok(ClaudeAgentConfig {
-        model: s.opt_scalar("model").map(str::to_string),
+    let mut warnings = Vec::new();
+    // `model` passes through verbatim (unchanged); recognition is *additive* — an
+    // unknown value forwards as-is and only pushes a nudge, never short-circuits.
+    let model = s.opt_scalar("model").map(str::to_string);
+    if let Some(model) = &model {
+        if !KNOWN_MODELS.contains(&model.as_str()) {
+            warnings.push(ConfigWarning::UnknownModel {
+                agent: agent.name.clone(),
+                model: model.clone(),
+                line: s.line_of("model"),
+                suggestion: suggest_model(model),
+                file: PathBuf::new(),
+            });
+        }
+    }
+    let cfg = ClaudeAgentConfig {
+        model,
+        // `effort`/`permission_mode` stay hard errors — the `?` short-circuits before
+        // the warnings are returned, so a bad one is a `SettingsError`, not a nudge.
         effort: validate_member(s, "effort", &EFFORTS, "is not a recognized effort level")?,
         permission_mode: validate_member(
             s,
@@ -99,6 +151,20 @@ pub fn validate(agent: &Agent) -> Result<ClaudeAgentConfig, SettingsError> {
         tools: s.list("tools"),
         allowed_tools: s.list("allowed_tools"),
         disallowed_tools: s.list("disallowed_tools"),
+    };
+    Ok((cfg, warnings))
+}
+
+/// The "did you mean …?" hint for an unrecognized model. First a typo-distance match
+/// via [`afkd_config::nearest_keyword`] (catches `opsu → opus`); on `None`, the first
+/// [`KNOWN_MODELS`] entry that *contains* the unknown token (catches `fable →
+/// claude-fable-5`, whose edit distance is far beyond the typo bound).
+fn suggest_model(unknown: &str) -> Option<String> {
+    afkd_config::nearest_keyword(unknown, KNOWN_MODELS).or_else(|| {
+        KNOWN_MODELS
+            .iter()
+            .find(|model| model.contains(unknown))
+            .map(|model| (*model).to_string())
     })
 }
 
@@ -167,10 +233,11 @@ mod tests {
             scalar("effort", "high"),
             scalar("permission_mode", "acceptEdits"),
         ]);
-        let cfg = validate(&agent).expect("valid");
+        let (cfg, warnings) = validate(&agent).expect("valid");
         assert_eq!(cfg.model.as_deref(), Some("opus"));
         assert_eq!(cfg.effort.as_deref(), Some("high"));
         assert_eq!(cfg.permission_mode.as_deref(), Some("acceptEdits"));
+        assert!(warnings.is_empty(), "a recognized model is silent");
     }
 
     #[test]
@@ -193,7 +260,7 @@ mod tests {
             list("allowed_tools", &["Bash(git *)", "Bash(cargo *)"], 9),
             list("disallowed_tools", &["Bash(rm *)", "WebFetch"], 10),
         ]);
-        let cfg = validate(&agent).expect("valid");
+        let (cfg, _warnings) = validate(&agent).expect("valid");
         assert_eq!(cfg.tools, vec!["Read", "Edit", "Bash"]);
         assert_eq!(cfg.allowed_tools, vec!["Bash(git *)", "Bash(cargo *)"]);
         assert_eq!(cfg.disallowed_tools, vec!["Bash(rm *)", "WebFetch"]);
@@ -201,7 +268,7 @@ mod tests {
 
     #[test]
     fn absent_tool_permission_lists_default_to_empty() {
-        let cfg = validate(&agent_with(Vec::new())).expect("valid");
+        let (cfg, _warnings) = validate(&agent_with(Vec::new())).expect("valid");
         assert!(cfg.tools.is_empty());
         assert!(cfg.allowed_tools.is_empty());
         assert!(cfg.disallowed_tools.is_empty());
@@ -209,8 +276,9 @@ mod tests {
 
     #[test]
     fn absent_optionals_default_to_none() {
-        let cfg = validate(&agent_with(Vec::new())).expect("valid");
+        let (cfg, warnings) = validate(&agent_with(Vec::new())).expect("valid");
         assert_eq!(cfg, ClaudeAgentConfig::default());
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -231,5 +299,62 @@ mod tests {
             "{}",
             err.problem
         );
+    }
+
+    #[test]
+    fn recognized_models_load_silently() {
+        // Every alias and full ID in `KNOWN_MODELS` (incl. `opusplan` and the full ID
+        // `claude-fable-5`, which has no `fable` alias) passes through with no warning.
+        for model in ["opus", "opusplan", "claude-fable-5"] {
+            let (cfg, warnings) =
+                validate(&agent_with(vec![scalar("model", model)])).expect("valid");
+            assert_eq!(cfg.model.as_deref(), Some(model));
+            assert!(warnings.is_empty(), "`{model}` must be silent");
+        }
+    }
+
+    #[test]
+    fn unrecognized_model_warns_but_still_forwards_verbatim() {
+        // The key requirement: an unknown model is NEVER a hard error — it forwards to
+        // `--model` verbatim and produces exactly one `UnknownModel` warning carrying the
+        // agent, the value, and the setting's source line (`file` empty until stamped).
+        for model in ["fable", "gpt-5", "opsu"] {
+            let (cfg, warnings) =
+                validate(&agent_with(vec![scalar("model", model)])).expect("still valid");
+            assert_eq!(
+                cfg.model.as_deref(),
+                Some(model),
+                "`{model}` forwards verbatim"
+            );
+            assert_eq!(warnings.len(), 1, "`{model}` warns exactly once");
+            let ConfigWarning::UnknownModel {
+                agent,
+                model: warned,
+                line,
+                file,
+                ..
+            } = &warnings[0]
+            else {
+                panic!("expected UnknownModel, got {:?}", warnings[0]);
+            };
+            assert_eq!(agent, "a");
+            assert_eq!(warned, model);
+            assert_eq!(*line, 7);
+            assert!(
+                file.as_os_str().is_empty(),
+                "the vendor crate leaves `file` empty"
+            );
+        }
+    }
+
+    #[test]
+    fn suggest_model_prefers_typo_then_substring() {
+        // Typo (near edit distance) — `nearest_keyword` catches `opsu → opus`.
+        assert_eq!(suggest_model("opsu").as_deref(), Some("opus"));
+        // Too far for the edit-distance bound, but a full ID *contains* the token —
+        // the substring fallback catches `fable → claude-fable-5`.
+        assert_eq!(suggest_model("fable").as_deref(), Some("claude-fable-5"));
+        // Neither matches ⇒ no guess.
+        assert_eq!(suggest_model("gpt-5"), None);
     }
 }

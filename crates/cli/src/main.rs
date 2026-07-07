@@ -140,6 +140,12 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);
     }
+    // A worker warning (an unrecognized `model`) rides the clean report: emit it plainly
+    // to stderr here, before the readiness pass. The config-layer warnings flow through
+    // `doctor()`'s own emit below, so this filtered emit does not double-print.
+    for line in render::worker_warning_lines(&report.warnings) {
+        eprintln!("{line}");
+    }
     // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
     // same rare collecting-vs-strict gap the run path guards (a lone top-level desync the
     // collecting pass recovers from): render it through the same card, never the generic
@@ -193,6 +199,12 @@ fn run_mode(path: Option<String>) -> Result<Outcome> {
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);
+    }
+    // A worker warning (an unrecognized `model`) rides the clean report: emit it plainly
+    // to stderr before entering the TUI. The config-layer warnings are emitted once by
+    // the `load()` below on the clean path, so this filtered emit does not double-print.
+    for line in render::worker_warning_lines(&report.warnings) {
+        eprintln!("{line}");
     }
     // A clean report almost always implies a clean `load` (validate ⊇ build). The one gap
     // is a lone top-level desync the collecting pass's cascade guard recovers from but the

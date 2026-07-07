@@ -213,6 +213,9 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     for line in empty_workflow_lines(&report.warnings) {
         eprintln!("{line}");
     }
+    for line in unknown_model_lines(&report.warnings) {
+        eprintln!("{line}");
+    }
     println!("{}", valid_verdict(path));
     if let Some(caveat) = deprecation_caveat(&report.warnings) {
         eprintln!("{caveat}");
@@ -512,6 +515,32 @@ pub(crate) fn widening_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .iter()
         .filter(|w| matches!(w, ConfigWarning::SandboxWidening { .. }))
         .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each [`ConfigWarning::UnknownModel`] as a standalone `  ⚠ <message>` line
+/// (its own [`Display`] owns the wording, incl. the `→ did you mean …?` when a match
+/// exists), for the warnings-only `✓` path. Empty for a config with no unrecognized
+/// model, so a config that raises none is byte-for-byte unchanged. Mirrors
+/// [`widening_lines`].
+pub(crate) fn unknown_model_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// The worker-build warnings (today [`ConfigWarning::UnknownModel`]) as plain
+/// per-line `{w}` strings — the run/doctor stderr emit, matching the app's own plain
+/// `eprintln!` warning idiom (no glyph, no aligned card). Filtered to worker warnings
+/// so the config-layer warnings those two surfaces already emit through their
+/// `load()`/`doctor()` calls are not double-printed.
+pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+        .map(|w| w.to_string())
         .collect()
 }
 

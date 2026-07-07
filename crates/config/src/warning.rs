@@ -69,6 +69,29 @@ pub enum ConfigWarning {
         /// [`crate::validate`]).
         file: PathBuf,
     },
+    /// A `worker claude { model … }` value not in the provider's recognized-model set.
+    /// Unlike an unknown `effort`/`permission_mode` (a hard [`crate::SettingsError`]),
+    /// this is **non-fatal**: the value still forwards to `--model` verbatim (the
+    /// runtime is the final judge of validity/access), so a brand-new model works
+    /// before the list is updated — it just earns this nudge, optionally with a "did
+    /// you mean …?" hint. Produced by the vendor crate, which knows the agent/model/line
+    /// but not the source path, so its `file` is stamped at the wiring seam (as the
+    /// config layer's own sandbox-`file` splice is), mirroring the other variants.
+    UnknownModel {
+        /// Name of the agent the unrecognized `model` was set on.
+        agent: String,
+        /// The unrecognized model value, verbatim (still forwarded to `--model`).
+        model: String,
+        /// Line the `model` setting appears on.
+        line: usize,
+        /// The nearest recognized model, when one is close enough to suggest (`None`
+        /// when nothing plausibly matches — an honest "no guess").
+        suggestion: Option<String>,
+        /// The source file the setting was written in — **empty** as produced by the
+        /// vendor crate, stamped with the root config path at the wiring seam that owns
+        /// it ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -152,10 +175,27 @@ impl ConfigWarning {
         match self {
             ConfigWarning::DeprecatedServiceKey { file, line, .. }
             | ConfigWarning::SandboxWidening { file, line, .. }
-            | ConfigWarning::EmptyWorkflow { file, line, .. } => {
+            | ConfigWarning::EmptyWorkflow { file, line, .. }
+            | ConfigWarning::UnknownModel { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
+    }
+
+    /// Stamp `source` as this warning's [`Self::location`] file. A warning produced
+    /// without knowing its source path (the vendor crate builds an
+    /// [`ConfigWarning::UnknownModel`] with an empty `file`) is completed at the one
+    /// wiring seam that owns the root config path — the same "file `None` at parse,
+    /// filled at splice" pattern the config layer uses for sandbox scopes. Sets `file`
+    /// on any variant, so the seam need not match on the variant.
+    pub fn with_source_file(mut self, source: PathBuf) -> Self {
+        match &mut self {
+            ConfigWarning::DeprecatedServiceKey { file, .. }
+            | ConfigWarning::SandboxWidening { file, .. }
+            | ConfigWarning::EmptyWorkflow { file, .. }
+            | ConfigWarning::UnknownModel { file, .. } => *file = source,
+        }
+        self
     }
 
     /// The **located-free** worded body for the unified findings card (the mixed
@@ -168,6 +208,9 @@ impl ConfigWarning {
             ConfigWarning::DeprecatedServiceKey { .. } => self.deprecation_note(),
             ConfigWarning::EmptyWorkflow { name, .. } => format!("empty workflow `{name}`"),
             ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
+            ConfigWarning::UnknownModel { agent, model, .. } => format!(
+                "unrecognized model `{model}` in agent `{agent}` — forwarded to claude as-is"
+            ),
         }
     }
 
@@ -180,6 +223,10 @@ impl ConfigWarning {
             ConfigWarning::EmptyWorkflow { .. } | ConfigWarning::SandboxWidening { .. } => {
                 String::new()
             }
+            ConfigWarning::UnknownModel { suggestion, .. } => match suggestion {
+                Some(s) => format!("did you mean `{s}`?"),
+                None => String::new(),
+            },
         }
     }
 
@@ -299,6 +346,18 @@ impl std::fmt::Display for ConfigWarning {
             ConfigWarning::EmptyWorkflow { .. } => {
                 write!(f, "{}  {}", self.location(), self.card_body())
             }
+            // An unrecognized model reads `<file>:<line>  unrecognized model `m` in
+            // agent `a` — forwarded to claude as-is  → did you mean `s`?`, dropping the
+            // `  → …` tail when there is no near match (the same compose-from-pieces
+            // wording the aligned card reuses via `card_body`/`card_fix`).
+            ConfigWarning::UnknownModel { .. } => {
+                let fix = self.card_fix();
+                if fix.is_empty() {
+                    write!(f, "{}  {}", self.location(), self.card_body())
+                } else {
+                    write!(f, "{}  {}  → {}", self.location(), self.card_body(), fix)
+                }
+            }
         }
     }
 }
@@ -396,5 +455,65 @@ mod tests {
             "afkd.conf:5  sandbox `loose` grants `/b` not covered by `strict` \
              — the meet drops it to none",
         );
+    }
+
+    /// The wording is an AC: the message names the model + agent, says the value is
+    /// **forwarded** (not dropped), and appends a `→ did you mean …?` only when a
+    /// suggestion exists. `location()` is the shared `<file>:<line>`; the
+    /// deprecation-only accessors stay empty for this variant.
+    #[test]
+    fn unknown_model_renders_with_and_without_a_suggestion() {
+        let with_hint = ConfigWarning::UnknownModel {
+            agent: "selfdev_critic".to_string(),
+            model: "fable".to_string(),
+            line: 45,
+            suggestion: Some("claude-fable-5".to_string()),
+            file: PathBuf::from("selfdev.conf"),
+        };
+        assert_eq!(with_hint.location(), "selfdev.conf:45");
+        assert_eq!(
+            with_hint.card_body(),
+            "unrecognized model `fable` in agent `selfdev_critic` — forwarded to claude as-is"
+        );
+        assert_eq!(with_hint.card_fix(), "did you mean `claude-fable-5`?");
+        assert_eq!(
+            with_hint.to_string(),
+            "selfdev.conf:45  unrecognized model `fable` in agent `selfdev_critic` \
+             — forwarded to claude as-is  → did you mean `claude-fable-5`?",
+        );
+        // A widening/deprecation accessor never fires for this variant.
+        assert_eq!(with_hint.deprecation_note(), "");
+        assert_eq!(with_hint.fix_note(), "");
+
+        // No near match ⇒ no `→ fix` (and the `Display` drops the ` → …` tail).
+        let no_hint = ConfigWarning::UnknownModel {
+            agent: "a".to_string(),
+            model: "gpt-5".to_string(),
+            line: 7,
+            suggestion: None,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(no_hint.card_fix(), "");
+        assert_eq!(
+            no_hint.to_string(),
+            "afkd.conf:7  unrecognized model `gpt-5` in agent `a` — forwarded to claude as-is",
+        );
+    }
+
+    /// A warning produced without a source path (the vendor crate builds `UnknownModel`
+    /// with an empty `file`) is completed at the wiring seam via `with_source_file`,
+    /// which the `location()` then renders as a usable `path:line`.
+    #[test]
+    fn with_source_file_stamps_the_location() {
+        let unstamped = ConfigWarning::UnknownModel {
+            agent: "a".to_string(),
+            model: "fable".to_string(),
+            line: 45,
+            suggestion: Some("claude-fable-5".to_string()),
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":45");
+        let stamped = unstamped.with_source_file(PathBuf::from("selfdev.conf"));
+        assert_eq!(stamped.location(), "selfdev.conf:45");
     }
 }

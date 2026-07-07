@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{
-    daily_config, hourly_config, watch_config, Agent, ConfigError, EventKindToken, SettingsError,
-    SettingsTree,
+    daily_config, hourly_config, watch_config, Agent, ConfigError, ConfigWarning, EventKindToken,
+    SettingsError, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -41,11 +41,28 @@ use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, WATCH_KIND};
 ///
 /// A provider with no host need (one that does not implement the trait) yields an
 /// empty list.
-type WorkerFactory =
-    fn(
-        &[&Agent],
-        &Arc<ChildProcessGroups>,
-    ) -> Result<(Box<dyn Worker + Send + Sync>, Vec<HostRequirement>), ConfigError>;
+///
+/// The third tuple element is the non-fatal [`ConfigWarning`]s the settings raised
+/// (today an unrecognized `model`): the value still constructs, but the caller bubbles
+/// the nudge up to the surface that presents it. A provider that raises none returns an
+/// empty list.
+type WorkerFactory = fn(&[&Agent], &Arc<ChildProcessGroups>) -> Result<BuiltWorker, ConfigError>;
+
+/// One worker factory's output: the boxed [`Worker`], the host requirements it declares
+/// (ADR-0014 §7), and the non-fatal [`ConfigWarning`]s its settings raised.
+type BuiltWorker = (
+    Box<dyn Worker + Send + Sync>,
+    Vec<HostRequirement>,
+    Vec<ConfigWarning>,
+);
+
+/// The assembled worker router: the shared `dyn Worker`, the de-duplicated config-wide
+/// host requirements, and the accumulated non-fatal worker-build [`ConfigWarning`]s.
+type BuiltRouter = (
+    Arc<dyn Worker + Send + Sync>,
+    Vec<HostRequirement>,
+    Vec<ConfigWarning>,
+);
 
 /// Builds a trigger provider from a trigger's settings and its service context:
 /// validates the settings and returns a [`BuiltTrigger`] (a bad setting ⇒
@@ -174,15 +191,15 @@ impl Worker for WorkerRouter {
 fn claude_worker_factory(
     agents: &[&Agent],
     process_groups: &Arc<ChildProcessGroups>,
-) -> Result<(Box<dyn Worker + Send + Sync>, Vec<HostRequirement>), ConfigError> {
+) -> Result<BuiltWorker, ConfigError> {
     use afkd_engine::readiness::DeclaresHostNeeds;
-    let worker = afkd_claude::build_worker(agents, Arc::clone(process_groups))
+    let (worker, warnings) = afkd_claude::build_worker(agents, Arc::clone(process_groups))
         .map_err(|e| invalid_setting(afkd_claude::WORKER_KIND, e))?;
     // Capture the requirement DATA here, at the construct boundary: the concrete
     // `ClaudeWorker` implements the standalone `DeclaresHostNeeds`, but the boxed
     // `dyn Worker` below cannot (Worker no longer supertraits it).
     let requirements = worker.host_requirements();
-    Ok((Box::new(worker), requirements))
+    Ok((Box::new(worker), requirements, warnings))
 }
 
 /// The built-in interval trigger's factory: read `every` (defaulting when absent
@@ -502,11 +519,15 @@ fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
 /// declaration as data (the worker is shared by every service, so its requirements
 /// are config-wide). Iterated in sorted-kind order for a deterministic probe
 /// order; a provider with no host need contributes nothing.
+///
+/// The third element accumulates the non-fatal [`ConfigWarning`]s the providers'
+/// settings raised (today an unrecognized `model`) across kinds, for the caller to
+/// stamp + surface.
 pub(crate) fn build_worker_router(
     providers: &ProviderRegistry,
     agents: &[Agent],
     process_groups: &Arc<ChildProcessGroups>,
-) -> Result<(Arc<dyn Worker + Send + Sync>, Vec<HostRequirement>), ConfigError> {
+) -> Result<BuiltRouter, ConfigError> {
     let mut groups: BTreeMap<String, Vec<&Agent>> = BTreeMap::new();
     for agent in agents {
         groups
@@ -518,6 +539,9 @@ pub(crate) fn build_worker_router(
     // `groups` is a BTreeMap, so this iterates kinds in sorted order — a stable,
     // deterministic probe order without the wiring naming any provider.
     let mut requirements: Vec<HostRequirement> = Vec::new();
+    // Each provider's non-fatal settings warnings (today an unrecognized `model`),
+    // accumulated across kinds and bubbled to the caller (which stamps + surfaces them).
+    let mut warnings: Vec<ConfigWarning> = Vec::new();
     for (kind, group) in groups {
         let factory = providers
             .worker(&kind)
@@ -527,15 +551,16 @@ pub(crate) fn build_worker_router(
                 kind: kind.clone(),
                 line: group.first().map(|a| a.line).unwrap_or(0),
             })?;
-        let (worker, reqs) = factory(&group, process_groups)?;
+        let (worker, reqs, warns) = factory(&group, process_groups)?;
         for req in reqs {
             if !requirements.contains(&req) {
                 requirements.push(req);
             }
         }
+        warnings.extend(warns);
         workers.insert(kind, worker);
     }
-    Ok((Arc::new(WorkerRouter { workers }), requirements))
+    Ok((Arc::new(WorkerRouter { workers }), requirements, warnings))
 }
 
 #[cfg(test)]
@@ -587,7 +612,7 @@ mod tests {
         // unknown kind — so no real worker is ever invoked.
         let providers = ProviderRegistry::builtin();
         let groups = ChildProcessGroups::new();
-        let (router, _reqs) = build_worker_router(
+        let (router, _reqs, _warns) = build_worker_router(
             &providers,
             &[agent("planner", afkd_claude::WORKER_KIND, 1)],
             &groups,

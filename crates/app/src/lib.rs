@@ -259,12 +259,15 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
         };
     }
 
-    // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults.
+    // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults and
+    // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
-    let errors = collect_wiring_errors(&config, path);
+    let (errors, worker_warnings) = collect_wiring_errors(&config, path);
+    let mut warnings = outcome.warnings;
+    warnings.extend(worker_warnings);
     ValidationReport {
         errors,
-        warnings: outcome.warnings,
+        warnings,
         stopped_early: false,
     }
 }
@@ -277,8 +280,15 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
 /// [`build_worker_router`] is driven first-`Err` (D4 — a deliberate narrowing over the
 /// one router; no AC forces two independent worker faults). Findings are stamped with
 /// the root config path.
-fn collect_wiring_errors(config: &Config, path: &Path) -> Vec<Finding> {
+///
+/// Also returns the non-fatal [`ConfigWarning`]s the worker build raised (today an
+/// unrecognized `model`): this is the one seam that both **produces** worker warnings
+/// (via [`build_worker_router`]) and knows the root config `path`, so it stamps that
+/// path onto each here — the warning cannot leave unstamped. `validate_report` merges
+/// them into the report's warnings for every CLI surface to present.
+fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<ConfigError> = Vec::new();
+    let mut warnings: Vec<ConfigWarning> = Vec::new();
     let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
     // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
@@ -287,9 +297,16 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> Vec<Finding> {
     if let Err(e) = spark_style(config) {
         errors.push(e);
     }
-    // The shared worker router is first-`Err` (D4): its one failure is one finding.
-    if let Err(e) = build_worker_router(&providers, &agents, &process_groups) {
-        errors.push(e);
+    // The shared worker router is first-`Err` (D4): its one failure is one finding. On
+    // success it yields the worker warnings — stamp each with the root config `path`
+    // (the vendor crate left `file` empty) so it renders a usable `path:line`.
+    match build_worker_router(&providers, &agents, &process_groups) {
+        Ok((_router, _reqs, worker_warnings)) => warnings.extend(
+            worker_warnings
+                .into_iter()
+                .map(|w| w.with_source_file(path.to_path_buf())),
+        ),
+        Err(e) => errors.push(e),
     }
     // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     let registry = sandbox_registry(&config.sandboxes);
@@ -311,13 +328,14 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> Vec<Finding> {
         }
     }
 
-    errors
+    let findings = errors
         .into_iter()
         .map(|error| Finding {
             file: path.to_path_buf(),
             error,
         })
-        .collect()
+        .collect();
+    (findings, warnings)
 }
 
 /// Build **only** one service's trigger provider (the fault-bearing per-service wiring
@@ -1021,7 +1039,13 @@ fn build_services(
     spark_style(config)?;
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
-    let (router, worker_requirements) = build_worker_router(&providers, &agents, process_groups)?;
+    // The worker warnings it also computes (an unrecognized `model`) are **dropped**
+    // here on purpose: they are surfaced from the up-front `validate_report`, and this
+    // construct path has no root config path to stamp them with — re-surfacing them
+    // would double-emit on run/doctor. The library `validate()`/`doctor()` therefore do
+    // not carry the worker warning; the CLI surfaces are the contract.
+    let (router, worker_requirements, _worker_warnings) =
+        build_worker_router(&providers, &agents, process_groups)?;
 
     // Load-time well-formedness of every defined sandbox policy (ADR-0011 §6),
     // HERMETICALLY (ADR-0010): `afkd_sandbox::validate` checks each policy's
@@ -2082,6 +2106,56 @@ mod tests {
             matches!(err, ConfigError::ServiceWithoutTrigger { ref name, .. } if name == "s"),
             "expected a load-time ServiceWithoutTrigger fault, got {err:?}"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_report_carries_an_unknown_model_warning_stamped_with_the_path() {
+        // A clean config whose only
+        // wrinkle is an unrecognized `model` produces ZERO errors and exactly one
+        // `UnknownModel` warning in `report.warnings`, its `file` stamped with the root
+        // config path (the vendor crate left it empty) so it renders a usable location.
+        let dir = std::env::temp_dir().join(format!("afkd-validate-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("unknown-model.conf");
+        std::fs::write(
+            &path,
+            r#"
+            agent bot { worker claude { model fable } }
+            service s {
+              root "/repo"
+              trigger interval { }
+              on_trigger { run_agent bot { prompt "x" } }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        assert!(
+            report.errors.is_empty(),
+            "warning-only: {:?}",
+            report.errors
+        );
+        let model_warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+            .collect();
+        assert_eq!(model_warnings.len(), 1, "exactly one unknown-model warning");
+        let ConfigWarning::UnknownModel {
+            agent,
+            model,
+            suggestion,
+            file,
+            ..
+        } = model_warnings[0]
+        else {
+            unreachable!("filtered to UnknownModel");
+        };
+        assert_eq!(agent, "bot");
+        assert_eq!(model, "fable");
+        assert_eq!(suggestion.as_deref(), Some("claude-fable-5"));
+        assert_eq!(file, &path, "the wiring seam stamped the root config path");
         let _ = std::fs::remove_file(&path);
     }
 

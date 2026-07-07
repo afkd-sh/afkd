@@ -172,6 +172,71 @@ fn an_empty_workflow_is_a_warning_and_the_config_stays_valid() {
 }
 
 #[test]
+fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
+    // An unrecognized `worker claude { model … }` is a NUDGE, not a fault — the
+    // value forwards to claude as-is and earns one aligned `⚠` line with a "did you
+    // mean" hint, but the config is still valid (exit 0, `✓ … valid`).
+    let dir = dir_with_config(
+        "agent bot { worker claude { model fable } }\n\
+         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a warning never changes the exit code");
+    assert!(
+        stderr.contains(
+            "unrecognized model `fable` in agent `bot` — forwarded to claude as-is  \
+             → did you mean `claude-fable-5`?"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
+    // The same warning surfaces on `doctor` — emitted to stderr before the
+    // readiness pass — and never turns the exit into an error (a warning alone is not
+    // a fault). The readiness verdict may be ready/not-ready depending on the host, so
+    // the exit is only asserted to be non-error (never 1).
+    let dir = dir_with_config(
+        "agent bot { worker claude { model fable } }\n\
+         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
+    );
+    let out = run_subcommand(dir.path(), "doctor");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unrecognized model `fable` in agent `bot` — forwarded to claude as-is"),
+        "{stderr}"
+    );
+    assert_ne!(
+        out.status.code(),
+        Some(1),
+        "a warning alone never makes doctor exit 1: {stderr}"
+    );
+}
+
+#[test]
+fn a_recognized_model_prints_no_unknown_model_warning() {
+    // A recognized model (an alias here) loads silently — no `⚠` line, clean
+    // `✓ … valid`, nothing on stderr.
+    let dir = dir_with_config(
+        "agent bot { worker claude { model opus } }\n\
+         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stderr.contains("unrecognized model"),
+        "a recognized model is silent: {stderr:?}"
+    );
+}
+
+#[test]
 fn an_empty_trello_trigger_block_is_now_rejected() {
     // AC F: the `trigger trello { }` hole is closed — a cred-less block faults at
     // wiring (the required `board` is missing), exit 1.

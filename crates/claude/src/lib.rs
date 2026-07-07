@@ -29,7 +29,7 @@ pub mod worker;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use afkd_config::{Agent, SettingsError};
+use afkd_config::{Agent, ConfigWarning, SettingsError};
 use afkd_system::ChildProcessGroups;
 
 pub use settings::ClaudeAgentConfig;
@@ -86,15 +86,23 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 /// [`SettingsError`] the wiring layer renders as a configuration fault), and the
 /// resulting per-agent map backs the returned worker. `process_groups` is the
 /// shared child process-group adapter the worker spawns into.
+///
+/// Returns the non-fatal [`ConfigWarning`]s the settings raised alongside the worker
+/// (today only an unrecognized `model`, ADR-0006 §3), accumulated across every agent.
+/// Each carries an **empty** `file`; the wiring seam that owns the root config path
+/// stamps it (`ConfigWarning::with_source_file`).
 pub fn build_worker(
     agents: &[&Agent],
     process_groups: Arc<ChildProcessGroups>,
-) -> Result<ClaudeWorker, SettingsError> {
+) -> Result<(ClaudeWorker, Vec<ConfigWarning>), SettingsError> {
     let mut configs = BTreeMap::new();
+    let mut warnings = Vec::new();
     for agent in agents {
-        configs.insert(agent.name.clone(), settings::validate(agent)?);
+        let (config, mut agent_warnings) = settings::validate(agent)?;
+        configs.insert(agent.name.clone(), config);
+        warnings.append(&mut agent_warnings);
     }
-    Ok(ClaudeWorker::new(process_groups, configs))
+    Ok((ClaudeWorker::new(process_groups, configs), warnings))
 }
 
 #[cfg(test)]
