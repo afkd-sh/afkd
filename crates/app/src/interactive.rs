@@ -565,11 +565,14 @@ fn apply_edge_action(
 }
 
 /// Reload the config (ADR-0028 `Ctrl-R`): rebuild against the retained chokepoint, reconcile
-/// against the running set, and apply. The **single keep-last-good + flash** path: a parse
-/// failure, an unhonorable sandbox, or the confiner-presence refusal all converge on posting
-/// a `model.flash` and touching nothing running. On success it sends an `Insert` per added
-/// service, folds the reconcile events through `model.apply`, and swaps the
-/// config-of-record.
+/// against the running set, and apply. The **single keep-last-good + flash** path: a
+/// parse failure, an unhonorable sandbox, or the confiner-presence refusal all converge
+/// on posting a `model.flash` and touching nothing running. On success it sends an
+/// `Insert` per added service — plus a follow-up `Start` when that service's resolved
+/// `autostart` is true (incl. the default), arming it as boot would — folds the reconcile
+/// events through `model.apply`, and swaps the config-of-record. Reload never `Start`s or
+/// `Stop`s an *existing* service; arming a newly-added autostart service is the one edge
+/// where `Ctrl-R` causes execution (ADR-0028 amendment).
 fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<&ControlSender>) {
     // The app layer owns the clock: one `now` stamps both the reconcile-event fold and the
     // transient flash, so the failure / refusal / no-op / success paths all share it.
@@ -607,7 +610,9 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             let running = running_set(model);
             let result = reconcile(&rs.cor, &new, &running);
 
-            // Added: park a new Stopped service in the supervisor AND add its card.
+            // Added: park a new Stopped service in the supervisor AND add its card. When the
+            // added service's resolved `autostart` is true (incl. the default), also arm it —
+            // matching boot, where `arm_all` honors `autostart` (ADR-0028 amendment).
             for name in &result.added {
                 if let Some(recipe) = recipes.get(name) {
                     if let Some(control) = control {
@@ -622,6 +627,22 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
                         },
                         now,
                     );
+                    // Arm the just-parked spec (`Start { recipe: None }` re-arms it), reflecting
+                    // the `Starting` badge locally; the async `service_armed` settles it `Idle`.
+                    if recipe.autostart {
+                        if let Some(control) = control {
+                            control.send(ServiceControl::Start {
+                                name: name.clone(),
+                                recipe: None,
+                            });
+                        }
+                        model.apply(
+                            ServiceEvent::Starting {
+                                service: name.clone(),
+                            },
+                            now,
+                        );
+                    }
                 }
             }
             for name in &result.orphaned {
@@ -2331,7 +2352,8 @@ mod tests {
     }
 
     #[test]
-    fn reload_adds_a_new_service_as_stopped_and_sends_insert_but_no_start() {
+    fn reload_adds_an_autostart_default_service_and_arms_it() {
+        // `b` has no `autostart` key → resolves true → reload arms it, matching boot.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-add",
             r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
@@ -2357,6 +2379,47 @@ mod tests {
         .unwrap();
         let (sender, rx) = control_channel();
         reload_now(&mut rs, &mut model, Some(&sender));
+        // One Insert AND one Start (arming b), no Stop.
+        assert_eq!(classify(&rx), (1, 1, 0));
+        // The new card is present, reflecting the arm (Starting), with its trigger label.
+        // The async `service_armed` later settles it Idle (model reducer, tested there).
+        let b = model
+            .cards
+            .iter()
+            .find(|c| c.name == "b")
+            .expect("b card added");
+        assert_eq!(b.badge, Badge::Starting, "an autostart add arms on reload");
+        assert_eq!(b.trigger_label, "interval 2s");
+    }
+
+    #[test]
+    fn reload_adds_an_autostart_false_service_as_stopped() {
+        // `b` has `autostart false` → reload parks it Stopped (Insert only), as before.
+        let (path, mut model, cor, groups) = reload_setup(
+            "reload-add-off",
+            r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
+        );
+        mark_running(&mut model, &["a"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(
+            &path,
+            r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; autostart false; trigger interval { every "2s" } on_trigger { run_cmd "y" } }
+            "#,
+        )
+        .unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
         // Exactly one Insert (for b), no Start/Stop.
         assert_eq!(classify(&rx), (1, 0, 0));
         // The new card is present, seeded Stopped, with its trigger label.
@@ -2365,7 +2428,7 @@ mod tests {
             .iter()
             .find(|c| c.name == "b")
             .expect("b card added");
-        assert_eq!(b.badge, Badge::Stopped, "added as Stopped, not autostarted");
+        assert_eq!(b.badge, Badge::Stopped, "autostart false parks Stopped");
         assert_eq!(b.trigger_label, "interval 2s");
     }
 
