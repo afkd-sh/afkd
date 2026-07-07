@@ -1,5 +1,5 @@
-//! Terminal rendering owned by the binary: usage text, the structured
-//! `ConfigError` banner, the generic unexpected-error path, and the run-mode
+//! Terminal rendering owned by the binary: usage text, the aligned findings card,
+//! the pre-config load banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
@@ -10,6 +10,7 @@ use afkd_app::{
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
 use std::io::{self, Write};
+use std::path::Path;
 
 /// One-line description of what afkd does, shown under the title.
 const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven changes.";
@@ -675,13 +676,17 @@ fn finding_id(finding: &ProbeFinding) -> String {
     }
 }
 
-/// Render an error escaping to the top boundary: the structured `ConfigError`
-/// banner when the cause is a configuration fault, otherwise the generic
-/// unexpected-error path with its cause chain.
+/// Render an error escaping to the top boundary: the pre-config load banner for the
+/// two genuinely pre-config, app-owned faults (`$HOME` unset, bootstrap I/O) that fail
+/// before there is a config path to validate, otherwise the generic unexpected-error
+/// path with its cause chain.
+///
+/// A config-core `ConfigError` no longer reaches here: `run`/`doctor`/`validate` all
+/// validate up front and render every load/construct fault through the aligned findings
+/// card ([`validate_report`] / [`config_fault`]). Should one somehow escape, it falls
+/// through to `unexpected_error`.
 pub fn error(err: &anyhow::Error) {
-    if let Some(config_err) = err.downcast_ref::<ConfigError>() {
-        config_error(config_err);
-    } else if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
+    if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
         // The app's "$HOME unset ⇒ no default config path" fault (ADR-0020 §7) is a
         // distinct, app-owned type — `$HOME`/home-path resolution is not a config-core
         // concern — but it is a configuration-loading failure to the user, so it routes
@@ -702,30 +707,43 @@ pub fn error(err: &anyhow::Error) {
     }
 }
 
-/// The bold-red "Could not load configuration:" banner with the specific reason.
-///
-/// Per ADR-0003, the message states the problem clearly and — only when the
-/// fault is actionable — appends one specific hint. There is no blanket
-/// "check the file exists / is valid" boilerplate: the suggestion, when present,
-/// is the nearest valid keyword carried as data on the error (the renderer does
-/// not know the key sets, it only formats the chosen candidate).
-fn config_error(err: &ConfigError) {
-    config_message(err);
-    if let Some(candidate) = err.suggestion() {
-        let mut out = StandardStream::stderr(ColorChoice::Auto);
-        let _ = writeln!(out, "  Did you mean `{candidate}`?");
-    }
-}
-
 /// Write the bold-red "Could not load configuration:" banner with `err`'s Display
-/// message. The single banner both the config-core faults ([`config_error`]) and
-/// the app's `$HOME`-unset path fault route through, so a load failure renders
+/// message. The banner the two pre-config, app-owned faults (`$HOME`-unset path
+/// resolution and bootstrap I/O) route through, so a pre-config failure renders
 /// identically whatever opaque error type carries it (ADR-0020 §7) — the renderer
-/// only formats a `Display`, learning nothing of `$HOME` or the key sets.
+/// only formats a `Display`, learning nothing of `$HOME`. Config-core faults no
+/// longer reach here: they render through the aligned findings card ([`validate_report`]).
 fn config_message(err: &dyn std::fmt::Display) {
     let mut out = StandardStream::stderr(ColorChoice::Auto);
     bold_red(&mut out, "Could not load configuration:");
     let _ = writeln!(out, " {err}");
+}
+
+/// Render a single load/construct `ConfigError` from the run/doctor path through the
+/// **same** aligned findings card [`validate_report`] produces, wrapping it as a
+/// one-[`Finding`] report so a config fault is *always* the card, never the generic
+/// unexpected-error banner.
+///
+/// `run_mode`/`doctor_mode` validate up front with the accumulating `validate_report`
+/// and render its findings directly; this is the fallback for the rare fault the strict
+/// `load`/`doctor` raises that the collecting pass recovered from (a lone top-level
+/// desync the parser's cascade guard swallows), keeping the two paths on one card and
+/// off the `unexpected_error` path. The fault's `file` is the config the run tried to
+/// load (its own path), so the row carries no `(included by …)` trail.
+pub fn config_fault(path: &Path, err: ConfigError) {
+    let finding = Finding {
+        file: path.to_path_buf(),
+        error: err,
+    };
+    // A fatal (structural) fault means the count is not exhaustive, mirroring the
+    // `validate` card's `stopped early` shape for the same class of break.
+    let stopped_early = finding.is_fatal();
+    let report = ValidationReport {
+        errors: vec![finding],
+        warnings: Vec::new(),
+        stopped_early,
+    };
+    validate_report(&path.display().to_string(), &report);
 }
 
 /// The bold-red "An unexpected error occurred" banner, a generic suggested fix,
@@ -763,17 +781,16 @@ mod tests {
     }
 
     #[test]
-    fn error_routes_config_faults_and_generic_faults_to_their_banners() {
-        // `error` routes a ConfigError to the config banner and any other error to
-        // the generic unexpected-error path. Both write to stderr; here we only
-        // drive both arms so neither renderer is dead (the banner text itself is
-        // asserted end-to-end in the CLI integration tests).
-        let cfg: anyhow::Error = ConfigError::ReadMainConfig {
-            path: "afkd.conf".into(),
-        }
-        .into();
-        error(&cfg);
-        // The app's `$HOME`-unset path fault routes to the SAME config banner (its own
+    fn error_routes_pre_config_faults_and_generic_faults_to_their_banners() {
+        // `error` routes the two pre-config, app-owned faults ($HOME-unset,
+        // bootstrap) to the "Could not load configuration:" banner and any other
+        // error to the generic unexpected-error path. Config-core `ConfigError`s no
+        // longer reach here — they render through the aligned findings card — so this
+        // no longer drives one. Both write to stderr; here we only drive each arm so
+        // no renderer is dead (the banner text itself is asserted end-to-end in the
+        // CLI integration tests).
+        //
+        // The app's `$HOME`-unset path fault routes to the config banner (its own
         // downcast arm, ADR-0020 §7); drive it so that arm is not dead.
         let home: anyhow::Error = DefaultConfigPathError::HomeUnset.into();
         error(&home);

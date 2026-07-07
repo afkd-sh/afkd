@@ -105,21 +105,32 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     // mode, so an invalid `sparkline_style` value faults with a clean terminal
     // rather than after the alternate screen is up. (`build_first` →
     // `build_services` validates it too; this early call is what keeps a bad value
-    // from ever reaching raw mode.)
+    // from ever reaching raw mode.) Since `run_mode` now validates + constructs the
+    // whole config up front (its `validate_report` gate), this `?` — like
+    // `build_first`'s below — is defensive re-construction of an already-validated
+    // config: a fault is caught before this function is ever reached.
     let style = spark_style(&config)?;
 
     // Enter raw mode (RAII-restored on drop/panic). If the terminal cannot be put
-    // into raw mode there is no dashboard to drive, so refuse.
+    // into raw mode there is no dashboard to drive, so print a clear line and refuse —
+    // a piped/no-TTY `afkd -i` is otherwise a silent exit 1 (same plain-`eprintln!`
+    // stderr idiom as `emit_config_warnings`).
     let mut shell = match Shell::enter(style) {
         Ok(shell) => shell,
-        Err(_) => return Ok(Outcome::Failure),
+        Err(_) => {
+            eprintln!("afkd -i requires a terminal");
+            return Ok(Outcome::Failure);
+        }
     };
 
     // Build the supervisor through the shared first-build path (ADR-0028 keeps BOTH the
     // chokepoint and the services so a cold reload can retain a recipe map) — exactly
     // once — with the per-service capturing sink attached (ADR-0027): every `run_cmd`
     // line and every supervisor init/cleanup-fault line routes into the service's
-    // scrollback instead of the alternate screen.
+    // scrollback instead of the alternate screen. Its `?` is now defensive: `run_mode`
+    // validated + constructed this same config up front, so a construct fault is caught
+    // before raw mode (removing the release-refactor obligation to thread an
+    // already-built supervisor in here).
     let (handle, running, control, mut reload_state) =
         match build_first(&config, Some(&sink_for), Some(Arc::clone(&observer)))? {
             FirstBuild::Ready {

@@ -120,11 +120,11 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
 }
 
 /// The host-readiness mode (ADR-0014): `validate` plus a readiness pass. It drives
-/// the SAME load + construct front-half as `validate` (an invalid config
-/// short-circuits to the structured `ConfigError` path, rendered by `main` → exit
-/// 1), then asks whether this host can run the config and gates the exit code on
-/// the verdict (ADR-0014 §6/§8): a ready host exits 0; a host with ≥1 failed or
-/// indeterminate probe exits 3.
+/// the SAME load + construct front-half as `validate` (an invalid config renders the
+/// aligned findings card — byte-for-byte identical to `afkd validate` — and exits 1,
+/// the host never probed), then asks whether this host can run the config and gates the
+/// exit code on the verdict (ADR-0014 §6/§8): a ready host exits 0; a host with ≥1
+/// failed or indeterminate probe exits 3.
 ///
 /// Routing and rendering only — all readiness orchestration (gathering the
 /// constructs' declarations and driving the system-side probes) lives in
@@ -132,12 +132,30 @@ fn validate_mode(path: Option<String>) -> Result<Outcome> {
 /// list (ADR-0014 §7). The supervisor is never started, so this returns promptly.
 fn doctor_mode(path: Option<String>) -> Result<Outcome> {
     let path = resolve_config_path(path)?;
-    let report = afkd_app::doctor(&path)?;
+    // Same up-front gate as the run path: a load/construct fault renders through the SAME
+    // aligned findings card `validate` produces (byte-for-byte, all findings source-
+    // ordered, exit 1), never the old single-error banner.
+    let report = afkd_app::validate_report(&path);
+    if !report.errors.is_empty() {
+        render::validate_report(&path.display().to_string(), &report);
+        return Ok(Outcome::Failure);
+    }
+    // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
+    // same rare collecting-vs-strict gap the run path guards (a lone top-level desync the
+    // collecting pass recovers from): render it through the same card, never the generic
+    // unexpected-error banner.
+    let readiness = match afkd_app::doctor(&path) {
+        Ok(readiness) => readiness,
+        Err(err) => {
+            render::config_fault(&path, err);
+            return Ok(Outcome::Failure);
+        }
+    };
     // One renderer for both verdicts (ADR-0014 §12): it derives the ready/not-ready
     // prose and per-row markers from the findings. The CLI still owns the exit-code
     // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
-    render::report(&path.display().to_string(), &report);
-    if report.is_ready() {
+    render::report(&path.display().to_string(), &readiness);
+    if readiness.is_ready() {
         Ok(Outcome::Success)
     } else {
         // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
@@ -163,9 +181,31 @@ fn run_mode(path: Option<String>) -> Result<Outcome> {
     // `$HOME`/asset knowledge (ADR-0020 §7).
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
-    // A missing/unreadable main config surfaces as a structured `ConfigError`
-    // (ADR-0002/0003), rendered by `main`.
-    let config = afkd_app::load(&path)?;
+    // Validate + construct the whole config UP FRONT, before any TUI/raw-mode step, and
+    // render any fault through the SAME aligned findings card `afkd validate` produces —
+    // byte-for-byte identical, all findings source-ordered, exit 1. `validate_report` is
+    // the accumulating pass and a superset of `load`/`build_first`, so it also catches a
+    // bad vendor/trigger setting here (with a clean terminal — no alt-screen flash, no
+    // silent no-TTY swallow) rather than after `Shell::enter` puts the terminal in raw
+    // mode. A missing/unreadable main file is a *finding* on this same card, not the
+    // pre-config banner (only the two pre-config faults above keep that banner).
+    let report = afkd_app::validate_report(&path);
+    if !report.errors.is_empty() {
+        render::validate_report(&path.display().to_string(), &report);
+        return Ok(Outcome::Failure);
+    }
+    // A clean report almost always implies a clean `load` (validate ⊇ build). The one gap
+    // is a lone top-level desync the collecting pass's cascade guard recovers from but the
+    // strict `load` rejects: render THAT fault through the same card too (a single finding)
+    // so a config fault is never the generic unexpected-error banner. `load` also emits the
+    // config warnings once on the clean path.
+    let config = match afkd_app::load(&path) {
+        Ok(config) => config,
+        Err(err) => {
+            render::config_fault(&path, err);
+            return Ok(Outcome::Failure);
+        }
+    };
     match plan_run(&config) {
         RunPlan::NoService => {
             render::no_service();
@@ -174,8 +214,9 @@ fn run_mode(path: Option<String>) -> Result<Outcome> {
         // The interactive dashboard (ADR-0024) attaches the TUI and supervises until
         // the user quits: a first `q` drains gracefully -> Success; a forced quit maps
         // to the Interrupted outcome the binary turns into exit 130. A bad vendor
-        // setting surfaces as a structured `ConfigError` (rendered by `main`) before
-        // the TUI is entered. The former headless (`afkd_app::run`) arm — which printed
+        // setting has already faulted through the aligned findings card above (the
+        // up-front `validate_report` gate), before the TUI is entered. The former
+        // headless (`afkd_app::run`) arm — which printed
         // the `[name]`-prefixed service plan and streamed logs — has been removed; a
         // non-interactive invocation never reaches here (it is gated out with exit 2).
         RunPlan::Describe(_services) => Ok(afkd_app::run_interactive(config, &path)?),

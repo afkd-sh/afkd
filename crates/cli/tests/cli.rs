@@ -131,16 +131,16 @@ fn default_conf_in(home: &TempDir) -> String {
 fn help_word_is_treated_as_a_config_path() {
     // ADR-0029: `help` is not a reserved word — only `-h`/`--help` ask for help, so
     // a bare `help` is the implicit run's config PATH. With `-i` (running requires it)
-    // the run bootstraps, then read-fails on the relative `help` file (exit 1) — NOT a
-    // usage refusal (exit 2).
+    // the run bootstraps, then faults on the missing `help` file (exit 1) — NOT a
+    // usage refusal (exit 2). The missing file is a *finding* on the aligned card now
+    // (`main config not found`), matching `validate`.
     cmd_with_home(&empty_home())
         .arg("-i")
         .arg("help")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains(
-            "could not read main configuration file",
-        ));
+        .stderr(predicate::str::contains("main config not found"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -267,13 +267,19 @@ fn run_alias_with_path_without_interactive_is_gated() {
 #[test]
 fn no_args_loads_and_faults_on_a_broken_default() {
     // `afkd -i` LOADS the default config, so a malformed default faults through the
-    // banner (exit 1) — proving the gate lets `-i` reach the load path. The fault fires
-    // before the TUI, so no PTY is needed.
+    // aligned findings card (exit 1) — proving the gate lets `-i` reach the load path.
+    // The fault fires before the TUI, so no PTY is needed. (`gibberish } {` is a lone
+    // top-level desync the strict `load` rejects even though the collecting `validate`
+    // pass recovers from it — `render::config_fault` renders it on the same card.)
     cmd_with_home(&home_with_config("gibberish } {"))
         .arg("-i")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"));
+        .stderr(predicate::str::contains("✗"))
+        .stderr(predicate::str::contains(
+            "only agent/service/workflow/sandbox/include may appear here",
+        ))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -290,16 +296,17 @@ fn no_args_with_no_home_anchor_fails_home_unset() {
 #[test]
 fn unknown_word_runs_as_a_config_path() {
     // ADR-0029 (feedback §3): an unknown bare word is a positional PATH for the run. With
-    // `-i` the run bootstraps, then read-fails on `./frobnicate` (exit 1), NOT exit 2.
-    // Unknown *switches* still refuse — see `unrecognized_switch_refuses_and_exits_usage`.
+    // `-i` the run bootstraps, then faults on the missing `./frobnicate` file (exit 1),
+    // NOT exit 2. The missing file is a *finding* on the aligned card (`main config not
+    // found`). Unknown *switches* still refuse — see
+    // `unrecognized_switch_refuses_and_exits_usage`.
     cmd_with_home(&empty_home())
         .arg("-i")
         .arg("frobnicate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains(
-            "could not read main configuration file",
-        ));
+        .stderr(predicate::str::contains("main config not found"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -576,7 +583,7 @@ fn doctor_with_an_explicit_path_diagnoses_that_file() {
     // `doctor PATH` mirrors `validate PATH`: the confirmation echoes the file.
     cmd_in(&dir_with(&[(
         "other.conf",
-        r#"service s { trigger interval { } }"#,
+        r#"service s { trigger interval { } run { run_cmd "true" } }"#,
     )]))
     .arg("doctor")
     .arg("other.conf")
@@ -587,32 +594,54 @@ fn doctor_with_an_explicit_path_diagnoses_that_file() {
 }
 
 #[test]
-fn doctor_short_circuits_an_invalid_config_through_the_banner() {
-    // An unknown trigger kind constructs-fails in `build_services`: doctor's
-    // front-half is validate's, so it surfaces the ConfigError banner and exits 1
-    // — it never reaches the readiness pass (ADR-0014 §3).
-    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
-        .arg("doctor")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains("unknown trigger kind"))
-        // An invalid config short-circuits at exit 1 with no readiness block —
-        // no check glyph and no `ready` verdict reach stdout (it prints nothing).
-        .stdout(predicate::str::contains("ready").not())
-        .stdout(predicate::str::contains('✓').not());
+fn doctor_short_circuits_an_invalid_config_through_the_card() {
+    // An unknown trigger kind constructs-fails in the wiring pass: `doctor`'s front-half
+    // is `validate`'s, so it now surfaces the SAME aligned findings card `validate`
+    // produces (not the old banner) and exits 1 — it never reaches the readiness pass
+    // (ADR-0014 §3).
+    let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
+    let doctor = cmd_with_home(&home).arg("doctor").assert().code(1);
+    let validate = cmd_with_home(&home).arg("validate").assert().code(1);
+    let d = doctor.get_output();
+    let v = validate.get_output();
+    assert_eq!(
+        d.stdout, v.stdout,
+        "doctor's card stdout must equal validate's"
+    );
+    assert_eq!(
+        d.stderr, v.stderr,
+        "doctor's card stderr must equal validate's"
+    );
+    let stderr = String::from_utf8_lossy(&d.stderr);
+    let stdout = String::from_utf8_lossy(&d.stdout);
+    assert!(
+        stderr.contains("✗"),
+        "the card finding is on stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown trigger kind"),
+        "the finding names the fault: {stderr}"
+    );
+    assert!(
+        stdout.contains(": invalid — 1 error"),
+        "the invalid verdict is on stdout: {stdout}"
+    );
+    // No readiness block reaches stdout — no check glyph, no `ready` verdict.
+    assert!(!stdout.contains("ready"), "no readiness block: {stdout}");
+    assert!(!stdout.contains('✓'), "no ready glyph: {stdout}");
 }
 
 #[test]
 fn doctor_with_missing_config_reports_read_error_and_fails() {
+    // A missing main file is now a *finding* on the aligned card (identical to
+    // `validate`), not the old banner: `main config not found` on stderr, the
+    // `: invalid — 1 error` verdict on stdout, exit 1.
     cmd_with_home(&empty_home())
         .arg("doctor")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains(
-            "could not read main configuration file",
-        ));
+        .stderr(predicate::str::contains("main config not found"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -693,13 +722,17 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
 fn doctor_on_a_ready_host_exits_0() {
     // An interval-only config declares no host need (triggers contribute none —
     // their only dependency is the network, out of scope). With nothing to probe
-    // the host is vacuously ready ⇒ exit 0 with the ready summary.
-    cmd_with_home(&home_with_config(r#"service s { trigger interval { } }"#))
-        .arg("doctor")
-        .assert()
-        .code(0)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
-        .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
+    // the host is vacuously ready ⇒ exit 0 with the ready summary. (The service
+    // carries a `run` block so it is genuinely valid: `doctor` now shares `validate`'s
+    // collecting front-half, which requires an action block.)
+    cmd_with_home(&home_with_config(
+        r#"service s { trigger interval { } run { run_cmd "true" } }"#,
+    ))
+    .arg("doctor")
+    .assert()
+    .code(0)
+    .stdout(predicate::str::contains("afkd.conf: valid"))
+    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 /// A controlled home wiring a `claude` agent whose skill `tg` declares
@@ -790,20 +823,22 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
 
 #[test]
 fn doctor_invalid_config_exits_1_without_probing() {
-    // An invalid config short-circuits to the ConfigError banner (exit 1) and is
+    // An invalid config short-circuits to the aligned findings card (exit 1) and is
     // NEVER probed — even with a PATH that would fail a probe, the readiness block
     // never appears (ADR-0014 §3). This proves exit 1 (config) ≠ exit 3 (host).
     let empty = TempDir::new().expect("tempdir for an empty PATH");
-    cmd_with_home(&home_with_config("service s { trigger bogus { } }"))
-        .env("PATH", empty.path())
-        .arg("doctor")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        // Exit 1 (config) ≠ exit 3 (host) — no readiness block reaches stdout
-        // (no check glyph, no `ready` verdict); exit 1 prints nothing to stdout.
-        .stdout(predicate::str::contains("ready").not())
-        .stdout(predicate::str::contains('✓').not());
+    cmd_with_home(&home_with_config(
+        r#"service s { trigger bogus { } run { run_cmd "true" } }"#,
+    ))
+    .env("PATH", empty.path())
+    .arg("doctor")
+    .assert()
+    .code(1)
+    .stderr(predicate::str::contains("unknown trigger kind"))
+    // Exit 1 (config) ≠ exit 3 (host) — no readiness block reaches stdout
+    // (no check glyph, no `ready` verdict); exit 1 prints nothing to stdout.
+    .stdout(predicate::str::contains("ready").not())
+    .stdout(predicate::str::contains('✓').not());
 }
 
 #[test]
@@ -1228,13 +1263,14 @@ fn run_with_an_explicit_path_loads_that_file() {
 
 #[test]
 fn run_with_an_explicit_missing_path_reports_read_error() {
-    // ADR-0018: `afkd -i PATH` for a file that does not exist surfaces the same
-    // structured ConfigError read fault (exit 1) the default path does — naming
-    // the explicit file, proving the positional is what was opened.
+    // ADR-0018: `afkd -i PATH` for a file that does not exist surfaces the missing file
+    // as a *finding* on the aligned card (exit 1), the same `main config not found` the
+    // default path does — naming the explicit file, proving the positional is what was
+    // opened.
     let dir = empty_dir();
     // The run bootstraps `~/.afkd/` first (ADR-0020 §3); pin HOME at the temp dir so
     // the seeding never touches the developer's real `$HOME`. The explicit missing
-    // `[PATH]` still drives the read-error after the (successful) bootstrap.
+    // `[PATH]` still drives the fault after the (successful) bootstrap.
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
@@ -1242,10 +1278,9 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
         .arg("nope.conf")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains(
-            "could not read main configuration file",
-        ));
+        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("nope.conf"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -1372,8 +1407,11 @@ fn run_with_surplus_argument_is_a_usage_refusal() {
 
 // --- run mode: configuration faults (ADR-0002 categories, all exit 1) ------
 
-/// Every fault renders the structured banner, the category-specific reason, and
-/// exits with the failure code.
+/// Every fault renders the aligned findings card — the located `✗` finding (carrying
+/// the category-specific `reason`) to stderr and the `: invalid — N error(s)` verdict
+/// to stdout — and exits with the failure code. This is now byte-for-byte the same card
+/// `afkd validate` produces on the same file: the run path validates up front and never
+/// reaches the TUI on a fault.
 ///
 /// The fault config is the **default** one (no `[PATH]`), so it is seeded under a
 /// controlled home at `<home>/.afkd/`: the main `afkd.conf` is the default the
@@ -1391,8 +1429,9 @@ fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
         .arg("-i")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Could not load configuration:"))
-        .stderr(predicate::str::contains(reason));
+        .stderr(predicate::str::contains("✗"))
+        .stderr(predicate::str::contains(reason))
+        .stdout(predicate::str::contains(": invalid"));
 }
 
 #[test]
@@ -1436,26 +1475,23 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
 
 #[test]
 fn run_with_a_typoed_property_suggests_a_correction() {
-    // The structured fault names the problem and appends ONE specific hint.
-    // Strictness for the core blocks (here, `service`) lives in the grammar;
-    // vendor agent/trigger keys are checked by their provider at wiring instead.
+    // Strictness for the core blocks (here, `service`) lives in the grammar; vendor
+    // agent/trigger keys are checked by their provider at wiring instead.
     cmd_with_home(&home_with_config(
         r#"service s { trigger interval { } work_dr "/x" }"#,
     ))
     .arg("-i")
     .assert()
     .code(1)
-    .stderr(predicate::str::contains("Could not load configuration:"))
     .stderr(predicate::str::contains(
-        "unknown property in service block: work_dr",
+        "unknown property `work_dr` in service block",
     ))
-    .stderr(predicate::str::contains("Did you mean `work_dir`?"));
+    .stderr(predicate::str::contains("did you mean `work_dir`?"))
+    .stdout(predicate::str::contains(": invalid"));
 }
 
 #[test]
-fn config_error_has_no_blanket_fix_boilerplate() {
-    // The old two-line "check the file exists / is valid" boilerplate is gone:
-    // the message alone pinpoints the fault.
+fn a_run_config_fault_has_no_blanket_fix_boilerplate() {
     cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
         .arg("-i")
         .assert()
@@ -1475,7 +1511,7 @@ fn run_with_unclosed_block_is_reported() {
 
 #[test]
 fn run_with_unexpected_brace_is_reported() {
-    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "unexpected brace");
+    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "unexpected }");
 }
 
 #[test]
@@ -1499,26 +1535,107 @@ fn run_with_service_without_trigger_is_reported() {
 
 #[test]
 fn run_with_unknown_trigger_kind_is_reported() {
-    // Unknown trigger kind is a WIRE-time fault (`build_services`), which — unlike the
-    // grammar faults above — is caught inside `run_interactive`'s `build_first`, AFTER
-    // the dashboard enters. So this drives a PTY (raw mode succeeds); `build_first` then
-    // raises the ConfigError, the RAII shell guard restores the terminal on the `?`
-    // unwind, and `main` renders the banner to the piped stderr (exit 1). The run fails
-    // closed on its own — no keystroke needed.
-    let home = home_with_config("service s { trigger bogus { } }");
-    let (child, _pty) = spawn_run_i(&home);
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    // Unknown trigger kind is a WIRE-time fault (`build_services`). It used to be caught
+    // inside `run_interactive`'s `build_first`, AFTER the dashboard entered raw mode (an
+    // alt-screen flash on a TTY, a silent swallow when piped). Now `run_mode` validates +
+    // constructs the whole config UP FRONT, so this fault is caught BEFORE any raw-mode
+    // step — no PTY needed, a straight spawn-and-capture — and renders the SAME aligned
+    // card `validate` produces (defect 2 fixed): the `✗` finding on stderr, the verdict
+    // on stdout, exit 1, and — critically — no alt-screen enter sequence.
+    let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
+    let assert = cmd_with_home(&home).arg("-i").assert().code(1);
+    let out = assert.get_output();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "wire fault exits 1; stderr={stderr}"
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stderr.contains("✗"),
+        "the card finding is on stderr: {stderr}"
     );
     assert!(
-        stderr.contains("Could not load configuration:"),
-        "stderr={stderr}"
+        stderr.contains("unknown trigger kind"),
+        "the finding names the fault: {stderr}"
     );
-    assert!(stderr.contains("unknown trigger kind"), "stderr={stderr}");
+    assert!(
+        stdout.contains(": invalid — 1 error"),
+        "the invalid verdict is on stdout: {stdout}"
+    );
+    // Defect 2: the fault is caught before raw mode, so the alt-screen is never entered.
+    assert!(
+        !stderr.contains("\x1b[?1049h"),
+        "no alternate-screen enter on the fault path: {stderr:?}"
+    );
+}
+
+#[test]
+fn run_i_and_validate_render_the_identical_card_for_a_vendor_fault() {
+    // A bad vendor (trello) setting is a WIRE-time fault that used to escape
+    // `load` and only surface in `build_first`, AFTER raw mode. Now `run_mode` validates
+    // + constructs up front, so `afkd -i` and `afkd validate` render byte-for-byte the
+    // SAME aligned card — stdout, stderr, and exit code all equal — and the `-i` run
+    // never enters the alternate screen (defect 2).
+    let home = home_with_config(r#"service s { trigger trello { } run { run_cmd "true" } }"#);
+    let run = cmd_with_home(&home).arg("-i").assert().code(1);
+    let validate = cmd_with_home(&home).arg("validate").assert().code(1);
+    let r = run.get_output();
+    let v = validate.get_output();
+    assert_eq!(r.stdout, v.stdout, "`-i` and `validate` stdout must match");
+    assert_eq!(r.stderr, v.stderr, "`-i` and `validate` stderr must match");
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert!(
+        stderr.contains("invalid trello setting"),
+        "the vendor fault is on the card: {stderr}"
+    );
+    // The fault precedes raw mode, so no alternate-screen enter sequence is emitted.
+    assert!(
+        !stderr.contains("\u{1b}[?1049h"),
+        "no alternate-screen enter on the vendor-fault path: {stderr:?}"
+    );
+}
+
+#[test]
+fn run_i_and_doctor_report_all_findings_source_ordered() {
+    // A config with TWO faults renders BOTH, in source order (line 1 before line 2),
+    // through both `-i` and `doctor` — not just the first error the old single-`Err`
+    // banner showed. The `— 2 errors` verdict confirms the accumulating pass is used.
+    let home = home_with_config(
+        "service a { trigger bogus { } run { run_cmd \"true\" } }\n\
+         service b { trigger alsobad { } run { run_cmd \"true\" } }\n",
+    );
+    for mode in ["-i", "doctor"] {
+        let assert = cmd_with_home(&home).arg(mode).assert().code(1);
+        let out = assert.get_output();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let first = stderr
+            .find("bogus")
+            .unwrap_or_else(|| panic!("first finding missing in `{mode}`: {stderr}"));
+        let second = stderr
+            .find("alsobad")
+            .unwrap_or_else(|| panic!("second finding missing in `{mode}`: {stderr}"));
+        assert!(
+            first < second,
+            "findings must be source-ordered in `{mode}`: {stderr}"
+        );
+        assert!(
+            stdout.contains("— 2 errors"),
+            "`{mode}` verdict names both errors: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn run_i_with_a_valid_config_but_no_tty_prints_a_terminal_required_line() {
+    // A VALID config whose stdout is piped (no TTY) cannot enter raw mode. Instead of
+    // the old silent `exit 1`, it now prints a clear "requires a terminal" line to stderr.
+    // (assert_cmd pipes stdout/stderr, so `Shell::enter` fails on the non-TTY, before any
+    // supervisor is built — so there is nothing to block on.)
+    let home =
+        home_with_config(r#"service s { trigger interval { every 1h } run { run_cmd "true" } }"#);
+    cmd_with_home(&home)
+        .arg("-i")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("afkd -i requires a terminal"));
 }
 
 #[test]
@@ -1533,7 +1650,7 @@ fn run_with_unknown_step_is_reported() {
 fn run_with_duplicate_top_level_name_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "workflow dup { }\nworkflow dup { }\n")],
-        "duplicate definition",
+        "defined twice",
     );
 }
 
@@ -1541,7 +1658,7 @@ fn run_with_duplicate_top_level_name_is_reported() {
 fn run_with_missing_include_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "include \"does-not-exist.conf\"")],
-        "referenced file could not be read",
+        "included file not found",
     );
 }
 
@@ -1552,7 +1669,7 @@ fn run_with_include_cycle_is_reported() {
             ("afkd.conf", "include \"b.conf\""),
             ("b.conf", "include \"afkd.conf\""),
         ],
-        "reference cycle through",
+        "include cycle",
     );
 }
 
