@@ -337,6 +337,32 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// A globally monotonic **absolute minute-serial** for a civil instant: the serial
+/// day-number ([`days_from_civil`]) times [`MINUTES_PER_DAY`] plus the minute-of-day.
+///
+/// Because consecutive civil minutes differ by exactly one and `days_from_civil`
+/// increases by exactly one per civil day (across month and year rollovers), this is
+/// a total order on firing instants — the key the `drive` loop's last-fired ratchet
+/// compares to suppress a re-fire after a backward wall-clock jump (ADR-0016 §9).
+pub(crate) fn instant_serial(t: &CivilTime) -> i64 {
+    days_from_civil(t.year, t.month, t.day) * i64::from(MINUTES_PER_DAY)
+        + i64::from(t.minutes_of_day())
+}
+
+/// The [`instant_serial`] a **reaching** wait lands on, derived from `now` and the
+/// [`NextFire`] gap rather than assuming "+1 minute", so it stays correct if the
+/// reaching cap ever changes.
+///
+/// A reaching wait ends on a minute boundary `gap` seconds ahead of `now`; adding the
+/// `seconds_into_minute` already elapsed and dividing by 60 recovers the whole minutes
+/// from `now`'s minute to that boundary. Meaningful **only** when `next.reached` — the
+/// loop consults it solely on a reaching step; on a capped drift step the value is not
+/// a real firing instant and is ignored.
+pub(crate) fn fire_instant(now: &CivilTime, next: &NextFire) -> i64 {
+    let minutes_ahead = (next.gap.as_secs() + u64::from(now.seconds_into_minute())) / 60;
+    instant_serial(now) + minutes_ahead as i64
+}
+
 /// The shared forward search both schedules use: starting at `now`, find the next
 /// allowed-day slot whose `pick` yields a firing minute-of-day, and return the gap
 /// from `now` to it (capped at [`MAX_WAIT`]).
@@ -772,6 +798,71 @@ mod tests {
         assert_eq!(days_from_civil(2026, 3, 31) - jan31, 59);
         // The epoch anchor (differences are what matter, but pin the known value).
         assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    // --- fire-instant key (the exactly-once ratchet, ADR-0016 §9) ----------
+
+    #[test]
+    fn fire_instant_lands_on_the_target_minute() {
+        // A reaching wait's `fire_instant` must equal the `instant_serial` of the exact
+        // target minute — including day- and month-rollovers, so the ratchet's key is
+        // the true fired instant, not an off-by-a-day approximation.
+
+        // Daily, same day: 12:59:30 → 13:00 (=780).
+        let daily = DailySchedule::new(vec![780], all_days(), String::new());
+        let now = civ(Weekday::Mon, 12, 59, 30);
+        let next = daily.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(
+            fire_instant(&now, &next),
+            instant_serial(&civ(Weekday::Mon, 13, 0, 0))
+        );
+
+        // Daily, cross-midnight: 23:59:30 → next-day 00:00 (=0).
+        let midnight = DailySchedule::new(vec![0], all_days(), String::new());
+        let now = civ_on(2026, 6, 24, 23, 59, 30);
+        let next = midnight.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(
+            fire_instant(&now, &next),
+            instant_serial(&civ_on(2026, 6, 25, 0, 0, 0))
+        );
+
+        // Monthly, cross-month: Jan 31 23:59:30 → Feb 1 00:00.
+        let monthly = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        let now = civ_on(2026, 1, 31, 23, 59, 30);
+        let next = monthly.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(
+            fire_instant(&now, &next),
+            instant_serial(&civ_on(2026, 2, 1, 0, 0, 0))
+        );
+    }
+
+    #[test]
+    fn instant_serial_is_strictly_monotonic_across_day_and_month() {
+        // Consecutive minutes increase by one.
+        assert_eq!(
+            instant_serial(&civ(Weekday::Mon, 10, 1, 0))
+                - instant_serial(&civ(Weekday::Mon, 10, 0, 0)),
+            1
+        );
+        // The last minute of a day is exactly one before midnight of the next day.
+        assert_eq!(
+            instant_serial(&civ_on(2026, 6, 25, 0, 0, 0))
+                - instant_serial(&civ_on(2026, 6, 24, 23, 59, 0)),
+            1
+        );
+        // Month rollover (Jan 31 → Feb 1) and year rollover (Dec 31 → Jan 1) stay
+        // strictly increasing, so the ratchet orders instants across every boundary.
+        assert!(
+            instant_serial(&civ_on(2026, 2, 1, 0, 0, 0))
+                > instant_serial(&civ_on(2026, 1, 31, 23, 59, 0))
+        );
+        assert!(
+            instant_serial(&civ_on(2027, 1, 1, 0, 0, 0))
+                > instant_serial(&civ_on(2026, 12, 31, 23, 59, 0))
+        );
     }
 
     #[test]

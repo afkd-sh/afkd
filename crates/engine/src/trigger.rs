@@ -119,7 +119,8 @@ impl Trigger for DailyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         drive_wall_clock(runner, clock, stop, &self.base, || {
             let now = self.wall.civil_now(self.schedule.tz());
-            self.schedule.next_gap(&now)
+            let next = self.schedule.next_gap(&now);
+            (next, crate::schedule::fire_instant(&now, &next))
         });
     }
 }
@@ -153,7 +154,8 @@ impl Trigger for HourlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         drive_wall_clock(runner, clock, stop, &self.base, || {
             let now = self.wall.civil_now(self.schedule.tz());
-            self.schedule.next_gap(&now)
+            let next = self.schedule.next_gap(&now);
+            (next, crate::schedule::fire_instant(&now, &next))
         });
     }
 }
@@ -189,7 +191,8 @@ impl Trigger for MonthlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         drive_wall_clock(runner, clock, stop, &self.base, || {
             let now = self.wall.civil_now(self.schedule.tz());
-            self.schedule.next_gap(&now)
+            let next = self.schedule.next_gap(&now);
+            (next, crate::schedule::fire_instant(&now, &next))
         });
     }
 }
@@ -209,12 +212,22 @@ impl Trigger for MonthlyTrigger {
 /// so any target that passed *during* the run is simply not scheduled again — no
 /// catch-up. The single-slot [`FireSlot`] is the shared coalescing vocabulary
 /// (ADR-0016 §4); here, with a synchronous loop, at most one fire is ever pending.
+///
+/// `next_fire` returns the [`NextFire`] **and** the absolute minute-serial the reaching
+/// wait would land on ([`crate::schedule::fire_instant`]). A loop-local monotonic
+/// ratchet over that serial makes the edge-skip robust to a **backward** wall-clock
+/// jump (NTP correction / manual clock set): the loop refuses to fire an instant not
+/// strictly greater than the last it fired, so a rewind that re-selects an already-
+/// fired instant is suppressed rather than double-fired (the exactly-once audit,
+/// `docs/timed-trigger-fire-once-audit.md`). The ratchet is loop-local, so a re-arm
+/// (`Stop`/`Start`, reload) starts a fresh `drive` with `last_fired == None` —
+/// cross-restart de-dup stays on the `next_gap` edge-skip, never a persisted back-fire.
 fn drive_wall_clock(
     runner: &(dyn StepsRunner + Sync),
     clock: &dyn Clock,
     stop: &StopToken,
     base: &RunContext,
-    next_fire: impl Fn() -> crate::schedule::NextFire,
+    next_fire: impl Fn() -> (crate::schedule::NextFire, i64),
 ) {
     // A single pending slot (ADR-0016 §4): in this synchronous loop a fire is taken
     // immediately, so the slot never holds more than one. No-overlap here comes from
@@ -223,20 +236,27 @@ fn drive_wall_clock(
     // coalescing state shape, the same one `watch` (Slice B) uses in its own
     // synchronous loop.
     let mut slot = FireSlot::new();
+    // The monotonic last-fired ratchet: the absolute minute-serial of the most recent
+    // instant this loop fired. `None` until the first fire (and after every re-arm,
+    // since this is loop-local).
+    let mut last_fired: Option<i64> = None;
     loop {
-        let next = next_fire();
+        let (next, fired_instant) = next_fire();
         match clock.wait(next.gap, stop) {
             // Stop arrived during the wait: end the loop, no further run.
             WaitOutcome::Interrupted => return,
             WaitOutcome::Elapsed => {
                 // The wait fully elapsed. Fire only when it actually **reached** a
-                // target (`reached`); a capped drift-recheck step (`!reached`) just
-                // recomputes the remaining gap on the next iteration — this is what
-                // absorbs long-gap clock drift (ADR-0016 §9). The post-fire recompute
-                // reads a fresh `civil_now`, so an instant that passed during the run
-                // is not scheduled again (edge-triggered, no catch-up, §5).
-                if next.reached {
+                // target (`reached`) AND that instant is strictly newer than the last
+                // fired. `reached` gates a capped drift-recheck step (`!reached`), which
+                // just recomputes the remaining gap on the next iteration — absorbing
+                // long-gap clock drift (ADR-0016 §9); the ratchet gates a wall-clock
+                // rewind onto an already-fired instant. The post-fire recompute reads a
+                // fresh `civil_now`, so an instant that passed during the run is not
+                // scheduled again (edge-triggered, no catch-up, §5).
+                if next.reached && last_fired < Some(fired_instant) {
                     slot.mark();
+                    last_fired = Some(fired_instant);
                 }
                 if slot.take() {
                     let _ = runner.run_once(&base.clone().with_stop(stop.clone()));
@@ -614,6 +634,209 @@ mod tests {
         trigger.drive(&runner, &clock, &stop);
 
         assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
+    }
+
+    // --- exactly-once dedup (the fire-once audit, docs/timed-trigger-fire-once-audit.md)
+
+    #[test]
+    fn wall_clock_backward_jump_does_not_refire() {
+        // Risk #1, the prime double-fire vector. Fire 13:00, then a capped recheck at
+        // 13:00:10 (no fire), then the wall clock steps BACK to 12:59:30 (NTP/manual
+        // set) and `next_gap` re-selects 13:00 — the ratchet suppresses the re-fire.
+        // Without the guard this drive would run twice; with it, exactly once.
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 12, 59, 30),
+            civ(Weekday::Mon, 13, 0, 10),
+            civ(Weekday::Mon, 12, 59, 30),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 1, "a backward clock jump must not re-fire");
+    }
+
+    #[test]
+    fn no_double_fire_on_restart() {
+        // AC "service restart / `afkd -i` relaunch". Drive once to a fire (12:59:30 →
+        // 13:00), then re-drive the retained trigger — the restart's fresh loop resets
+        // `last_fired`, and the real clock has advanced to 13:00:20, so `next_gap`
+        // edge-skips 13:00 to tomorrow. The restart never doubles the fire.
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 12, 59, 30),
+            civ(Weekday::Mon, 13, 0, 20),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+
+        // Drive #1: the target is reached, one fire.
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(runner.runs(), 1);
+
+        // Drive #2 (restart / re-arm): fresh loop, `now` already at 13:00:20 → edge-skip.
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(
+            runner.runs(),
+            1,
+            "a restart at/after the target must not re-fire"
+        );
+    }
+
+    #[test]
+    fn reload_mid_day_does_not_refire() {
+        // AC "`Ctrl-R` reload". A reload re-drives the retained trigger exactly like a
+        // restart (supervisor.rs re-arms the same `Arc<dyn Trigger>`); an unchanged
+        // timed service must not re-fire the instant already fired earlier today. Fire
+        // 09:00, then reload at 12:00 → `next_gap` targets tomorrow, no re-fire.
+        let sched = DailySchedule::new(vec![540], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 8, 59, 30),
+            civ(Weekday::Mon, 12, 0, 0),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(runner.runs(), 1);
+
+        // The reload re-drives from a fresh `civil_now` at 12:00 — the 09:00 instant is
+        // in the past today, so the search wraps to tomorrow: no re-fire.
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(
+            runner.runs(),
+            1,
+            "a reload must not re-fire the day's instant"
+        );
+    }
+
+    #[test]
+    fn offline_through_instant_never_backfires() {
+        // AC "no catch-up". The trigger is armed at 13:05, already past the 13:00 target
+        // (afkd was offline through the instant). `next_gap` targets tomorrow's 13:00 —
+        // the missed instant is never back-fired.
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 13, 5, 0)]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.runs(),
+            0,
+            "an instant elapsed while offline is not back-fired"
+        );
+    }
+
+    #[test]
+    fn restart_between_two_same_day_targets_does_not_refire_earlier() {
+        // Risk #5. Two same-day targets 09:00 & 17:00. Fire 09:00, then restart at 12:00
+        // (between them): `next_gap` picks 17:00 (the earlier 09:00 is past today), so
+        // the restart never re-fires the 09:00 instant.
+        let sched = DailySchedule::new(vec![540, 1020], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 8, 59, 30),
+            civ(Weekday::Mon, 12, 0, 0),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(runner.runs(), 1); // 09:00 fired
+
+        trigger.drive(
+            &runner,
+            &FakeClock::new([Tick::Elapsed, Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(
+            runner.runs(),
+            1,
+            "a restart between targets must not re-fire the earlier one"
+        );
+    }
+
+    #[test]
+    fn dst_fall_back_repeated_minute_fires_once() {
+        // Risk #3, fall-back: the clock replays 02:29→02:30 (the target minute occurs
+        // twice). The repeated 02:30 is a backward civil move, so the ratchet suppresses
+        // the second occurrence — the target fires exactly once across the transition.
+        let sched = DailySchedule::new(vec![150], all_days(), String::new()); // 02:30
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 2, 29, 30),
+            civ(Weekday::Mon, 2, 30, 10),
+            civ(Weekday::Mon, 2, 29, 30),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 1, "a fall-back-repeated minute fires once");
+    }
+
+    #[test]
+    fn dst_spring_forward_skipped_minute_does_not_fire() {
+        // Risk #3, spring-forward: the clock jumps 01:59→03:00, skipping 02:00..03:00
+        // entirely. The 02:30 target never matches a real minute — the first read is a
+        // far capped step, the second is already past — so it does not fire that day (the
+        // documented lean; no double-count).
+        let sched = DailySchedule::new(vec![150], all_days(), String::new()); // 02:30
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 1, 59, 30),
+            civ(Weekday::Mon, 3, 0, 10),
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.runs(),
+            0,
+            "a spring-forward-skipped minute does not fire"
+        );
     }
 
     // --- manual trigger (fire on operator demand) --------------------------
