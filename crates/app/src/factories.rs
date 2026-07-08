@@ -325,8 +325,9 @@ fn monthly_trigger_factory(
 /// The built-in `watch` filesystem trigger's factory (ADR-0016 §3/§6/§7): validate
 /// the `paths`/`events`/`glob`/`ignore`/`debounce` settings through the config layer,
 /// lower the event tokens to the engine's [`EventKind`], anchor the glob/ignore
-/// filter at the service root, and assemble a [`WatchTrigger`] over the real system
-/// file-watch source ([`LazyFsWatch`]).
+/// filter at the resolved watched roots (each `paths` entry) so `glob` is relative
+/// to `paths` — not the service root — and assemble a [`WatchTrigger`] over the real
+/// system file-watch source ([`LazyFsWatch`]).
 ///
 /// The watched roots are the service `root` joined with each (relative) `paths`
 /// entry. The source is **lazy**: the OS watch — and thus the **absent-root check**
@@ -343,11 +344,14 @@ fn watch_trigger_factory(
     let cfg = watch_config(settings).map_err(|e| invalid_setting(WATCH_KIND, e))?;
     // The watched roots: each configured path resolved against the service root.
     let roots: Vec<PathBuf> = cfg.paths.iter().map(|p| ctx.root.join(p)).collect();
+    // Anchor the glob/ignore filter at the same resolved roots the adapter watches,
+    // so `glob` is relative to each `paths` entry (ADR-0016 §7). `roots` is moved
+    // into the adapter below, so clone it for the filter.
     let filter = WatchFilter::new(
         cfg.events.iter().copied().map(event_kind).collect(),
         cfg.glob,
         cfg.ignore,
-        &ctx.root,
+        roots.clone(),
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     // Hand the lazy watcher the service's sink (ADR-0027) so its arm-time
@@ -825,5 +829,122 @@ mod tests {
             ]
         );
         assert_eq!(days_to_weekdays(&[99]), vec![Weekday::Mon]);
+    }
+
+    /// A test-local counting [`StepsRunner`]: each `run_once` bumps an atomic, so a
+    /// watch regression can observe the real trigger actually firing. Engine's own
+    /// `CountingRunner` is `#[cfg(test)]`-private to that crate, so we roll a tiny one.
+    struct CountingSteps {
+        runs: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingSteps {
+        fn new() -> Self {
+            Self {
+                runs: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn runs(&self) -> usize {
+            self.runs.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl afkd_engine::step::StepsRunner for CountingSteps {
+        fn run_once(&self, _base: &RunContext) -> afkd_engine::signal::Signal {
+            self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            afkd_engine::signal::Signal::Proceed
+        }
+
+        fn run_body(
+            &self,
+            _base: &RunContext,
+            _body: &[afkd_config::Step],
+        ) -> afkd_engine::signal::Signal {
+            afkd_engine::signal::Signal::Proceed
+        }
+    }
+
+    #[test]
+    fn watch_glob_fires_on_a_direct_child_of_an_absolute_paths_root() {
+        use afkd_config::{SettingsEntry, SettingsValue};
+        use afkd_engine::sync::StopToken;
+        use std::os::unix::fs::PermissionsExt;
+
+        // The self-update bug, end to end: a service with the DEFAULT root `.` (what
+        // omitting `work_dir` yields) watches an ABSOLUTE `paths` dir with `glob
+        // "afkd"`; reinstalling the binary (a direct child) must fire the trigger.
+        // Before the fix the filter anchored at `.`, so the absolute event path never
+        // stripped and `afkd` matched the full absolute string = never (Idle, 0 runs).
+        // Drives the real `LazyFsWatch` + real `WatchTrigger`, not a scripted fake.
+        let dir = tempfile::tempdir().unwrap();
+        let watched = dir.path().to_path_buf();
+        let ctx = ServiceCtx {
+            root: PathBuf::from("."),
+            scratch_root: PathBuf::from("/scratch"),
+            service_name: "selfupdate".to_string(),
+            sink: afkd_engine::log::stdio_sink(),
+            report: afkd_engine::report::ReportHandle::noop(),
+        };
+        let groups = ChildProcessGroups::new();
+        // Scalar values (not the `settings` helper's whitespace lists) so `debounce`
+        // reads as a duration; a short window keeps the poll below tight.
+        let settings = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "paths".to_string(),
+                line: 10,
+                value: Some(SettingsValue::Scalar(watched.to_str().unwrap().to_string())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "glob".to_string(),
+                line: 11,
+                value: Some(SettingsValue::Scalar("afkd".to_string())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "debounce".to_string(),
+                line: 12,
+                value: Some(SettingsValue::Scalar("50ms".to_string())),
+                block: None,
+            },
+        ]);
+        let built =
+            watch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
+
+        let runner = Arc::new(CountingSteps::new());
+        let stop = StopToken::new();
+        let driver = {
+            let trigger = Arc::clone(&built.trigger);
+            let runner = Arc::clone(&runner);
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                trigger.drive(runner.as_ref(), &SystemClock::new(), &stop);
+            })
+        };
+
+        // Give the lazy watcher a beat to arm, then replay the install: stage
+        // `.afkd.new`, mark it executable, and atomically rename it over `afkd`.
+        std::thread::sleep(Duration::from_millis(80));
+        let staged = watched.join(".afkd.new");
+        std::fs::write(&staged, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&staged, watched.join("afkd")).unwrap();
+
+        // Poll a bounded number of short windows for the fire (real inotify + real
+        // clock + the 50ms debounce), like the system-crate real-watcher tests.
+        let fired = (0..40).any(|_| {
+            if runner.runs() >= 1 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            runner.runs() >= 1
+        });
+        stop.stop();
+        driver.join().unwrap();
+        assert!(
+            fired,
+            "an absolute-paths `glob \"afkd\"` must fire on a direct-child install"
+        );
     }
 }

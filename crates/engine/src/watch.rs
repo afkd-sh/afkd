@@ -70,28 +70,29 @@ pub struct WatchFilter {
     globs: Vec<String>,
     /// Path globs that exclude an event even if a `glob` admitted it.
     ignores: Vec<String>,
-    /// The root the relative `glob`/`ignore` patterns are anchored at: an event
-    /// path is matched against the patterns after stripping this prefix, so a
-    /// `*.md` pattern means "top-level under the watched root" regardless of the
-    /// absolute prefix the adapter reports.
-    root: std::path::PathBuf,
+    /// The watched roots the relative `glob`/`ignore` patterns are anchored at: an
+    /// event path is matched against the patterns after stripping the **longest**
+    /// of these roots that is a prefix of it, so a `*.md` pattern means "top-level
+    /// under the watched root" regardless of the absolute prefix the adapter
+    /// reports. These are the resolved `paths` entries the adapter itself watches.
+    roots: Vec<std::path::PathBuf>,
 }
 
 impl WatchFilter {
     /// Build a filter from the allowed kinds, the admitting globs, the ignore
-    /// globs, and the `root` the relative patterns are anchored at. Empty `events`
-    /// means every kind; empty `globs` means everything at any depth.
+    /// globs, and the watched `roots` the relative patterns are anchored at. Empty
+    /// `events` means every kind; empty `globs` means everything at any depth.
     pub fn new(
         events: Vec<EventKind>,
         globs: Vec<String>,
         ignores: Vec<String>,
-        root: impl Into<std::path::PathBuf>,
+        roots: impl IntoIterator<Item = impl Into<std::path::PathBuf>>,
     ) -> Self {
         Self {
             events,
             globs,
             ignores,
-            root: root.into(),
+            roots: roots.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -124,12 +125,22 @@ impl WatchFilter {
         self.ignores.iter().any(|g| glob_matches(g, &rel))
     }
 
-    /// The event path made relative to the watched `root` (so `*.md` anchors at the
-    /// root, not the filesystem origin). A path outside the root, or one equal to
-    /// it, is matched by its own string form unchanged.
+    /// The event path made relative to the most specific watched root (so `*.md`
+    /// anchors at the watched root, not the filesystem origin). Among `self.roots`,
+    /// the **longest** one that is a prefix of `path` is stripped, so an event under
+    /// a nested watched root (`/a/b` alongside `/a`) anchors at `/a/b`. A path
+    /// outside every watched root is matched by its own string form unchanged.
     fn relative(&self, path: &std::path::Path) -> String {
-        let rel = path.strip_prefix(&self.root).unwrap_or(path);
-        rel.to_string_lossy().into_owned()
+        self.roots
+            .iter()
+            .filter_map(|r| {
+                path.strip_prefix(r)
+                    .ok()
+                    .map(|rel| (r.as_os_str().len(), rel))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, rel)| rel.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned())
     }
 }
 
@@ -315,7 +326,7 @@ mod tests {
             events,
             globs.iter().map(|s| s.to_string()).collect(),
             ignores.iter().map(|s| s.to_string()).collect(),
-            "/work",
+            vec!["/work"],
         )
     }
 
@@ -382,6 +393,55 @@ mod tests {
         // A path not under the root is matched by its own form (strip_prefix fails).
         let f = filter(vec![], &["/elsewhere/*.md"], &[]);
         assert!(f.passes(&ev("/elsewhere/x.md", EventKind::Modify)));
+    }
+
+    #[test]
+    fn top_level_glob_admits_a_direct_child_of_an_absolute_watched_root() {
+        // The self-update scenario: watch an absolute dir, `glob "afkd"`, and the
+        // reinstalled binary (a direct child) must be admitted — the glob is anchored
+        // at the watched root, not the service root. Before the fix the filter was
+        // anchored at the service root (default `.`), so the absolute event path never
+        // stripped and `afkd` matched the full absolute string = never.
+        let f = WatchFilter::new(
+            vec![],
+            vec!["afkd".to_string()],
+            vec![],
+            vec!["/home/marisa/.local/bin"],
+        );
+        assert!(f.passes(&ev("/home/marisa/.local/bin/afkd", EventKind::Modify)));
+    }
+
+    #[test]
+    fn multi_paths_anchor_at_their_own_root_with_a_full_path_fallback() {
+        // Each watched root anchors its own events; an event under a sub-directory of
+        // a root fails a top-level glob, and an event outside every root falls back to
+        // its full-path string.
+        let f = WatchFilter::new(vec![], vec!["x".to_string()], vec![], vec!["/a", "/b"]);
+        assert!(f.passes(&ev("/a/x", EventKind::Modify)), "anchored at /a");
+        assert!(f.passes(&ev("/b/x", EventKind::Modify)), "anchored at /b");
+        assert!(
+            !f.passes(&ev("/a/sub/x", EventKind::Modify)),
+            "top-level glob does not reach a nested file"
+        );
+        assert!(
+            !f.passes(&ev("/c/x", EventKind::Modify)),
+            "outside every root ⇒ full path \"/c/x\" ≠ \"x\""
+        );
+    }
+
+    #[test]
+    fn nested_watched_roots_anchor_at_the_longest_matching_prefix() {
+        // With both `/a` and `/a/b` watched, an event under `/a/b` anchors at the
+        // most specific (longest) root, so a top-level glob matches its direct child.
+        let f = WatchFilter::new(vec![], vec!["x".to_string()], vec![], vec!["/a", "/a/b"]);
+        assert!(
+            f.passes(&ev("/a/b/x", EventKind::Modify)),
+            "longest prefix /a/b wins ⇒ rel \"x\""
+        );
+        // Under `/a` only, the same top-level glob reaches its direct child but not a
+        // nested one (which would need `/a/b` to be the anchor).
+        assert!(f.passes(&ev("/a/x", EventKind::Modify)));
+        assert!(!f.passes(&ev("/a/c/x", EventKind::Modify)));
     }
 
     // --- WatchTrigger drive (filter + debounce + single-slot) --------------
