@@ -186,16 +186,14 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
         let (subject, k_files) = verdict_subject(path, &report.errors);
-        println!(
-            "{}",
-            invalid_verdict(
-                &subject,
-                report.errors.len(),
-                report.warnings.len(),
-                report.stopped_early,
-                k_files,
-            )
+        let verdict = invalid_verdict(
+            &subject,
+            report.errors.len(),
+            report.warnings.len(),
+            report.stopped_early,
+            k_files,
         );
+        let _ = write_severity_line(&mut StandardStream::stdout(ColorChoice::Auto), &verdict);
         return;
     }
 
@@ -204,25 +202,12 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     // empty-workflow nudges (empty for a deprecation-only config, so the byte-for-byte
     // lock still holds). Routing warnings-only through the old path, not the mixed
     // renderer, is what preserves the regression lock (AC D).
-    for line in deprecation_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
-    for line in widening_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
-    for line in empty_workflow_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
-    for line in unknown_model_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
-    for line in monthly_overshoot_lines(&report.warnings) {
-        eprintln!("{line}");
-    }
-    println!("{}", valid_verdict(path));
-    if let Some(caveat) = deprecation_caveat(&report.warnings) {
-        eprintln!("{caveat}");
-    }
+    let _ = write_warning_notices(
+        &mut StandardStream::stderr(ColorChoice::Auto),
+        &report.warnings,
+    );
+    let verdict = valid_verdict(path);
+    let _ = write_severity_line(&mut StandardStream::stdout(ColorChoice::Auto), &verdict);
 }
 
 /// One row of the unified findings card, worded once by the config core: the severity
@@ -362,10 +347,46 @@ fn pad(s: &str, width: usize) -> String {
     }
 }
 
+/// The one severity palette shared across `validate` and `doctor`: `✗`→red (error),
+/// `⚠`→yellow (warning), `✓`→green (success); any other char has no severity colour.
+/// The single source of truth for glyph colours, so every surface stays consistent.
+fn glyph_color(glyph: char) -> Option<Color> {
+    match glyph {
+        '✗' => Some(Color::Red),
+        '⚠' => Some(Color::Yellow),
+        '✓' => Some(Color::Green),
+        _ => None,
+    }
+}
+
+/// Write one line to a color-aware sink, colouring **only** the leading severity glyph
+/// (the first char [`glyph_color`] recognizes) in place and leaving the prefix, the
+/// tail, and the newline plain. A line carrying no severity glyph is written wholly
+/// plain. Honours `NO_COLOR`/non-TTY through the sink's `ColorChoice::Auto`, so a piped
+/// capture is exactly `line + "\n"` — the byte-for-byte plain lock every helper guards.
+fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
+    if let Some((idx, glyph, color)) = line
+        .char_indices()
+        .find_map(|(i, c)| glyph_color(c).map(|color| (i, c, color)))
+    {
+        write!(out, "{}", &line[..idx])?;
+        let mut spec = ColorSpec::new();
+        spec.set_fg(Some(color));
+        out.set_color(&spec)?;
+        write!(out, "{glyph}")?;
+        out.reset()?;
+        write!(out, "{}", &line[idx + glyph.len_utf8()..])?;
+    } else {
+        write!(out, "{line}")?;
+    }
+    writeln!(out)
+}
+
 /// Write the unified findings card to a color-aware sink, colouring **only** the glyph
-/// (`✗` red, `⚠` yellow) and leaving the aligned tail plain. Honours `NO_COLOR`/non-TTY
-/// exactly as the existing banner (the sink is opened `ColorChoice::Auto`), so a piped
-/// capture is the plain aligned block [`findings_rows`] returns.
+/// (`✗` red, `⚠` yellow, via [`glyph_color`]) and leaving the aligned tail plain.
+/// Honours `NO_COLOR`/non-TTY exactly as the existing banner (the sink is opened
+/// `ColorChoice::Auto`), so a piped capture is the plain aligned block [`findings_rows`]
+/// returns.
 fn write_findings_card(
     out: &mut dyn WriteColor,
     errors: &[Finding],
@@ -375,18 +396,36 @@ fn write_findings_card(
     let rows = card_rows(errors, warnings, root);
     let (w1, w2) = card_widths(&rows);
     for row in &rows {
-        write!(out, "  ")?;
-        let color = if row.glyph == '✗' {
-            Color::Red
-        } else {
-            Color::Yellow
-        };
-        let mut spec = ColorSpec::new();
-        spec.set_fg(Some(color));
-        out.set_color(&spec)?;
-        write!(out, "{}", row.glyph)?;
-        out.reset()?;
-        writeln!(out, "{}", row_tail(row, w1, w2))?;
+        let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
+        write_severity_line(out, &line)?;
+    }
+    Ok(())
+}
+
+/// Write the warnings-only `✓` path's notices to a color-aware sink, colouring each
+/// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
+/// in the established stderr order, the deprecation card, widening lines, empty-workflow
+/// nudges, unknown-model lines, monthly-overshoot lines, then the deprecation caveat (if
+/// any). On a piped/non-TTY sink this is the byte-for-byte plain block those helpers
+/// return (AC D), the same way [`write_findings_card`] degrades.
+fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
+    for line in deprecation_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in widening_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in empty_workflow_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in unknown_model_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in monthly_overshoot_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    if let Some(caveat) = deprecation_caveat(warnings) {
+        write_severity_line(out, &caveat)?;
     }
     Ok(())
 }
@@ -613,25 +652,27 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
 /// operator knows part of the gap is "investigate the probe", not "provision a
 /// tool".
 pub fn report(path: &str, report: &ReadinessReport) {
-    let _ = write_report(&mut io::stdout(), path, report);
+    let _ = write_report(&mut StandardStream::stdout(ColorChoice::Auto), path, report);
 }
 
-/// Render a readiness report to any sink (ADR-0014 §8) — the implementation behind
-/// [`report`], split out so the prose and glyphs are testable against an in-memory
-/// buffer. Composes the aligned check rows ([`readiness_rows`]), a blank separator
-/// when any row was written, then the two summary lines: `✓ <path>: valid` and the
-/// readiness line ([`readiness_line`]). The empty-probe-set case writes no rows and
-/// no separator, dropping straight to the two summary lines.
-fn write_report(out: &mut dyn Write, path: &str, report: &ReadinessReport) -> io::Result<()> {
+/// Render a readiness report to any color-aware sink (ADR-0014 §8) — the implementation
+/// behind [`report`], split out so the prose and glyphs are testable against an
+/// in-memory buffer. Composes the aligned check rows ([`readiness_rows`]), a blank
+/// separator when any row was written, then the two summary lines: `✓ <path>: valid` and
+/// the readiness line ([`readiness_line`]). Each row and summary line routes through
+/// [`write_severity_line`], so a passing `✓` is green and a failing `✗` red on a TTY and
+/// plain when piped. The empty-probe-set case writes no rows and no separator, dropping
+/// straight to the two summary lines.
+fn write_report(out: &mut dyn WriteColor, path: &str, report: &ReadinessReport) -> io::Result<()> {
     let rows = readiness_rows(&report.findings);
     for row in &rows {
-        writeln!(out, "{row}")?;
+        write_severity_line(out, row)?;
     }
     if !rows.is_empty() {
         writeln!(out)?;
     }
-    writeln!(out, "{}", valid_verdict(path))?;
-    writeln!(out, "{}", readiness_line(&report.findings))
+    write_severity_line(out, &valid_verdict(path))?;
+    write_severity_line(out, &readiness_line(&report.findings))
 }
 
 /// The aligned readiness check rows — one `{glyph} {label}  [{target}  → ]{detail}`
@@ -891,11 +932,13 @@ mod tests {
         assert!(!commands.contains("help"));
     }
 
-    /// Render a readiness report to a plain in-memory buffer.
+    /// Render a readiness report to a plain (color-stripped) in-memory buffer. The
+    /// `NoColor` sink stands in for a non-TTY / `NO_COLOR` target, so every exact-byte
+    /// doctor assertion also proves colour auto-strips to the identical plain bytes.
     fn report_to_string(path: &str, report: &ReadinessReport) -> String {
-        let mut buf: Vec<u8> = Vec::new();
+        let mut buf = NoColor::new(Vec::new());
         write_report(&mut buf, path, report).expect("write to in-memory buffer");
-        String::from_utf8(buf).expect("utf-8")
+        String::from_utf8(buf.into_inner()).expect("utf-8")
     }
 
     /// An executable finding (no target — its label is its identity).
@@ -1599,6 +1642,69 @@ mod tests {
         // The plain sink's rows match the pure `findings_rows` bytes exactly.
         let rows = findings_rows(&errors, &warnings, "afkd.conf").join("\n");
         assert_eq!(plain.trim_end(), rows);
+    }
+
+    #[test]
+    fn severity_line_colours_each_glyph_by_severity() {
+        // AC "✗ red, ⚠ yellow, ✓ green": the one palette, on the leading glyph of a
+        // line. Proves the verdict-line and warnings-line colours (both route through
+        // this seam). A `NoColor` sink strips to exactly `line + "\n"` — the plain lock.
+        for (line, code) in [
+            ("✗ afkd.conf: invalid — 1 error", "\u{1b}[31m"),
+            (
+                "  ⚠ afkd.conf:7  deprecated key `root` in `web`",
+                "\u{1b}[33m",
+            ),
+            ("✓ afkd.conf: valid", "\u{1b}[32m"),
+        ] {
+            let mut ansi = Ansi::new(Vec::new());
+            write_severity_line(&mut ansi, line).expect("write");
+            let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
+            assert!(coloured.contains(code), "expected {code:?} in {coloured:?}");
+
+            let mut plain = NoColor::new(Vec::new());
+            write_severity_line(&mut plain, line).expect("write");
+            let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
+            assert_eq!(plain, format!("{line}\n"));
+        }
+    }
+
+    #[test]
+    fn warning_notices_colour_the_glyph() {
+        // AC D: the warnings-only `✓` path colours each `⚠` yellow (33), and a `NoColor`
+        // sink emits the byte-for-byte plain block (deprecation card + caveat) — the
+        // regression lock the old per-kind `eprintln!` loops held.
+        let warnings = vec![dep("afkd.conf", 7, "root", "work_dir", "web")];
+
+        let mut ansi = Ansi::new(Vec::new());
+        write_warning_notices(&mut ansi, &warnings).expect("write");
+        let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
+        assert!(coloured.contains("\u{1b}[33m"), "yellow ⚠: {coloured:?}");
+
+        let mut plain = NoColor::new(Vec::new());
+        write_warning_notices(&mut plain, &warnings).expect("write");
+        let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
+        let mut expected = deprecation_lines(&warnings);
+        expected.push(deprecation_caveat(&warnings).expect("a deprecation caveat"));
+        assert_eq!(plain, format!("{}\n", expected.join("\n")));
+    }
+
+    #[test]
+    fn readiness_report_colours_glyphs_by_severity() {
+        // AC (doctor): the shared palette — a passing row and the `✓ … valid` verdict
+        // are green (32), a failing row and the `✗ not ready` line red (31). The plain
+        // locks (via `report_to_string`'s `NoColor` sink) already prove auto-strip.
+        let report = ReadinessReport {
+            findings: vec![
+                finding("git", ProbeOutcome::Ready, "git 2.0.0"),
+                finding("claude", ProbeOutcome::NotReady, "not on PATH"),
+            ],
+        };
+        let mut ansi = Ansi::new(Vec::new());
+        write_report(&mut ansi, "afkd.conf", &report).expect("write");
+        let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
+        assert!(coloured.contains("\u{1b}[32m"), "green ✓: {coloured:?}");
+        assert!(coloured.contains("\u{1b}[31m"), "red ✗: {coloured:?}");
     }
 
     #[test]
