@@ -155,7 +155,14 @@ pub fn list_view(
     );
     let header = match model.run_state {
         RunState::Quitting => format!(
-            "◓ Quitting · draining {} in-flight · up {up} · {usage} · {}",
+            "◓ {} · draining {} in-flight · up {up} · {usage} · {}",
+            // A restart-flavored drain (ADR-0049 §5) re-labels the same `Quitting`
+            // state `Restarting`; the body is byte-identical.
+            if model.is_restarting() {
+                "Restarting"
+            } else {
+                "Quitting"
+            },
             model.in_flight_count(),
             model.config_path,
         ),
@@ -331,6 +338,19 @@ fn footer(
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
+        // A restart-flavored drain (ADR-0049 §5) re-labels the same prompt `Restarting…`
+        // and adds the `(stays on current version)` hint on `[a]`: after `a` the watch
+        // won't re-fire (the on-disk binary already changed), so the process stays on the
+        // old in-memory image. The suffix is un-bracketed prose (stays dim); the legend
+        // flag is unchanged so `[q]`/`[a]` still whiten.
+        if model.is_restarting() {
+            return (
+                format!(
+                    "Restarting…  {target}   [q] force-kill  [a] abort (stays on current version)"
+                ),
+                true,
+            );
+        }
         return (
             format!("Quitting…  {target}   [q] force-kill  [a] abort"),
             true,
@@ -1454,6 +1474,58 @@ mod tests {
             v.header.contains("draining 1 in-flight"),
             "got {:?}",
             v.header
+        );
+    }
+
+    #[test]
+    fn restarting_relabels_the_header_and_footer() {
+        // ADR-0049 §5: a restart-flavored drain re-labels the same `Quitting` surface.
+        // The header reads `◓ Restarting` and the footer reads `Restarting…` with the
+        // `(stays on current version)` abort hint — the drain body is otherwise identical.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_restarting();
+        let v = view(&m, m.started);
+        assert!(v.header.starts_with("◓ Restarting"), "got {:?}", v.header);
+        assert!(v.footer.starts_with("Restarting…"), "got {:?}", v.footer);
+        assert!(
+            v.footer.contains("(stays on current version)"),
+            "footer carries the abort hint: {:?}",
+            v.footer
+        );
+        // The abort hint is un-bracketed prose, so the legend flag is unchanged (the shell
+        // still whitens `[q]`/`[a]`).
+        assert!(v.footer_is_legend, "drain prompt stays a legend");
+    }
+
+    #[test]
+    fn non_restart_quit_keeps_the_byte_for_byte_quitting_strings() {
+        // Lock the non-restart path: without the restart flag, the header/footer render the
+        // unchanged `Quitting` strings byte-for-byte (a pin against the relabel leaking).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert!(v.header.starts_with("◓ Quitting"), "got {:?}", v.header);
+        assert_eq!(
+            v.footer, "Quitting…  draining 1 service   [q] force-kill  [a] abort",
+            "the non-restart footer is unchanged"
         );
     }
 

@@ -74,6 +74,29 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(home.join(AFKD_HOME_SUBDIR).join(CONFIG_FILENAME))
 }
 
+/// The freshly-installed afkd binary's path, `$HOME/.local/bin/afkd` (ADR-0049 §6.1)
+/// — the target the `afkd_restart` re-exec `execve`s into.
+///
+/// This mirrors `xtask::install_dir` **verbatim**: it reads `$HOME` **directly**, not
+/// the `$AFKD_HOME` > `$HOME` [`home_dir`] anchor, so the re-exec targets the exact
+/// file `xtask install` wrote — never `/proc/self/exe`, which after the install's
+/// atomic rename still points at the now-unlinked pre-update inode (ADR-0049 §6.1/§7).
+/// An empty or unset `$HOME` reuses [`DefaultConfigPathError::HomeUnset`].
+pub fn installed_binary_path() -> Result<PathBuf, DefaultConfigPathError> {
+    /// `.local/bin` under `$HOME`, then the binary leaf — the `xtask install` dest.
+    const LOCAL_SUBDIR: &str = ".local";
+    const BIN_SUBDIR: &str = "bin";
+    const BIN_NAME: &str = "afkd";
+
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .ok_or(DefaultConfigPathError::HomeUnset)?;
+    Ok(PathBuf::from(home)
+        .join(LOCAL_SUBDIR)
+        .join(BIN_SUBDIR)
+        .join(BIN_NAME))
+}
+
 /// The bare `skills` leaf under the user's home — search root 2 (ADR-0017 §5):
 /// the user's personal, machine-local skills, at `~/.afkd/skills`. Joined onto
 /// `$HOME` **beneath** [`AFKD_HOME_SUBDIR`], which holds the lone home-relative

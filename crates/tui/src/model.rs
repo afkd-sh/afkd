@@ -900,6 +900,14 @@ pub struct DashboardModel {
     /// [`set_ring_capacity`](Self::set_ring_capacity) as the terminal widens, and the depth
     /// a newly-`Added` card adopts so every card's ring stays a comparable time series.
     pub ring_capacity: usize,
+    /// Whether the current [`Quitting`](RunState::Quitting) drain is a **restart**
+    /// (ADR-0049 §5), set by [`begin_restarting`](Self::begin_restarting) when the
+    /// `afkd_restart` step fires. The drain is byte-identical to `q`; this flag only
+    /// re-labels the header/footer (`Restarting…` in place of `Quitting…`) and adds the
+    /// `(stays on current version)` abort hint. Cleared by
+    /// [`abort_quitting`](Self::abort_quitting) (the `a` escape hatch). Read post-drain by
+    /// `run_interactive` to yield [`Outcome::Restart`] instead of `Success`.
+    restarting: bool,
 }
 
 impl DashboardModel {
@@ -926,6 +934,7 @@ impl DashboardModel {
             flash: None,
             ui: UiState::default(),
             ring_capacity: RING_CAPACITY_FLOOR,
+            restarting: false,
         }
     }
 
@@ -971,6 +980,24 @@ impl DashboardModel {
         self.ui.confirm_force = false;
     }
 
+    /// Whether the current drain is a **restart** (ADR-0049 §5): set once
+    /// [`begin_restarting`](Self::begin_restarting) has fired, cleared by
+    /// [`abort_quitting`](Self::abort_quitting). The layout reads this to re-label the
+    /// header/footer, and `run_interactive` reads it post-drain to yield
+    /// [`Outcome::Restart`].
+    pub fn is_restarting(&self) -> bool {
+        self.restarting
+    }
+
+    /// Enter a **restart-flavored** quitting mode (`afkd_restart`, ADR-0049 §5): set the
+    /// restart flag, then run the exact [`begin_quitting`](Self::begin_quitting)
+    /// transition. The drain is byte-identical to `q`; the flag only re-labels the
+    /// surface and, post-drain, steers `run_interactive` to [`Outcome::Restart`].
+    pub fn begin_restarting(&mut self) {
+        self.restarting = true;
+        self.begin_quitting();
+    }
+
     /// Abort the graceful quit (`a`, ADR-0026): the clean inverse of
     /// [`begin_quitting`](Self::begin_quitting). A **no-op unless** currently
     /// [`Quitting`](RunState::Quitting); otherwise it returns
@@ -987,6 +1014,9 @@ impl DashboardModel {
         }
         self.run_state = RunState::Running;
         self.ui.confirm_force = false;
+        // Clear the restart flag too: `a` returns the dashboard to Running on the current
+        // (pre-pull) binary — the restart is abandoned exactly as the drain is (ADR-0049 §5).
+        self.restarting = false;
     }
 
     /// Whether the `?` help overlay is open (the shell draws it on top of the current
@@ -1532,6 +1562,14 @@ impl DashboardModel {
                     // the taxonomy (engine-transcribed, not app-optimistic) differs.
                     card.enter(Badge::Stopping, at);
                 }
+            }
+            ServiceEvent::RestartRequested { .. } => {
+                // The `afkd_restart` step raised daemon-wide restart intent (ADR-0049 §4):
+                // fold the dashboard into a restart-flavored `Quitting`. The app raises the
+                // drain interrupt on the same path `q` uses, so the drain plays out
+                // identically; the flag only re-labels the surface and steers the post-drain
+                // outcome. Idempotent via `begin_quitting`'s own idempotence.
+                self.begin_restarting();
             }
             // --- optimistic transitional group (ADR-0026): app-synthesized, folded
             // here so the in-flight start/stop transition stays in the one reducer. ---
@@ -3260,6 +3298,49 @@ mod tests {
         fresh.abort_quitting();
         assert!(!fresh.is_quitting());
         assert_eq!(fresh.run_state, RunState::Running);
+    }
+
+    #[test]
+    fn restart_requested_enters_a_restart_flavored_quitting() {
+        // ADR-0049 §5: applying `RestartRequested` moves `run_state` to `Quitting`
+        // **and** sets `is_restarting()` — the drain is the quit drain, only re-labeled.
+        let mut m = five();
+        assert!(!m.is_quitting());
+        assert!(!m.is_restarting());
+        m.apply(
+            ServiceEvent::RestartRequested {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(m.run_state, RunState::Quitting);
+        assert!(m.is_quitting());
+        assert!(m.is_restarting());
+
+        // A second RestartRequested is idempotent (via begin_quitting's idempotence).
+        m.apply(
+            ServiceEvent::RestartRequested {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        assert!(m.is_quitting());
+        assert!(m.is_restarting());
+    }
+
+    #[test]
+    fn abort_quitting_clears_the_restart_flag_too() {
+        // ADR-0049 §5: `a` from a restart-flavored quit returns to Running on the current
+        // binary — both `is_quitting()` and `is_restarting()` clear.
+        let mut m = five();
+        m.begin_restarting();
+        assert!(m.is_quitting());
+        assert!(m.is_restarting());
+
+        m.abort_quitting();
+        assert_eq!(m.run_state, RunState::Running);
+        assert!(!m.is_quitting());
+        assert!(!m.is_restarting(), "abort clears the restart flag");
     }
 
     #[test]

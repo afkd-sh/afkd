@@ -144,6 +144,18 @@ pub enum Step {
         /// Source line of the `break` keyword (for the §5 diagnostic only).
         line: usize,
     },
+    /// Restart the whole afkd daemon into the freshly-installed binary
+    /// (ADR-0049 §3). A **nullary keyword step** modelled on [`Step::Break`]:
+    /// `afkd_restart` parses to this with no operands and no block. It is
+    /// daemon-wide (unlike the per-service `RestartSelected` control or the `r`
+    /// reload key) and unconditional — it always raises restart intent.
+    ///
+    /// `line` is carried purely for the codebase's per-construct line idiom
+    /// (like `Break`); it plays no part in execution.
+    AfkdRestart {
+        /// Source line of the `afkd_restart` keyword (unused at execution).
+        line: usize,
+    },
     /// Cut an isolated working copy from a base revision and run a nested body
     /// (ADR-0015 §3). An **execution-context wrapper** (`in_` prefix, body = a
     /// uniform step list): `in_worktree <rev> { steps }`, where `<rev>` is the

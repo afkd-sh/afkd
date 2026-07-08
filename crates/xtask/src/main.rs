@@ -167,24 +167,42 @@ fn install_core(
         ));
     }
 
-    // 3. Create dest dir and copy the binary in.
+    // 3. Create dest dir and install the binary via write-temp + atomic rename.
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
     let dest = dest_dir.join(BIN_NAME);
 
-    fs::copy(source, &dest).map_err(|e| {
+    // Write to a sibling temp file in the dest directory, then atomically
+    // rename it over `dest` (ADR-0049 §7). This is what makes self-update work:
+    // the rename gives the installed binary a **fresh inode** (the directory
+    // watch sees a new file swapped in) and can't clobber the currently-running
+    // process (a live text image can't be `open(…, O_TRUNC)`ed — that is
+    // `ETXTBSY` — but its now-unlinked old inode survives until it exits). The
+    // temp name is a fixed sibling: a stale temp from a crashed prior run is
+    // simply overwritten by the next write, and the rename cleans it up.
+    let temp = dest_dir.join(".afkd.new");
+    fs::copy(source, &temp).map_err(|e| {
         format!(
             "failed to copy {} -> {}: {e}",
             source.display(),
-            dest.display()
+            temp.display()
         )
     })?;
 
-    // Set the executable bit (0o755). fs::copy preserves perms from the source,
-    // which is already +x, but we set it explicitly so the result is correct
-    // even if the source perms are ever unusual.
-    fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("failed to chmod {}: {e}", dest.display()))?;
+    // Set the executable bit (0o755) on the temp file before the rename.
+    // fs::copy preserves perms from the source, which is already +x, but we set
+    // it explicitly so the result is correct even if the source perms are ever
+    // unusual.
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("failed to chmod {}: {e}", temp.display()))?;
+
+    fs::rename(&temp, &dest).map_err(|e| {
+        format!(
+            "failed to rename {} -> {}: {e}",
+            temp.display(),
+            dest.display()
+        )
+    })?;
 
     println!("installed {} -> {}", source.display(), dest.display());
 
@@ -396,18 +414,64 @@ mod tests {
     }
 
     #[test]
-    fn install_core_reports_a_binary_copy_failure_with_the_paths() {
-        // If copying the binary fails (here: a *directory* already occupies the
-        // dest binary path), the error names the source -> dest paths.
+    fn install_core_reports_a_rename_failure_with_the_paths() {
+        // The temp file writes fine, but if the atomic rename onto `dest` fails
+        // (here: a *directory* already occupies the dest binary path), the error
+        // names the temp -> dest paths.
         let (tmp, source) = fixture();
         let dest_dir = tmp.path().join("bin");
-        // Block `fs::copy` by pre-creating a directory at <dest_dir>/afkd.
+        // Block the rename by pre-creating a directory at <dest_dir>/afkd.
         fs::create_dir_all(dest_dir.join(BIN_NAME)).expect("seed dir over the binary dest");
 
         let err = install_core(|| Ok(()), &source, &dest_dir, &|_| true)
-            .expect_err("copying onto a directory must error");
+            .expect_err("renaming onto a directory must error");
         assert!(err.contains(BIN_NAME), "names the binary dest: {err}");
-        assert!(err.contains("failed to copy"), "is a copy error: {err}");
+        assert!(err.contains("failed to rename"), "is a rename error: {err}");
+    }
+
+    #[test]
+    fn install_core_swaps_in_a_fresh_inode_on_reinstall() {
+        // Self-update relies on the install being a temp-write + atomic rename,
+        // not a truncate-in-place: two successive installs into the same dest
+        // dir must leave `dest` on a **different inode** so the directory watch
+        // sees a new file swapped into place (ADR-0049 §7).
+        use std::os::unix::fs::MetadataExt;
+
+        let (tmp, source) = fixture();
+        let dest_dir = tmp.path().join("bin");
+        let dest_bin = dest_dir.join(BIN_NAME);
+
+        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("first install");
+        let first_ino = fs::metadata(&dest_bin).unwrap().ino();
+
+        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("second install");
+        let second_ino = fs::metadata(&dest_bin).unwrap().ino();
+
+        assert_ne!(
+            first_ino, second_ino,
+            "reinstall swaps in a fresh inode (temp + rename, not in-place)"
+        );
+    }
+
+    #[test]
+    fn install_core_replaces_an_existing_dest_with_the_new_contents() {
+        // Re-installing over an existing binary replaces its contents (the swap
+        // that can't clobber a running process — ADR-0049 §7).
+        let (tmp, source) = fixture();
+        let dest_dir = tmp.path().join("bin");
+        let dest_bin = dest_dir.join(BIN_NAME);
+
+        // Seed a stale binary at the dest so the install must replace it.
+        fs::create_dir_all(&dest_dir).expect("create dest dir");
+        fs::write(&dest_bin, b"stale contents").expect("seed stale binary");
+
+        install_core(|| Ok(()), &source, &dest_dir, &|_| true).expect("install over stale");
+
+        let got = fs::read(&dest_bin).expect("read installed binary");
+        assert_eq!(
+            got, b"#!/bin/sh\necho afkd\n",
+            "install replaced the stale contents"
+        );
     }
 
     #[test]

@@ -1064,6 +1064,11 @@ impl Reporter for RecordingReporter {
     fn service_crashed(&self, service: &str, reason: &str) {
         lock(&self.events).push(format!("crashed:{service}:{reason}"));
     }
+    fn restart_requested(&self, service: &str) {
+        // Fires only on the `afkd_restart` step, never on a drain, so recording
+        // it does not perturb the drain-spanning exact-match vectors.
+        lock(&self.events).push(format!("restart_requested:{service}"));
+    }
 }
 
 /// Build a minimal [`Agent`] shell named `name` for interpreter tests: a generic

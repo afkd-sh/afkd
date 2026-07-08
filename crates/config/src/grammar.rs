@@ -78,6 +78,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
     "break",
+    "afkd_restart",
     "in_worktree",
     "in_sandbox",
     "if",
@@ -1472,6 +1473,11 @@ impl<'t> Productions<'t> {
             // a `break` escaping an enclosing `in_parallel` is rejected later
             // (`validate::reject_break_escaping_parallel`), never here.
             "break" => Ok(Step::Break { line }),
+            // `afkd_restart` parses to `Step::AfkdRestart` wherever it appears —
+            // a nullary keyword step like `break`, with no operand and no block
+            // (ADR-0049 §3). Any "only meaningful under a live supervisor"
+            // judgement is a validate/runtime concern, not a grammar one.
+            "afkd_restart" => Ok(Step::AfkdRestart { line }),
             "in_worktree" => {
                 // `in_worktree <rev> { steps }` (ADR-0015 §3): an execution-context
                 // wrapper. The `<rev>` is the revision the copy is cut from, read as
@@ -5422,6 +5428,27 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         assert!(matches!(steps("break")[0], Step::Break { .. }));
     }
 
+    /// ADR-0049 §3: `afkd_restart` is a nullary keyword step like `break` — it
+    /// parses to `Step::AfkdRestart` on its own, and mid-body between two steps
+    /// it needs no separator (it is value-less, so no missing-separator fault).
+    #[test]
+    fn afkd_restart_parses_as_a_nullary_step() {
+        assert!(matches!(steps("afkd_restart")[0], Step::AfkdRestart { .. }));
+
+        let body = steps("run_cmd \"echo hi\"\nafkd_restart\nbreak");
+        assert!(
+            matches!(
+                body.as_slice(),
+                [
+                    Step::RunCmd { .. },
+                    Step::AfkdRestart { .. },
+                    Step::Break { .. }
+                ]
+            ),
+            "afkd_restart parses cleanly between two steps: {body:?}"
+        );
+    }
+
     /// N127: `fail` with and without a reason, and the D1 rule that a reason is a
     /// same-line quoted string **or a bare single word** — a glued `fail"x"` still
     /// splits (quote is a boundary), and a bareword operand is an accepted reason.
@@ -5614,6 +5641,11 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             Step::DeleteDir { path, .. } => out.push_str(&format!("delete_dir \"{}\"", esc(path))),
             Step::CreateDir { path, .. } => out.push_str(&format!("create_dir \"{}\"", esc(path))),
             Step::Break { .. } => out.push_str("break"),
+            // Like `Step::Fail`, `afkd_restart` is excluded from `arb_step` (its
+            // parser-filled `line` would not survive the `line: 0` round-trip),
+            // so this arm is present for exhaustiveness only; the `afkd_restart`
+            // surface is covered by the dedicated parse test.
+            Step::AfkdRestart { .. } => out.push_str("afkd_restart"),
             Step::Sleep { dur } => out.push_str(&format!("sleep {}s", dur.as_secs())),
             Step::RunAgent { name, over } => {
                 out.push_str(&format!("run_agent {name} {{\n"));

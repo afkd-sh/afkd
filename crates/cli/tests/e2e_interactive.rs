@@ -285,6 +285,71 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
+/// The end-to-end **self-restart** proof (ADR-0049): a manual service whose body is the
+/// new `afkd_restart` step, fired with `t`, drains the supervisor on the same path `q`
+/// uses and re-execs `main` into the freshly-installed binary at `$HOME/.local/bin/afkd`.
+/// Here that install path holds a stub that drops a marker and exits 0, so the marker's
+/// appearance is the definitive proof the whole chain ran end-to-end: the step's
+/// `restart_requested` breadcrumb → the drive-loop `RestartRequested` fold →
+/// `inbox.raise()` drain → `Outcome::Restart` → the `execve` seam in `main` (which cannot
+/// be asserted in-process — it replaces the image, so this PTY test is how it is observed).
+#[test]
+fn interactive_afkd_restart_re_execs_the_installed_binary() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = dir_with_config(
+        r#"
+        service self_restart {
+          trigger manual
+          run { afkd_restart }
+        }
+        "#,
+    );
+
+    // Plant an executable stub at the install path `$HOME/.local/bin/afkd` (HOME is
+    // pinned to `dir`, and `installed_binary_path` reads $HOME directly). The re-exec runs
+    // this in place of the real binary; it drops a marker under $HOME and exits 0, so the
+    // marker proves `main` execed exactly THIS install path — not `/proc/self/exe`.
+    let bin_dir = dir.path().join(".local").join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("mk .local/bin");
+    let stub = bin_dir.join("afkd");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\ntouch \"$HOME/restarted.marker\"\nexit 0\n",
+    )
+    .expect("write install-path stub");
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    let marker = dir.path().join("restarted.marker");
+
+    // The manual service arms Idle with the `[t] trigger` hint and fires nothing on its
+    // own — the marker must not exist yet.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")
+            && s.contains("[t] trigger")),
+        "self_restart never armed Idle with `[t] trigger`; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(!marker.exists(), "restarted before `t` was pressed");
+
+    // `t` fires `afkd_restart`: the drain runs and `main` re-execs the install-path stub,
+    // which drops the marker and exits 0.
+    tui.send(b"t");
+    assert!(
+        wait_for(&marker, RENDER_BUDGET),
+        "`afkd_restart` never re-execed the installed binary (marker absent); last screen:\n{}",
+        tui.screen()
+    );
+
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the re-execed stub exits 0 (the restart drained and handed off cleanly)"
+    );
+}
+
 /// The dropped-service repro at the PTY level: a service removed from the config while it
 /// is **not running** must leave the dashboard, with the flash reporting it as `removed`
 /// (never `no changes`). `beta` is seeded `autostart false`, which parks it `Stopped`

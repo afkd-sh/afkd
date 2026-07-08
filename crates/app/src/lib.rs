@@ -37,6 +37,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,7 +62,7 @@ mod bootstrap;
 pub use bootstrap::{bootstrap_home, BootstrapError};
 
 mod paths;
-pub use paths::{default_config_path, DefaultConfigPathError};
+pub use paths::{default_config_path, installed_binary_path, DefaultConfigPathError};
 // The home/config-path vocabulary moved to the sibling `paths` module; the staying
 // callers (`skill_prep_for`) and `mod tests` keep naming these three by bare name.
 // `CONFIG_FILENAME` is reached only from `paths` and `bootstrap`, so it is not
@@ -912,7 +913,16 @@ pub(crate) fn reconcile(
 
 /// Map an engine [`Shutdown`] to the binary's [`Outcome`]. Kept separate so the
 /// exit-intent policy is unit-testable without spawning processes or signals.
-pub fn outcome_of(shutdown: Shutdown) -> Outcome {
+///
+/// When `restart` is `Some` — the `afkd_restart` step raised restart intent during
+/// the drain (ADR-0049 §6) — the result is [`Outcome::Restart`] **regardless of
+/// Graceful/Forced**: a force-killed wedged service still restarts (ADR-0049 §8.1),
+/// so the restart intent wins over the force distinction. When `restart` is `None`,
+/// the existing `Graceful → Success` / `Forced → Interrupted` map holds.
+pub fn outcome_of(shutdown: Shutdown, restart: Option<(PathBuf, Vec<OsString>)>) -> Outcome {
+    if let Some((exe, argv)) = restart {
+        return Outcome::Restart { exe, argv };
+    }
     match shutdown {
         Shutdown::Graceful => Outcome::Success,
         Shutdown::Forced => Outcome::Interrupted,
@@ -1641,7 +1651,11 @@ fn collect_in_sandbox_names<'a>(
 
 /// The exit intent of a completed invocation, mapped by the binary to a process
 /// exit code (ADR-0003). Kept here so exit policy is unit-testable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// **Not `Copy`:** the [`Restart`](Outcome::Restart) arm owns a `PathBuf` + a
+/// `Vec<OsString>`, so the derive drops `Copy` (ADR-0049 §6). Every by-value
+/// `Outcome` return consumes it once, so this is inert at the call sites.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// A mode ran and succeeded (version/help printed, or run wound down cleanly).
     Success,
@@ -1656,11 +1670,21 @@ pub enum Outcome {
     NotReady,
     /// A second keyboard interrupt forced an immediate quit during run mode.
     Interrupted,
+    /// The `afkd_restart` step drained the supervisor and asked to re-exec into the
+    /// freshly-installed binary on the same TTY (ADR-0049 §6). `main` intercepts this
+    /// arm and `execve`s `exe` with the stashed `argv` before `exit_code` is ever
+    /// consulted; it never maps to a real exit.
+    Restart {
+        /// The install-path binary to exec (`~/.local/bin/afkd`, not `/proc/self/exe`).
+        exe: PathBuf,
+        /// The original process argv (including `argv[0]`), stashed at startup.
+        argv: Vec<OsString>,
+    },
 }
 
 impl Outcome {
     /// The numeric process exit code this outcome maps to.
-    pub fn exit_code(self) -> u8 {
+    pub fn exit_code(&self) -> u8 {
         match self {
             Outcome::Success => 0,
             Outcome::Failure => 1,
@@ -1669,6 +1693,10 @@ impl Outcome {
             // from 1 (config invalid) so automation routes the two to their owners.
             Outcome::NotReady => 3,
             Outcome::Interrupted => 130,
+            // Defensive: `main` intercepts `Restart` and execs before consulting
+            // `exit_code`, so this arm is unreachable in practice — mapped to 1 so a
+            // hypothetical un-intercepted restart is a visible failure, not a silent 0.
+            Outcome::Restart { .. } => 1,
         }
     }
 }
@@ -1837,6 +1865,10 @@ mod tests {
             file: "gallery/19-monthly-report.conf",
             disposition: Disposition::Standalone(&["monthly", "monthly"]),
         },
+        ExpectedConfig {
+            file: "gallery/20-self-update.conf",
+            disposition: Disposition::Standalone(&["interval", "watch"]),
+        },
     ];
 
     /// The `examples/` root, anchored at the crate so the walk is hermetic — the
@@ -1897,6 +1929,9 @@ mod tests {
                 | Step::CreateDir { .. }
                 | Step::Sleep { .. }
                 | Step::Break { .. }
+                // `afkd_restart` is a terminal action leaf: `afkd_selfrestart`'s body is
+                // this step alone, and it must count as a non-empty action set (ADR-0049).
+                | Step::AfkdRestart { .. }
                 // `fail` is a terminal action leaf: a service whose only reachable
                 // step is a `fail` still has a non-empty action set (ADR-0039).
                 | Step::Fail { .. } => count += 1,
@@ -2442,8 +2477,45 @@ mod tests {
 
     #[test]
     fn shutdown_intent_maps_to_outcome() {
-        assert_eq!(outcome_of(Shutdown::Graceful), Outcome::Success);
-        assert_eq!(outcome_of(Shutdown::Forced), Outcome::Interrupted);
+        assert_eq!(outcome_of(Shutdown::Graceful, None), Outcome::Success);
+        assert_eq!(outcome_of(Shutdown::Forced, None), Outcome::Interrupted);
+    }
+
+    #[test]
+    fn restart_intent_wins_over_the_force_distinction() {
+        // ADR-0049 §6/§8.1: when the `afkd_restart` step raised restart intent, the
+        // outcome is `Restart` regardless of Graceful/Forced — a force-killed wedged
+        // service still restarts. The exe/argv ride through untouched.
+        let exe = PathBuf::from("/home/tester/.local/bin/afkd");
+        let argv = vec![
+            OsString::from("afkd"),
+            OsString::from("run"),
+            OsString::from("-i"),
+        ];
+        let want = Outcome::Restart {
+            exe: exe.clone(),
+            argv: argv.clone(),
+        };
+        assert_eq!(
+            outcome_of(Shutdown::Graceful, Some((exe.clone(), argv.clone()))),
+            want
+        );
+        assert_eq!(
+            outcome_of(Shutdown::Forced, Some((exe, argv))),
+            want,
+            "a forced drain still restarts"
+        );
+    }
+
+    #[test]
+    fn outcome_restart_exit_code_is_a_defensive_failure() {
+        // `main` intercepts `Restart` before consulting `exit_code`; the defensive arm
+        // maps an un-intercepted restart to a visible failure (1), never a silent 0.
+        let restart = Outcome::Restart {
+            exe: PathBuf::from("/x/.local/bin/afkd"),
+            argv: vec![OsString::from("afkd")],
+        };
+        assert_eq!(restart.exit_code(), 1);
     }
 
     #[test]
@@ -4054,6 +4126,43 @@ from . import helper
         assert!(
             message.contains(".afkd/afkd.conf"),
             "the default-path literal, built from AFKD_HOME_SUBDIR/CONFIG_FILENAME: {message}"
+        );
+    }
+
+    #[test]
+    fn installed_binary_path_is_home_local_bin_afkd() {
+        // ADR-0049 §6.1: the re-exec target is `$HOME/.local/bin/afkd`, resolved from
+        // `$HOME` DIRECTLY (mirrors `xtask::install_dir`), NOT the `$AFKD_HOME` override
+        // — so a stray `$AFKD_HOME` must not perturb it. `swap_home` clears `$AFKD_HOME`.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
+        let got = installed_binary_path().expect("HOME set ⇒ an install path");
+        restore_home(prior);
+        assert_eq!(
+            got,
+            PathBuf::from("/home/tester/.local/bin/afkd"),
+            "resolves from $HOME, ignoring $AFKD_HOME"
+        );
+    }
+
+    #[test]
+    fn installed_binary_path_errors_when_home_unset_or_empty() {
+        // ADR-0049 §6.1: an empty or unset `$HOME` reuses the structured `HomeUnset` fault.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let prior = swap_home(None);
+        let unset = installed_binary_path();
+        restore_home(prior);
+        assert!(
+            matches!(unset, Err(DefaultConfigPathError::HomeUnset)),
+            "{unset:?}"
+        );
+
+        let prior = swap_home(Some("   "));
+        let empty = installed_binary_path();
+        restore_home(prior);
+        assert!(
+            matches!(empty, Err(DefaultConfigPathError::HomeUnset)),
+            "whitespace-only $HOME is unset: {empty:?}"
         );
     }
 

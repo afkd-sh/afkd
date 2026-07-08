@@ -151,6 +151,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
+        Step::AfkdRestart { .. } => "afkd_restart",
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
         Step::If { .. } => "if",
@@ -708,6 +709,16 @@ impl<'a> Interpreter<'a> {
                 }
             }
             Step::Break { .. } => Flow::of(Signal::Break),
+            Step::AfkdRestart { .. } => {
+                // Raise daemon-wide restart intent and return immediately
+                // (ADR-0049 §4). The step must NOT drain-and-exec inline: its own
+                // service is a member of the drain set, so blocking on the drain
+                // would wait for itself — a self-deadlock. It only breadcrumbs;
+                // the interactive drive loop folds the observer event onto the
+                // same interrupt/StopToken path `q` uses.
+                ctx.report.restart_requested();
+                Flow::proceed()
+            }
             Step::InWorktree { rev, body } => {
                 ctx.report.step_entered("in_worktree");
                 // `in_worktree <rev> { body }` (ADR-0015 §3): cut a copy from `rev`,
@@ -1992,6 +2003,39 @@ mod tests {
         ]);
         assert_eq!(signal, Signal::Break);
         assert_eq!(p.commands.seen(), vec!["first"]); // third step not reached
+    }
+
+    #[test]
+    fn afkd_restart_raises_intent_and_proceeds_without_blocking() {
+        // ADR-0049 §4: `afkd_restart` breadcrumbs restart intent (via the
+        // observer) and returns `Proceed` immediately — it must NOT block on a
+        // drain (its own service is in the drain set), so the sequence continues.
+        use crate::report::ReportHandle;
+        use crate::testutil::RecordingReporter;
+        use std::sync::Arc;
+        let p = Parts::new();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
+        let signal = p.interp().run(
+            &[
+                Step::AfkdRestart { line: 0 },
+                Step::RunCmd {
+                    cmd: "after".into(),
+                    timeout: None,
+                    detached: false,
+                },
+            ],
+            &c,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        // Exactly one restart_requested breadcrumb, and the step did not stop the
+        // sequence — the following command still ran.
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["restart_requested:svc".to_string()],
+        );
+        assert_eq!(p.commands.seen(), vec!["after"]);
     }
 
     #[test]

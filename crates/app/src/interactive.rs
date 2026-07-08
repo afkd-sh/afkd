@@ -30,9 +30,9 @@ use afkd_system::{ChildProcessGroups, SignalListener, SystemLogClock, SystemWall
 use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, ServiceEvent, Shell};
 
 use crate::{
-    build_first, build_reload, outcome_of, reconcile, sandbox_registry, spark_style,
-    uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild, SinkFor,
-    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WATCH_KIND,
+    build_first, build_reload, installed_binary_path, outcome_of, reconcile, sandbox_registry,
+    spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild,
+    SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -86,9 +86,15 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`), so they are
     // not hermetically testable. The liftable decision logic is in `dispatch_control`
     // (unit-tested) and the seed/control/gating free fns; the `cli` e2e suite covers the
-    // interactive run path end-to-end (a PTY-driven `afkd -i`). The dashboard observer
-    // (an `Arc<dyn Reporter>`) and the channel the shell drains; the model seeded once
-    // from config (names, trigger labels, sandbox indicator).
+    // interactive run path end-to-end (a PTY-driven `afkd -i`). Stash the process argv
+    // (including `argv[0]`) BEFORE the drain (ADR-0049 §6.2): `env::args_os()` is
+    // process-stable, so capturing it here — the raw args, not reconstructed-from-parsed
+    // — carries the exact invocation out to an `Outcome::Restart` so `main` re-execs the
+    // freshly-installed binary with the same argv. Cheap and only used on a restart.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+
+    // The dashboard observer (an `Arc<dyn Reporter>`) and the channel the shell drains;
+    // the model seeded once from config (names, trigger labels, sandbox indicator).
     let (observer, events) = afkd_tui::observer();
     // The SEPARATE log-capture channel (ADR-0027): a per-service sink factory plus the
     // receiver the shell drains into each service's `LogRing`. Distinct from the
@@ -225,9 +231,21 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     };
 
     // A refused (never-running) config quits as a failure; a drained run maps its
-    // shutdown to the exit intent.
+    // shutdown to the exit intent. When the drain was a restart (ADR-0049 §6), read the
+    // restart bit off the model and carry the install-path exe + stashed argv into
+    // `Outcome::Restart`, which `main` `execve`s. `installed_binary_path` can only fault
+    // with `$HOME` unset — treat that (unreachable for an interactive run) as no restart,
+    // so the drain still maps to its normal graceful/forced outcome rather than panicking.
+    let restart = if model.is_restarting() {
+        match installed_binary_path() {
+            Ok(exe) => Some((exe, argv)),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     Ok(if running {
-        outcome_of(shutdown)
+        outcome_of(shutdown, restart)
     } else {
         Outcome::Failure
     })
@@ -303,7 +321,19 @@ fn drive_shell(
                 )),
                 _ => None,
             };
+            // The `afkd_restart` step raised restart intent (ADR-0049 §4): fold it, then
+            // raise the FIRST interrupt onto the SAME `inbox`/StopToken path `q` uses, so
+            // the drain plays out identically and yields `Outcome::Restart` after. The
+            // `!is_quitting()` guard is the idempotency latch: a duplicate `afkd_restart`
+            // (e.g. a watch fire that slips debounce) arrives while already quitting, so it
+            // never raises the SECOND (force-kill) interrupt. `apply` (via
+            // `begin_restarting`) flips the model, so the edge is read BEFORE the fold.
+            let restart_edge =
+                matches!(event, ServiceEvent::RestartRequested { .. }) && !model.is_quitting();
             model.apply(event, Instant::now());
+            if restart_edge {
+                inbox.raise();
+            }
             if let Some((name, action)) = edge {
                 apply_edge_action(name, action, model, control);
             }

@@ -46,6 +46,25 @@ fn main() -> ExitCode {
             Outcome::Failure
         }
     };
+    // ADR-0049 §6: the `afkd_restart` step drained the supervisor and asked to re-exec
+    // into the freshly-installed binary on the same TTY. The terminal is already restored
+    // (`run_interactive`'s `Shell` RAII guard dropped on return), so `execve` the install
+    // path with the stashed argv: same PID/fds/controlling-TTY, so the new image comes up
+    // attached to the same terminal with no re-attach handshake. `exec` returns only on
+    // failure (bad path / `ENOEXEC` / …), which we log and exit nonzero.
+    if let Outcome::Restart { exe, argv } = &outcome {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new(exe);
+        // Preserve the original `argv[0]` so the new image comes up with the same
+        // invocation. An empty argv never happens for a real process, but guard it: fall
+        // back to no `arg0`/args rather than indexing out of bounds.
+        if let Some((arg0, rest)) = argv.split_first() {
+            cmd.arg0(arg0).args(rest);
+        }
+        let err = cmd.exec();
+        eprintln!("afkd: restart failed to exec {}: {err}", exe.display());
+        return ExitCode::from(1);
+    }
     ExitCode::from(outcome.exit_code())
 }
 

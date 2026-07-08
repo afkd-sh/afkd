@@ -87,6 +87,18 @@ pub trait Reporter: Send + Sync {
     /// ([`service_paused(true)`](Reporter::service_paused)): the front-end surfaces a
     /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
     fn service_crashed(&self, service: &str, reason: &str);
+
+    /// The `afkd_restart` step ran and raised **daemon-wide** restart intent
+    /// (ADR-0049 §4): the interactive front-end folds this onto the same
+    /// interrupt/`StopToken` drain `q` uses and re-execs into the freshly-installed
+    /// binary after the drain. `service` is the service whose body ran the step,
+    /// carried only for the bound-name idiom; the intent is process-wide, not
+    /// per-service. Defaulted to a no-op so every existing `Reporter` (and
+    /// test-double) keeps compiling untouched — only the interactive
+    /// `ChannelReporter` overrides it.
+    fn restart_requested(&self, service: &str) {
+        let _ = service;
+    }
 }
 
 /// The default no-op observer: every method is empty, so attaching it costs
@@ -111,6 +123,7 @@ impl Reporter for NoopReporter {
     }
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
+    fn restart_requested(&self, _service: &str) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared
@@ -208,6 +221,11 @@ impl ReportHandle {
     /// Forward [`Reporter::service_crashed`] for the bound service.
     pub fn service_crashed(&self, reason: &str) {
         self.reporter.service_crashed(&self.service, reason);
+    }
+
+    /// Forward [`Reporter::restart_requested`] for the bound service.
+    pub fn restart_requested(&self) {
+        self.reporter.restart_requested(&self.service);
     }
 }
 

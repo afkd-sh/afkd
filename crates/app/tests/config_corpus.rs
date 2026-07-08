@@ -201,6 +201,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
+        Step::AfkdRestart { .. } => "afkd_restart",
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
         Step::If { .. } => "if",
@@ -259,6 +260,7 @@ fn collect_steps<'a>(
             | Step::CreateDir { .. }
             | Step::Sleep { .. }
             | Step::Break { .. }
+            | Step::AfkdRestart { .. }
             | Step::Fail { .. } => {}
         }
     }
