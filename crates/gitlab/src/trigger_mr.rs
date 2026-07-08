@@ -716,6 +716,56 @@ mod tests {
     }
 
     #[test]
+    fn a_scratch_prep_failure_is_diagnosed() {
+        // `prepare_scratch` is best-effort: an un-creatable scratch tree (root's parent is a
+        // regular file → `create_dir_all` fails ENOTDIR) must not panic — the IO error is
+        // diagnosed so a run that could not be staged is visible, not silently dropped.
+        let mut h = Harness::new(cfg("group/widgets"), 1, "me");
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        let file = h._tmp.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        h.trigger.scratch_root = file.join("scratch");
+        let unit = Unit {
+            iid: 7,
+            source_branch: "feature/x".into(),
+            feedback: vec![],
+        };
+
+        let dir = h.trigger.prepare_scratch(&unit, 1);
+
+        assert!(!dir.exists(), "the poisoned scratch dir was not created");
+        assert!(
+            sink.joined().contains("could not prepare scratch for"),
+            "the IO failure was diagnosed, got {:?}",
+            sink.joined(),
+        );
+    }
+
+    #[test]
+    fn a_claim_forge_error_propagates_out_of_the_poll() {
+        // A forge failure *during the claim itself* (the assignee PUT errors) is not a lost
+        // race but a transport fault: it propagates out of `try_claim_next` (the `?` on
+        // `claim_item`) and is logged and swallowed by `poll`, which claims nothing.
+        let mut h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note(7, 1, 99, "human", 100);
+        let sink = CaptureSink::default();
+        h.trigger.sink = Arc::new(sink.clone());
+        h.client.fail("set assignees");
+
+        assert!(
+            h.trigger.poll(&me()).is_none(),
+            "a claim fault claims nothing"
+        );
+        assert!(
+            sink.joined().contains("set assignees"),
+            "the claim transport error names its stage, got {:?}",
+            sink.joined(),
+        );
+    }
+
+    #[test]
     fn a_forge_error_during_poll_is_logged_and_swallowed() {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
         let sink = CaptureSink::default();

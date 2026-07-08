@@ -2309,6 +2309,152 @@ mod tests {
     }
 
     #[test]
+    fn unknown_name_and_phase1_abort_controls_are_inert() {
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        // Controls naming an unknown service: each dispatches to nothing.
+        sender.send(ServiceControl::Stop("ghost".into()));
+        sender.send(ServiceControl::Fire {
+            name: "ghost".into(),
+        });
+        sender.send(ServiceControl::Start {
+            name: "ghost".into(),
+            recipe: None,
+        });
+        // An abort outside a drain (Phase 1): kept explicit so the match is total, but inert.
+        sender.send(ServiceControl::AbortShutdown);
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        // svc armed once, paused once, never re-armed/un-paused, never fired: the ghost
+        // controls and the Phase-1 abort left it untouched.
+        let seen = events.lock().unwrap();
+        assert_eq!(seen.iter().filter(|e| *e == "armed:svc").count(), 1);
+        assert_eq!(seen.iter().filter(|e| *e == "paused:svc:true").count(), 1);
+        assert!(!seen.iter().any(|e| e == "paused:svc:false"));
+        assert!(!seen.iter().any(|e| e.starts_with("fire_started")));
+        // init → cleanup only: no fire, no re-arm.
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["init".to_string(), "cleanup".to_string()],
+        );
+    }
+
+    #[test]
+    fn a_control_arriving_mid_drain_is_ignored() {
+        // ADR-0026 one-shutdown-mechanism: during a graceful drain every control except the
+        // abort is swallowed — no new starts while shutting down. A `keeper` that parks
+        // forever holds the drain in-flight; the `drainer` settles first (draining decrements
+        // without completing the drain). A `Start{drainer}` sent mid-drain must NOT re-arm the
+        // now-`Stopped` drainer (were it dispatched, Start would re-run init and re-arm it) —
+        // then a second interrupt still escalates to `kill_all`.
+        let drainer_runner = RecordingRunner::new();
+        let drainer_log = drainer_runner.log();
+        let drainer = recording_service(
+            "drainer",
+            drainer_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let keeper = recording_service(
+            "keeper",
+            RecordingRunner::new(),
+            vec![Tick::Park],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![drainer, keeper])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:drainer");
+        wait_for(&events, "armed:keeper");
+
+        // First interrupt → drain. drainer wakes and settles to `Stopped` (the drain's
+        // `draining` counter decrements from 2 to 1 without completing); keeper parks,
+        // holding the drain in-flight.
+        signals.release();
+        wait_for(&events, "paused:drainer:true");
+
+        // A control mid-drain: swallowed. A `Start{drainer}` would re-arm the Stopped drainer
+        // if dispatched — it must not.
+        sender.send(ServiceControl::Start {
+            name: "drainer".into(),
+            recipe: None,
+        });
+        // Give the swallowed control time to be (not) acted on before forcing the exit.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        // Second interrupt → forced shutdown (still reachable during the held drain).
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Forced);
+        assert!(groups.killed(), "a second interrupt still forces kill_all");
+        // The mid-drain Start was ignored: drainer armed and ran init exactly once.
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "armed:drainer")
+                .count(),
+            1,
+            "a mid-drain Start must not re-arm the draining service",
+        );
+        assert_eq!(
+            drainer_log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "init")
+                .count(),
+            1,
+            "a mid-drain Start must not re-run init",
+        );
+    }
+
+    #[test]
     fn global_shutdown_joins_a_control_started_service() {
         // A service stopped then started via control is back in the running table, so
         // the global interrupt's broadcast stops AND joins it like any other — the run

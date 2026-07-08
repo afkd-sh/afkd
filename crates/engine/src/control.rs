@@ -181,6 +181,10 @@ mod tests {
             replace,
             r#"Start { name: "web", recipe: Some("<recipe>") }"#
         );
+
+        // The global, name-less abort renders as the bare variant (no service, no recipe).
+        let abort = format!("{:?}", ServiceControl::AbortShutdown);
+        assert_eq!(abort, "AbortShutdown");
     }
 
     #[test]

@@ -917,6 +917,40 @@ mod tests {
         assert_eq!(waiter.join().unwrap(), FireOutcome::Interrupted);
     }
 
+    #[test]
+    fn manual_gate_default_matches_new_and_fires_once() {
+        // `ManualGate::default()` is `new()` — a fresh gate with no pending fires. A
+        // request→next_fire round-trip yields exactly one `Fire`, then (nothing pending) a
+        // flipped stop drains it to `Interrupted`, byte-for-byte as a `new()` gate would.
+        let gate = ManualGate::default();
+        let stop = StopToken::new();
+        gate.request();
+        assert_eq!(gate.next_fire(&stop), FireOutcome::Fire);
+        stop.stop();
+        assert_eq!(gate.next_fire(&stop), FireOutcome::Interrupted);
+    }
+
+    #[test]
+    fn scheduled_trigger_fire_default_is_inert() {
+        // `Trigger::fire`'s default is a no-op inherited by every scheduled trigger — an
+        // operator fire signal to a service that fires on a schedule is meaningless. Firing
+        // an `IntervalTrigger` neither panics nor perturbs its subsequent drive: the loop
+        // still fires strictly on the clock's elapsed ticks, unaffected by the stray signal.
+        let trigger = IntervalTrigger::with_default_interval(base());
+        trigger.fire(); // inherited default: inert
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.runs(),
+            1,
+            "the default fire is inert: only the clock drives an interval trigger"
+        );
+    }
+
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect
     /// the recorded zones after the (boxed, moved-in) trigger has driven.
     struct WallClockProbe(std::sync::Arc<FakeWallClock>);

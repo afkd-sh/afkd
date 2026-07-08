@@ -757,6 +757,36 @@ mod tests {
         assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
     }
 
+    #[test]
+    fn a_scratch_prep_failure_is_diagnosed() {
+        // `prepare_scratch` is best-effort: if the scratch tree cannot be created (here the
+        // root's parent is a regular file, so `create_dir_all` fails ENOTDIR) it must not
+        // panic — the IO error is surfaced as a diagnostic on the sink *and* a non-fire
+        // `service_error`, so the operator sees why a run could not be staged.
+        let mut h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
+        // Poison the scratch root: point it under an existing regular file.
+        let file = h._tmp.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        h.trigger.scratch_root = file.join("scratch");
+
+        let dir = h.trigger.prepare_scratch(&unit(4), 1);
+
+        assert!(!dir.exists(), "the poisoned scratch dir was not created");
+        assert!(
+            h.captured()
+                .iter()
+                .any(|l| l.contains("could not prepare scratch for")),
+            "the IO failure was diagnosed, got {:?}",
+            h.captured(),
+        );
+        assert!(
+            h.events()
+                .iter()
+                .any(|e| e.starts_with("service_error:svc:")),
+            "the failure surfaced as a non-fire service_error",
+        );
+    }
+
     // --- Error swallowing + the drive loop ---
 
     #[test]

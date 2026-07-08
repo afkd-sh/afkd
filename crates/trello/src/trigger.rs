@@ -965,6 +965,26 @@ mod tests {
         assert_eq!(task_text(&full), "Fix\n\ndo x");
     }
 
+    #[test]
+    fn sanitize_folds_unsafe_chars_and_falls_back_on_empty() {
+        // Alphanumerics, `_`, and `-` pass through; every other char folds to `-` so the
+        // slug is a safe scratch-dir / run-token name. An id that reduces to nothing (an
+        // empty id) falls back to the literal `"card"` so the name is never empty.
+        assert_eq!(sanitize("Card_9-x"), "Card_9-x");
+        assert_eq!(sanitize("a/b c!"), "a-b-c-");
+        assert_eq!(sanitize(""), "card");
+    }
+
+    #[test]
+    fn panic_message_renders_strings_and_falls_back_on_typed_payloads() {
+        // Rust's common panic payloads (`&str`/`String`) render verbatim; a typed payload
+        // (a caught panic carrying anything else) falls back to the generic note rather
+        // than losing the diagnostic.
+        assert_eq!(panic_message(&"boom"), "boom");
+        assert_eq!(panic_message(&"boom".to_string()), "boom");
+        assert_eq!(panic_message(&42u8), "non-string panic payload");
+    }
+
     fn comment(id: &str, text: &str, secs: u64) -> Comment {
         Comment {
             id: id.into(),
@@ -1477,6 +1497,34 @@ mod tests {
             .actions()
             .iter()
             .any(|a| matches!(a, Action::Move { list, .. } if list == "In Progress")));
+    }
+
+    #[test]
+    fn a_stop_during_the_settle_wait_releases_the_claim_and_claims_nothing() {
+        // The settle wait after posting a claim is stop-aware: a stop flipped while we wait
+        // abandons the attempt — our just-posted claim comment is deleted so the card is left
+        // unclaimed for the next run — and the poll claims nothing (no re-read, no on_pick).
+        let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Interrupted]); // the settle wait is cut short
+        let stop = StopToken::new();
+
+        assert!(
+            h.trigger.poll(&clock, &stop).is_none(),
+            "an interrupted settle claims nothing"
+        );
+        let acts = h.board.actions();
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, Action::DeleteComment { .. })),
+            "the abandoned claim released its own comment, got {acts:?}"
+        );
+        // The claim was never judged (no card_comments re-read), so on_pick never ran.
+        assert!(
+            !acts.iter().any(|a| matches!(a, Action::Move { .. })),
+            "an abandoned claim runs no on_pick lifecycle"
+        );
     }
 
     #[test]

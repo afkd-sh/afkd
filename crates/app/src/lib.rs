@@ -2191,6 +2191,65 @@ mod tests {
     }
 
     #[test]
+    fn validate_report_flags_an_invalid_sparkline_style() {
+        // An unrecognized process-global `sparkline_style` token lowers cleanly (it is a raw
+        // selection the config layer does not judge) but fails the wiring pass: the
+        // collecting validate surfaces it as an `InvalidSparklineStyle` finding, so a bad
+        // style is caught up front rather than reaching a live render.
+        let dir = std::env::temp_dir().join(format!("afkd-validate-spark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("bad-spark.conf");
+        std::fs::write(
+            &path,
+            r#"
+            sparkline_style fancy
+            service s {
+              root "/repo"
+              trigger interval { }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        let flagged = report
+            .errors
+            .iter()
+            .any(|f| matches!(f.error, ConfigError::InvalidSparklineStyle { .. }));
+        assert!(flagged, "an invalid sparkline_style is a wiring finding");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_report_collects_a_worker_router_failure() {
+        // A base agent whose worker setting the provider rejects (`effort ludicrous`) lowers
+        // cleanly at the config layer but fails the shared worker-router build in the wiring
+        // pass; `validate_report` collects that `Err` as an `InvalidSetting` finding instead
+        // of letting a bad worker reach a live run.
+        let dir = std::env::temp_dir().join(format!("afkd-validate-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("bad-worker.conf");
+        std::fs::write(
+            &path,
+            r#"
+            agent bot { worker claude { effort ludicrous } }
+            service s {
+              root "/repo"
+              trigger interval { }
+              on_trigger { run_agent bot { prompt "x" } }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        let flagged = report.errors.iter().any(
+            |f| matches!(&f.error, ConfigError::InvalidSetting { key, .. } if key == "effort"),
+        );
+        assert!(flagged, "an invalid worker setting is a wiring finding");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn build_services_wires_a_monthly_trigger() {
         // The real construction path: a `monthly` trigger (mixed numerics + `last`)
         // validates cleanly through `build_services` — no error, no warning (day 1/15
@@ -3285,6 +3344,29 @@ mod tests {
         let process_groups = ChildProcessGroups::new();
         build_services(&cfg, &process_groups, None, None)
             .expect("a valid override variant validates");
+    }
+
+    #[test]
+    fn resolved_agents_skips_a_retuning_call_to_an_unknown_agent() {
+        // A retuning `run_agent` override that names an agent no `agent` block defines has
+        // no base to build a variant from — that is the interpreter's fault to report at
+        // run time (ADR-0007 §5.1), so `resolved_agents` registers nothing for it and does
+        // not panic. The unknown name simply never enters the resolved set; the one defined
+        // agent is still present.
+        let cfg = load_src(
+            r#"
+            agent coder { worker claude { effort low } }
+            service tick {
+              trigger interval { }
+              on_trigger { run_agent ghost { worker { model opus } } }
+            }
+            "#,
+        );
+        let agents = resolved_agents(&cfg);
+        let has_coder = agents.iter().any(|a| a.name == "coder");
+        let has_ghost = agents.iter().any(|a| a.name.starts_with("ghost"));
+        assert!(has_coder, "the defined agent is resolved");
+        assert!(!has_ghost, "an unknown retuning agent registers no variant");
     }
 
     #[test]
