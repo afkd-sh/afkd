@@ -673,6 +673,18 @@ mod tests {
     }
 
     #[test]
+    fn confinable_ready_when_the_stack_is_empty() {
+        // An empty stack composes to `None` — nothing to confine — so the probe is
+        // vacuously ready, independent of whether a backend is present. Defensive:
+        // a Confinable requirement is normally only declared for a non-empty stack.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(&[confinable("repo-only", SandboxStack(vec![]))], None, &pg);
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert!(report.findings[0].reason.contains("no confinement needed"));
+        assert!(report.is_ready());
+    }
+
+    #[test]
     fn confinable_indeterminate_when_policy_is_malformed() {
         // A stack that composes-errors (an unknown intent key slipped past load)
         // is indeterminate — the probe could not determine confinability.

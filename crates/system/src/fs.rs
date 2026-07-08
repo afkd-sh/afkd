@@ -150,4 +150,31 @@ mod tests {
             "existing skill leaf must be left untouched"
         );
     }
+
+    #[test]
+    fn link_skill_propagates_a_parent_create_failure() {
+        // When the leaf's parent cannot be materialized — here a regular file
+        // stands where the parent directory must be — `create_dir_all(parent)?`
+        // fails and the error propagates rather than a symlink being planted over a
+        // broken path.
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem::new();
+        let src = dir.path().join("skill-src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        // `blocker` is a regular file; a leaf underneath it needs `create_dir_all`
+        // to make `blocker/` a directory, which fails (it is a file).
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "not a dir").unwrap();
+        let dst = blocker.join("my-skill");
+
+        assert!(
+            fs.link_skill(&src, &dst).is_err(),
+            "a parent that cannot be created must propagate the error"
+        );
+        assert!(
+            dst.symlink_metadata().is_err(),
+            "no symlink is planted when the parent create fails"
+        );
+    }
 }

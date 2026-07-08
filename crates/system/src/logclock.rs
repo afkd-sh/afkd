@@ -121,6 +121,21 @@ mod tests {
         assert_eq!(t.millis, 500);
     }
 
+    /// The `Default` impl builds a functioning clock, indistinguishable from
+    /// `new()`: a read yields a plausible current stamp (covers the `Default` body,
+    /// the derive-equivalent public constructor).
+    #[test]
+    fn default_builds_a_functioning_clock() {
+        let t = SystemLogClock::default().now_local();
+        assert!(t.year >= 2024);
+        assert!(t.month >= 1 && t.month <= 12);
+        assert!(t.day >= 1 && t.day <= 31);
+        assert!(t.hour <= 23);
+        assert!(t.minute <= 59);
+        assert!(t.second <= 59);
+        assert!(t.millis <= 999);
+    }
+
     /// Smoke-test the real path: a read fills plausible fields and does not panic
     /// (mirrors `SystemWallClock`'s real-clock smoke test).
     #[test]

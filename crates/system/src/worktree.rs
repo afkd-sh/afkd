@@ -495,6 +495,29 @@ mod tests {
     }
 
     #[test]
+    fn non_repo_dir_yields_an_empty_store_and_touches_nothing() {
+        // ADR-0015 §5/§6 fallback: when git cannot be queried — here a plain temp
+        // dir that is not a git repo — `backing_store_for` returns an **empty**
+        // store (the spawn still gets its working tree, but no backing store), and
+        // `touch_config_worktree` is a silent no-op that writes no `config.worktree`.
+        let tmp = TempDir::new().unwrap();
+        let wts = GitWorktrees::new(tmp.path(), ChildProcessGroups::new());
+
+        let store = wts.backing_store_for(tmp.path());
+        assert!(
+            store.is_empty(),
+            "a non-repo dir contributes no backing store: {store:?}"
+        );
+
+        // No panic, and no stray per-worktree config file materialized.
+        wts.touch_config_worktree(tmp.path());
+        assert!(
+            !tmp.path().join(CONFIG_WORKTREE_FILE).exists(),
+            "no config.worktree is written outside a real worktree gitdir"
+        );
+    }
+
+    #[test]
     fn create_off_a_bad_revision_faults() {
         let repo = init_repo();
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());

@@ -424,6 +424,17 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_folds_non_word_chars_and_defaults_empty_to_run() {
+        // The slug governs run tokens, scratch-dir names, and worktree branch names:
+        // word chars survive, every other char folds to `-`, and a name that folds
+        // away to nothing falls back to `run` (never an empty token).
+        assert_eq!(sanitize("a b/c"), "a-b-c");
+        assert_eq!(sanitize("keep_it_1"), "keep_it_1");
+        assert_eq!(sanitize(""), "run");
+        assert_eq!(sanitize("///"), "---");
+    }
+
+    #[test]
     fn run_once_drives_a_real_command_and_creates_scratch() {
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::new(
