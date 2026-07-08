@@ -1,0 +1,1012 @@
+//! Named-constant resolution: the post-merge `const`/`@` substitution pass
+//! (ADR-0051).
+//!
+//! A `const NAME value…` directive binds a name to a value; a `@` reference
+//! (bare `@NAME` at a value position, `@{NAME}` inside a string, `@@{` an escape)
+//! substitutes it back. Resolution is a **post-merge** pass — it runs after
+//! [`crate::resolve`] has walked the whole include graph into one [`RawConfig`]
+//! and before [`crate::validate`] lowers it — because the namespace is global and
+//! order-independent (a const may be referenced before its definition, or across
+//! an `include` in either direction), so no complete const set exists until the
+//! walk finishes.
+//!
+//! The pass has three phases:
+//! 1. **Collect + dedup** every `const` into a name → definition map; a repeated
+//!    name is a [`ConfigError::DuplicateConst`].
+//! 2. **Resolve consts to a fixpoint** — a DFS that substitutes each const's own
+//!    references against the others, memoized, detecting cycles
+//!    ([`ConfigError::ConstCycle`]) precisely with a resolution stack.
+//! 3. **Substitute the merged tree** — walk every stringly-typed leaf of the
+//!    services, workflows, agents, and sandboxes, splicing references and
+//!    recording [`ConfigError::UndefinedConst`] / [`ConfigError::ConstNotScalar`]
+//!    as it goes.
+//!
+//! Substitution is **textual at the atom level** (ADR-0051): a whole `@NAME`
+//! splices the const's resolved atoms (a scalar is a length-1 splice, a list
+//! flattens), and `@{NAME}` interpolates a scalar's text into a string. The
+//! resulting atoms are re-parsed by the same downstream typed reader, so "type
+//! preserved" falls out for free — there is no typed const store.
+//!
+//! Two entry points share the core, mirroring [`crate::resolve`]'s two load
+//! paths: [`resolve`] (first fault, the run path) and [`resolve_collecting`]
+//! (gather all, behind `validate`). Both mutate the tree in place; the run path
+//! discards the tree on its first `Err`, so the best-effort partial substitution
+//! it leaves behind is never observed.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::error::ConfigError;
+use crate::model::{Prompt, Step};
+use crate::raw::RawConfig;
+use crate::report::Finding;
+use crate::settings::{SettingsTree, SettingsValue};
+use crate::suggest;
+
+/// Resolve `const` references across `raw`, returning the **first** fault (the
+/// run path). Phase order — duplicate → cycle → undefined/not-scalar — is the
+/// discovery order [`resolve_collecting`] appends in, so the first collected
+/// finding is the first fault a short-circuiting walk would hit.
+pub(crate) fn resolve(raw: &mut RawConfig) -> Result<(), ConfigError> {
+    match resolve_collecting(raw).into_iter().next() {
+        Some(finding) => Err(finding.error),
+        None => Ok(()),
+    }
+}
+
+/// Resolve `const` references across `raw`, gathering **every** fault as a
+/// [`Finding`] located at the file the reference (or const) lives in. Best-effort:
+/// an unresolved reference is left literal so the walk continues and the semantic
+/// pass can co-report its own findings.
+pub(crate) fn resolve_collecting(raw: &mut RawConfig) -> Vec<Finding> {
+    let mut errors: Vec<Finding> = Vec::new();
+
+    // Phase 1: collect + dedup.
+    let defs = collect_defs(raw, &mut errors);
+    // The defined names, for `did you mean …?` suggestions on an undefined ref.
+    let names: Vec<&str> = defs.keys().map(String::as_str).collect();
+
+    // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
+    let (resolved, cyclic) = resolve_defs(&defs, &names, &mut errors);
+
+    // Phase 3: substitute the merged tree.
+    let mut resolver = MapResolver {
+        resolved: &resolved,
+        cyclic: &cyclic,
+    };
+    substitute_tree(raw, &mut resolver, &names, &mut errors);
+
+    errors
+}
+
+/// A collected `const` definition: its raw atom run and its origin.
+struct ConstDef {
+    /// The raw, pre-substitution atoms written as the value.
+    atoms: Vec<String>,
+    /// Source line of the `const` keyword.
+    line: usize,
+    /// The file the const was defined in.
+    file: PathBuf,
+}
+
+/// The source location a substitution fault is attributed to.
+struct Site {
+    /// The file the reference lives in.
+    file: PathBuf,
+    /// The line the reference lives on (the enclosing construct's line when the
+    /// leaf carries none of its own).
+    line: usize,
+}
+
+/// Phase 1: collect every `const` into a name → definition map, keeping the first
+/// definition of a duplicated name and recording each repeat as a
+/// [`ConfigError::DuplicateConst`] located at the repeat's file.
+fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, ConstDef> {
+    let mut defs: HashMap<String, ConstDef> = HashMap::new();
+    for located in &raw.consts {
+        let c = &located.item;
+        match defs.get(&c.name) {
+            None => {
+                defs.insert(
+                    c.name.clone(),
+                    ConstDef {
+                        atoms: c.atoms.clone(),
+                        line: c.line,
+                        file: located.file.clone(),
+                    },
+                );
+            }
+            Some(first) => errors.push(Finding {
+                file: located.file.clone(),
+                error: ConfigError::DuplicateConst {
+                    name: c.name.clone(),
+                    first_line: first.line,
+                    second_line: c.line,
+                },
+            }),
+        }
+    }
+    defs
+}
+
+/// Phase 2: resolve every const to its `@`-free atoms, returning the resolved map
+/// and the set of names that turned out to be part of a cycle (so phase 3 can
+/// leave references to them literal without re-reporting).
+fn resolve_defs(
+    defs: &HashMap<String, ConstDef>,
+    names: &[&str],
+    errors: &mut Vec<Finding>,
+) -> (HashMap<String, Vec<String>>, HashSet<String>) {
+    let mut resolver = DefResolver {
+        defs,
+        resolved: HashMap::new(),
+        stack: Vec::new(),
+        cyclic: HashSet::new(),
+    };
+    // Resolving is memoized and order-independent, so simply touching every name
+    // fully populates the map (a name a later const depends on resolves on demand).
+    for name in defs.keys() {
+        resolver.ensure(name, names, errors);
+    }
+    (resolver.resolved, resolver.cyclic)
+}
+
+/// The outcome of looking a const name up during substitution.
+enum Lookup {
+    /// The name resolves to these `@`-free atoms.
+    Found(Vec<String>),
+    /// No const of this name exists.
+    Undefined,
+    /// The name is part of an already-reported reference cycle.
+    Cycle,
+}
+
+/// The lookup seam the substitution primitives call to resolve a referenced
+/// name — a plain map read in phase 3, an on-demand DFS in phase 2.
+trait Resolver {
+    /// Resolve `name` to its `@`-free atoms. `names`/`errors` let the on-demand
+    /// phase-2 resolver record a [`ConfigError::ConstCycle`] as it recurses; the
+    /// phase-3 map resolver ignores them.
+    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup;
+}
+
+/// Phase-3 resolver: a read over the fully-resolved map, with cyclic names
+/// reported back as [`Lookup::Cycle`] so their references stay literal (the cycle
+/// was already reported in phase 2).
+struct MapResolver<'a> {
+    resolved: &'a HashMap<String, Vec<String>>,
+    cyclic: &'a HashSet<String>,
+}
+
+impl Resolver for MapResolver<'_> {
+    fn lookup(&mut self, name: &str, _names: &[&str], _errors: &mut Vec<Finding>) -> Lookup {
+        if self.cyclic.contains(name) {
+            return Lookup::Cycle;
+        }
+        match self.resolved.get(name) {
+            Some(atoms) => Lookup::Found(atoms.clone()),
+            None => Lookup::Undefined,
+        }
+    }
+}
+
+/// Phase-2 resolver: resolves a const on demand, recursing into the consts it
+/// references and detecting cycles with the active resolution [`Self::stack`].
+struct DefResolver<'a> {
+    defs: &'a HashMap<String, ConstDef>,
+    resolved: HashMap<String, Vec<String>>,
+    /// The names currently being resolved, deepest last — the DFS path. A name
+    /// re-encountered on it closes a cycle.
+    stack: Vec<String>,
+    /// Names found to be part of a cycle (reported once, then left literal).
+    cyclic: HashSet<String>,
+}
+
+impl DefResolver<'_> {
+    /// Ensure `name` is resolved (memoized), returning its lookup outcome. A name
+    /// already on the resolution stack closes a [`ConfigError::ConstCycle`] naming
+    /// every member from the first occurrence onward.
+    fn ensure(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+        if let Some(atoms) = self.resolved.get(name) {
+            return Lookup::Found(atoms.clone());
+        }
+        if self.cyclic.contains(name) {
+            return Lookup::Cycle;
+        }
+        let Some(def) = self.defs.get(name) else {
+            return Lookup::Undefined;
+        };
+        if let Some(pos) = self.stack.iter().position(|n| n == name) {
+            let members: Vec<String> = self.stack[pos..].to_vec();
+            for m in &members {
+                self.cyclic.insert(m.clone());
+            }
+            errors.push(Finding {
+                file: def.file.clone(),
+                error: ConfigError::ConstCycle {
+                    names: members,
+                    line: def.line,
+                },
+            });
+            return Lookup::Cycle;
+        }
+
+        let atoms = def.atoms.clone();
+        let site = Site {
+            file: def.file.clone(),
+            line: def.line,
+        };
+        self.stack.push(name.to_string());
+        let resolved_atoms = splice_atoms(&atoms, self, names, &site, errors);
+        self.stack.pop();
+
+        // A cycle discovered while resolving this const's references marks it
+        // cyclic; do not memoize the partial (still-`@`-bearing) result.
+        if self.cyclic.contains(name) {
+            return Lookup::Cycle;
+        }
+        self.resolved
+            .insert(name.to_string(), resolved_atoms.clone());
+        Lookup::Found(resolved_atoms)
+    }
+}
+
+impl Resolver for DefResolver<'_> {
+    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+        self.ensure(name, names, errors)
+    }
+}
+
+// --- substitution primitives (shared by phase 2 and phase 3) -----------------
+
+/// Map an atom run, splicing whole-`@NAME` references (scalar = length-1 splice,
+/// list = flatten) and interpolating `@{…}` inside any other atom. The shared
+/// core behind a settings value, a `const` value, and a typed skills list.
+fn splice_atoms(
+    atoms: &[String],
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    site: &Site,
+    errors: &mut Vec<Finding>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(atoms.len());
+    for atom in atoms {
+        match as_ref_name(atom) {
+            Some(name) => match resolver.lookup(name, names, errors) {
+                Lookup::Found(vals) => out.extend(vals),
+                Lookup::Undefined => {
+                    errors.push(undefined_finding(name, names, site));
+                    out.push(atom.clone()); // literal survival (best-effort)
+                }
+                Lookup::Cycle => out.push(atom.clone()),
+            },
+            None => out.push(interpolate(atom, resolver, names, site, errors)),
+        }
+    }
+    out
+}
+
+/// Substitute a settings value in place: expand it to its atoms, run
+/// [`splice_atoms`], then rebuild (one atom ⇒ [`SettingsValue::Scalar`], many ⇒
+/// [`SettingsValue::List`]). A splice never empties a non-empty source (every
+/// const has ≥1 atom), so the empty case is unreachable.
+fn subst_settings_value(
+    v: &mut SettingsValue,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    site: &Site,
+    errors: &mut Vec<Finding>,
+) {
+    let atoms = match std::mem::replace(v, SettingsValue::List(Vec::new())) {
+        SettingsValue::Scalar(s) => vec![s],
+        SettingsValue::List(items) => items,
+    };
+    let spliced = splice_atoms(&atoms, resolver, names, site, errors);
+    *v = match <[String; 1]>::try_from(spliced) {
+        Ok([only]) => SettingsValue::Scalar(only),
+        Err(rest) => SettingsValue::List(rest),
+    };
+}
+
+/// Substitute a single-string slot in place (ADR-0051 edge 2): a whole-`@NAME`
+/// value **must** resolve to a scalar ([`ConfigError::ConstNotScalar`] otherwise),
+/// and any other string is `@{…}`-interpolated.
+fn subst_scalar(
+    s: &mut String,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    site: &Site,
+    errors: &mut Vec<Finding>,
+) {
+    if let Some(name) = as_ref_name(s) {
+        match resolver.lookup(name, names, errors) {
+            Lookup::Found(vals) if vals.len() == 1 => {
+                if let Some(only) = vals.into_iter().next() {
+                    *s = only;
+                }
+            }
+            Lookup::Found(_) => errors.push(not_scalar_finding(name, site)),
+            Lookup::Undefined => errors.push(undefined_finding(name, names, site)),
+            Lookup::Cycle => {}
+        }
+        return;
+    }
+    let new = interpolate(s, resolver, names, site, errors);
+    if new != *s {
+        *s = new;
+    }
+}
+
+/// Interpolate `@{NAME}` occurrences inside a string (ADR-0051): `@@{` yields a
+/// literal `@{`; `@{NAME}` resolves to the scalar text of `NAME` (a list is a
+/// [`ConfigError::ConstNotScalar`], an absent name a [`ConfigError::UndefinedConst`],
+/// each left literal); an unterminated `@{` (no `}` before end) stays literal.
+fn interpolate(
+    s: &str,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    site: &Site,
+    errors: &mut Vec<Finding>,
+) -> String {
+    // The overwhelmingly common no-`@` case scans and allocates nothing extra.
+    if !s.contains('@') {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // `@@{` → a literal `@{` (the escape hatch for a genuine `@{`).
+        if chars[i] == '@' && chars.get(i + 1) == Some(&'@') && chars.get(i + 2) == Some(&'{') {
+            out.push_str("@{");
+            i += 3;
+            continue;
+        }
+        // `@{…}` → interpolate up to the first `}`; an unterminated `@{` is literal.
+        if chars[i] == '@' && chars.get(i + 1) == Some(&'{') {
+            match chars[i + 2..].iter().position(|&c| c == '}') {
+                Some(rel) => {
+                    let name: String = chars[i + 2..i + 2 + rel].iter().collect();
+                    match resolver.lookup(&name, names, errors) {
+                        Lookup::Found(vals) if vals.len() == 1 => {
+                            out.push_str(&vals[0]);
+                        }
+                        Lookup::Found(_) => {
+                            errors.push(not_scalar_finding(&name, site));
+                            push_literal_ref(&mut out, &name);
+                        }
+                        Lookup::Undefined => {
+                            errors.push(undefined_finding(&name, names, site));
+                            push_literal_ref(&mut out, &name);
+                        }
+                        Lookup::Cycle => push_literal_ref(&mut out, &name),
+                    }
+                    i += 2 + rel + 1; // past the closing `}`
+                }
+                None => {
+                    out.push_str("@{");
+                    i += 2;
+                }
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Copy an unresolved `@{NAME}` back verbatim (a best-effort literal survival).
+fn push_literal_ref(out: &mut String, name: &str) {
+    out.push_str("@{");
+    out.push_str(name);
+    out.push('}');
+}
+
+/// Whether `atom` is a whole-atom reference — exactly `@` followed by a non-empty
+/// identifier `[A-Za-z_][A-Za-z0-9_]*` — returning the bare name. A glued atom
+/// (`@NAME/x`, `git@github.com`, `path/@N`, `@@{U}`) is a literal word, not a
+/// reference.
+fn as_ref_name(atom: &str) -> Option<&str> {
+    let rest = atom.strip_prefix('@')?;
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    if chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// A finding for a reference to an undefined const, with a did-you-mean candidate.
+fn undefined_finding(name: &str, names: &[&str], site: &Site) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::UndefinedConst {
+            name: name.to_string(),
+            line: site.line,
+            suggestion: suggest::nearest(name, names),
+        },
+    }
+}
+
+/// A finding for a list const used where a single value is required.
+fn not_scalar_finding(name: &str, site: &Site) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::ConstNotScalar {
+            name: name.to_string(),
+            line: site.line,
+        },
+    }
+}
+
+// --- the phase-3 tree walk ---------------------------------------------------
+
+/// Walk every stringly-typed leaf of the merged tree, substituting references in
+/// place. Rides the one vendor-blind layer (ADR-0006): it substitutes at the
+/// generic `RawConfig`/`SettingsTree`/`Step` string level and never learns a
+/// vendor key.
+fn substitute_tree(
+    raw: &mut RawConfig,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    errors: &mut Vec<Finding>,
+) {
+    for svc in &mut raw.services {
+        let file = svc.file.clone();
+        let def_line = svc.line;
+        // The `work_dir`/`root` path (a single-value slot).
+        let root_site = Site {
+            file: file.clone(),
+            line: svc.work_dir_line.unwrap_or(def_line),
+        };
+        subst_path(&mut svc.root, resolver, names, &root_site, errors);
+        // The trigger's opaque settings tree.
+        if let Some(trigger) = &mut svc.trigger {
+            walk_settings(&mut trigger.settings, resolver, names, &file, errors);
+        }
+        // The service-level env bindings (each a single-value slot).
+        for b in &mut svc.env {
+            let site = Site {
+                file: file.clone(),
+                line: b.line,
+            };
+            subst_scalar(&mut b.value, resolver, names, &site, errors);
+        }
+        // The whole-service `sandbox NAME` reference (a definition name; included
+        // for uniformity — a bare name never starts with `@`, so it is a no-op).
+        if let Some(name) = &mut svc.sandbox {
+            let site = Site {
+                file: file.clone(),
+                line: def_line,
+            };
+            subst_scalar(name, resolver, names, &site, errors);
+        }
+        walk_steps(&mut svc.init, resolver, names, &file, def_line, errors);
+        walk_steps(
+            &mut svc.on_trigger,
+            resolver,
+            names,
+            &file,
+            def_line,
+            errors,
+        );
+        walk_steps(&mut svc.cleanup, resolver, names, &file, def_line, errors);
+    }
+    for wf in &mut raw.workflows {
+        let file = wf.file.clone();
+        let def_line = wf.item.line;
+        walk_steps(&mut wf.item.steps, resolver, names, &file, def_line, errors);
+    }
+    for ag in &mut raw.agents {
+        let file = ag.file.clone();
+        let def_line = ag.item.line;
+        walk_settings(&mut ag.item.settings, resolver, names, &file, errors);
+        // The promoted typed `skills` list is a value string-list (B1): splice it
+        // exactly as a settings list, so `skills @CODE_SKILLS` de-duplicates like
+        // `read_only @TRUST_BASE` rather than surviving literal to the engine.
+        let site = Site {
+            file: file.clone(),
+            line: def_line,
+        };
+        ag.item.skills = splice_atoms(&ag.item.skills, resolver, names, &site, errors);
+    }
+    for sb in &mut raw.sandboxes {
+        let file = sb.file.clone();
+        walk_settings(&mut sb.policy, resolver, names, &file, errors);
+    }
+}
+
+/// Recurse a settings tree, substituting every entry's value and descending into
+/// its nested block.
+fn walk_settings(
+    tree: &mut SettingsTree,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    file: &Path,
+    errors: &mut Vec<Finding>,
+) {
+    for entry in tree.entries_mut() {
+        if let Some(value) = &mut entry.value {
+            let site = Site {
+                file: file.to_path_buf(),
+                line: entry.line,
+            };
+            subst_settings_value(value, resolver, names, &site, errors);
+        }
+        if let Some(block) = &mut entry.block {
+            walk_settings(block, resolver, names, file, errors);
+        }
+    }
+}
+
+/// Recurse a step body, substituting the string operands of every leaf step.
+fn walk_steps(
+    steps: &mut [Step],
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    file: &Path,
+    def_line: usize,
+    errors: &mut Vec<Finding>,
+) {
+    for step in steps {
+        walk_step(step, resolver, names, file, def_line, errors);
+    }
+}
+
+/// Substitute one step's string operands, recursing into body-bearing variants.
+///
+/// The `match` has **no wildcard** on purpose: a step variant added later cannot
+/// be silently skipped by the pass — the compiler forces a decision for it here.
+fn walk_step(
+    step: &mut Step,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    file: &Path,
+    def_line: usize,
+    errors: &mut Vec<Finding>,
+) {
+    // The line most leaf steps carry none of their own, so their references
+    // locate to the enclosing construct's header.
+    let at = |line: usize| Site {
+        file: file.to_path_buf(),
+        line,
+    };
+    match step {
+        Step::RunAgent { name: _, over } => {
+            match &mut over.prompt {
+                Prompt::Inline(s) | Prompt::File(s) => {
+                    subst_scalar(s, resolver, names, &at(def_line), errors)
+                }
+                Prompt::Empty => {}
+            }
+            // The call-site `skills` override is a typed value string-list (B1):
+            // splice it like the definition's list.
+            if let Some(list) = &mut over.skills {
+                *list = splice_atoms(list, resolver, names, &at(def_line), errors);
+            }
+            walk_settings(&mut over.worker, resolver, names, file, errors);
+        }
+        Step::RunWorkflow { name } => subst_scalar(name, resolver, names, &at(def_line), errors),
+        Step::RunCmd {
+            cmd,
+            timeout: _,
+            detached: _,
+        } => subst_scalar(cmd, resolver, names, &at(def_line), errors),
+        Step::FileExists { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
+        Step::DirExists { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
+        Step::DeleteFile { path, props } => {
+            subst_scalar(path, resolver, names, &at(def_line), errors);
+            walk_settings(props, resolver, names, file, errors);
+        }
+        Step::DeleteDir { path, props } => {
+            subst_scalar(path, resolver, names, &at(def_line), errors);
+            walk_settings(props, resolver, names, file, errors);
+        }
+        Step::CreateDir { path, props } => {
+            subst_scalar(path, resolver, names, &at(def_line), errors);
+            walk_settings(props, resolver, names, file, errors);
+        }
+        Step::Break { .. } | Step::AfkdRestart { .. } | Step::Sleep { .. } => {}
+        Step::InWorktree { rev, body } => {
+            subst_scalar(rev, resolver, names, &at(def_line), errors);
+            walk_steps(body, resolver, names, file, def_line, errors);
+        }
+        Step::InSandbox { name, body } => {
+            // A definition-name reference (like `sandbox NAME`); a bare name never
+            // starts with `@`, so this is a no-op, included for uniformity (N1).
+            subst_scalar(name, resolver, names, &at(def_line), errors);
+            walk_steps(body, resolver, names, file, def_line, errors);
+        }
+        Step::If {
+            guard,
+            negate: _,
+            body,
+            else_body,
+        } => {
+            walk_step(guard, resolver, names, file, def_line, errors);
+            walk_steps(body, resolver, names, file, def_line, errors);
+            walk_steps(else_body, resolver, names, file, def_line, errors);
+        }
+        Step::Repeat { times: _, body } => {
+            walk_steps(body, resolver, names, file, def_line, errors)
+        }
+        Step::InParallel { body } => walk_steps(body, resolver, names, file, def_line, errors),
+        Step::InEnv { bindings, body } => {
+            for b in bindings {
+                subst_scalar(&mut b.value, resolver, names, &at(b.line), errors);
+            }
+            walk_steps(body, resolver, names, file, def_line, errors);
+        }
+        Step::Fail {
+            reason,
+            line,
+            file: _,
+        } => {
+            if let Some(r) = reason {
+                subst_scalar(r, resolver, names, &at(*line), errors);
+            }
+        }
+    }
+}
+
+/// Substitute a `PathBuf` slot (a service `work_dir`/`root`) through its string
+/// form, rewriting only when the substitution changed it.
+fn subst_path(
+    p: &mut PathBuf,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    site: &Site,
+    errors: &mut Vec<Finding>,
+) {
+    let mut s = p.to_string_lossy().into_owned();
+    subst_scalar(&mut s, resolver, names, site, errors);
+    if Path::new(&s) != p.as_path() {
+        *p = PathBuf::from(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! End-to-end resolution tests driving the whole pass through the public load
+    //! surface — [`ConfigLoader::load`] (first-`Err`) and
+    //! [`ConfigLoader::load_collecting`] (gather-all) over a [`MemoryLoader`] — the
+    //! same idiom as [`crate::resolve`]'s tests. Each ADR-0051 decision has a test.
+
+    use crate::*;
+
+    /// Load a single in-memory main file, returning the first fault on error.
+    fn load(src: &str) -> Result<Config, ConfigError> {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+    }
+
+    /// Load a single in-memory main file in collecting mode.
+    fn collect(src: &str) -> LoadOutcome {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load_collecting()
+    }
+
+    /// The first finding matching `pred`, or a panic naming the outcome.
+    fn find(o: &LoadOutcome, pred: impl Fn(&ConfigError) -> bool) -> &Finding {
+        o.errors
+            .iter()
+            .find(|f| pred(&f.error))
+            .unwrap_or_else(|| panic!("no matching finding in {:?}", o.errors))
+    }
+
+    /// The one trigger-settings scalar of the (single) loaded service.
+    fn trigger_scalar(cfg: &Config, key: &str) -> String {
+        cfg.services[0]
+            .trigger
+            .settings
+            .opt_scalar(key)
+            .unwrap_or_else(|| panic!("no scalar `{key}`"))
+            .to_string()
+    }
+
+    // --- @NAME scalar, type preserved -----------------------------------------
+
+    #[test]
+    fn scalar_reference_preserves_the_downstream_type() {
+        // `every @POLL` still reads as a duration downstream: the atom is textually
+        // `6h` after substitution, so the trigger keeps a parseable value.
+        let cfg = load(
+            "const POLL 6h\n\
+             service s { trigger interval { every @POLL } run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "every"), "6h");
+
+        // `model @MODEL` yields the scalar `opus` on the agent's opaque settings.
+        let cfg = load("const MODEL opus\nagent a { worker claude { model @MODEL } }").unwrap();
+        assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("opus"));
+    }
+
+    // --- @NAME list splice / flatten / compose --------------------------------
+
+    #[test]
+    fn list_reference_splices_flattens_and_composes() {
+        // The ADR's trust-root example: two lists compose into a third, then splice
+        // into `read_only` beside two appended literals — one flat, `@`-free list.
+        let cfg = load(
+            "const HOME \"/home/x\"\n\
+             const TRUST_SYS \"/usr\" \"/bin\" \"/etc/ssl\"\n\
+             const TRUST_USER \"@{HOME}/.config\" \"@{HOME}/.cache\"\n\
+             const TRUST_BASE @TRUST_SYS @TRUST_USER\n\
+             sandbox box { read_only @TRUST_BASE \"/etc/group\" \"/etc/passwd\"\nnetwork none }",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_only"),
+            vec![
+                "/usr",
+                "/bin",
+                "/etc/ssl",
+                "/home/x/.config",
+                "/home/x/.cache",
+                "/etc/group",
+                "/etc/passwd",
+            ]
+        );
+    }
+
+    // --- skills list splice (feedback B1) -------------------------------------
+
+    #[test]
+    fn skills_list_is_spliced_on_the_definition_and_the_override() {
+        // A const skills list spliced into an agent definition lands on the typed
+        // `Agent.skills` (not left literal to fault at engine skill-resolution).
+        let cfg = load(
+            "const CODE_SKILLS review lint\n\
+             agent a { worker claude { skills @CODE_SKILLS } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.agents[0].skills, vec!["review", "lint"]);
+
+        // The same const in a `run_agent` override's `worker { skills … }` lands on
+        // the typed `AgentOverride.skills`.
+        let cfg = load(
+            "const CODE_SKILLS review lint\n\
+             agent a { worker claude { model opus } }\n\
+             workflow w { run_agent a { worker { skills @CODE_SKILLS } } }",
+        )
+        .unwrap();
+        match &cfg.workflows[0].steps[0] {
+            Step::RunAgent { over, .. } => {
+                assert_eq!(over.skills, Some(vec!["review".into(), "lint".into()]));
+            }
+            other => panic!("expected a run_agent step, got {other:?}"),
+        }
+    }
+
+    // --- @{NAME} interpolation ------------------------------------------------
+
+    #[test]
+    fn interpolation_embeds_a_scalar_into_a_string() {
+        // `work_dir "@{HOME}/afkd"` interpolates the scalar text, then `/afkd`.
+        let cfg = load(
+            "const HOME \"/home/x\"\n\
+             service s { work_dir \"@{HOME}/afkd\"\n\
+             trigger interval { every 1h } run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.services[0].root,
+            std::path::PathBuf::from("/home/x/afkd")
+        );
+
+        // A whole-string `@{TOK}` interpolates to just the token text.
+        let cfg = load(
+            "const TOK abc123\n\
+             service s { trigger interval { every 1h\ntoken \"@{TOK}\" } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "token"), "abc123");
+    }
+
+    // --- @@{ escape -----------------------------------------------------------
+
+    #[test]
+    fn double_at_escapes_a_literal_open_brace() {
+        // `@@{U}` yields the literal `@{U}` with no interpolation and no fault.
+        let cfg = load(
+            "const U up\n\
+             service s { trigger interval { every 1h\nnote \"@@{U}\" } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "note"), "@{U}");
+    }
+
+    // --- whole-atom vs literal ------------------------------------------------
+
+    #[test]
+    fn only_a_whole_atom_reference_is_substituted() {
+        // A defined `@NAME` resolves; every glued form stays literal (regression
+        // lock that the reference rule is whole-atom only).
+        let cfg = load(
+            "const NAME x\n\
+             service s { trigger interval { every 1h\n\
+             hit @NAME\nmiss1 @NAME/x\nmiss2 git@github.com\nmiss3 path/@N } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "hit"), "x");
+        assert_eq!(trigger_scalar(&cfg, "miss1"), "@NAME/x");
+        assert_eq!(trigger_scalar(&cfg, "miss2"), "git@github.com");
+        assert_eq!(trigger_scalar(&cfg, "miss3"), "path/@N");
+    }
+
+    // --- semantic faults ------------------------------------------------------
+
+    #[test]
+    fn a_duplicate_const_name_faults() {
+        // Same file.
+        assert!(matches!(
+            load("const A 1\nconst A 2"),
+            Err(ConfigError::DuplicateConst { .. })
+        ));
+        // Across an include (both directions collapse into one merged namespace).
+        let loader = MemoryLoader::new()
+            .with("main.conf", "const A 1\ninclude \"child.conf\"\n")
+            .with("child.conf", "const A 2\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateConst { .. }));
+    }
+
+    #[test]
+    fn an_undefined_reference_faults_with_a_did_you_mean() {
+        let o = collect(
+            "const POLL 6h\n\
+             service s { trigger interval { every @POLLL } run { run_cmd \"true\" } }",
+        );
+        match &find(&o, |e| matches!(e, ConfigError::UndefinedConst { .. })).error {
+            ConfigError::UndefinedConst {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "POLLL");
+                assert_eq!(suggestion.as_deref(), Some("POLL"));
+            }
+            other => panic!("expected UndefinedConst, got {other:?}"),
+        }
+
+        // `@{NOPE}` in a string is undefined too (no near name → no suggestion).
+        let o = collect(
+            "service s { trigger interval { every 1h note \"@{NOPE}\" } \
+             run { run_cmd \"true\" } }",
+        );
+        assert!(o.errors.iter().any(
+            |f| matches!(&f.error, ConfigError::UndefinedConst { name, suggestion, .. }
+                if name == "NOPE" && suggestion.is_none())
+        ));
+    }
+
+    #[test]
+    fn a_self_reference_is_a_cycle() {
+        let o = collect("const A @A\nagent x { worker claude { model @A } }");
+        match &find(&o, |e| matches!(e, ConfigError::ConstCycle { .. })).error {
+            ConfigError::ConstCycle { names, .. } => assert_eq!(names, &vec!["A".to_string()]),
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_mutual_reference_is_a_cycle_naming_the_members() {
+        let o = collect("const A @B\nconst B @A\nagent x { worker claude { model @A } }");
+        match &find(&o, |e| matches!(e, ConfigError::ConstCycle { .. })).error {
+            ConfigError::ConstCycle { names, .. } => {
+                let mut got = names.clone();
+                got.sort();
+                assert_eq!(got, vec!["A".to_string(), "B".to_string()]);
+            }
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_const_referencing_a_const_resolves_to_a_fixpoint() {
+        let cfg = load("const A x\nconst B @A\nagent a { worker claude { model @B } }").unwrap();
+        assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("x"));
+    }
+
+    #[test]
+    fn a_list_const_in_a_single_value_slot_is_not_scalar() {
+        // In a string interpolation.
+        let o = collect(
+            "const LIST a b\n\
+             service s { trigger interval { every 1h note \"@{LIST}\" } \
+             run { run_cmd \"true\" } }",
+        );
+        assert!(o.errors.iter().any(
+            |f| matches!(&f.error, ConfigError::ConstNotScalar { name, .. } if name == "LIST")
+        ));
+
+        // In a step string operand (`run_cmd @LIST`).
+        let o = collect(
+            "const LIST a b\n\
+             service s { trigger interval { every 1h } run { run_cmd @LIST } }",
+        );
+        assert!(o.errors.iter().any(
+            |f| matches!(&f.error, ConfigError::ConstNotScalar { name, .. } if name == "LIST")
+        ));
+    }
+
+    // --- order independence ---------------------------------------------------
+
+    #[test]
+    fn a_reference_before_its_definition_resolves() {
+        // Used before the `const` line (same file).
+        let cfg = load(
+            "service s { trigger interval { every @FOO } run { run_cmd \"true\" } }\n\
+             const FOO 6h",
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "every"), "6h");
+
+        // Defined in an included sibling, used in the main file.
+        let loader = MemoryLoader::new()
+            .with(
+                "main.conf",
+                "include \"defs.conf\"\n\
+                 service s { trigger interval { every @FOO } run { run_cmd \"true\" } }",
+            )
+            .with("defs.conf", "const FOO 6h\n");
+        let cfg = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load()
+            .unwrap();
+        assert_eq!(
+            cfg.services[0].trigger.settings.opt_scalar("every"),
+            Some("6h")
+        );
+    }
+
+    // --- corpus non-regression ------------------------------------------------
+
+    #[test]
+    fn an_at_free_config_is_unchanged_by_the_pass() {
+        // A representative multi-construct config with no `@` and no `@{` loads to
+        // the identical value it was written with — the always-on scan is a no-op.
+        let src = "sandbox s { network none }\n\
+                   agent a { worker k { model opus } }\n\
+                   service svc { work_dir \"/abs\"\n\
+                   trigger interval { every 1h\ntoken \"$HOME/x\" }\n\
+                   env { A \"a/b:c\" }\n\
+                   run { run_cmd \"echo hi\" } }";
+        let cfg = load(src).unwrap();
+        assert_eq!(cfg.services[0].root, std::path::PathBuf::from("/abs"));
+        assert_eq!(trigger_scalar(&cfg, "token"), "$HOME/x");
+        assert_eq!(cfg.services[0].env[0].value, "a/b:c");
+        assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("opus"));
+    }
+
+    // --- load_collecting co-reporting -----------------------------------------
+
+    #[test]
+    fn a_const_fault_and_a_semantic_fault_are_co_reported() {
+        // A duplicate const AND a service with no trigger surface together, each
+        // located at the (single) file.
+        let o = collect("const A 1\nconst A 2\nservice s { run { run_cmd \"true\" } }");
+        let dup = find(&o, |e| matches!(e, ConfigError::DuplicateConst { .. }));
+        assert_eq!(dup.file, std::path::Path::new("afkd.conf"));
+        let no_trigger = find(&o, |e| {
+            matches!(e, ConfigError::ServiceWithoutTrigger { .. })
+        });
+        assert_eq!(no_trigger.file, std::path::Path::new("afkd.conf"));
+    }
+}

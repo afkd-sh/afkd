@@ -120,6 +120,13 @@ impl SettingsTree {
         &self.entries
     }
 
+    /// The block's entries, mutably — used by the const-substitution pass
+    /// ([`crate::consts`]) to rewrite `@`-references in place (ADR-0051).
+    /// Crate-internal: the public read surface stays [`Self::entries`].
+    pub(crate) fn entries_mut(&mut self) -> &mut [SettingsEntry] {
+        &mut self.entries
+    }
+
     /// The source line of the block's opening brace (`0` when unknown).
     pub fn block_line(&self) -> usize {
         self.block_line

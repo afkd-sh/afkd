@@ -104,6 +104,10 @@ impl ConfigLoaderBuilder {
             raw: RawConfig::default(),
         };
         walk.parse_file(&root, Origin::Root)?;
+        // Resolve `const` references across the merged tree (ADR-0051) before the
+        // semantic pass lowers it — the first-`Err` path returns the first const
+        // fault (duplicate → cycle → undefined/not-scalar) before `validate` runs.
+        crate::consts::resolve(&mut walk.raw)?;
         validate::validate(walk.raw)
     }
 
@@ -147,6 +151,13 @@ impl ConfigLoaderBuilder {
                 stopped_early: true,
             };
         }
+
+        // Resolve `const` references across the merged tree (ADR-0051), gathering
+        // every fault as a `Finding` located at its file. Best-effort: an
+        // unresolved reference is left literal so the semantic pass still runs and
+        // co-reports its own findings alongside the const ones.
+        walk.errors
+            .extend(crate::consts::resolve_collecting(&mut walk.raw));
 
         // Append the semantic findings after the parse ones (source order: parse then
         // semantic). The config lowers only when BOTH phases were clean.
@@ -419,6 +430,10 @@ fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
         Item::SparklineStyle(sel) => raw.sparkline_styles.push(Located {
             file: file.to_path_buf(),
             item: sel,
+        }),
+        Item::Const(c) => raw.consts.push(Located {
+            file: file.to_path_buf(),
+            item: c,
         }),
         Item::Include { .. } => {
             unreachable!("includes are spliced by the caller, not stamp_definition")

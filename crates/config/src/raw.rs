@@ -9,7 +9,9 @@
 
 use std::path::PathBuf;
 
-use crate::grammar::{DeprecatedKey, DuplicateBlock, MissingBlock, RawService, UnknownProperty};
+use crate::grammar::{
+    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawService, UnknownProperty,
+};
 use crate::model::{Agent, Sandbox, SparklineStyleSetting, Workflow};
 
 /// A definition (or directive) paired with the source file it was spliced in from.
@@ -60,4 +62,9 @@ pub(crate) struct RawConfig {
     /// setting, two or more ⇒ a `DuplicateSparklineStyle` fault (the process-global
     /// directive may appear at most once).
     pub sparkline_styles: Vec<Located<SparklineStyleSetting>>,
+    /// Every top-level `const` directive, in encounter order across all files, for
+    /// the post-merge substitution pass ([`crate::consts`]) to collect, dedup, and
+    /// resolve before [`crate::validate`] lowers the tree (ADR-0051). Consts are
+    /// resolved away and never appear in the lowered [`Config`](crate::model::Config).
+    pub consts: Vec<Located<RawConst>>,
 }

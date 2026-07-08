@@ -547,6 +547,72 @@ pub enum ConfigError {
         /// Line of the `sandbox` definition header.
         line: usize,
     },
+
+    /// Two top-level `const` directives bound the same name — in one file or
+    /// across an `include` (ADR-0051). Constants are immutable and
+    /// un-shadowable, so a duplicate name is a hard error rather than a
+    /// last-wins override, mirroring [`Self::DuplicateSparklineStyle`]'s
+    /// first + repeat reporting. Raised by the const-substitution pass
+    /// ([`crate::consts`]).
+    #[error(
+        "duplicate const `{name}`: first at line {first_line}, repeated at line {second_line}"
+    )]
+    DuplicateConst {
+        /// The duplicated const name.
+        name: String,
+        /// Line of the first (kept) definition.
+        first_line: usize,
+        /// Line of the repeated definition.
+        second_line: usize,
+    },
+
+    /// A `@NAME` or `@{NAME}` reference named no defined `const` (ADR-0051). A
+    /// hard load error carrying a "did you mean …?" when a defined const name is
+    /// a plausible typo, reusing `suggest::nearest` the same way as
+    /// [`Self::UnknownSandbox`].
+    #[error("undefined const `{name}` (line {line})")]
+    UndefinedConst {
+        /// The unresolved const name written at the reference site.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+        /// The nearest defined const name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A set of `const`s reference each other (or one references itself) with no
+    /// fixpoint (ADR-0051). Reported once — naming the cycle members — rather
+    /// than looping forever. Raised by [`crate::consts`].
+    #[error("const reference cycle through: {}", .names.join(" -> "))]
+    ConstCycle {
+        /// The names forming the cycle, in resolution-stack order.
+        names: Vec<String>,
+        /// A representative member's definition line (for the card location).
+        line: usize,
+    },
+
+    /// A `const` that resolves to a multi-atom **list** was used where a single
+    /// value is required (ADR-0051): a `@{…}` string interpolation, or a
+    /// single-string slot — a step operand, an `env` binding value, or a service
+    /// `work_dir`. A list has no single-value form there; splice it with a bare
+    /// `@NAME` in a list position instead.
+    #[error("const `{name}` is a list, not a single value (line {line})")]
+    ConstNotScalar {
+        /// The list const used in a single-value slot.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+    },
+
+    /// A `const NAME` directive was written with no value atoms (ADR-0051) — the
+    /// analogue of a bare `sparkline_style` with no value. A parse-time fault.
+    #[error("const `{name}` has no value (line {line})")]
+    ConstMissingValue {
+        /// The name that was declared without a value.
+        name: String,
+        /// Line of the `const` keyword.
+        line: usize,
+    },
 }
 
 impl ConfigError {
@@ -564,6 +630,7 @@ impl ConfigError {
             | ConfigError::UnknownKind { suggestion, .. }
             | ConfigError::UnknownSandbox { suggestion, .. }
             | ConfigError::UnknownStep { suggestion, .. }
+            | ConfigError::UndefinedConst { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
             _ => None,
         }
@@ -633,7 +700,14 @@ impl ConfigError {
             | ConfigError::InvalidSparklineStyle { line, .. }
             | ConfigError::InvalidSetting { line, .. }
             | ConfigError::MissingRequiredBlock { line, .. }
-            | ConfigError::EmptySandbox { line, .. } => Some(*line),
+            | ConfigError::EmptySandbox { line, .. }
+            | ConfigError::DuplicateConst {
+                second_line: line, ..
+            }
+            | ConfigError::UndefinedConst { line, .. }
+            | ConfigError::ConstCycle { line, .. }
+            | ConfigError::ConstNotScalar { line, .. }
+            | ConfigError::ConstMissingValue { line, .. } => Some(*line),
         }
     }
 
@@ -778,6 +852,21 @@ impl ConfigError {
                 owner, name, block, ..
             } => format!("{owner} `{name}` has no `{block}` block"),
             ConfigError::EmptySandbox { name, .. } => format!("sandbox `{name}` is empty"),
+            ConfigError::DuplicateConst {
+                name,
+                first_line,
+                second_line,
+            } => format!("const `{name}` defined twice (lines {first_line} and {second_line})"),
+            ConfigError::UndefinedConst { name, .. } => format!("undefined const `{name}`"),
+            ConfigError::ConstCycle { names, .. } => {
+                format!("const cycle: {}", names.join(" -> "))
+            }
+            ConfigError::ConstNotScalar { name, .. } => {
+                format!("const `{name}` is a list, not a single value")
+            }
+            ConfigError::ConstMissingValue { name, .. } => {
+                format!("const `{name}` has no value")
+            }
         }
     }
 
@@ -885,6 +974,15 @@ impl ConfigError {
             ConfigError::EmptySandbox { .. } => "an empty sandbox confines nothing new; \
                  write `network none` (+ any read_only/read_write) to state the policy"
                 .to_string(),
+            ConfigError::DuplicateConst { .. } => "rename or remove one".to_string(),
+            ConfigError::UndefinedConst { .. } => did_you_mean(),
+            ConfigError::ConstCycle { .. } => "break the loop".to_string(),
+            ConfigError::ConstNotScalar { .. } => {
+                "splice a list with a bare `@NAME` in a list position".to_string()
+            }
+            ConfigError::ConstMissingValue { .. } => {
+                "give it a value: `const NAME value`".to_string()
+            }
         }
     }
 }
@@ -1160,6 +1258,28 @@ mod tests {
                 name: "x".into(),
                 line: 1,
             },
+            ConfigError::DuplicateConst {
+                name: "POLL".into(),
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::UndefinedConst {
+                name: "NOPE".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::ConstCycle {
+                names: vec!["A".into(), "B".into()],
+                line: 1,
+            },
+            ConfigError::ConstNotScalar {
+                name: "LIST".into(),
+                line: 1,
+            },
+            ConfigError::ConstMissingValue {
+                name: "X".into(),
+                line: 1,
+            },
         ];
         for err in &recoverable {
             assert!(!err.is_fatal(), "expected recoverable: {err:?}");
@@ -1343,6 +1463,73 @@ mod tests {
             line: 7,
         };
         assert_eq!(boolean.fix_note(), "use yes/no/true/false");
+    }
+
+    /// The five const faults (ADR-0051) render their card message, `→ fix`,
+    /// suggestion, and line consistently with the rest of the catalogue.
+    #[test]
+    fn const_faults_are_pinned() {
+        let dup = ConfigError::DuplicateConst {
+            name: "POLL".into(),
+            first_line: 3,
+            second_line: 7,
+        };
+        assert_eq!(
+            dup.card_message(),
+            "const `POLL` defined twice (lines 3 and 7)"
+        );
+        assert_eq!(dup.fix_note(), "rename or remove one");
+        assert_eq!(dup.line(), Some(7)); // the repeat's line
+
+        let undef = ConfigError::UndefinedConst {
+            name: "POLI".into(),
+            line: 5,
+            suggestion: Some("POLL".into()),
+        };
+        assert_eq!(undef.card_message(), "undefined const `POLI`");
+        assert_eq!(undef.suggestion(), Some("POLL"));
+        assert_eq!(undef.fix_note(), "did you mean `POLL`?");
+        assert_eq!(undef.line(), Some(5));
+
+        // A suggestion-less undefined leaves the fix column empty.
+        let undef_bare = ConfigError::UndefinedConst {
+            name: "ZZZZZ".into(),
+            line: 5,
+            suggestion: None,
+        };
+        assert_eq!(undef_bare.suggestion(), None);
+        assert_eq!(undef_bare.fix_note(), "");
+
+        let cycle = ConfigError::ConstCycle {
+            names: vec!["A".into(), "B".into()],
+            line: 2,
+        };
+        assert_eq!(cycle.card_message(), "const cycle: A -> B");
+        assert_eq!(cycle.to_string(), "const reference cycle through: A -> B");
+        assert_eq!(cycle.fix_note(), "break the loop");
+        assert_eq!(cycle.line(), Some(2));
+
+        let not_scalar = ConfigError::ConstNotScalar {
+            name: "LIST".into(),
+            line: 9,
+        };
+        assert_eq!(
+            not_scalar.card_message(),
+            "const `LIST` is a list, not a single value"
+        );
+        assert_eq!(
+            not_scalar.fix_note(),
+            "splice a list with a bare `@NAME` in a list position"
+        );
+        assert_eq!(not_scalar.line(), Some(9));
+
+        let missing = ConfigError::ConstMissingValue {
+            name: "X".into(),
+            line: 4,
+        };
+        assert_eq!(missing.card_message(), "const `X` has no value");
+        assert_eq!(missing.fix_note(), "give it a value: `const NAME value`");
+        assert_eq!(missing.line(), Some(4));
     }
 
     /// The card message drops the `(line N)` the `Display` one-liner carries — the

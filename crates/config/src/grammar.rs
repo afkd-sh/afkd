@@ -303,6 +303,25 @@ pub(crate) enum Item {
     /// concern, not the grammar's — mirroring how a `trigger`/`worker` kind is an
     /// opaque word the wiring layer routes on.
     SparklineStyle(SparklineStyleSetting),
+    /// A top-level `const NAME value…` directive binding a name to a value
+    /// (ADR-0051), the fourth non-definition directive beside `include` /
+    /// `sparkline_style`. The value is the raw, pre-substitution atom run; a `const`
+    /// may reference other consts, resolved by the post-merge pass
+    /// ([`crate::consts`]), not here.
+    Const(RawConst),
+}
+
+/// A top-level `const` directive as parsed, before the post-merge substitution
+/// pass resolves its references (ADR-0051).
+pub(crate) struct RawConst {
+    /// The const identifier (a bare `Word`; uppercase is convention, not enforced).
+    pub name: String,
+    /// The raw atom run written as the value, verbatim — before any substitution.
+    /// One atom is a scalar, many a list; a reference (`@OTHER`) is still literal
+    /// here and resolved by [`crate::consts`].
+    pub atoms: Vec<String>,
+    /// Source line of the `const` keyword (for diagnostics).
+    pub line: usize,
 }
 
 /// A service as parsed, before semantic validation.
@@ -406,7 +425,7 @@ pub(crate) fn parse_recovering(tokens: &[Token]) -> (ParsedFile, Vec<ConfigError
 fn is_definition_keyword(word: &str) -> bool {
     matches!(
         word,
-        "agent" | "service" | "workflow" | "sandbox" | "include" | "sparkline_style"
+        "agent" | "service" | "workflow" | "sandbox" | "include" | "sparkline_style" | "const"
     )
 }
 
@@ -687,6 +706,27 @@ impl<'t> Productions<'t> {
                             line: tok.line,
                         }),
                     }
+                }
+                // A top-level `const NAME value…` directive (ADR-0051): the name,
+                // then the same `value := atom+` run any RHS reads. Zero value
+                // atoms is a `ConstMissingValue` fault (the analogue of a bare
+                // `sparkline_style`). References inside `atoms` are left literal
+                // and resolved by the post-merge pass ([`crate::consts`]).
+                "const" => {
+                    self.cur.bump();
+                    let name = expect_name(&mut self.cur, tok.line)?;
+                    let atoms = self.read_atoms()?;
+                    if atoms.is_empty() {
+                        return Err(ConfigError::ConstMissingValue {
+                            name,
+                            line: tok.line,
+                        });
+                    }
+                    Ok(Some(Item::Const(RawConst {
+                        name,
+                        atoms,
+                        line: tok.line,
+                    })))
                 }
                 _ => Err(unknown_top_level(&self.cur, &tok)),
             },
@@ -1252,6 +1292,32 @@ impl<'t> Productions<'t> {
         Ok(SettingsTree::from_entries_at(entries, open))
     }
 
+    /// Read the run of consecutive value atoms (`Word`/`Str`/`Prompt`) up to a
+    /// terminator (`{`, `;`, a newline, `}`, or EOF) — the shared `value := atom+`
+    /// reader (ADR-0007 §2.1) behind both a settings entry's value
+    /// ([`Self::parse_settings_value`]) and a top-level `const`
+    /// ([`Self::parse_top_level_item`]). A `,` where an atom or terminator is
+    /// expected is a [`ConfigError::StrayComma`]: lists are space-separated.
+    fn read_atoms(&mut self) -> Result<Vec<String>, ConfigError> {
+        let mut atoms: Vec<String> = Vec::new();
+        loop {
+            match self.cur.peek().map(|t| &t.kind) {
+                Some(TokKind::Comma) => {
+                    return Err(ConfigError::StrayComma {
+                        line: self.cur.current_line(),
+                    })
+                }
+                Some(TokKind::Word(_) | TokKind::Str(_) | TokKind::Prompt(_)) => {
+                    // Guaranteed `Some` by the match above.
+                    atoms.push(read_opt_value(&mut self.cur).unwrap_or_default());
+                }
+                // `{`, `;`, newline, `}`, or EOF terminate the value.
+                _ => break,
+            }
+        }
+        Ok(atoms)
+    }
+
     /// Parse the value side of one settings entry, after its key was consumed:
     /// `value? block?` (ADR-0007 §2.3/§6), the two read as **independent** parts.
     ///
@@ -1270,22 +1336,7 @@ impl<'t> Productions<'t> {
         &mut self,
         line: usize,
     ) -> Result<(Option<SettingsValue>, Option<SettingsTree>), ConfigError> {
-        let mut atoms: Vec<String> = Vec::new();
-        loop {
-            match self.cur.peek().map(|t| &t.kind) {
-                Some(TokKind::Comma) => {
-                    return Err(ConfigError::StrayComma {
-                        line: self.cur.current_line(),
-                    })
-                }
-                Some(TokKind::Word(_) | TokKind::Str(_) | TokKind::Prompt(_)) => {
-                    // Guaranteed `Some` by the match above.
-                    atoms.push(read_opt_value(&mut self.cur).unwrap_or_default());
-                }
-                // `{`, `;`, newline, `}`, or EOF terminate the value.
-                _ => break,
-            }
-        }
+        let atoms = self.read_atoms()?;
         // Zero atoms ⇒ no value; one ⇒ a scalar; many ⇒ a list (ADR-0007 §2.1).
         let value = match <[String; 1]>::try_from(atoms) {
             Ok([only]) => Some(SettingsValue::Scalar(only)),
@@ -6422,5 +6473,70 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         let parsed = super::parse(&crate::lexer::lex(src)).expect("valid");
         assert_eq!(items.len(), parsed.items.len());
         assert_eq!(items.len(), 2);
+    }
+
+    // --- const directives (ADR-0051) -------------------------------------------
+
+    /// A `const NAME value…` parses to an [`Item::Const`] carrying the verbatim raw
+    /// atoms — a bare word, a space-list, and a quoted-atom list alike — with a
+    /// reference (`@OTHER`) still literal (resolution is a post-merge pass).
+    #[test]
+    fn const_directive_parses_to_its_raw_atoms() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        for (src, name, atoms) in [
+            ("const MODEL opus", "MODEL", vec!["opus"]),
+            (
+                "const TOOLS Read Edit Bash",
+                "TOOLS",
+                vec!["Read", "Edit", "Bash"],
+            ),
+            (r#"const T "a" "b""#, "T", vec!["a", "b"]),
+            ("const REF @OTHER", "REF", vec!["@OTHER"]),
+        ] {
+            match items(src).as_slice() {
+                [super::Item::Const(c)] => {
+                    assert_eq!(c.name, name);
+                    assert_eq!(c.atoms, atoms);
+                }
+                other => panic!("expected one Item::Const, got {} items", other.len()),
+            }
+        }
+    }
+
+    /// A `const NAME` with no value atoms (newline/EOF after the name) faults at
+    /// parse time as `ConstMissingValue` — the analogue of a bare `sparkline_style`.
+    #[test]
+    fn const_without_a_value_faults() {
+        assert!(matches!(
+            load("const NAME"),
+            Err(ConfigError::ConstMissingValue { .. })
+        ));
+        assert!(matches!(
+            load("const NAME\nworkflow w { break }"),
+            Err(ConfigError::ConstMissingValue { .. })
+        ));
+    }
+
+    /// `const` is a **top-level-only** directive: inside a `service` core block it
+    /// is an unknown property, and inside a vendor-blind `trigger` settings block it
+    /// is just an ordinary stored key (no special treatment).
+    #[test]
+    fn const_is_recognized_only_at_the_top_level() {
+        assert!(matches!(
+            load(
+                "service s {\n  trigger interval { every 1h }\n  \
+                 run { run_cmd \"true\" }\n  const X 1\n}"
+            ),
+            Err(ConfigError::UnknownProperty { key, .. }) if key == "const"
+        ));
+        let cfg = load(
+            "service s {\n  trigger interval { every 1h\nconst foo }\n  \
+             run { run_cmd \"true\" }\n}",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.services[0].trigger.settings.opt_scalar("const"),
+            Some("foo")
+        );
     }
 }

@@ -351,6 +351,11 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::InvalidSparklineStyle { .. } => "InvalidSparklineStyle",
         ConfigError::MissingRequiredBlock { .. } => "MissingRequiredBlock",
         ConfigError::EmptySandbox { .. } => "EmptySandbox",
+        ConfigError::DuplicateConst { .. } => "DuplicateConst",
+        ConfigError::UndefinedConst { .. } => "UndefinedConst",
+        ConfigError::ConstCycle { .. } => "ConstCycle",
+        ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
+        ConfigError::ConstMissingValue { .. } => "ConstMissingValue",
     }
 }
 

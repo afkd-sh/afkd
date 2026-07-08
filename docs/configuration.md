@@ -28,6 +28,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
 | `include "file"`    | pull in another config file (path relative to the includer)   |
 | `sparkline_style <style>` | the dashboard activity-sparkline glyph style           |
+| `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
 
 `sparkline_style` is a process-global directive taking one bare word —
 `block` (the default), `braille`, or `ascii`:
@@ -42,6 +43,83 @@ opt-in for terminals with good Braille coverage; `ascii` (`.-+#`) is the fallbac
 for terminals with poor Unicode support. The value is a case-sensitive bare word
 (so `Block` or a quoted `"block"` is a config error), and declaring the directive
 more than once — in one file or across an `include` — is a hard error.
+
+---
+
+## Constants
+
+A `const` names a value once so it can be referenced everywhere else, instead of
+repeating it — an install prefix that appears in dozens of paths, a Trello token
+duplicated across services, a trust-root list written out at each sandbox.
+
+```conf
+const NAME value…
+```
+
+The value is the same `value := atom+` production as any other right-hand side:
+one atom is a **scalar**, several space-separated atoms are a **list**. A `const`
+is legal only at the **top level** (never inside a `service`/`agent`/`sandbox`/
+`trigger`/`worker` block, where it stays an unknown key), and it needs a value —
+a bare `const NAME` with nothing after it is an error.
+
+```conf
+const MODEL   opus
+const POLL    6h
+const TOKEN   "abc123…"
+const TOOLS   Read Edit Bash
+const TRUST   "/usr" "/bin" "/etc/ssl"
+```
+
+### References — one sigil, three forms
+
+There is a single reference sigil, `@`:
+
+- **`@NAME` — a whole atom at value position.** Replaced by the const's value
+  with its type preserved: `every @POLL` stays a duration, `model @MODEL` an
+  identifier, `read_only @TRUST` a list of paths. A reference fires **only on a
+  whole atom** exactly equal to `@` + a name; a glued atom (`@NAME/x`,
+  `git@github.com`, `path/@N`) is a literal word, left untouched.
+- **`@{NAME}` — interpolation inside a string.** `work_dir "@{HOME}/afkd"`
+  substitutes the const's text, then `/afkd`. **Every string is scanned** — there
+  is no opt-in marker. `@{NAME}` requires a **scalar** const; interpolating a list
+  into a string is an error (a list has no single string form).
+- **`@@{` — an escape for a literal `@{`.** The rare string that genuinely needs
+  the two characters `@{` (e.g. a git revision `@@{upstream}`) writes `@@{` and
+  gets a literal `@{` back.
+
+### Lists splice, flatten, and compose
+
+A bare `@NAME` that names a list **splices** its atoms into the surrounding
+sequence, so lists compose and never nest:
+
+```conf
+const TRUST_SYS   "/usr" "/bin" "/etc/ssl"
+const TRUST_USER  "@{HOME}/.config" "@{HOME}/.cache"
+const TRUST_BASE  @TRUST_SYS @TRUST_USER            # a list built from two lists
+sandbox repo {
+  read_only @TRUST_BASE "/etc/group" "/etc/passwd"  # splice + append literals
+  network   none
+}
+```
+
+`@TRUST_BASE` splices its five atoms in place and the two literals append — one
+flat, seven-entry `read_only` list. A scalar spliced by `@NAME` is just a
+length-1 splice, so scalar and list composition are the same operation. The same
+splice applies to an agent's `skills @CODE_SKILLS`.
+
+### Semantics
+
+- **Global and order-independent.** All consts from every `include`d file are
+  collected first, then resolved, so a const may be referenced before its own
+  line, and across an `include` in either direction.
+- **Immutable — a duplicate name is a hard error**, in one file or across
+  includes. There is no shadowing.
+- **An undefined `@NAME`/`@{NAME}` is a hard error**, with a "did you mean …?"
+  hint. A `const` may reference another const; a reference **cycle** (a self- or
+  mutual reference with no fixpoint) is reported, never looped on.
+- **Everything is static.** Resolution is pure text substitution over the parsed
+  config — it touches no filesystem or environment — so every const fault
+  surfaces at load time, on `validate`, exactly like any other config error.
 
 ---
 
