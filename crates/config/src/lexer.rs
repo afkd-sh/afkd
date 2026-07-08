@@ -538,6 +538,10 @@ mod tests {
             kinds(r#"file_exists"p""#),
             vec![word("file_exists"), str_tok("p")]
         );
+        assert_eq!(
+            kinds(r#"dir_exists"p""#),
+            vec![word("dir_exists"), str_tok("p")]
+        );
     }
 
     #[test]

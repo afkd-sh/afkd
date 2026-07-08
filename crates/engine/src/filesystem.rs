@@ -15,6 +15,8 @@ pub trait FileSystem {
     fn exists(&self, path: &Path) -> bool;
     /// Whether `path` names an existing **directory** (ADR-0033 §6).
     fn is_dir(&self, path: &Path) -> bool;
+    /// Whether `path` names an existing **regular file** (follows symlinks).
+    fn is_file(&self, path: &Path) -> bool;
     /// Delete the file at `path`.
     fn delete(&self, path: &Path) -> io::Result<()>;
     /// Remove the **empty** directory at `path` (strict `rmdir`): a non-empty

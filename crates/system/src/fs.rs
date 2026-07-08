@@ -27,6 +27,10 @@ impl FileSystem for RealFileSystem {
         path.is_dir()
     }
 
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
     fn delete(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
@@ -106,10 +110,17 @@ mod tests {
         // A missing parent makes a strict create_dir fail.
         assert!(fs.create_dir(&dir.path().join("a/b")).is_err());
 
-        // A file is not a directory.
+        // A file is not a directory; a directory is not a regular file; and a
+        // missing path is neither (`is_file`/`is_dir` split cleanly, following
+        // symlinks via `Path::is_file`/`Path::is_dir`).
         let file = dir.path().join("note.txt");
         std::fs::write(&file, "x").unwrap();
         assert!(!fs.is_dir(&file));
+        assert!(fs.is_file(&file));
+        assert!(!fs.is_file(&sub), "a directory is not a regular file");
+        let missing = dir.path().join("nope");
+        assert!(!fs.is_file(&missing));
+        assert!(!fs.is_dir(&missing));
 
         // remove_dir is strict: a non-empty dir errors, an empty one succeeds.
         std::fs::write(sub.join("child"), "y").unwrap();

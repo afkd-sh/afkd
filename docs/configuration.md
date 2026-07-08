@@ -531,7 +531,8 @@ sequence of steps. The complete set of step keywords:
 | `times <n> { … }`             | repeat the body `n` times                                  |
 | `break`                       | break the enclosing `times`                                |
 | `sleep <duration>`            | wait                                                       |
-| `file_exists <path>`          | predicate: succeeds if the path exists                     |
+| `file_exists <path>`          | predicate: succeeds if the path is a regular file          |
+| `dir_exists <path>`           | predicate: succeeds if the path is a directory             |
 | `delete_file <path>`          | delete a file; faults if absent unless `{ force true }`    |
 | `delete_dir <path>`           | remove a dir (`rmdir`); `{ recurse true }` / `{ force true }` |
 | `create_dir <path>`           | create a dir (`mkdir`); `{ create_parents true }` for `mkdir -p` |

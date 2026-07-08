@@ -147,6 +147,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::RunWorkflow { .. } => "run_workflow",
         Step::RunCmd { .. } => "run_cmd",
         Step::FileExists { .. } => "file_exists",
+        Step::DirExists { .. } => "dir_exists",
         Step::DeleteFile { .. } => "delete_file",
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
@@ -172,6 +173,7 @@ fn guard_display(step: &Step) -> String {
     match step {
         Step::RunCmd { cmd, .. } => cmd.clone(),
         Step::FileExists { path } => format!("file_exists {path}"),
+        Step::DirExists { path } => format!("dir_exists {path}"),
         Step::DeleteFile { path, .. } => format!("delete_file {path}"),
         Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
         Step::CreateDir { path, .. } => format!("create_dir {path}"),
@@ -567,7 +569,7 @@ impl<'a> Interpreter<'a> {
                 let resolved = ctx.resolve_path(path);
                 self.narrate(ctx, "RUN", &format!("file_exists {path}"));
                 let start = self.clock.now();
-                let exists = self.fs.exists(&resolved);
+                let exists = self.fs.is_file(&resolved);
                 let dur = self.clock.now().saturating_duration_since(start);
                 if exists {
                     self.narrate(
@@ -577,10 +579,31 @@ impl<'a> Interpreter<'a> {
                     );
                     Flow::proceed()
                 } else {
-                    // Absent still FAULTS (semantics unchanged); the `[ERR]` tag
-                    // reflects the step's own outcome, independent of the fault.
+                    // Not a regular file (missing, or a directory) still FAULTS; the
+                    // `[ERR]` tag reflects the step's own outcome, independent of the
+                    // fault.
                     self.narrate(ctx, "ERR", &format!("file_exists {path} (not found)"));
                     Flow::of(Signal::Fault(format!("file not found: {path}")))
+                }
+            }
+            Step::DirExists { path } => {
+                let resolved = ctx.resolve_path(path);
+                self.narrate(ctx, "RUN", &format!("dir_exists {path}"));
+                let start = self.clock.now();
+                let exists = self.fs.is_dir(&resolved);
+                let dur = self.clock.now().saturating_duration_since(start);
+                if exists {
+                    self.narrate(
+                        ctx,
+                        "OK",
+                        &format!("dir_exists {path} ({})", narrate::format_duration(dur)),
+                    );
+                    Flow::proceed()
+                } else {
+                    // Not a directory (missing, or a regular file) FAULTS; the `[ERR]`
+                    // tag reflects the step's own outcome, independent of the fault.
+                    self.narrate(ctx, "ERR", &format!("dir_exists {path} (not found)"));
+                    Flow::of(Signal::Fault(format!("directory not found: {path}")))
                 }
             }
             Step::DeleteFile { path, props } => {
@@ -1752,7 +1775,7 @@ mod tests {
     // ---- file_exists / delete_file -----------------------------------------
 
     #[test]
-    fn file_exists_present_proceeds_absent_faults() {
+    fn file_exists_present_proceeds_absent_or_dir_faults() {
         let p = Parts::new();
         p.fs.touch("/work/here.txt");
         assert_eq!(
@@ -1764,6 +1787,42 @@ mod tests {
         assert!(matches!(
             p.run(&[Step::FileExists {
                 path: "gone.txt".into()
+            }]),
+            Signal::Fault(_)
+        ));
+        // The file-only flip: a directory is not a regular file, so `file_exists`
+        // now faults on it (regression lock for the `exists` → `is_file` swap).
+        p.fs.mkdir("/work/adir");
+        assert!(matches!(
+            p.run(&[Step::FileExists {
+                path: "adir".into()
+            }]),
+            Signal::Fault(_)
+        ));
+    }
+
+    #[test]
+    fn dir_exists_present_proceeds_absent_or_file_faults() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/adir");
+        assert_eq!(
+            p.run(&[Step::DirExists {
+                path: "adir".into()
+            }]),
+            Signal::Proceed
+        );
+        // Missing path faults.
+        assert!(matches!(
+            p.run(&[Step::DirExists {
+                path: "gone".into()
+            }]),
+            Signal::Fault(_)
+        ));
+        // A regular file is not a directory, so `dir_exists` faults on it.
+        p.fs.touch("/work/here.txt");
+        assert!(matches!(
+            p.run(&[Step::DirExists {
+                path: "here.txt".into()
             }]),
             Signal::Fault(_)
         ));
@@ -2330,6 +2389,28 @@ mod tests {
         }]);
         assert_eq!(signal, Signal::Proceed);
         assert!(p.commands.seen().is_empty(), "body must not run");
+    }
+
+    /// An `if dir_exists "p"` guard runs the body when `p` is a directory and
+    /// renders the `dir_exists <path>` decision label (exercises `guard_display`).
+    #[test]
+    fn if_dir_exists_guard_runs_when_dir_and_narrates_the_label() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/p");
+        let body = vec![Step::RunCmd {
+            cmd: "ran".into(),
+            timeout: None,
+            detached: false,
+        }];
+        let lines = p.narrated(&[Step::If {
+            guard: Box::new(Step::DirExists { path: "p".into() }),
+            negate: false,
+            body,
+            else_body: vec![],
+        }]);
+        let joined = lines.join("\n");
+        assert!(joined.contains("[if] dir_exists p -> true"), "{joined}");
+        assert_eq!(p.commands.seen(), vec!["ran"]);
     }
 
     // ---- ADR-0039: `if not`, `else`, `fail` ---------------------------------
@@ -3552,6 +3633,29 @@ mod tests {
             .join("\n");
         assert!(
             absent.contains("[ERR] file_exists gone (not found)"),
+            "{absent}"
+        );
+    }
+
+    /// `dir_exists` renders `(<dur>)` for a directory / `(not found)` for a
+    /// missing path or a regular file (mirrors `file_exists`).
+    #[test]
+    fn dir_exists_present_ok_dur_absent_err_not_found() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/adir");
+        let present = p
+            .narrated(&[Step::DirExists {
+                path: "adir".into(),
+            }])
+            .join("\n");
+        assert!(present.contains("[OK] dir_exists adir (0ms)"), "{present}");
+        let absent = p
+            .narrated(&[Step::DirExists {
+                path: "gone".into(),
+            }])
+            .join("\n");
+        assert!(
+            absent.contains("[ERR] dir_exists gone (not found)"),
             "{absent}"
         );
     }

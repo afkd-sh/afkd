@@ -197,6 +197,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::RunWorkflow { .. } => "run_workflow",
         Step::RunCmd { .. } => "run_cmd",
         Step::FileExists { .. } => "file_exists",
+        Step::DirExists { .. } => "dir_exists",
         Step::DeleteFile { .. } => "delete_file",
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
@@ -255,6 +256,7 @@ fn collect_steps<'a>(
             Step::RunAgent { .. }
             | Step::RunCmd { .. }
             | Step::FileExists { .. }
+            | Step::DirExists { .. }
             | Step::DeleteFile { .. }
             | Step::DeleteDir { .. }
             | Step::CreateDir { .. }

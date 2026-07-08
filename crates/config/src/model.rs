@@ -93,8 +93,13 @@ pub enum Step {
         /// at load time. Follows the additive-field idiom of `timeout`.
         detached: bool,
     },
-    /// Succeed iff the named file exists.
+    /// Succeed iff the named path is a regular file.
     FileExists {
+        /// Path tested for existence.
+        path: String,
+    },
+    /// Succeed iff the named path is a directory.
+    DirExists {
         /// Path tested for existence.
         path: String,
     },

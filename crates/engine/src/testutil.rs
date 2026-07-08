@@ -110,6 +110,12 @@ impl FileSystem for MockFs {
         lock(&self.dirs).contains(path)
     }
 
+    fn is_file(&self, path: &Path) -> bool {
+        // A regular file is a present path that is not a directory (`touch`/`put`
+        // model files; `mkdir` models dirs).
+        lock(&self.present).contains(path) && !lock(&self.dirs).contains(path)
+    }
+
     fn delete(&self, path: &Path) -> io::Result<()> {
         lock(&self.deleted).push(path.to_path_buf());
         let was_present = lock(&self.present).remove(path);

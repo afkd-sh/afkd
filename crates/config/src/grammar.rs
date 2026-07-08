@@ -74,6 +74,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "run_workflow",
     "run_cmd",
     "file_exists",
+    "dir_exists",
     "delete_file",
     "delete_dir",
     "create_dir",
@@ -95,6 +96,7 @@ const STEP_KEYWORDS: &[&str] = &[
 pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "run_cmd",
     "file_exists",
+    "dir_exists",
     "delete_file",
     "delete_dir",
     "create_dir",
@@ -151,6 +153,9 @@ const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 /// as a boolean at parse time. `file_exists` declares none — an empty bag is a
 /// no-op and any key in it is undeclared.
 const FILE_EXISTS_KEYS: &[&str] = &[];
+/// `dir_exists` declares none, exactly like `file_exists` — an empty bag is a
+/// no-op and any key in it is undeclared.
+const DIR_EXISTS_KEYS: &[&str] = &[];
 const DELETE_FILE_KEYS: &[&str] = &["force"];
 const DELETE_DIR_KEYS: &[&str] = &["recurse", "force"];
 const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
@@ -1454,7 +1459,8 @@ impl<'t> Productions<'t> {
             "run_workflow" => Ok(Step::RunWorkflow {
                 name: read_value(&mut self.cur),
             }),
-            "run_cmd" | "file_exists" | "delete_file" | "delete_dir" | "create_dir" => {
+            "run_cmd" | "file_exists" | "dir_exists" | "delete_file" | "delete_dir"
+            | "create_dir" => {
                 // The fallible command steps (ADR-0033 §2): an operand then an
                 // optional same-line prop bag. Shared with the `if`-guard form via
                 // `parse_command_like`; in statement position the bag is never
@@ -1890,6 +1896,12 @@ impl<'t> Productions<'t> {
                 // No declared props: parse-and-reject the bag, store nothing.
                 self.command_bag(in_guard, "file_exists", FILE_EXISTS_KEYS, line)?;
                 Ok(Step::FileExists { path })
+            }
+            "dir_exists" => {
+                let path = read_value(&mut self.cur);
+                // No declared props: parse-and-reject the bag, store nothing.
+                self.command_bag(in_guard, "dir_exists", DIR_EXISTS_KEYS, line)?;
+                Ok(Step::DirExists { path })
             }
             "delete_file" => {
                 let path = read_value(&mut self.cur);
@@ -2465,13 +2477,14 @@ mod tests {
         assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
     }
 
-    /// `not` is consumed as negation, so the fault names the bareword `dir_exists`
-    /// (`lead: Word`), not `not`. `dir_exists` is over the typo bound from any
-    /// guard command, so no did-you-mean fires; the fix lists the guard commands
-    /// (surfacing `file_exists`) instead of the misleading `run_cmd` nudge.
+    /// A `not`-negated bareword guard: `if not path_exists "…/.git"`. `not` is
+    /// consumed as negation, so the fault names the bareword `path_exists`
+    /// (`lead: Word`), not `not`. `path_exists` is over the typo bound (min edit
+    /// distance 4) from every guard command, so no did-you-mean fires; the fix
+    /// lists the guard commands instead of the misleading `run_cmd` nudge.
     #[test]
     fn if_guard_bareword_names_the_bareword_not_run_cmd() {
-        let err = load(r#"workflow w { if not dir_exists "/x/.git" { break } }"#).unwrap_err();
+        let err = load(r#"workflow w { if not path_exists "/x/.git" { break } }"#).unwrap_err();
         match &err {
             ConfigError::GuardNotCommand {
                 lead,
@@ -2480,15 +2493,15 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*lead, GuardLead::Word);
-                assert_eq!(found, "dir_exists");
+                assert_eq!(found, "path_exists");
                 assert_eq!(*suggestion, None);
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
-        assert_eq!(err.card_message(), "`dir_exists` is not a guard command");
+        assert_eq!(err.card_message(), "`path_exists` is not a guard command");
         assert_eq!(
             err.fix_note(),
-            "guard commands: run_cmd, file_exists, delete_file, delete_dir, create_dir"
+            "guard commands: run_cmd, file_exists, dir_exists, delete_file, delete_dir, create_dir"
         );
     }
 
@@ -2510,7 +2523,7 @@ mod tests {
         assert_eq!(
             err.fix_note(),
             "did you mean `file_exists`? guard commands: run_cmd, file_exists, \
-             delete_file, delete_dir, create_dir"
+             dir_exists, delete_file, delete_dir, create_dir"
         );
     }
 
@@ -2764,6 +2777,65 @@ mod tests {
                 assert_eq!(suggestion.as_deref(), Some("force"));
             }
             other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    /// `dir_exists` parses as a step and as an `if`/`if not` guard, exactly
+    /// like `file_exists` (its directory-predicate twin).
+    #[test]
+    fn dir_exists_parses_as_step_and_guard() {
+        assert_eq!(
+            only_step(r#"workflow w { dir_exists "p" }"#),
+            Step::DirExists { path: "p".into() },
+        );
+        match only_step(r#"workflow w { if dir_exists "p" { break } }"#) {
+            Step::If { guard, negate, .. } => {
+                assert!(!negate);
+                assert_eq!(*guard, Step::DirExists { path: "p".into() });
+            }
+            other => panic!("expected if with a dir_exists guard, got {other:?}"),
+        }
+        match only_step(r#"workflow w { if not dir_exists "p" { break } }"#) {
+            Step::If { guard, negate, .. } => {
+                assert!(negate, "leading `not` sets negate");
+                assert_eq!(*guard, Step::DirExists { path: "p".into() });
+            }
+            other => panic!("expected a negated dir_exists if, got {other:?}"),
+        }
+    }
+
+    /// `dir_exists` declares no props, so an empty bag is a no-op and any key
+    /// in it is an undeclared-property load error (proving `DIR_EXISTS_KEYS` wired).
+    #[test]
+    fn dir_exists_empty_bag_is_a_no_op_and_props_are_undeclared() {
+        assert_eq!(
+            only_step(r#"workflow w { dir_exists "p" {} }"#),
+            Step::DirExists { path: "p".into() },
+        );
+        match load(r#"workflow w { dir_exists "p" { force true } }"#).unwrap_err() {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "force");
+                assert_eq!(context, "dir_exists");
+                assert_eq!(suggestion, None);
+            }
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    /// A near-typo of `dir_exists` earns its "did you mean …?" hint (one-edit
+    /// distance, within the suggest bound).
+    #[test]
+    fn dir_exists_typo_suggests_dir_exists() {
+        match load("workflow w {\n  dir_exsits foo\n}\n").unwrap_err() {
+            ConfigError::UnknownStep { suggestion, .. } => {
+                assert_eq!(suggestion.as_deref(), Some("dir_exists"));
+            }
+            other => panic!("expected unknown-step, got {other:?}"),
         }
     }
 
@@ -5601,6 +5673,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             }),
             safe_value().prop_map(|name| Step::RunWorkflow { name }),
             safe_value().prop_map(|path| Step::FileExists { path }),
+            safe_value().prop_map(|path| Step::DirExists { path }),
             // The fallible filesystem verbs are generated **without** a prop bag
             // (empty `props`): the no-bag form is the one this round-trip proves
             // unchanged, exactly as `run_cmd` is generated with `timeout: None`.
@@ -5703,6 +5776,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             Step::RunCmd { cmd, .. } => out.push_str(&format!("run_cmd \"{}\"", esc(cmd))),
             Step::RunWorkflow { name } => out.push_str(&format!("run_workflow \"{}\"", esc(name))),
             Step::FileExists { path } => out.push_str(&format!("file_exists \"{}\"", esc(path))),
+            Step::DirExists { path } => out.push_str(&format!("dir_exists \"{}\"", esc(path))),
             // The verbs are generated with an empty `props`, so serialize the bare
             // operand form (no prop bag).
             Step::DeleteFile { path, .. } => {
