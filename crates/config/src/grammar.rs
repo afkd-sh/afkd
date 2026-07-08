@@ -39,7 +39,7 @@ use crate::cursor::{
     describe, expect_name, expect_open_brace, expect_value, parse_duration, read_opt_value,
     read_value, skip_statement, Cursor,
 };
-use crate::error::ConfigError;
+use crate::error::{ConfigError, GuardLead};
 use crate::lexer::{TokKind, Token};
 use crate::model::*;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
@@ -92,7 +92,7 @@ const STEP_KEYWORDS: &[&str] = &[
 /// operations that take an operand plus an optional prop bag and may stand as an
 /// `if` guard. A guard's leading word must be one of these keywords (ADR-0038);
 /// any other leading token is a load-time fault.
-const COMMAND_KEYWORDS: &[&str] = &[
+pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "run_cmd",
     "file_exists",
     "delete_file",
@@ -1834,19 +1834,24 @@ impl<'t> Productions<'t> {
                 return self.parse_command_like(&w, true, line);
             }
         }
-        // Not a command keyword: the removed bare-string form. Report the first
-        // fault and stop, rebuilding a `run_cmd` migration hint from the offending
-        // text where one exists (a quoted string or a bareword).
-        let (found, suggestion) = match self.cur.peek().map(|t| t.kind.clone()) {
-            Some(TokKind::Str(s)) => (describe(&TokKind::Str(s.clone())), Some(s)),
-            Some(TokKind::Word(w)) => (describe(&TokKind::Word(w.clone())), Some(w)),
-            Some(other) => (describe(&other), None),
-            None => ("end of input".to_string(), None),
+        // Not a command keyword. Classify the leading-token shape so the wording
+        // layer can diagnose the specific fault: a bareword that isn't a guard
+        // command steers toward the nearest guard command (a "did you mean …?");
+        // the removed bare-string form and a degenerate guard carry no candidate.
+        let (lead, found, suggestion) = match self.cur.peek().map(|t| t.kind.clone()) {
+            Some(TokKind::Word(w)) => {
+                let suggestion = crate::suggest::nearest(&w, COMMAND_KEYWORDS);
+                (GuardLead::Word, describe(&TokKind::Word(w)), suggestion)
+            }
+            Some(TokKind::Str(s)) => (GuardLead::Str, describe(&TokKind::Str(s)), None),
+            Some(other) => (GuardLead::Other, describe(&other), None),
+            None => (GuardLead::Other, "end of input".to_string(), None),
         };
         Err(ConfigError::GuardNotCommand {
+            lead,
             found,
             line: self.cur.peek().map(|t| t.line).unwrap_or(line),
-            suggestion: suggestion.map(|text| format!("if run_cmd \"{text}\"")),
+            suggestion,
         })
     }
 
@@ -2434,8 +2439,8 @@ mod tests {
 
     /// A guard must begin with a command keyword (ADR-0038). A typed
     /// command (`file_exists`) parses as such; the removed bare-string form
-    /// (`if "test -f p"`) is a load-time `GuardNotCommand` fault carrying the
-    /// `run_cmd` migration hint.
+    /// (`if "test -f p"`) is a load-time `GuardNotCommand` fault (`lead: Str`)
+    /// that still renders the `run_cmd` migration fix.
     #[test]
     fn if_guard_requires_a_command_keyword() {
         match only_step(r#"workflow w { if file_exists "p" { break } }"#) {
@@ -2445,31 +2450,96 @@ mod tests {
             }
             other => panic!("expected if with a file_exists guard, got {other:?}"),
         }
-        match load(r#"workflow w { if "test -f p" { break } }"#).unwrap_err() {
-            ConfigError::GuardNotCommand { suggestion, .. } => {
-                assert_eq!(suggestion.as_deref(), Some(r#"if run_cmd "test -f p""#));
+        let err = load(r#"workflow w { if "test -f p" { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand {
+                lead, suggestion, ..
+            } => {
+                assert_eq!(*lead, GuardLead::Str);
+                assert_eq!(*suggestion, None);
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
+        // The bare-string case keeps its migration fix — the migration *is* the fix.
+        assert_eq!(err.card_message(), "if guard must start with a command");
+        assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
+    }
+
+    /// `not` is consumed as negation, so the fault names the bareword `dir_exists`
+    /// (`lead: Word`), not `not`. `dir_exists` is over the typo bound from any
+    /// guard command, so no did-you-mean fires; the fix lists the guard commands
+    /// (surfacing `file_exists`) instead of the misleading `run_cmd` nudge.
+    #[test]
+    fn if_guard_bareword_names_the_bareword_not_run_cmd() {
+        let err = load(r#"workflow w { if not dir_exists "/x/.git" { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand {
+                lead,
+                found,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(*lead, GuardLead::Word);
+                assert_eq!(found, "dir_exists");
+                assert_eq!(*suggestion, None);
+            }
+            other => panic!("expected GuardNotCommand, got {other:?}"),
+        }
+        assert_eq!(err.card_message(), "`dir_exists` is not a guard command");
+        assert_eq!(
+            err.fix_note(),
+            "guard commands: run_cmd, file_exists, delete_file, delete_dir, create_dir"
+        );
+    }
+
+    /// A bareword guard within a typo of a real guard command still earns a
+    /// "did you mean …?" ahead of the valid-command list (`file_exist` →
+    /// `file_exists`, one edit) — the honest suggestion still fires within bound.
+    #[test]
+    fn if_guard_bareword_typo_suggests_the_nearest_guard_command() {
+        let err = load(r#"workflow w { if file_exist "p" { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand {
+                lead, suggestion, ..
+            } => {
+                assert_eq!(*lead, GuardLead::Word);
+                assert_eq!(suggestion.as_deref(), Some("file_exists"));
+            }
+            other => panic!("expected GuardNotCommand, got {other:?}"),
+        }
+        assert_eq!(
+            err.fix_note(),
+            "did you mean `file_exists`? guard commands: run_cmd, file_exists, \
+             delete_file, delete_dir, create_dir"
+        );
     }
 
     /// Degenerate non-keyword guards fault cleanly (no panic). A bareword
-    /// (`if cargo_test`) rebuilds a `run_cmd` hint; an empty guard (`if {`), with
-    /// no text to rebuild from, faults with no hint.
+    /// (`if cargo_test`) is `lead: Word` (no close guard command, so no
+    /// did-you-mean); an empty guard (`if {`), with no steerable token, is
+    /// `lead: Other` and keeps the migration fix.
     #[test]
     fn if_guard_rejects_degenerate_non_keyword_guards() {
         match load(r#"workflow w { if cargo_test { break } }"#).unwrap_err() {
-            ConfigError::GuardNotCommand { suggestion, .. } => {
-                assert_eq!(suggestion.as_deref(), Some(r#"if run_cmd "cargo_test""#));
-            }
-            other => panic!("expected GuardNotCommand, got {other:?}"),
-        }
-        match load(r#"workflow w { if { break } }"#).unwrap_err() {
-            ConfigError::GuardNotCommand { suggestion, .. } => {
+            ConfigError::GuardNotCommand {
+                lead, suggestion, ..
+            } => {
+                assert_eq!(lead, GuardLead::Word);
                 assert_eq!(suggestion, None);
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
+        let err = load(r#"workflow w { if { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand {
+                lead, suggestion, ..
+            } => {
+                assert_eq!(*lead, GuardLead::Other);
+                assert_eq!(*suggestion, None);
+            }
+            other => panic!("expected GuardNotCommand, got {other:?}"),
+        }
+        assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
     }
 
     /// A guard command carrying its own prop bag,

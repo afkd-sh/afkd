@@ -47,7 +47,7 @@ mod triggers;
 mod validate;
 mod warning;
 
-pub use error::ConfigError;
+pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
     variant_name, Agent, AgentOverride, Config, EnvBinding, Prompt, Sandbox, Service,

@@ -22,6 +22,25 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+/// Which leading-token shape a failed `if` guard hit, so the wording layer can
+/// diagnose the specific fault without re-sniffing the `found` string:
+/// - [`GuardLead::Word`] — a bareword that looks like a command but isn't a
+///   guard command (e.g. `dir_exists`). The fix lists the guard commands, and a
+///   "did you mean …?" when one is within a plausible edit distance.
+/// - [`GuardLead::Str`] — the removed bare-string form (`if "test -f p"`). The
+///   fix is the `run_cmd` migration.
+/// - [`GuardLead::Other`] — a degenerate guard (an empty `{` or end of input),
+///   with no steerable token; the fix is the same migration hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardLead {
+    /// A bareword in guard position that is not one of the guard commands.
+    Word,
+    /// A bare string where the removed `if "<cmd>"` form used to sit.
+    Str,
+    /// No steerable token (an empty guard or end of input).
+    Other,
+}
+
 /// A fault detected while loading or validating a configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -431,20 +450,22 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// An `if` guard did not begin with a command keyword (ADR-0038). The
-    /// bare-string guard form (`if "<cmd>" { … }`) was removed; a guard must name
-    /// its operation like any command step. `suggestion`, when present, is the
-    /// `run_cmd` migration rebuilt from the offending text.
+    /// An `if` guard did not begin with a command keyword (ADR-0038). `lead`
+    /// records which token shape was hit ([`GuardLead`]) so the wording layer can
+    /// diagnose the specific fault: a bareword that isn't a guard command, the
+    /// removed bare-string form, or a degenerate (empty) guard.
     #[error("if guard must begin with a command keyword, got {found} (line {line})")]
     GuardNotCommand {
-        /// The offending leading token, as labelled by `describe` (e.g. `"cmd"`
-        /// for a bare string, `cargo_test` for a bareword, or `end of input`).
+        /// Which leading-token shape the guard hit, selecting the diagnostic.
+        lead: GuardLead,
+        /// The offending leading token, as labelled by `describe` (e.g. `dir_exists`
+        /// for a bareword, `"cmd"` for a bare string, or `end of input`).
         found: String,
         /// Line of the offending guard.
         line: usize,
-        /// The `run_cmd` migration rebuilt from the offending text (`if run_cmd
-        /// "<cmd>"`), when the guard carried a string or word to rebuild from;
-        /// `None` for a degenerate guard (an empty `{` or end of input).
+        /// The nearest **guard command** to a bareword lead ([`GuardLead::Word`]),
+        /// when one is within a plausible edit distance — a "did you mean …?"
+        /// candidate. `None` for the bare-string and degenerate leads.
         suggestion: Option<String>,
     },
 
@@ -735,7 +756,14 @@ impl ConfigError {
             ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
                 format!("{step}: `{a}` and `{b}` conflict")
             }
-            ConfigError::GuardNotCommand { .. } => "if guard must start with a command".to_string(),
+            ConfigError::GuardNotCommand { lead, found, .. } => match lead {
+                // A bareword that looks like a command but isn't a guard command —
+                // name it, rather than the generic "must start with a command".
+                GuardLead::Word => format!("`{found}` is not a guard command"),
+                GuardLead::Str | GuardLead::Other => {
+                    "if guard must start with a command".to_string()
+                }
+            },
             ConfigError::DuplicateSparklineStyle {
                 first_line,
                 second_line,
@@ -815,7 +843,11 @@ impl ConfigError {
                 "wrap it in a times loop, or remove it".to_string()
             }
             ConfigError::BadEnvName { .. } => "names match [A-Za-z_][A-Za-z0-9_]*".to_string(),
-            ConfigError::InvalidStepProp { .. } => "use e.g. 30s, 5m, 2h".to_string(),
+            ConfigError::InvalidStepProp { expected, .. } => match expected.as_str() {
+                "duration" => "use e.g. 30s, 5m, 2h".to_string(),
+                "boolean" => "use yes/no/true/false".to_string(),
+                _ => String::new(),
+            },
             ConfigError::ConflictingServiceKeys { preferred, .. } => format!("keep `{preferred}`"),
             ConfigError::InvalidServiceProp { .. } => "use yes/no/true/false".to_string(),
             ConfigError::InvalidInstances { .. } => {
@@ -824,7 +856,24 @@ impl ConfigError {
             ConfigError::MutuallyExclusiveProps { b, .. } => {
                 format!("a detached step never waits; drop `{b}`")
             }
-            ConfigError::GuardNotCommand { .. } => "use: if run_cmd \"…\" { }".to_string(),
+            ConfigError::GuardNotCommand { lead, .. } => match lead {
+                // Bareword lead: list the guard commands (the single source of
+                // truth), leading with a "did you mean …?" when the typo is close
+                // to one of them — mirroring the `UnknownDefinitionKind` arm.
+                GuardLead::Word => {
+                    let hint = did_you_mean();
+                    let valid = format!(
+                        "guard commands: {}",
+                        crate::grammar::COMMAND_KEYWORDS.join(", ")
+                    );
+                    if hint.is_empty() {
+                        valid
+                    } else {
+                        format!("{hint} {valid}")
+                    }
+                }
+                GuardLead::Str | GuardLead::Other => "use: if run_cmd \"…\" { }".to_string(),
+            },
             ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
             ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
             // The provider's own suggestion is already folded into `problem`.
@@ -1082,6 +1131,7 @@ mod tests {
                 line: 1,
             },
             ConfigError::GuardNotCommand {
+                lead: GuardLead::Word,
                 found: "cmd".into(),
                 line: 1,
                 suggestion: None,
@@ -1231,6 +1281,36 @@ mod tests {
              (+ any read_only/read_write) to state the policy"
         );
 
+        // A bareword guard names the bareword and lists the guard commands, not
+        // the misleading `run_cmd` nudge (the card's `dir_exists` case).
+        let guard_word = ConfigError::GuardNotCommand {
+            lead: GuardLead::Word,
+            found: "dir_exists".into(),
+            line: 32,
+            suggestion: None,
+        };
+        assert_eq!(
+            guard_word.card_message(),
+            "`dir_exists` is not a guard command"
+        );
+        assert_eq!(
+            guard_word.fix_note(),
+            "guard commands: run_cmd, file_exists, delete_file, delete_dir, create_dir"
+        );
+
+        // The removed bare-string form keeps the migration message + fix.
+        let guard_str = ConfigError::GuardNotCommand {
+            lead: GuardLead::Str,
+            found: "\"test -f p\"".into(),
+            line: 5,
+            suggestion: None,
+        };
+        assert_eq!(
+            guard_str.card_message(),
+            "if guard must start with a command"
+        );
+        assert_eq!(guard_str.fix_note(), "use: if run_cmd \"…\" { }");
+
         // A suggestion-less unknown step leaves the fix column empty.
         let bare = ConfigError::UnknownStep {
             word: "zzz".into(),
@@ -1239,6 +1319,30 @@ mod tests {
             suggestion: None,
         };
         assert_eq!(bare.fix_note(), "");
+    }
+
+    /// `InvalidStepProp`'s fix branches on the expected value kind so it never
+    /// hands a duration hint for a boolean prop (or vice versa) — the "technically
+    /// adjacent but misleading" smell the audit swept.
+    #[test]
+    fn invalid_step_prop_fix_note_matches_the_expected_kind() {
+        let duration = ConfigError::InvalidStepProp {
+            step: "run_cmd",
+            prop: "timeout".into(),
+            value: "30x".into(),
+            expected: "duration".into(),
+            line: 7,
+        };
+        assert_eq!(duration.fix_note(), "use e.g. 30s, 5m, 2h");
+
+        let boolean = ConfigError::InvalidStepProp {
+            step: "run_cmd",
+            prop: "detached".into(),
+            value: "xyz".into(),
+            expected: "boolean".into(),
+            line: 7,
+        };
+        assert_eq!(boolean.fix_note(), "use yes/no/true/false");
     }
 
     /// The card message drops the `(line N)` the `Display` one-liner carries — the
