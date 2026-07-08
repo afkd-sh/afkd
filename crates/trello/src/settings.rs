@@ -42,6 +42,12 @@ pub enum LifecycleAction {
         /// Where in the list the card lands.
         position: ListPosition,
     },
+    /// Add a named label to the card (resolving the name on the board, creating
+    /// it if absent). Names the label by its Trello **name**, not its id.
+    AddLabel {
+        /// The label's name on the board.
+        name: String,
+    },
 }
 
 /// A validated Trello trigger configuration, parsed from the generic settings
@@ -116,7 +122,7 @@ const ALLOWED_KEYS: &[&str] = &[
 ];
 
 /// The lifecycle actions a `on_*` block recognizes.
-const LIFECYCLE_KEYS: &[&str] = &["mark_complete", "archive", "move_to"];
+const LIFECYCLE_KEYS: &[&str] = &["mark_complete", "archive", "move_to", "add_label"];
 
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
 pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsError> {
@@ -188,6 +194,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "mark_complete" => LifecycleAction::MarkComplete,
             "archive" => LifecycleAction::Archive,
             "move_to" => parse_move_to(entry)?,
+            "add_label" => parse_add_label(entry)?,
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -226,6 +233,22 @@ fn parse_move_to(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError
         _ => ListPosition::Top,
     };
     Ok(LifecycleAction::MoveTo { list, position })
+}
+
+/// Parse an `add_label` entry into a [`LifecycleAction::AddLabel`].
+///
+/// The entry's own scalar value names the label (by name, not id): `add_label
+/// "Problem"`. A non-scalar/missing value is a fault, mirroring `parse_move_to`'s
+/// missing-destination check.
+fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(name)) => Ok(LifecycleAction::AddLabel { name: name.clone() }),
+        _ => Err(SettingsError {
+            key: "add_label".to_string(),
+            line: entry.line,
+            problem: "`add_label` expects a label name".to_string(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +346,45 @@ mod tests {
         assert_eq!(err.key, "move_to");
         assert_eq!(err.line, 7);
         assert!(err.problem.contains("destination list"), "{}", err.problem);
+    }
+
+    #[test]
+    fn add_label_parses_into_the_action() {
+        // `on_fail { add_label "Problem" }` parses to a single AddLabel action
+        // carrying the label name verbatim.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block("on_fail", vec![scalar("add_label", "Problem")])],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_fail,
+            vec![LifecycleAction::AddLabel {
+                name: "Problem".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn add_label_without_a_name_faults() {
+        // An `add_label` whose value is not a scalar (here: no value at all) has no
+        // label name, which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_fail",
+            vec![SettingsEntry {
+                key: "add_label".into(),
+                line: 9,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "add_label");
+        assert_eq!(err.line, 9);
+        assert!(err.problem.contains("label name"), "{}", err.problem);
     }
 
     #[test]

@@ -254,6 +254,39 @@ impl BoardClient for TrelloClient {
             .query("token", &self.token);
         body(stage, req.call()).map(|_| ())
     }
+
+    fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError> {
+        let stage = "add label";
+        // Resolve the label name against the board's existing labels, creating
+        // one when absent (a name-only label — `color=null`, Trello's documented
+        // no-color value — since a generic `add_label` imposes no color).
+        let existing = parse_labels(
+            stage,
+            &self.get(stage, &format!("/boards/{board_id}/labels"))?,
+        )?;
+        let label_id = match existing.into_iter().find(|(_, name)| name == label_name) {
+            Some((id, _)) => id,
+            None => {
+                let req = self
+                    .agent
+                    .post(&format!("{}/boards/{board_id}/labels", self.base))
+                    .query("name", label_name)
+                    .query("color", "null")
+                    .query("key", &self.key)
+                    .query("token", &self.token);
+                parse_created_id(stage, &body(stage, req.call())?)?
+            }
+        };
+        // Attach the label to the card; Trello treats attaching an already-attached
+        // label as a no-op, so this stays idempotent across retries.
+        let req = self
+            .agent
+            .post(&format!("{}/cards/{card_id}/idLabels", self.base))
+            .query("value", &label_id)
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
 }
 
 /// Recover a Trello action/comment's post time from its id.
@@ -283,6 +316,36 @@ pub fn parse_lists(stage: &'static str, body: &str) -> Result<Vec<(String, Strin
             Some((id, name))
         })
         .collect())
+}
+
+/// Parse a board's `labels` array into `(id, name)` pairs.
+///
+/// Mirrors [`parse_lists`]: Trello labels carry `id`/`name`/`color`, and the
+/// name→id resolve only needs the first two, so a label missing either is
+/// skipped (an unnamed label can never match a configured name).
+pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of labels"))?;
+    Ok(array
+        .iter()
+        .filter_map(|l| {
+            let id = l.get("id")?.as_str()?.to_string();
+            let name = l.get("name")?.as_str()?.to_string();
+            Some((id, name))
+        })
+        .collect())
+}
+
+/// Parse the `id` of a freshly created object (a label) from its response body.
+pub fn parse_created_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
+    let value = decode(stage, body)?;
+    value
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| decode_err(stage, "created object missing id"))
 }
 
 /// Parse a list's `cards` array into [`Card`]s (`name` → title, `desc` → body).
@@ -490,51 +553,27 @@ mod tests {
         /// Bind a loopback port and serve `response` (a full raw HTTP/1.1 reply)
         /// to the first connection.
         fn serve(response: impl Into<String>) -> Self {
-            let response = response.into();
+            Self::serve_seq(vec![response.into()])
+        }
+
+        /// Bind a loopback port and serve `responses` in order, one per accepted
+        /// connection — for a client that issues several sequential requests (the
+        /// resolve-create-attach of `add_label`). Each queued response carries a
+        /// `Connection: close` header (see [`ok_json_close`]) so `ureq` opens a
+        /// fresh connection per request and the accept-loop stays in lockstep,
+        /// regardless of keep-alive. Each request is captured in order.
+        fn serve_seq(responses: Vec<String>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
             let port = listener.local_addr().unwrap().port();
             let (tx, rx) = mpsc::channel();
             let handle = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-
-                let mut start = String::new();
-                reader.read_line(&mut start).expect("read start line");
-                let mut parts = start.trim_end().split(' ');
-                let method = parts.next().unwrap_or("").to_string();
-                let target = parts.next().unwrap_or("").to_string();
-
-                let mut headers = Vec::new();
-                let mut content_length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).expect("read header");
-                    let trimmed = line.trim_end().to_string();
-                    if trimmed.is_empty() {
-                        break;
-                    }
-                    if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:")
-                    {
-                        content_length = rest.trim().parse().unwrap_or(0);
-                    }
-                    headers.push(trimmed);
+                for response in responses {
+                    let (mut stream, _) = listener.accept().expect("accept");
+                    let captured = read_request(&stream);
+                    stream.write_all(response.as_bytes()).expect("write reply");
+                    stream.flush().ok();
+                    tx.send(captured).ok();
                 }
-
-                let mut body = vec![0u8; content_length];
-                if content_length > 0 {
-                    reader.read_exact(&mut body).expect("read body");
-                }
-
-                stream.write_all(response.as_bytes()).expect("write reply");
-                stream.flush().ok();
-
-                let captured = Captured {
-                    method,
-                    target,
-                    headers,
-                    body: String::from_utf8_lossy(&body).into_owned(),
-                };
-                tx.send(captured).ok();
             });
             Self {
                 base: format!("http://127.0.0.1:{port}"),
@@ -548,13 +587,65 @@ mod tests {
             TrelloClient::with_base(&self.base, key, token)
         }
 
-        /// Block until the stub has captured its request, then return it.
+        /// Block until the stub has captured its (single) request, then return it.
         fn captured(self) -> Captured {
             let captured = self.rx.recv().expect("stub captured a request");
             if let Some(h) = self.handle {
                 let _ = h.join();
             }
             captured
+        }
+
+        /// Block until the stub has captured `n` requests (one per queued
+        /// response), returning them in the order they arrived.
+        fn captured_seq(self, n: usize) -> Vec<Captured> {
+            let captured: Vec<Captured> = (0..n)
+                .map(|_| self.rx.recv().expect("stub captured a request"))
+                .collect();
+            if let Some(h) = self.handle {
+                let _ = h.join();
+            }
+            captured
+        }
+    }
+
+    /// Read one HTTP/1.1 request off `stream` (start line, headers, and any
+    /// `Content-Length` body) into a [`Captured`]. A `try_clone` keeps the write
+    /// half usable by the caller for the reply.
+    fn read_request(stream: &std::net::TcpStream) -> Captured {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+
+        let mut start = String::new();
+        reader.read_line(&mut start).expect("read start line");
+        let mut parts = start.trim_end().split(' ');
+        let method = parts.next().unwrap_or("").to_string();
+        let target = parts.next().unwrap_or("").to_string();
+
+        let mut headers = Vec::new();
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read header");
+            let trimmed = line.trim_end().to_string();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = rest.trim().parse().unwrap_or(0);
+            }
+            headers.push(trimmed);
+        }
+
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body).expect("read body");
+        }
+
+        Captured {
+            method,
+            target,
+            headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
         }
     }
 
@@ -564,6 +655,17 @@ mod tests {
     fn ok_json(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    /// As [`ok_json`] but with a `Connection: close` header, so a client that
+    /// issues several sequential requests opens a fresh connection per request —
+    /// keeping [`Stub::serve_seq`]'s accept-loop in lockstep with the responses.
+    fn ok_json_close(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         )
@@ -769,6 +871,68 @@ mod tests {
         assert_eq!(req.method, "PUT");
         assert_eq!(req.path(), "/cards/CARD");
         assert!(req.has_query("dueComplete", "true"));
+    }
+
+    #[test]
+    fn add_label_attaches_existing_label_by_id() {
+        // The label already exists on the board: two requests — GET the board's
+        // labels, then POST the resolved id onto the card's idLabels (no create).
+        let labels = r#"[{"id":"lbl9","name":"Problem","color":null}]"#;
+        let stub = Stub::serve_seq(vec![ok_json_close(labels), ok_json_close("{}")]);
+        let client = stub.client("k", "t");
+
+        client.add_label("BID", "CARD", "Problem").unwrap();
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/labels");
+        assert!(reqs[0].has_query("key", "k"));
+        assert!(reqs[0].has_query("token", "t"));
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idLabels");
+        assert!(
+            reqs[1].has_query("value", "lbl9"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+    }
+
+    #[test]
+    fn add_label_creates_missing_label_then_attaches() {
+        // The label is absent: three requests — GET (empty), POST a new board
+        // label with `name` + `color=null`, then POST its id onto the card.
+        let created = r#"{"id":"new1","name":"Problem","color":null}"#;
+        let stub = Stub::serve_seq(vec![
+            ok_json_close("[]"),
+            ok_json_close(created),
+            ok_json_close("{}"),
+        ]);
+        let client = stub.client("k", "t");
+
+        client.add_label("BID", "CARD", "Problem").unwrap();
+
+        let reqs = stub.captured_seq(3);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/labels");
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path(), "/boards/BID/labels");
+        assert!(
+            reqs[1].has_query("name", "Problem"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+        assert!(
+            reqs[1].has_query("color", "null"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+        assert_eq!(reqs[2].method, "POST");
+        assert_eq!(reqs[2].path(), "/cards/CARD/idLabels");
+        assert!(
+            reqs[2].has_query("value", "new1"),
+            "query: {:?}",
+            reqs[2].query()
+        );
     }
 
     #[test]
@@ -1016,6 +1180,38 @@ mod tests {
                 ("l2".to_string(), "In Progress".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn parse_labels_finds_id_and_name_pairs() {
+        let body = r#"[{"id":"l1","name":"Problem","color":"red"},
+                       {"id":"l2","name":"Blocked","color":null},
+                       {"id":"l3","color":"green"}]"#;
+        let labels = parse_labels("add label", body).unwrap();
+        // The third label carries no name and is skipped.
+        assert_eq!(
+            labels,
+            vec![
+                ("l1".to_string(), "Problem".to_string()),
+                ("l2".to_string(), "Blocked".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_created_id_reads_the_id_else_decode_errors() {
+        assert_eq!(
+            parse_created_id("add label", r#"{"id":"new1","name":"Problem"}"#).unwrap(),
+            "new1"
+        );
+        let err = parse_created_id("add label", r#"{"name":"no id"}"#).unwrap_err();
+        assert!(matches!(
+            err,
+            BoardError::Decode {
+                stage: "add label",
+                ..
+            }
+        ));
     }
 
     #[test]

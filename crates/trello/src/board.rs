@@ -154,6 +154,11 @@ pub trait BoardClient: Send + Sync {
 
     /// Mark card `card_id` complete (set its done state).
     fn complete_card(&self, card_id: &str) -> Result<(), BoardError>;
+
+    /// Attach the label named `label_name` to card `card_id`, resolving the name
+    /// against board `board_id` (creating the label there if it does not yet
+    /// exist). Idempotent: attaching an already-attached label is a no-op.
+    fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError>;
 }
 
 /// Sharing a board behind an [`Arc`](std::sync::Arc) keeps it a `BoardClient`,
@@ -187,6 +192,9 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     }
     fn complete_card(&self, card_id: &str) -> Result<(), BoardError> {
         (**self).complete_card(card_id)
+    }
+    fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError> {
+        (**self).add_label(board_id, card_id, label_name)
     }
 }
 
@@ -242,6 +250,13 @@ mod mock {
             card: String,
             /// The deleted comment id.
             comment: String,
+        },
+        /// A named label was added to a card.
+        AddLabel {
+            /// The card the label was added to.
+            card: String,
+            /// The label name.
+            label: String,
         },
     }
 
@@ -498,6 +513,20 @@ mod mock {
             lock(&self.actions).push(Action::Complete(card_id.to_string()));
             Ok(())
         }
+
+        fn add_label(
+            &self,
+            _board_id: &str,
+            card_id: &str,
+            label_name: &str,
+        ) -> Result<(), BoardError> {
+            self.guard("add label")?;
+            lock(&self.actions).push(Action::AddLabel {
+                card: card_id.to_string(),
+                label: label_name.to_string(),
+            });
+            Ok(())
+        }
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -642,6 +671,21 @@ mod mock {
     }
 
     #[test]
+    fn add_label_records_the_action() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_label("BID", "c1", "Problem").unwrap();
+        assert_eq!(
+            board.actions(),
+            vec![Action::AddLabel {
+                card: "c1".into(),
+                label: "Problem".into(),
+            }]
+        );
+    }
+
+    #[test]
     fn failure_injection_covers_every_stage() {
         for stage in [
             "resolve list",
@@ -651,6 +695,7 @@ mod mock {
             "move card",
             "archive card",
             "complete card",
+            "add label",
         ] {
             let board = MockBoard::new();
             board.add_list("src");
@@ -664,6 +709,7 @@ mod mock {
                 "move card" => board.move_card("c1", "src", ListPosition::Top).err(),
                 "archive card" => board.archive_card("c1").err(),
                 "complete card" => board.complete_card("c1").err(),
+                "add label" => board.add_label("b", "c1", "x").err(),
                 _ => unreachable!(),
             };
             assert_eq!(err.expect("stage fails").stage(), stage);
@@ -729,6 +775,7 @@ mod board_error_tests {
         board.move_card("c1", "src", ListPosition::Top).unwrap();
         board.complete_card("c1").unwrap();
         board.archive_card("c1").unwrap();
+        board.add_label("b", "c1", "Problem").unwrap();
 
         // The Arc handle and the inner board are the same state.
         assert!(board
@@ -739,5 +786,8 @@ mod board_error_tests {
             .actions()
             .iter()
             .any(|a| matches!(a, Action::Complete(c) if c == "c1")));
+        assert!(board.actions().iter().any(
+            |a| matches!(a, Action::AddLabel { card, label } if card == "c1" && label == "Problem")
+        ));
     }
 }

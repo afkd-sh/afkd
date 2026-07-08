@@ -452,6 +452,9 @@ impl TrelloTrigger {
                 let list_id = self.board.resolve_list(&self.board_id, list)?;
                 self.board.move_card(&card.id, &list_id, *position)?;
             }
+            LifecycleAction::AddLabel { name } => {
+                self.board.add_label(&self.board_id, &card.id, name)?;
+            }
         }
         self.narrate(&action_line(action, card));
         Ok(())
@@ -587,6 +590,9 @@ fn action_line(action: &LifecycleAction, card: &Card) -> String {
         LifecycleAction::MoveTo { list, position } => {
             let pos = position_word(*position);
             format!("{ACTION_TAG} moving card \"{title}\" to list \"{list}\" (at {pos})")
+        }
+        LifecycleAction::AddLabel { name } => {
+            format!("{ACTION_TAG} adding label \"{name}\" to card \"{title}\"")
         }
     }
 }
@@ -961,6 +967,12 @@ mod tests {
         LifecycleAction::MoveTo {
             list: list.to_string(),
             position,
+        }
+    }
+
+    fn add_label(name: &str) -> LifecycleAction {
+        LifecycleAction::AddLabel {
+            name: name.to_string(),
         }
     }
 
@@ -1743,6 +1755,33 @@ mod tests {
     }
 
     #[test]
+    fn on_fail_add_label_attaches_the_label() {
+        // A card whose every attempt faults runs on_fail, whose `add_label` tags
+        // the card via the board seam — asserted through the in-memory recorder —
+        // and the lease is then released.
+        let h = Harness::new(cfg(2, vec![], vec![], vec![add_label("Problem")]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Fault("a".into()), Signal::Fault("b".into())]);
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+
+        assert_eq!(runner.seen().len(), 2);
+        let acts = h.board.actions();
+        assert!(
+            acts.iter().any(
+                |a| matches!(a, Action::AddLabel { card, label } if card == "card1" && label == "Problem")
+            ),
+            "on_fail must add the label, saw {acts:?}",
+        );
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Action::DeleteComment { comment, .. } if comment == "myclaim")));
+    }
+
+    #[test]
     fn on_done_move_to_applies_the_configured_list_position_to_the_board() {
         // The configured `position` on a card-lifecycle `move_to` is threaded through
         // to the board call, not just the list. A clean run's on_done moves the card
@@ -2196,6 +2235,28 @@ mod tests {
         assert!(outs[0].starts_with(ACTION_TAG));
         assert!(outs[0].contains("Old card"));
         assert!(outs[0].contains("archiv"));
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn add_label_logs_friendly_line() {
+        // A successful add_label narrates one tagged line naming the label and the
+        // card title, on Stdout, with no error signal.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+        };
+
+        assert!(h.trigger.apply_actions(&[add_label("Problem")], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("Problem"));
+        assert!(outs[0].contains("Fix the bug"));
         assert!(h.events().is_empty());
     }
 
