@@ -254,6 +254,14 @@ pub struct Shell {
 /// (ADR-0036); the `cadence_matches_busy_ceiling` test pins the two together.
 const SAMPLE_CADENCE: Duration = Duration::from_secs(1);
 
+/// The list header's leading prefix: `afkd <version> · `, where the version is the
+/// workspace package version resolved at compile time (`env!("CARGO_PKG_VERSION")`, the
+/// same source the CLI `--version` reads). Folded to a `&'static str` by `concat!`, so
+/// both render branches and the tests share one definition and stay in lockstep across
+/// patch bumps — nothing hardcodes the number. The trailing ` · ` separator and the
+/// styled status dot that follows are unchanged.
+const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
+
 /// The selection cursor marker drawn left of the highlighted row. Deliberately the
 /// **ASCII** `>` (U+003E): it is unambiguously East-Asian-Width 1 and never renders
 /// wide / emoji-styled, and it can never be mistaken for the busy state glyph `▶`
@@ -705,11 +713,11 @@ fn render_list(
     // byte-for-byte today's.
     let title = match view.header.split_once(' ') {
         Some((dot, rest)) => Line::from(vec![
-            Span::raw("afkd · "),
+            Span::raw(HEADER_PREFIX),
             Span::styled(dot.to_string(), header_accent_style(run_state, color)),
             Span::raw(format!(" {rest} ")),
         ]),
-        None => Line::from(format!("afkd · {} ", view.header)),
+        None => Line::from(format!("{HEADER_PREFIX}{} ", view.header)),
     };
 
     // title(pinned) · table(flex) · footer(pinned)
@@ -3598,7 +3606,7 @@ mod tests {
         // The title begins at row 0, column 0 — no top/left inset where the frame was.
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
         assert!(
-            row0.starts_with("afkd ·"),
+            row0.starts_with(HEADER_PREFIX.trim_end()),
             "the header pins to row 0 at col 0: {row0:?}"
         );
 
@@ -3784,7 +3792,7 @@ mod tests {
         // The list header text survives the box removal.
         let list = render_list_buf(&one_service_model(), w, h, false);
         assert!(
-            whole(list.backend().buffer(), w, h).contains("afkd ·"),
+            whole(list.backend().buffer(), w, h).contains(HEADER_PREFIX.trim_end()),
             "the list header survives without the box"
         );
 
@@ -3810,11 +3818,14 @@ mod tests {
         );
 
         // The run-state status dot keeps its accent: under color, the dot cell (just after
-        // the `afkd · ` prefix, 7 cells wide) is green for `RunState::Running` — the accent
-        // moved down into the pinned title line with the dot.
+        // the `HEADER_PREFIX` — `afkd <version> · ` — whose cell width is computed here so
+        // it tracks patch bumps) is green for `RunState::Running` — the accent moved down
+        // into the pinned title line with the dot. Every prefix glyph (digits, `·`, spaces)
+        // is width-1, so `chars().count()` equals the dot's column.
+        let dot_col = HEADER_PREFIX.chars().count() as u16;
         let list = render_list_buf(&one_service_model(), w, h, true);
         assert_eq!(
-            list.backend().buffer().cell((7, 0)).unwrap().fg,
+            list.backend().buffer().cell((dot_col, 0)).unwrap().fg,
             Color::Green,
             "the running status dot keeps its accent in the pinned title"
         );

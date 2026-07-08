@@ -1,39 +1,63 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/config",
-    "crates/engine",
-    "crates/sandbox",
-    "crates/system",
-    "crates/claude",
-    "crates/trello",
-    "crates/gitea",
-    "crates/gitlab",
-    "crates/github",
-    "crates/bwrap",
-    "crates/tui",
-    "crates/app",
-    "crates/cli",
-    "crates/xtask",
+    # core: pure logic, vendor-blind
+    "crates/config",   # DSL: lex -> grammar -> resolve -> validate
+    "crates/engine",   # step interpreter, triggers, supervisor
+    "crates/sandbox",  # ResolvedPolicy algebra + Confiner port (ADR-0011)
+
+    # effects: generic effectful adapters, vendor-blind
+    "crates/system",   # command/fs/git-worktree/clock/signal
+
+    # backends: implement a core seam for one mechanism
+    "crates/bwrap",    # Confiner impl for bubblewrap
+
+    # vendor triggers: implement engine::Trigger
+    "crates/trello",   # Trello cards
+    "crates/gitea",    # Gitea issues + PR review
+    "crates/gitlab",   # GitLab issues + MR review
+    "crates/github",   # GitHub issues + PR review
+
+    # vendor workers: implement engine::Worker
+    "crates/claude",   # spawns `claude`
+
+    # frontend / wiring / binary: the shipped product
+    "crates/tui",      # dashboard view-model + ratatui shell
+    "crates/app",      # orchestration: wires config -> plan -> run
+    "crates/cli",      # the thin binary
+
+    # dev tooling: outside the product DAG
+    "crates/xtask",    # cargo-xtask build/dev automation
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"
 
 [workspace.dependencies]
+# core
 afkd-config = { path = "crates/config" }
 afkd-engine = { path = "crates/engine" }
 afkd-sandbox = { path = "crates/sandbox" }
+
+# effects
 afkd-system = { path = "crates/system" }
-afkd-claude = { path = "crates/claude" }
+
+# backends
+afkd-bwrap = { path = "crates/bwrap" }
+
+# vendor triggers
 afkd-trello = { path = "crates/trello" }
 afkd-gitea = { path = "crates/gitea" }
 afkd-gitlab = { path = "crates/gitlab" }
 afkd-github = { path = "crates/github" }
-afkd-bwrap = { path = "crates/bwrap" }
+
+# vendor workers
+afkd-claude = { path = "crates/claude" }
+
+# frontend / wiring
 afkd-tui = { path = "crates/tui" }
 afkd-app = { path = "crates/app" }
 
