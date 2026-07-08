@@ -1008,7 +1008,8 @@ mod tests {
 
     use crate::context::{RunContext, RunToken};
     use crate::testutil::{
-        CountingRunner, FakeClock, MockProcessGroups, RecordingRunner, ScriptedSignals, Tick,
+        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, ScriptedSignals,
+        Tick,
     };
     use crate::trigger::{IntervalTrigger, ManualGate, ManualTrigger};
 
@@ -1069,23 +1070,125 @@ mod tests {
         assert_eq!(messages.lock().unwrap().len(), 1, "user told once");
     }
 
+    /// A generous deadline for a `supervisor.run()` join — matching the
+    /// [`wait_for`] poll deadline. A run that has not returned within this is a
+    /// deadlock, not a slow test.
+    const RUN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Join `handle` within `deadline`, polling `is_finished` in short sleeps; on
+    /// expiry `panic!` loudly instead of blocking forever. This is the watchdog:
+    /// it turns a wedged `run()` — e.g. one whose Phase-1 `recv()` never returns
+    /// because a swallowed forwarder spawn `Err` left the interrupt un-posted while
+    /// `run` still holds the sender, the never-posted-wake picture the leak fix
+    /// removes — into a fast, loud `cargo test` failure rather than an unbounded
+    /// hang that can wedge CI (which runs the suite with no per-test timeout).
+    fn join_within<T>(handle: thread::JoinHandle<T>, deadline: std::time::Duration) -> T {
+        let expiry = std::time::Instant::now() + deadline;
+        while !handle.is_finished() {
+            assert!(
+                std::time::Instant::now() < expiry,
+                "supervisor.run() did not return within {deadline:?} — deadlock",
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        handle.join().unwrap()
+    }
+
+    /// Like [`service`] but its clock parks the [`Tick::Park`] worker on `switch`,
+    /// so the owning test can release the worker (and its detached drain-joiner) at
+    /// teardown with `switch.cancel()` — no permanently-blocked thread survives.
+    fn parking_service(name: &str, switch: &Arc<ParkSwitch>) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            runner: Arc::new(CountingRunner::new()),
+            clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(switch))),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        }
+    }
+
     #[test]
     fn second_interrupt_forces_kill_all_then_exit_intent() {
-        // Each service parks forever, so the drain never completes and the
-        // second interrupt deterministically wins the race.
-        let services = vec![
-            service("a", vec![Tick::Park]),
-            service("b", vec![Tick::Park]),
-        ];
+        // Each service parks (never draining), so the drain never completes and the
+        // second interrupt deterministically wins the race. The parked workers block
+        // on a test-owned `ParkSwitch`, so `park.cancel()` at teardown unwinds every
+        // worker and its drain-joiner — no leaked threads. The run is spawned so the
+        // watchdog bounds its join (a wedge fails loud/fast instead of hanging).
+        let park = ParkSwitch::new();
+        let services = vec![parking_service("a", &park), parking_service("b", &park)];
         let supervisor = Supervisor::new(services);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(2));
-        let groups = MockProcessGroups::new();
-        let notify = |_: &str| {};
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(signals, groups_for_run.as_ref(), &|_: &str| {}));
 
-        let outcome = supervisor.run(signals, &groups, &notify);
+        let outcome = join_within(run, RUN_DEADLINE);
 
         assert_eq!(outcome, Shutdown::Forced);
         assert!(groups.killed(), "forced shutdown must kill_all");
+        park.cancel();
+    }
+
+    #[test]
+    fn watchdog_turns_a_wedged_run_into_a_loud_failure() {
+        // A genuinely wedged run: one interrupt begins the drain, the parked worker
+        // holds it in-flight, and no second interrupt ever arrives to force it — so
+        // `run()` blocks in `drain_or_force`'s `recv()` forever. This is precisely the
+        // "fix reverted / future regression" wedge; the watchdog must turn it into a
+        // fast panic, not an unbounded hang. A SHORT deadline keeps the test quick.
+        let park = ParkSwitch::new();
+        let services = vec![parking_service("a", &park)];
+        let supervisor = Supervisor::new(services);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(signals, groups_for_run.as_ref(), &|_: &str| {}));
+
+        // The watchdog fires: joining the wedged run within a short deadline panics.
+        // (The caught panic prints its "…deadlock" message to stderr — that is the
+        // loud failure, not a test failure.)
+        let short = std::time::Duration::from_millis(500);
+        let watched =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| join_within(run, short)));
+        assert!(watched.is_err(), "the watchdog must panic on a wedged run");
+
+        // Release the parked worker so the now-unwatched, detached run thread completes
+        // (it drains once cancelled) and no thread is left blocked.
+        park.cancel();
+    }
+
+    #[test]
+    fn forced_shutdown_drain_race_repeats_reliably() {
+        // The escalation → `Forced` path, exercised 200×: two parked services + two
+        // interrupts, each iteration spawning the run, bounding its join, asserting
+        // `Forced` + `killed()`, and releasing its parked workers. Because
+        // `park.cancel()` runs every iteration this does NOT reproduce the original
+        // *accumulation* (that depended on the leak persisting across the suite) — it
+        // is the leak-regression + escalation-path guard: a leak or a wedged escalation
+        // would exhaust threads or trip the watchdog over 200×.
+        for _ in 0..200 {
+            let park = ParkSwitch::new();
+            let services = vec![parking_service("a", &park), parking_service("b", &park)];
+            let supervisor = Supervisor::new(services);
+            let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(2));
+            let groups = Arc::new(MockProcessGroups::new());
+            let groups_for_run = Arc::clone(&groups);
+            let run = thread::spawn(move || {
+                supervisor.run(signals, groups_for_run.as_ref(), &|_: &str| {})
+            });
+
+            let outcome = join_within(run, RUN_DEADLINE);
+            assert_eq!(outcome, Shutdown::Forced);
+            assert!(groups.killed(), "each escalation forces kill_all");
+            park.cancel();
+        }
     }
 
     // ---- ADR-0012 lifecycle bracket ----------------------------------------
@@ -1120,6 +1223,35 @@ mod tests {
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
+            init,
+            cleanup,
+            lifecycle_base,
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+        }
+    }
+
+    /// Like [`recording_service`] but its clock parks any [`Tick::Park`] worker on
+    /// `switch` — so a mixed `[UntilStop, Park]` script is expressible and all of a
+    /// test's parked workers share one releasable switch (`switch.cancel()` at
+    /// teardown unwinds them and their joiners).
+    #[allow(clippy::too_many_arguments)] // mirrors `recording_service` plus the shared switch
+    fn parking_recording_service(
+        name: &str,
+        runner: RecordingRunner,
+        ticks: Vec<Tick>,
+        init: Vec<Step>,
+        cleanup: Vec<Step>,
+        sandbox: SandboxStack,
+        switch: &Arc<ParkSwitch>,
+    ) -> SupervisedService {
+        let lifecycle_base = base().with_sandbox(sandbox);
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            runner: Arc::new(runner),
+            clock: Arc::new(FakeClock::parkable(ticks, Arc::clone(switch))),
             init,
             cleanup,
             lifecycle_base,
@@ -1323,27 +1455,34 @@ mod tests {
         // `Stopped` and is NOT re-armed; a later `Start` re-arms it (re-running `init`); and
         // a subsequent second interrupt still forces `kill_all`. Fails before the change (no
         // `AbortShutdown` variant; the drain is not cancellable).
+        // Both parked workers share one test-owned switch, released at teardown.
+        let park = ParkSwitch::new();
         let drainer_runner = RecordingRunner::new();
         let drainer_log = drainer_runner.log();
         // drainer: drains cooperatively on the first stop (UntilStop wakes on the flip),
         // then — after a manual re-arm — parks (Park) so the *fresh* drain stays in-flight.
-        let drainer = recording_service(
+        // (The re-arm reuses this same clock `Arc`, so the re-armed drainer parks on and is
+        // released by the same switch.)
+        let drainer = parking_recording_service(
             "drainer",
             drainer_runner,
             vec![Tick::UntilStop, Tick::Park],
             RecordingRunner::body("init"),
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
+            &park,
         );
-        // keeper: parks forever, ignoring the stop — it holds every drain in-flight so the
-        // abort (and later the second interrupt) land deterministically before completion.
-        let keeper = recording_service(
+        // keeper: parks (never draining), ignoring the stop — it holds every drain in-flight
+        // so the abort (and later the second interrupt) land deterministically before
+        // completion.
+        let keeper = parking_recording_service(
             "keeper",
             RecordingRunner::new(),
             vec![Tick::Park],
             RecordingRunner::body("init"),
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
+            &park,
         );
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -1412,9 +1551,11 @@ mod tests {
         signals.release();
         signals.release();
 
-        let outcome = run.join().unwrap();
+        let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Forced);
         assert!(groups.killed(), "force-quit reachable after an abort");
+        // Teardown: release both parked workers (and their joiners) so no thread leaks.
+        park.cancel();
     }
 
     #[test]
@@ -2385,13 +2526,16 @@ mod tests {
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
         );
-        let keeper = recording_service(
+        // keeper parks (never draining) on a test-owned switch, released at teardown.
+        let park = ParkSwitch::new();
+        let keeper = parking_recording_service(
             "keeper",
             RecordingRunner::new(),
             vec![Tick::Park],
             RecordingRunner::body("init"),
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
+            &park,
         );
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -2428,7 +2572,7 @@ mod tests {
 
         // Second interrupt → forced shutdown (still reachable during the held drain).
         signals.release();
-        let outcome = run.join().unwrap();
+        let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Forced);
         assert!(groups.killed(), "a second interrupt still forces kill_all");
         // The mid-drain Start was ignored: drainer armed and ran init exactly once.
@@ -2452,6 +2596,8 @@ mod tests {
             1,
             "a mid-drain Start must not re-run init",
         );
+        // Teardown: release the parked keeper (and its joiner) so no thread leaks.
+        park.cancel();
     }
 
     #[test]

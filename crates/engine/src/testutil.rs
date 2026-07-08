@@ -402,9 +402,58 @@ pub enum Tick {
     /// Block until the stop token is flipped, then return
     /// [`WaitOutcome::Interrupted`] (a "running until graceful stop" service).
     UntilStop,
-    /// Block forever, ignoring the stop token (a service that never drains, to
-    /// force the second-interrupt path).
+    /// Block ignoring the stop token (a service that never drains, to force the
+    /// second-interrupt path). It parks on the clock's [`ParkSwitch`] — **not**
+    /// `thread::park()` forever — so the owning test releases it at teardown; a
+    /// [`ParkSwitch::cancel`] then returns [`WaitOutcome::Interrupted`] and the
+    /// worker (and its detached drain-joiner) unwinds, leaving no blocked thread.
     Park,
+}
+
+/// A cancel latch shared between a test and its [`FakeClock`](s). A [`Tick::Park`]
+/// worker blocks here instead of `thread::park()`ing forever, so the owning test
+/// can release every parked worker at teardown — no permanently-blocked thread
+/// survives the test.
+///
+/// This is the seam the flaky-deadlock fix turns on: the old `Tick::Park` leaked a
+/// worker that could never terminate (and, on drain, a detached joiner blocked on
+/// its `handle.join()`), so a `Tick::Park` test left permanently-blocked OS threads
+/// behind that accumulated across the one-process test binary. A `ParkSwitch` makes
+/// each such worker *releasable* while keeping it "never drains under the graceful
+/// stop" (it still ignores the service stop token).
+pub struct ParkSwitch {
+    cancelled: Mutex<bool>,
+    woken: Condvar,
+}
+
+impl ParkSwitch {
+    /// A fresh, un-cancelled switch.
+    #[allow(clippy::new_ret_no_self)] // shared by a test and its clock(s), so always Arc-wrapped
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: Mutex::new(false),
+            woken: Condvar::new(),
+        })
+    }
+
+    /// Release every worker parked on this switch: set the flag and wake all waiters.
+    pub fn cancel(&self) {
+        let mut cancelled = lock(&self.cancelled);
+        *cancelled = true;
+        self.woken.notify_all();
+    }
+
+    /// Block until [`Self::cancel`] is called (returning at once if already
+    /// cancelled) — where a [`Tick::Park`] worker waits instead of parking forever.
+    fn wait_until_cancelled(&self) {
+        let mut cancelled = lock(&self.cancelled);
+        while !*cancelled {
+            cancelled = self
+                .woken
+                .wait(cancelled)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+    }
 }
 
 /// A [`Clock`] that returns scripted [`Tick`]s. Exhausted scripts behave like
@@ -412,14 +461,34 @@ pub enum Tick {
 pub struct FakeClock {
     start: Instant,
     script: Mutex<VecDeque<Tick>>,
+    /// The switch a [`Tick::Park`] worker blocks on instead of parking forever, so
+    /// the owning test can release it at teardown. Only ever touched in the
+    /// [`Tick::Park`] arm, which the many non-`Park` tests never reach — for them
+    /// [`FakeClock::new`] mints a private, never-cancelled switch that is inert.
+    park: Arc<ParkSwitch>,
 }
 
 impl FakeClock {
-    /// A clock driven by `ticks`, returned one per [`Clock::wait`] call.
+    /// A clock driven by `ticks`, returned one per [`Clock::wait`] call. Any
+    /// [`Tick::Park`] parks on a private switch — harmless for the non-`Park` tests,
+    /// which never reach that arm. Use [`FakeClock::parkable`] when a test needs to
+    /// release its parked workers.
     pub fn new(ticks: impl IntoIterator<Item = Tick>) -> Self {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
+            park: ParkSwitch::new(),
+        }
+    }
+
+    /// A clock whose [`Tick::Park`] workers block on `switch`, so the test that
+    /// armed them can release every one at teardown (no leaked threads). All of a
+    /// test's parked workers can share one switch.
+    pub fn parkable(ticks: impl IntoIterator<Item = Tick>, switch: Arc<ParkSwitch>) -> Self {
+        Self {
+            start: Instant::now(),
+            script: Mutex::new(ticks.into_iter().collect()),
+            park: switch,
         }
     }
 }
@@ -443,9 +512,14 @@ impl Clock for FakeClock {
                 }
                 WaitOutcome::Interrupted
             }
-            Tick::Park => loop {
-                std::thread::park();
-            },
+            // Never drains under the graceful stop (ignores `stop`), but is
+            // releasable: block on the test-owned switch rather than
+            // `thread::park()`ing forever, so `park.cancel()` at teardown returns
+            // `Interrupted` and the worker (and its detached joiner) unwinds.
+            Tick::Park => {
+                self.park.wait_until_cancelled();
+                WaitOutcome::Interrupted
+            }
         }
     }
 }
@@ -1115,6 +1189,28 @@ mod tests {
         let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
         std::thread::sleep(Dur::from_millis(20));
         stop.stop();
+        assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
+    }
+
+    #[test]
+    fn park_switch_releases_a_parked_clock_worker() {
+        // A `Tick::Park` worker blocks on the switch (ignoring even a flipped stop
+        // token), then returns `Interrupted` once the owning test cancels it — the
+        // releasable-park contract the supervisor deadlock fix relies on.
+        let park = ParkSwitch::new();
+        let clock = Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(&park)));
+        let stop = StopToken::new();
+        let c = Arc::clone(&clock);
+        let s = stop.clone();
+        let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
+        // It ignores even a flipped stop token — only `cancel` releases it.
+        stop.stop();
+        std::thread::sleep(Dur::from_millis(30));
+        assert!(
+            !waiter.is_finished(),
+            "a parked worker ignores the stop token"
+        );
+        park.cancel();
         assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
     }
 
