@@ -7,26 +7,30 @@
 //!
 //! How the per-run scratch directory is chosen depends on the trigger (its
 //! [`ScratchPolicy`]):
-//! - [`ScratchPolicy::PerRunSubdir`] (the interval trigger): the base scratch is
-//!   a shared *root*, so each fire mints a unique run token and a fresh per-run
-//!   subdirectory under it — created here, the one effect this layer adds.
-//! - [`ScratchPolicy::CallerPrepared`] (the card-board trigger): the trigger has
-//!   already prepared a per-card-attempt scratch directory (named from the card
-//!   id + attempt#) and written the task text into it, so the runner uses the
-//!   base context verbatim.
+//! - [`ScratchPolicy::PerRunSubdir`] (the keyless triggers — interval/daily/hourly/
+//!   watch/monthly and manual `t`): the base scratch is a shared *root*, so each fire
+//!   mints a fresh per-run subdirectory under it named by the [`run_name`] grammar
+//!   (ADR-0050 §5) off the runner's naming clock — created here, along with the run's
+//!   sibling `<name>.log` teed off the per-service sink, the effects this layer adds.
+//! - [`ScratchPolicy::CallerPrepared`] (the forge/card-board triggers): the trigger
+//!   has already prepared a per-unit-attempt scratch directory (named by the same §5
+//!   grammar) and written the task text into it — and opened its own `<name>.log` — so
+//!   the runner uses the base context verbatim.
 //!
 //! It implements an engine seam using engine types; no control-flow *logic*
 //! lives here, only the per-run setup the pure interpreter cannot do itself.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
+use afkd_engine::log::RunFileTee;
+use afkd_engine::logclock::LogClock;
+use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
@@ -36,6 +40,7 @@ use afkd_engine::worker::Worker;
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
 use crate::fs::RealFileSystem;
+use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
 use crate::worktree::GitWorktrees;
@@ -43,12 +48,13 @@ use crate::worktree::GitWorktrees;
 /// How [`ServiceRunner`] obtains each fire's per-run scratch directory.
 pub enum ScratchPolicy {
     /// Mint a fresh per-run subdirectory under the base scratch root, naming it
-    /// from `prefix` + a monotonic counter (the interval trigger).
+    /// with the [`run_name`] grammar (ADR-0050 §5) off the runner's naming clock —
+    /// the keyless path (interval/daily/hourly/watch/monthly, and manual `t`).
     PerRunSubdir {
-        /// Token-safe slug prefixing each run token / scratch subdir name.
-        prefix: String,
-        /// Monotonic per-fire counter.
-        counter: AtomicU64,
+        /// Whether this is the manual `t` trigger, so the name carries `-m` in the
+        /// attempt slot (ADR-0050 §6a). The other keyless triggers set `false` and
+        /// get the bare `<yymmdd>-<hhmmss>` case.
+        manual: bool,
     },
     /// Use the base context verbatim: the caller already prepared a unique
     /// per-run scratch directory and its contents (the card-board trigger).
@@ -70,18 +76,6 @@ pub struct ServiceDef {
     /// every fire's context beneath any enclosing `in_env` scope. Empty for a
     /// service with no `env` block.
     pub env: Vec<EnvBinding>,
-}
-
-/// The two name-derived labels a service carries, grouped so the slug source and
-/// the human-readable label travel together. Both originate from the service name
-/// at the wiring call site, so pairing them removes the transposition hazard of
-/// two adjacent name-derived arguments and keeps [`ServiceRunner::new`] under the
-/// positional-argument limit.
-pub struct ServiceLabels {
-    /// The slug source for run tokens / scratch dir names (via [`sanitize`]).
-    pub token_prefix: String,
-    /// The human-readable `[name]` label stamped on the service's command output.
-    pub prefix: LinePrefix,
 }
 
 /// Drives one service's steps on each trigger fire.
@@ -144,41 +138,44 @@ pub struct ServiceRunner {
     /// rebuild reason as `worker_capture`. Also handed to the worktree adapter (so its
     /// real git commands narrate through the one channel) by [`Self::with_narration`].
     narration: Option<afkd_engine::log::CapturedOutput>,
+    /// The civil-time clock the keyless `PerRunSubdir` run names are minted against
+    /// (ADR-0050 §5): the same [`SystemLogClock`] the wiring stamps logs with, shared
+    /// so a run's dir name and its log stamps read the same instant. Defaults to a
+    /// fresh [`SystemLogClock`] so the many test call-sites need no new argument; the
+    /// wiring re-points it via [`Self::with_naming_clock`] to share the composition
+    /// root's clock.
+    naming_clock: Arc<dyn LogClock>,
+    /// The per-service file-log tee (ADR-0050 §3/§4) the keyless path installs its
+    /// per-run `<name>.log` into for the duration of each fire. `None` on the
+    /// interactive/`validate`/`doctor` paths (no file log); `Some` on the headless
+    /// service path, injected by the wiring via [`Self::with_run_log`].
+    run_log: Option<Arc<RunFileTee>>,
 }
 
 impl ServiceRunner {
-    /// Build a runner for one service.
+    /// Build a runner for one service on the keyless [`ScratchPolicy::PerRunSubdir`]
+    /// path (interval/daily/hourly/watch/monthly; manual is set via the explicit
+    /// [`Self::with_scratch_policy`] at wiring).
     ///
     /// `repo` is the service's working location (the worktree base); `worker` is
     /// a shared `Arc` so production injects one vendor-blind worker router across
     /// every service (ADR-0006 §6) while tests inject a mock. The command runner,
     /// filesystem, and worktree adapters are built over the shared `process_groups`,
-    /// which is also retained as the interpreter's process-group seam.
-    ///
-    /// `labels` carries the two name-derived values (both from the service name at
-    /// the wiring call site): `token_prefix`, the slug source for run tokens /
-    /// scratch dir names (via [`sanitize`]), and `prefix`, the human-readable
-    /// `[name]` label stamped on the service's command output.
+    /// which is also retained as the interpreter's process-group seam. `prefix` is the
+    /// human-readable `[name]` label stamped on the service's command output.
     pub fn new(
         worker: Arc<dyn Worker + Send + Sync>,
         process_groups: Arc<ChildProcessGroups>,
         repo: impl Into<PathBuf>,
         def: ServiceDef,
-        labels: ServiceLabels,
+        prefix: LinePrefix,
     ) -> Self {
-        let ServiceLabels {
-            token_prefix,
-            prefix,
-        } = labels;
         Self::with_scratch_policy(
             worker,
             process_groups,
             repo,
             def,
-            ScratchPolicy::PerRunSubdir {
-                prefix: sanitize(&token_prefix),
-                counter: AtomicU64::new(0),
-            },
+            ScratchPolicy::PerRunSubdir { manual: false },
             prefix,
         )
     }
@@ -220,6 +217,8 @@ impl ServiceRunner {
             skill_prep: SkillPrep::default(),
             worker_capture: None,
             narration: None,
+            naming_clock: Arc::new(SystemLogClock::new()),
+            run_log: None,
         }
     }
 
@@ -277,12 +276,43 @@ impl ServiceRunner {
         self
     }
 
+    /// Set the civil-time clock the keyless `PerRunSubdir` run names are minted
+    /// against (ADR-0050 §5). The wiring passes the SAME shared [`SystemLogClock`] it
+    /// stamps logs with, so a run's dir name and its log stamps read the one instant;
+    /// tests inject a fixed clock for a deterministic name. Left the default fresh
+    /// [`SystemLogClock`] unless set.
+    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
+        self.naming_clock = clock;
+        self
+    }
+
+    /// Set the per-service file-log tee (ADR-0050 §3/§4) the keyless path installs each
+    /// fire's `<name>.log` into. The headless service wiring passes the same tee that
+    /// sits below the service's `StampingSink`; left `None` (no file log) on the
+    /// interactive and `validate`/`doctor` paths.
+    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
+        self.run_log = run_log;
+        self
+    }
+
     /// Derive the per-run context for one fire from `base`, per the policy.
     fn context_for(&self, base: &RunContext) -> RunContext {
         let mut ctx = match &self.scratch {
-            ScratchPolicy::PerRunSubdir { prefix, counter } => {
-                let n = counter.fetch_add(1, Ordering::SeqCst);
-                let token = RunToken::new(format!("{prefix}-{n}"));
+            ScratchPolicy::PerRunSubdir { manual } => {
+                // Mint the run name from the §5 grammar: the keyless case (no kind/id/
+                // attempt), or `-m` in the attempt slot for the manual `t` trigger. The
+                // same-second conflict rule stats the natural name under the base scratch
+                // root and inserts `-<ms>` only on a real collision (uniqueness now comes
+                // from the timestamp + this rule, not a monotonic counter).
+                let kind = if *manual {
+                    RunKind::Manual
+                } else {
+                    RunKind::Interval
+                };
+                let name = run_name(self.naming_clock.now_local(), &kind, |candidate| {
+                    base.scratch_dir.join(candidate).exists()
+                });
+                let token = RunToken::new(name);
                 let scratch = base.scratch_dir.join(token.as_str());
                 // The one effect this layer adds: make the per-run scratch area
                 // exist before the steps (and the agent) reference it.
@@ -331,6 +361,36 @@ impl ServiceRunner {
         ctx.narration = self.narration.clone();
         ctx
     }
+
+    /// Open this run's `<name>.log` sibling next to its scratch dir and install it into
+    /// the per-service tee for the fire's extent (ADR-0050 §3/§4), returning a guard
+    /// that clears the tee on drop. Only the keyless `PerRunSubdir` path opens here (the
+    /// vendor `CallerPrepared` triggers own the open/close at their own dir-mint seam);
+    /// `None` when no tee is wired (interactive/`validate`/`doctor`) or the log cannot be
+    /// created (best-effort — a run is never faulted by a missing transcript). The log is
+    /// a **sibling** of the scratch dir (`<base scratch>/<name>.log`), never nested
+    /// inside it, so the agent workspace stays clean.
+    fn install_run_log(&self, ctx: &RunContext) -> Option<TeeGuard<'_>> {
+        if !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
+            return None;
+        }
+        let tee = self.run_log.as_ref()?;
+        let name = ctx.run_token.as_str();
+        let log_path = ctx.scratch_dir.parent()?.join(format!("{name}.log"));
+        let file = std::fs::File::create(&log_path).ok()?;
+        tee.install(Box::new(file));
+        Some(TeeGuard(tee))
+    }
+}
+
+/// Clears the per-service [`RunFileTee`] when dropped, so a fire's `<name>.log` is
+/// detached at run end even on an early return or panic (ADR-0050 §4).
+struct TeeGuard<'a>(&'a RunFileTee);
+
+impl Drop for TeeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Resolve a binding list into its literal values (ADR-0023): each binding's value
@@ -359,6 +419,12 @@ impl StepsRunner for ServiceRunner {
         // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
         // inside the body (ADR-0015 §2/§3), never by a per-service seed.
         let ctx = self.context_for(base);
+        // Open this run's `<name>.log` sibling and point the per-service tee at it for
+        // the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on the way
+        // out so an early return / panic still closes the handle. Only the keyless
+        // `PerRunSubdir` path opens here — the `CallerPrepared` vendor triggers own the
+        // open/close at their own dir-mint seam.
+        let _run_log = self.install_run_log(&ctx);
         Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -372,27 +438,6 @@ impl StepsRunner for ServiceRunner {
             &self.skill_prep,
         )
         .run(body, &ctx)
-    }
-}
-
-/// Reduce a service name to a token-safe slug (used in run tokens, scratch dir
-/// names, and worktree branch names): keep word characters, fold the rest to
-/// `-`.
-fn sanitize(name: &str) -> String {
-    let slug: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if slug.is_empty() {
-        "run".to_string()
-    } else {
-        slug
     }
 }
 
@@ -423,16 +468,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sanitize_folds_non_word_chars_and_defaults_empty_to_run() {
-        // The slug governs run tokens, scratch-dir names, and worktree branch names:
-        // word chars survive, every other char folds to `-`, and a name that folds
-        // away to nothing falls back to `run` (never an empty token).
-        assert_eq!(sanitize("a b/c"), "a-b-c");
-        assert_eq!(sanitize("keep_it_1"), "keep_it_1");
-        assert_eq!(sanitize(""), "run");
-        assert_eq!(sanitize("///"), "---");
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    struct FixedClock(afkd_engine::logclock::StampTime);
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            self.0
+        }
     }
+
+    /// The shared naming clock the runner tests inject: 2026-06-26 17:42:09.123.
+    fn fixed_clock() -> Arc<dyn LogClock> {
+        Arc::new(FixedClock(afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }))
+    }
+
+    /// The keyless run name [`fixed_clock`] yields (`<yymmdd>-<hhmmss>`), and the name a
+    /// same-second collision falls back to (`…-<ms>`).
+    const FIXED_NAME: &str = "260626-174209";
+    const FIXED_NAME_MS: &str = "260626-174209-123";
 
     #[test]
     fn run_once_drives_a_real_command_and_creates_scratch() {
@@ -451,14 +511,13 @@ mod tests {
                 agents: Vec::new(),
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "watcher".into(),
-                prefix: LinePrefix::plain("watcher"),
-            },
-        );
+            LinePrefix::plain("watcher"),
+        )
+        .with_naming_clock(fixed_clock());
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        // The per-run scratch dir was created under the base scratch root.
-        assert!(dir.path().join("scratch/watcher-0").exists());
+        // The per-run scratch dir was created under the base scratch root, named by the
+        // §5 grammar (keyless: `<yymmdd>-<hhmmss>`, no counter).
+        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
     }
 
     #[test]
@@ -482,10 +541,7 @@ mod tests {
                 agents: vec![agent("planner")],
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "svc".into(),
-                prefix: LinePrefix::plain("svc"),
-            },
+            LinePrefix::plain("svc"),
         );
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
     }
@@ -529,16 +585,16 @@ mod tests {
                 agents: vec![planner],
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "svc".into(),
-                prefix: LinePrefix::plain("svc"),
-            },
+            LinePrefix::plain("svc"),
         )
-        .with_skill_prep(skill_prep);
+        .with_skill_prep(skill_prep)
+        .with_naming_clock(fixed_clock());
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         // The resolved skill was staged (as a unit) FLAT under the per-fire scratch
         // dir's plugin subdir, with the namespaced name flattened (`/` → `-`).
-        let staged = dir.path().join("scratch/svc-0/plugin/skills/code-review");
+        let staged = dir
+            .path()
+            .join(format!("scratch/{FIXED_NAME}/plugin/skills/code-review"));
         assert!(staged.exists(), "expected staged skill at {staged:?}");
         // Nothing was written under the working dir.
         assert!(!dir.path().join(".claude/skills/code/review").exists());
@@ -571,10 +627,7 @@ mod tests {
         base.extra_env.insert("BASE_ONLY".into(), "kept".into());
 
         for scratch in [
-            ScratchPolicy::PerRunSubdir {
-                prefix: "svc".into(),
-                counter: AtomicU64::new(0),
-            },
+            ScratchPolicy::PerRunSubdir { manual: false },
             ScratchPolicy::CallerPrepared,
         ] {
             let runner = ServiceRunner::with_scratch_policy(
@@ -657,10 +710,7 @@ mod tests {
                 agents: vec![agent("coder")],
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "svc".into(),
-                prefix: LinePrefix::plain("svc"),
-            },
+            LinePrefix::plain("svc"),
         );
         let rec = Arc::new(Rec(Mutex::new(Vec::new())));
         let base = base_in(&dir).with_report(ReportHandle::new(rec.clone(), "svc"));
@@ -695,10 +745,7 @@ mod tests {
         }
 
         for scratch in [
-            ScratchPolicy::PerRunSubdir {
-                prefix: "svc".into(),
-                counter: AtomicU64::new(0),
-            },
+            ScratchPolicy::PerRunSubdir { manual: false },
             ScratchPolicy::CallerPrepared,
         ] {
             let dir = TempDir::new().unwrap();
@@ -755,10 +802,7 @@ mod tests {
         // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
         // so the same lines flow to the console — the parity proof.
         for scratch in [
-            ScratchPolicy::PerRunSubdir {
-                prefix: "svc".into(),
-                counter: AtomicU64::new(0),
-            },
+            ScratchPolicy::PerRunSubdir { manual: false },
             ScratchPolicy::CallerPrepared,
         ] {
             let dir = TempDir::new().unwrap();
@@ -827,10 +871,7 @@ mod tests {
                 agents: Vec::new(),
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "svc".into(),
-                prefix: LinePrefix::plain("svc"),
-            },
+            LinePrefix::plain("svc"),
         )
         .with_sink(Arc::clone(&sink))
         .with_narration(Some(afkd_engine::log::CapturedOutput {
@@ -862,7 +903,10 @@ mod tests {
     }
 
     #[test]
-    fn fresh_token_each_fire() {
+    fn same_second_fires_disambiguate_by_the_ms_conflict_rule() {
+        // §5 conflict rule: two fires in the same second (a fixed naming clock) mint
+        // the natural name first, then — its dir now existing — the `-<ms>` fallback,
+        // so each fire still gets a fresh, distinct scratch dir without a counter.
         let dir = TempDir::new().unwrap();
         let runner = ServiceRunner::new(
             Arc::new(MockWorker::new()),
@@ -878,14 +922,111 @@ mod tests {
                 agents: Vec::new(),
                 env: Vec::new(),
             },
-            ServiceLabels {
-                token_prefix: "svc".into(),
-                prefix: LinePrefix::plain("svc"),
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock());
+        runner.run_once(&base_in(&dir));
+        runner.run_once(&base_in(&dir));
+        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
+        assert!(dir.path().join(format!("scratch/{FIXED_NAME_MS}")).exists());
+    }
+
+    #[test]
+    fn a_manual_fire_puts_m_in_the_attempt_slot_and_interval_does_not() {
+        // §6a: the manual `t` trigger's `PerRunSubdir { manual: true }` mints a `…-m`
+        // leaf; the keyless interval trigger mints the bare `<yymmdd>-<hhmmss>` with no
+        // suffix — the proof the manual-vs-scheduled signal reaches the naming layer.
+        let dir = TempDir::new().unwrap();
+        let def = || ServiceDef {
+            on_trigger: vec![Step::RunCmd {
+                cmd: "true".into(),
+                timeout: None,
+                detached: false,
+            }],
+            workflows: Vec::new(),
+            agents: Vec::new(),
+            env: Vec::new(),
+        };
+        let manual = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            def(),
+            ScratchPolicy::PerRunSubdir { manual: true },
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock());
+        manual.run_once(&base_in(&dir));
+        assert!(dir.path().join(format!("scratch/{FIXED_NAME}-m")).exists());
+        // The interval trigger, same instant, mints the suffix-less name.
+        let interval = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            def(),
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock());
+        interval.run_once(&base_in(&dir));
+        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
+    }
+
+    #[test]
+    fn a_run_log_sibling_is_written_next_to_the_scratch_dir_not_nested() {
+        // §3/§4: with a `RunFileTee` wired, a keyless fire opens `<name>.log` as a
+        // SIBLING of the scratch dir (never inside it) and tees the run's narration +
+        // `run_cmd` output into it, carrying the same per-service stamping.
+        use afkd_engine::log::{stdio_sink, RunFileTee, StampingSink};
+        let dir = TempDir::new().unwrap();
+        let tee = Arc::new(RunFileTee::new(stdio_sink()));
+        let sink: Arc<dyn afkd_engine::log::LogSink> = Arc::new(StampingSink::new(
+            fixed_clock(),
+            Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
+        ));
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::RunCmd {
+                    cmd: "true".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
             },
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_sink(Arc::clone(&sink))
+        .with_narration(Some(afkd_engine::log::CapturedOutput {
+            sink: Arc::clone(&sink),
+            prefix: Arc::from(&b"[svc] "[..]),
+        }))
+        .with_run_log(Some(Arc::clone(&tee)));
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+
+        let scratch = dir.path().join(format!("scratch/{FIXED_NAME}"));
+        let log = dir.path().join(format!("scratch/{FIXED_NAME}.log"));
+        assert!(scratch.is_dir(), "the run scratch dir exists");
+        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
+        // The log is a sibling, NOT nested inside the scratch dir.
+        assert!(!scratch.join(format!("{FIXED_NAME}.log")).exists());
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            body.contains("run_cmd: true"),
+            "the run's `run_cmd` narration was teed to the file: {body:?}"
         );
-        runner.run_once(&base_in(&dir));
-        runner.run_once(&base_in(&dir));
-        assert!(dir.path().join("scratch/svc-0").exists());
-        assert!(dir.path().join("scratch/svc-1").exists());
+        // The file rides the per-service stamping (tee sits below `StampingSink`).
+        assert!(
+            body.contains("260626 17:42:09"),
+            "file lines carry the stamp"
+        );
+        // The tee is cleared at run end: a later line does not reach the closed file.
+        let before = body.len();
+        sink.write_line(afkd_engine::log::LogStream::Stdout, b"[svc] after\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().len(), before);
     }
 }

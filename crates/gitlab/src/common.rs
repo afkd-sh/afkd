@@ -14,7 +14,12 @@
 //! divergence from Gitea's login-only `me: &str`.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use afkd_engine::log::RunFileTee;
+use afkd_engine::logclock::LogClock;
+use afkd_engine::runname::{run_name, RunKind};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Project, User};
 use crate::settings::{GitlabConfig, LifecycleAction};
@@ -72,22 +77,51 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Reduce a unit key to a slug safe for a scratch dir / run token name.
-pub fn sanitize(key: &str) -> String {
-    let slug: String = key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '-'
+/// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
+/// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second
+/// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the bare
+/// issue/mr number (already filesystem-safe); `kind` is the per-trigger constant.
+pub fn unit_run_name(
+    clock: &dyn LogClock,
+    scratch_root: &Path,
+    kind: &'static str,
+    id: String,
+    attempt: u32,
+) -> String {
+    run_name(
+        clock.now_local(),
+        &RunKind::Unit { kind, id, attempt },
+        |candidate| scratch_root.join(candidate).exists(),
+    )
+}
+
+/// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
+/// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
+/// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
+/// attempt end even on a fault. A no-op when no tee is wired (interactive/`validate`/
+/// `doctor`) or the file cannot be created (best-effort — a run is never faulted by a
+/// missing transcript).
+pub struct RunFileLog<'a>(Option<&'a RunFileTee>);
+
+impl<'a> RunFileLog<'a> {
+    /// Open and install this attempt's `<name>.log` into `tee`, if a tee is wired.
+    pub fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &Path, name: &str) -> Self {
+        if let Some(tee) = tee {
+            let path = scratch_root.join(format!("{name}.log"));
+            if let Ok(file) = std::fs::File::create(&path) {
+                tee.install(Box::new(file));
+                return Self(Some(tee));
             }
-        })
-        .collect();
-    if slug.is_empty() {
-        "unit".to_string()
-    } else {
-        slug
+        }
+        Self(None)
+    }
+}
+
+impl Drop for RunFileLog<'_> {
+    fn drop(&mut self) {
+        if let Some(tee) = self.0 {
+            tee.clear();
+        }
     }
 }
 
@@ -276,11 +310,5 @@ mod tests {
             a,
             crate::client::Action::State { event, .. } if event == "close"
         )));
-    }
-
-    #[test]
-    fn sanitize_slugifies_unit_keys() {
-        assert_eq!(sanitize("group/widgets#4"), "group-widgets-4");
-        assert_eq!(sanitize(""), "unit");
     }
 }

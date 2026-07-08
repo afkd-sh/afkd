@@ -79,6 +79,12 @@ pub(crate) struct BuiltTrigger {
     // (ADR-0026): the trigger is shared across re-arms.
     pub(crate) trigger: Arc<dyn Trigger + Send + Sync>,
     pub(crate) prepares_scratch: bool,
+    /// Whether this is the manual `t` trigger (ADR-0050 §6a): the pure naming-layer
+    /// signal the wiring hands the keyless [`ScratchPolicy::PerRunSubdir`] so a manual
+    /// fire's run name carries `-m` in the attempt slot. Only [`manual_trigger_factory`]
+    /// sets `true`; every scheduled/vendor trigger leaves it `false`. The claim/dedup
+    /// path is untouched.
+    pub(crate) manual: bool,
     /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
     /// `monthly` day-of-month overshoot, ADR-0048), with an **empty** `file` — stamped
     /// with the root config path at the `collect_wiring_errors` seam, exactly as the
@@ -105,6 +111,16 @@ pub(crate) struct ServiceCtx {
     /// observer-bound handle under `run -i` so a trigger's own non-fire diagnostics
     /// reach the dashboard.
     pub(crate) report: afkd_engine::report::ReportHandle,
+    /// The civil-time clock a vendor `CallerPrepared` trigger mints its per-run dir
+    /// names against (ADR-0050 §5): the same shared [`SystemLogClock`] the sink stamps
+    /// with, so a run's dir name and its log stamps read one instant. The vendor
+    /// triggers take the engine's `Arc<dyn LogClock>` (staying hermetic — they name no
+    /// tz library).
+    pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
+    /// The per-run file-log tee (ADR-0050 §4) a vendor `CallerPrepared` trigger installs
+    /// each fire's `<name>.log` into. `Some` on the headless service path, `None`
+    /// interactive/`validate`/`doctor`.
+    pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
 }
 
 /// The `kind → provider` map. The only vendor-aware place in the system;
@@ -229,6 +245,7 @@ fn interval_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(IntervalTrigger::new(every, base)),
         prepares_scratch: false,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -253,6 +270,7 @@ fn daily_trigger_factory(
             base,
         )),
         prepares_scratch: false,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -280,6 +298,7 @@ fn hourly_trigger_factory(
             base,
         )),
         prepares_scratch: false,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -318,6 +337,7 @@ fn monthly_trigger_factory(
             base,
         )),
         prepares_scratch: false,
+        manual: false,
         warnings,
     })
 }
@@ -370,6 +390,7 @@ fn watch_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: false,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -390,6 +411,8 @@ fn manual_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(ManualTrigger::new(Box::new(ManualGate::new()), base)),
         prepares_scratch: false,
+        // The one `true`: the manual `t` naming signal (ADR-0050 §6a).
+        manual: true,
         warnings: Vec::new(),
     })
 }
@@ -446,10 +469,13 @@ fn trello_trigger_factory(
     // wrapping `StampingSink` prepends (the `eprintln!`-to-`StdioSink` routing is otherwise
     // as before).
     .with_sink(Arc::clone(&ctx.sink))
-    .with_report(ctx.report.clone());
+    .with_report(ctx.report.clone())
+    .with_naming_clock(Arc::clone(&ctx.naming_clock))
+    .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -470,10 +496,16 @@ fn gitea_issue_trigger_factory(
             // Route the trigger's own diagnostics to the service scrollback + a non-fire
             // status signal, exactly as the Trello factory does.
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -491,10 +523,16 @@ fn gitea_pr_review_trigger_factory(
     let trigger =
         GiteaPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -513,10 +551,16 @@ fn gitlab_issue_trigger_factory(
     let trigger =
         GitlabIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -534,10 +578,16 @@ fn gitlab_mr_review_trigger_factory(
     let trigger =
         GitlabMrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -555,10 +605,16 @@ fn github_issue_trigger_factory(
     let trigger =
         GithubIssueTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -576,10 +632,16 @@ fn github_pr_review_trigger_factory(
     let trigger =
         GithubPrReviewTrigger::new(Box::new(client), &cfg, &ctx.root, ctx.scratch_root.clone())
             .with_sink(Arc::clone(&ctx.sink))
-            .with_report(ctx.report.clone());
+            .with_report(ctx.report.clone())
+            // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
+            // mints its kind-bearing leaf names off the shared clock and opens each
+            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            .with_naming_clock(Arc::clone(&ctx.naming_clock))
+            .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
+        manual: false,
         warnings: Vec::new(),
     })
 }
@@ -717,6 +779,8 @@ mod tests {
             service_name: service.to_string(),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
+            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+            run_log: None,
         }
     }
 
@@ -885,6 +949,8 @@ mod tests {
             service_name: "selfupdate".to_string(),
             sink: afkd_engine::log::stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
+            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+            run_log: None,
         };
         let groups = ChildProcessGroups::new();
         // Scalar values (not the `settings` helper's whitespace lists) so `debounce`

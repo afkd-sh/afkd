@@ -23,7 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
+use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
@@ -32,8 +33,8 @@ use afkd_engine::trigger::Trigger;
 
 use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, panic_message, sanitize, unit_key, ENV_PR_BRANCH,
-    ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
+    apply_actions, claim_issue, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
+    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -63,7 +64,14 @@ pub struct GithubPrReviewTrigger {
     creds_env: BTreeMap<String, String>,
     sink: Arc<dyn LogSink>,
     report: ReportHandle,
+    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
+    naming_clock: Arc<dyn LogClock>,
+    /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
+    run_log: Option<Arc<RunFileTee>>,
 }
+
+/// The kind label this trigger stamps into a run name (ADR-0050 §5).
+const RUN_KIND: &str = "pr";
 
 impl GithubPrReviewTrigger {
     /// Build a trigger for `cfg`, talking to GitHub through `client`.
@@ -87,6 +95,8 @@ impl GithubPrReviewTrigger {
             creds_env: creds_env(cfg),
             sink: stdio_sink(),
             report: ReportHandle::noop(),
+            naming_clock: Arc::new(EpochLogClock),
+            run_log: None,
         }
     }
 
@@ -99,6 +109,21 @@ impl GithubPrReviewTrigger {
     /// Raise this trigger's own diagnostics as non-fire `service_error` signals.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
+        self
+    }
+
+    /// Set the civil-time clock the per-attempt run names are minted against
+    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
+    /// tests.
+    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
+        self.naming_clock = clock;
+        self
+    }
+
+    /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
+    /// (ADR-0050 §4).
+    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
+        self.run_log = run_log;
         self
     }
 
@@ -229,9 +254,18 @@ impl GithubPrReviewTrigger {
         unit: &Unit,
         n: u32,
     ) -> Signal {
-        let key = unit_key(&unit.repo, unit.number);
-        let scratch = self.prepare_scratch(unit, n);
-        let token = RunToken::new(format!("{}-{n}", sanitize(&key)));
+        // Mint the §5 run name (`…-pr-<number>-<attempt>`) once, shared by the dir and
+        // the run token; `unit_key` stays the claim identity, untouched (§6a).
+        let name = unit_run_name(
+            &*self.naming_clock,
+            &self.scratch_root,
+            RUN_KIND,
+            unit.number.to_string(),
+            n,
+        );
+        let scratch = self.prepare_scratch(unit, &name);
+        let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
+        let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env
@@ -248,9 +282,8 @@ impl GithubPrReviewTrigger {
         runner.run_once(&ctx)
     }
 
-    fn prepare_scratch(&self, unit: &Unit, n: u32) -> PathBuf {
-        let key = unit_key(&unit.repo, unit.number);
-        let dir = self.scratch_root.join(format!("{}-{n}", sanitize(&key)));
+    fn prepare_scratch(&self, unit: &Unit, name: &str) -> PathBuf {
+        let dir = self.scratch_root.join(name);
         let pr_dir = dir.join(PR_DIR);
         if let Err(e) = std::fs::create_dir_all(&pr_dir)
             .and_then(|()| {
@@ -258,6 +291,7 @@ impl GithubPrReviewTrigger {
             })
             .and_then(|()| std::fs::write(pr_dir.join(NUMBER_FILE), unit.number.to_string()))
         {
+            let key = unit_key(&unit.repo, unit.number);
             self.diagnose(&format!(
                 "afkd: github could not prepare scratch for {key}: {e}"
             ));
@@ -639,6 +673,60 @@ mod tests {
             std::fs::read_to_string(base.scratch_dir.join(PR_DIR).join(NUMBER_FILE)).unwrap(),
             "7"
         );
+    }
+
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    struct FixedClock(afkd_engine::logclock::StampTime);
+    impl afkd_engine::logclock::LogClock for FixedClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_run_mints_the_grammar_name_and_a_sibling_log() {
+        // ADR-0050 §3/§5: a PR attempt mints `<yymmdd>-<hhmmss>-pr-<n>-<attempt>` as its
+        // scratch dir with a matching `<name>.log` SIBLING next to it (never nested).
+        let tmp = TempDir::new().unwrap();
+        let scratch_root = tmp.path().join("scratch");
+        std::fs::create_dir_all(&scratch_root).unwrap();
+        let client = Arc::new(MockClient::new("me"));
+        let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+            afkd_engine::log::stdio_sink(),
+        ));
+        let clock = FixedClock(afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 7,
+            day: 8,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        });
+        let trigger = GithubPrReviewTrigger::new(
+            Box::new(Arc::clone(&client)),
+            &cfg("acme/widgets"),
+            tmp.path().join("work"),
+            &scratch_root,
+        )
+        .with_naming_clock(Arc::new(clock))
+        .with_run_log(Some(Arc::clone(&tee)));
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec!["fix".into()],
+        };
+
+        trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let dir = scratch_root.join("260708-093000-pr-7-1");
+        let log = scratch_root.join("260708-093000-pr-7-1.log");
+        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
+        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
+        assert!(!dir.join("260708-093000-pr-7-1.log").exists());
+        assert_eq!(runner.seen()[0].scratch_dir, dir);
     }
 
     #[test]

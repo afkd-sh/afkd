@@ -24,8 +24,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
+use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
+use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
@@ -124,7 +126,14 @@ pub struct TrelloTrigger {
     /// `service_error` so the dashboard card reads visibly non-idle. The no-op handle
     /// headless, the observer-bound handle under `run -i`.
     report: ReportHandle,
+    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
+    naming_clock: Arc<dyn LogClock>,
+    /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
+    run_log: Option<Arc<RunFileTee>>,
 }
+
+/// The kind label this trigger stamps into a run name (ADR-0050 §5).
+const RUN_KIND: &str = "card";
 
 impl TrelloTrigger {
     /// Build a trigger for `cfg`, talking to the board through `board`.
@@ -162,7 +171,24 @@ impl TrelloTrigger {
             // wiring stamps the real per-service destinations via the builders below.
             sink: stdio_sink(),
             report: ReportHandle::noop(),
+            naming_clock: Arc::new(EpochLogClock),
+            run_log: None,
         }
+    }
+
+    /// Set the civil-time clock the per-attempt run names are minted against
+    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
+    /// tests.
+    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
+        self.naming_clock = clock;
+        self
+    }
+
+    /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
+    /// (ADR-0050 §4).
+    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
+        self.run_log = run_log;
+        self
     }
 
     /// Route this trigger's own diagnostics into `sink` — the per-service scrollback
@@ -356,8 +382,20 @@ impl TrelloTrigger {
         comments: &[Comment],
         n: u32,
     ) -> Signal {
-        let scratch = self.prepare_scratch(card, comments, n);
-        let token = RunToken::new(format!("{}-{n}", sanitize(&card.id)));
+        // Mint the §5 run name (`…-card-<id>-<attempt>`) once, shared by the dir and the
+        // run token; the card id is slugified for a filesystem-safe path component.
+        let name = run_name(
+            self.naming_clock.now_local(),
+            &RunKind::Unit {
+                kind: RUN_KIND,
+                id: sanitize(&card.id),
+                attempt: n,
+            },
+            |candidate| self.scratch_root.join(candidate).exists(),
+        );
+        let scratch = self.prepare_scratch(card, comments, &name);
+        let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
+        let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env
@@ -376,10 +414,8 @@ impl TrelloTrigger {
     /// Create the scratch directory and write the task text into it. The card id
     /// now travels only via [`ENV_CARD_ID`], so no `card/id` file is written.
     /// Best-effort: a write failure is logged and surfaces later as a step fault.
-    fn prepare_scratch(&self, card: &Card, comments: &[Comment], n: u32) -> PathBuf {
-        let dir = self
-            .scratch_root
-            .join(format!("{}-{n}", sanitize(&card.id)));
+    fn prepare_scratch(&self, card: &Card, comments: &[Comment], name: &str) -> PathBuf {
+        let dir = self.scratch_root.join(name);
         if let Err(e) = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, comments)))
         {
@@ -472,6 +508,36 @@ fn sanitize(id: &str) -> String {
         "card".to_string()
     } else {
         slug
+    }
+}
+
+/// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
+/// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
+/// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
+/// attempt end even on a fault. A no-op when no tee is wired (interactive/`validate`/
+/// `doctor`) or the file cannot be created (best-effort — a run is never faulted by a
+/// missing transcript).
+struct RunFileLog<'a>(Option<&'a RunFileTee>);
+
+impl<'a> RunFileLog<'a> {
+    /// Open and install this attempt's `<name>.log` into `tee`, if a tee is wired.
+    fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &std::path::Path, name: &str) -> Self {
+        if let Some(tee) = tee {
+            let path = scratch_root.join(format!("{name}.log"));
+            if let Ok(file) = std::fs::File::create(&path) {
+                tee.install(Box::new(file));
+                return Self(Some(tee));
+            }
+        }
+        Self(None)
+    }
+}
+
+impl Drop for RunFileLog<'_> {
+    fn drop(&mut self) {
+        if let Some(tee) = self.0 {
+            tee.clear();
+        }
     }
 }
 
@@ -1827,6 +1893,59 @@ mod tests {
         assert_eq!(base.working_dir, h._tmp.path().join("work"));
     }
 
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    struct FixedClock(afkd_engine::logclock::StampTime);
+    impl afkd_engine::logclock::LogClock for FixedClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_run_mints_the_grammar_name_and_a_sibling_log() {
+        // ADR-0050 §3/§5: a card attempt mints `<yymmdd>-<hhmmss>-card-<id>-<attempt>`
+        // as its scratch dir with a matching `<name>.log` SIBLING (never nested).
+        let tmp = TempDir::new().unwrap();
+        let scratch_root = tmp.path().join("scratch");
+        std::fs::create_dir_all(&scratch_root).unwrap();
+        let board = Arc::new(MockBoard::new());
+        let tee = Arc::new(RunFileTee::new(afkd_engine::log::stdio_sink()));
+        let clock = FixedClock(afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 7,
+            day: 8,
+            hour: 6,
+            minute: 52,
+            second: 12,
+            millis: 0,
+        });
+        let trigger = TrelloTrigger::new(
+            Box::new(Arc::clone(&board)),
+            &cfg(1, vec![], vec![], vec![]),
+            tmp.path().join("work"),
+            &scratch_root,
+            "me",
+        )
+        .with_naming_clock(Arc::new(clock))
+        .with_run_log(Some(Arc::clone(&tee)));
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let card = Card {
+            id: "6a4dd5de".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+            checklists: Vec::new(),
+        };
+
+        trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+
+        let dir = scratch_root.join("260708-065212-card-6a4dd5de-1");
+        let log = scratch_root.join("260708-065212-card-6a4dd5de-1.log");
+        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
+        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
+        assert!(!dir.join("260708-065212-card-6a4dd5de-1.log").exists());
+        assert_eq!(runner.seen()[0].scratch_dir, dir);
+    }
+
     #[test]
     fn brief_file_contains_description_and_new_comment() {
         // A non-empty comment set surfaces in the written brief: the standing
@@ -2290,10 +2409,12 @@ mod tests {
         // A scratch-prep failure surfaces the same way: one captured line + one
         // service_error. Force the failure by planting a FILE where the per-attempt
         // scratch directory must be created, so `create_dir_all` faults.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let scratch_root = h._tmp.path().join("scratch");
-        std::fs::create_dir_all(&scratch_root).unwrap();
-        std::fs::write(scratch_root.join("card1-1"), b"blocker").unwrap();
+        let mut h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        // Poison the scratch root: point it under an existing regular file so
+        // `create_dir_all` faults (ENOTDIR), independent of the §5 run name.
+        let file = h._tmp.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        h.trigger.scratch_root = file.join("scratch");
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),

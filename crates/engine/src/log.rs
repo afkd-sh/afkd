@@ -25,7 +25,7 @@
 //! stays pure.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
 
@@ -158,6 +158,68 @@ impl LogSink for StampingSink {
         }
         for chunk in line.split_inclusive(|&b| b == b'\n') {
             self.stamp_one(stream, chunk);
+        }
+    }
+}
+
+/// A per-service tee that fans every line to the service's `primary` sink **and**,
+/// when one is installed, to the **current run's** file (ADR-0050 §4).
+///
+/// The sink minted at wiring is per *service* (one `Arc<dyn LogSink>` wrapped once by
+/// [`StampingSink`]), but the file log is per *run*: so the tee sits **below** the
+/// stamping decorator (`StampingSink(clock, RunFileTee(primary))`) and its file handle
+/// is **re-pointed each fire** at the exact seam that mints the per-run scratch dir —
+/// [`install`](Self::install) opens the run's `<name>.log`, [`clear`](Self::clear)
+/// closes it at run end. Because services fire serially, the interior-mutable "current
+/// file" has a clean single-writer lifetime. Sitting below the stamp means the file
+/// receives already-stamped lines, so a `.log` line carries the same
+/// `yymmdd hh:mm:ss.sss` prefix as the console.
+///
+/// The `File` itself is created by the dir-minting seam (which owns `std::fs`); this
+/// decorator only takes a `Box<dyn Write + Send>`, keeping the engine free of
+/// `std::fs::File`. Best-effort throughout: a write/flush error is ignored (a broken
+/// file never faults a fire), and a poisoned lock drops the line rather than panicking —
+/// the same contract every other sink honours.
+pub struct RunFileTee {
+    primary: Arc<dyn LogSink>,
+    file: Mutex<Option<Box<dyn Write + Send>>>,
+}
+
+impl RunFileTee {
+    /// Wrap `primary` (the service's real destination) with a tee whose per-run file
+    /// starts empty — installed per fire by [`install`](Self::install).
+    pub fn new(primary: Arc<dyn LogSink>) -> Self {
+        Self {
+            primary,
+            file: Mutex::new(None),
+        }
+    }
+
+    /// Point the tee at this run's file `writer`, so every subsequent line is also
+    /// written to it until [`clear`](Self::clear). A poisoned lock is recovered
+    /// (best-effort), since dropping a stale writer is harmless.
+    pub fn install(&self, writer: Box<dyn Write + Send>) {
+        *self.file.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);
+    }
+
+    /// Drop the current run's file writer (closing the handle), so lines fan only to
+    /// the primary sink again. Called at run end via the seam's RAII guard.
+    pub fn clear(&self) {
+        *self.file.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+impl LogSink for RunFileTee {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // Always the primary destination first (console/TUI ring), byte-for-byte.
+        self.primary.write_line(stream, line);
+        // Then, if a run's file is installed, tee the same bytes to it. Best-effort:
+        // a poisoned lock or a write/flush error drops the line, never faulting a fire.
+        if let Ok(mut guard) = self.file.lock() {
+            if let Some(writer) = guard.as_mut() {
+                let _ = writer.write_all(line);
+                let _ = writer.flush();
+            }
         }
     }
 }
@@ -450,6 +512,74 @@ mod tests {
         assert_eq!(lines[0].1, b"[svc] tool result: 167-a\n".to_vec());
         assert_eq!(lines[1].1, b"[svc] 168-b\n".to_vec());
         assert_eq!(lines[2].1, b"[svc] 169-c\n".to_vec());
+    }
+
+    /// A `Write` sink over a shared byte buffer, so a test can read back what the
+    /// tee's installed file received.
+    #[derive(Clone)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// §4: a line fans to BOTH the primary sink and the installed run file; after
+    /// `clear` the file no longer receives lines while the primary still does.
+    #[test]
+    fn tee_fans_to_primary_and_the_installed_file_until_cleared() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let tee = RunFileTee::new(Arc::clone(&rec) as _);
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+
+        tee.write_line(LogStream::Stdout, b"[svc] one\n");
+        // Both the primary recorder and the file buffer saw the line.
+        assert_eq!(rec.lines()[0].1, b"[svc] one\n".to_vec());
+        assert_eq!(&*buf.lock().unwrap(), b"[svc] one\n");
+
+        // After clear the file is detached; the primary keeps receiving.
+        tee.clear();
+        tee.write_line(LogStream::Stdout, b"[svc] two\n");
+        assert_eq!(rec.lines().len(), 2);
+        assert_eq!(
+            &*buf.lock().unwrap(),
+            b"[svc] one\n",
+            "cleared file gets no more"
+        );
+    }
+
+    /// §4: with the `StampingSink(clock, RunFileTee(primary))` stack, the file bytes
+    /// carry the same `yymmdd hh:mm:ss.sss` stamp as the console — proving the tee
+    /// sits BELOW the stamping decorator.
+    #[test]
+    fn a_teed_file_receives_already_stamped_lines() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let tee = Arc::new(RunFileTee::new(Arc::clone(&rec) as _));
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+        let stamping = StampingSink::new(
+            Arc::new(FixedClock(fixed())),
+            Arc::clone(&tee) as Arc<dyn LogSink>,
+        );
+
+        stamping.write_line(LogStream::Stdout, b"[svc] hi\n");
+        assert_eq!(&*buf.lock().unwrap(), b"260626 17:42:09.123 [svc] hi\n");
+        assert_eq!(rec.lines()[0].1, b"260626 17:42:09.123 [svc] hi\n".to_vec());
+    }
+
+    /// The tee with no file installed is a transparent pass-through to the primary —
+    /// the headless-before-a-fire and any-fault state.
+    #[test]
+    fn tee_without_a_file_is_a_pass_through() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let tee = RunFileTee::new(Arc::clone(&rec) as _);
+        tee.write_line(LogStream::Stderr, b"[svc] x\n");
+        assert_eq!(rec.lines()[0], (LogStream::Stderr, b"[svc] x\n".to_vec()));
     }
 
     /// Open question 2: the stream does not affect the stamp — both get it.

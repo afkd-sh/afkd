@@ -29,6 +29,9 @@
 //!   capturing sink routes lines off the terminal into a scrollback buffer. Defined
 //!   here (not `system`) so the supervisor's fault diagnostics can route through it
 //!   too while the crate stays OS-free.
+//! - [`runname`] — the run-name grammar (leaf, ADR-0050 §5): the single builder
+//!   both run-minting seam families call so keyless, manual, and unit-driven names
+//!   never drift. Pure over a [`logclock::StampTime`] + an `exists` predicate.
 //! - [`context`] — the [`context::RunContext`] threaded through a run, plus
 //!   literal path resolution (leaf; carries a [`report::ReportHandle`]).
 //! - [`sandbox`] — the confinement **carriage** seam (ADR-0011 §6/§7): the opaque
@@ -92,6 +95,7 @@ pub mod process;
 pub mod readiness;
 pub mod recover;
 pub mod report;
+pub mod runname;
 pub mod sandbox;
 pub mod schedule;
 pub mod signal;

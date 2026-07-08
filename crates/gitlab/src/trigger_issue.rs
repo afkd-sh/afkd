@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
+use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
@@ -30,8 +31,9 @@ use afkd_engine::trigger::Trigger;
 
 use crate::client::{GitlabClient, GitlabError, Issue, ItemKind, Project, User};
 use crate::common::{
-    apply_actions, claim_item, creds_env, panic_message, sanitize, unit_key, CLAIMED_LABEL,
-    ENV_ISSUE_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_item, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
+    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE,
+    TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -63,7 +65,14 @@ pub struct GitlabIssueTrigger {
     /// The status-signal destination for those diagnostics (a non-fire
     /// `service_error`). Stamped via [`with_report`](Self::with_report).
     report: ReportHandle,
+    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
+    naming_clock: Arc<dyn LogClock>,
+    /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
+    run_log: Option<Arc<RunFileTee>>,
 }
+
+/// The kind label this trigger stamps into a run name (ADR-0050 §5).
+const RUN_KIND: &str = "issue";
 
 impl GitlabIssueTrigger {
     /// Build a trigger for `cfg`, talking to GitLab through `client`.
@@ -90,7 +99,24 @@ impl GitlabIssueTrigger {
             creds_env: creds_env(cfg),
             sink: stdio_sink(),
             report: ReportHandle::noop(),
+            naming_clock: Arc::new(EpochLogClock),
+            run_log: None,
         }
+    }
+
+    /// Set the civil-time clock the per-attempt run names are minted against
+    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
+    /// tests.
+    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
+        self.naming_clock = clock;
+        self
+    }
+
+    /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
+    /// (ADR-0050 §4).
+    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
+        self.run_log = run_log;
+        self
     }
 
     /// Route this trigger's own diagnostics into `sink`. The headless default is
@@ -256,9 +282,18 @@ impl GitlabIssueTrigger {
         unit: &Unit,
         n: u32,
     ) -> Signal {
-        let key = unit_key(&self.project, unit.iid);
-        let scratch = self.prepare_scratch(unit, n);
-        let token = RunToken::new(format!("{}-{n}", sanitize(&key)));
+        // Mint the §5 run name (`…-issue-<iid>-<attempt>`) once, shared by the dir and
+        // the run token; `unit_key` stays the claim identity, untouched (§6a).
+        let name = unit_run_name(
+            &*self.naming_clock,
+            &self.scratch_root,
+            RUN_KIND,
+            unit.iid.to_string(),
+            n,
+        );
+        let scratch = self.prepare_scratch(unit, &name);
+        let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
+        let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env
@@ -275,14 +310,14 @@ impl GitlabIssueTrigger {
 
     /// Create the scratch directory and write the task brief + issue iid into it.
     /// Best-effort: a write failure is logged and surfaces later as a fault.
-    fn prepare_scratch(&self, unit: &Unit, n: u32) -> PathBuf {
-        let key = unit_key(&self.project, unit.iid);
-        let dir = self.scratch_root.join(format!("{}-{n}", sanitize(&key)));
+    fn prepare_scratch(&self, unit: &Unit, name: &str) -> PathBuf {
+        let dir = self.scratch_root.join(name);
         let issue_dir = dir.join(ISSUE_DIR);
         if let Err(e) = std::fs::create_dir_all(&issue_dir)
             .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(&unit.title, &unit.body)))
             .and_then(|()| std::fs::write(issue_dir.join(NUMBER_FILE), unit.iid.to_string()))
         {
+            let key = unit_key(&self.project, unit.iid);
             self.diagnose(&format!(
                 "afkd: gitlab could not prepare scratch for {key}: {e}"
             ));
@@ -757,6 +792,54 @@ mod tests {
         assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
     }
 
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    struct FixedClock(afkd_engine::logclock::StampTime);
+    impl afkd_engine::logclock::LogClock for FixedClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_run_mints_the_grammar_name_and_a_sibling_log() {
+        // ADR-0050 §3/§5: an issue attempt mints `<yymmdd>-<hhmmss>-issue-<iid>-<attempt>`
+        // as its scratch dir with a matching `<name>.log` SIBLING (never nested).
+        let tmp = TempDir::new().unwrap();
+        let scratch_root = tmp.path().join("scratch");
+        std::fs::create_dir_all(&scratch_root).unwrap();
+        let client = Arc::new(MockClient::new(1, "me"));
+        let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+            afkd_engine::log::stdio_sink(),
+        ));
+        let clock = FixedClock(afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 7,
+            day: 8,
+            hour: 10,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        });
+        let trigger = GitlabIssueTrigger::new(
+            Box::new(Arc::clone(&client)),
+            &cfg("group/widgets", 1, vec![], vec![], vec![]),
+            tmp.path().join("work"),
+            &scratch_root,
+        )
+        .with_naming_clock(Arc::new(clock))
+        .with_run_log(Some(Arc::clone(&tee)));
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        trigger.run_one_attempt(&runner, &StopToken::new(), &unit(11), 1);
+
+        let dir = scratch_root.join("260708-100000-issue-11-1");
+        let log = scratch_root.join("260708-100000-issue-11-1.log");
+        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
+        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
+        assert!(!dir.join("260708-100000-issue-11-1.log").exists());
+        assert_eq!(runner.seen()[0].scratch_dir, dir);
+    }
+
     #[test]
     fn a_scratch_prep_failure_is_diagnosed() {
         // `prepare_scratch` is best-effort: if the scratch tree cannot be created (here the
@@ -769,7 +852,9 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         h.trigger.scratch_root = file.join("scratch");
 
-        let dir = h.trigger.prepare_scratch(&unit(4), 1);
+        let dir = h
+            .trigger
+            .prepare_scratch(&unit(4), "260708-090000-issue-4-1");
 
         assert!(!dir.exists(), "the poisoned scratch dir was not created");
         assert!(

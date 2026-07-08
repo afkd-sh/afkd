@@ -78,6 +78,32 @@ impl StampTime {
         out[18] = b'0' + (m % 10) as u8;
         out
     }
+
+    /// The filesystem-safe `yymmdd` date component of a run name (ADR-0050 §5):
+    /// `yy` is the year mod 100, month and day each zero-padded to two digits, with
+    /// no colons or spaces (distinct from [`format`](Self::format), which is for log
+    /// stamps). Six ASCII digits.
+    pub fn date6(&self) -> String {
+        format!(
+            "{:02}{:02}{:02}",
+            self.year.rem_euclid(100),
+            self.month,
+            self.day
+        )
+    }
+
+    /// The filesystem-safe `hhmmss` time component of a run name (ADR-0050 §5): each
+    /// of hour/minute/second zero-padded to two digits, no colons or spaces. Six
+    /// ASCII digits.
+    pub fn time6(&self) -> String {
+        format!("{:02}{:02}{:02}", self.hour, self.minute, self.second)
+    }
+
+    /// The `mmm` millisecond component inserted after `hhmmss` under the run-name
+    /// conflict rule (ADR-0050 §5): the millisecond padded to exactly three digits.
+    pub fn millis3(&self) -> String {
+        format!("{:03}", self.millis % 1000)
+    }
 }
 
 /// Write a two-digit zero-padded decimal of `v % 100` into `out[at..at + 2]`.
@@ -103,6 +129,29 @@ pub trait LogClock: Send + Sync {
     /// the adapter resolves any clock/zone failure to a best-effort value rather
     /// than panicking, so a log line is never faulted by reading the clock.
     fn now_local(&self) -> StampTime;
+}
+
+/// A default [`LogClock`] returning a fixed sentinel instant. It exists so the
+/// engine-only run-name seams (the vendor triggers) can carry a naming clock field
+/// without depending on the system clock adapter (`afkd-system`, which owns the real
+/// [`SystemLogClock`]). Production always injects the real clock at the composition
+/// root; this default is only the never-injected fallback, so its exact instant is
+/// immaterial (a run name minted against it is still well-formed).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EpochLogClock;
+
+impl LogClock for EpochLogClock {
+    fn now_local(&self) -> StampTime {
+        StampTime {
+            year: 1970,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -163,5 +212,27 @@ mod tests {
         };
         assert_eq!(&t.format(), b"090305 09:05:03.004");
         assert_eq!(t.format().len(), 19);
+    }
+
+    /// The run-name components render fixed-width with no colons or spaces (ADR-0050
+    /// §5), distinct from the colon-bearing log stamp.
+    #[test]
+    fn run_name_components_are_filesystem_safe() {
+        let t = StampTime {
+            year: 2026,
+            month: 7,
+            day: 8,
+            hour: 9,
+            minute: 5,
+            second: 3,
+            millis: 42,
+        };
+        assert_eq!(t.date6(), "260708");
+        assert_eq!(t.time6(), "090503");
+        assert_eq!(t.millis3(), "042");
+        // No colon or space anywhere — safe as a path component.
+        for part in [t.date6(), t.time6(), t.millis3()] {
+            assert!(!part.contains(':') && !part.contains(' '));
+        }
     }
 }

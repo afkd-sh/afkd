@@ -53,8 +53,8 @@ use afkd_engine::worker::Worker;
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
-    probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceLabels, ServiceRunner,
-    SystemClock, SystemLogClock,
+    probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SystemClock,
+    SystemLogClock,
 };
 use afkd_tui::{SparkStyle, DEFAULT_SPARK_STYLE};
 
@@ -116,6 +116,14 @@ pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 /// (ADR-0019 §4, consistent with §2's read/write split). A call-site constant so
 /// the spelling lives in one place rather than being repeated inline.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
+
+/// The relative per-run scratch subdir under the service **root** (ADR-0050 §2/§6b):
+/// the persistent `<root>/.afkd/runs/<service-name>/` anchor each fire's per-run dir
+/// (and its `<name>.log` sibling) is created beneath — a named peer of
+/// `.afkd/worktrees/` (`WORKTREE_DIR`, ADR-0019), covered by the same `.afkd/` ignore
+/// line. Replaces the old ephemeral `temp_dir()/afkd/<service>` anchor so a finished
+/// run's workspace and transcript survive on disk.
+const RUNS_SUBDIR: &str = ".afkd/runs";
 
 /// The built-in interval trigger's kind (registered against
 /// [`engine::IntervalTrigger`](afkd_engine::trigger::IntervalTrigger) so even
@@ -383,6 +391,11 @@ fn build_service_trigger(
         service_name: service.name.clone(),
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
+        // The hermetic `validate`/`doctor` warning-collection path constructs the
+        // trigger only to read its warnings, never fires: a default naming clock and no
+        // file-log tee (ADR-0050).
+        naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+        run_log: None,
     };
     let built = factory(&service.trigger.settings, &ctx, process_groups)?;
     Ok(built.warnings)
@@ -1245,12 +1258,28 @@ fn build_service(
     //    branch is constructed by `validate`/`doctor` and dropped without emitting.
     // `stamp_clock` is therefore consumed only on the `None`-sink branch.
     let interactive = sink_for.is_some();
-    let sink: Arc<dyn afkd_engine::log::LogSink> = match sink_for {
-        Some(make) => make(&service.name),
-        None => Arc::new(afkd_engine::log::StampingSink::new(
-            Arc::clone(stamp_clock),
-            SupervisedService::stdio_sink(),
-        )),
+    // The per-run file-log tee (ADR-0050 §4), minted only on the headless service path.
+    // It sits BELOW the `StampingSink` (`StampingSink(clock, RunFileTee(StdioSink))`), so
+    // each run's `<name>.log` receives already-stamped lines; its handle is threaded to
+    // both dir-mint families to install/clear the file per fire. The interactive path
+    // (its `ChannelLogSink` feeds the TUI ring, ADR-0024) and the `validate`/`doctor`
+    // build get no tee — the file log is headless/service-path only (§4).
+    let (sink, run_log): (
+        Arc<dyn afkd_engine::log::LogSink>,
+        Option<Arc<afkd_engine::log::RunFileTee>>,
+    ) = match sink_for {
+        Some(make) => (make(&service.name), None),
+        None => {
+            let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+                SupervisedService::stdio_sink(),
+            ));
+            let sink: Arc<dyn afkd_engine::log::LogSink> =
+                Arc::new(afkd_engine::log::StampingSink::new(
+                    Arc::clone(stamp_clock),
+                    Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
+                ));
+            (sink, Some(tee))
+        }
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
@@ -1269,6 +1298,12 @@ fn build_service(
         service_name: service.name.clone(),
         sink: Arc::clone(&sink),
         report,
+        // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
+        // their per-run dir names and open their `<name>.log` with (ADR-0050): the same
+        // shared clock the sink stamps with, and the headless tee (`None` interactive/
+        // `validate`/`doctor`).
+        naming_clock: Arc::clone(stamp_clock),
+        run_log: run_log.clone(),
     };
     // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
@@ -1389,15 +1424,18 @@ fn build_service(
             prefix,
         )
     } else {
-        ServiceRunner::new(
+        // The keyless path (interval/daily/hourly/watch/monthly and manual `t`): the
+        // manual signal (ADR-0050 §6a) rides `built.manual` set by the manual factory,
+        // so the naming layer emits `-m` for a manual fire and nothing for the others.
+        ServiceRunner::with_scratch_policy(
             Arc::clone(router),
             Arc::clone(process_groups),
             &service.root,
             def,
-            ServiceLabels {
-                token_prefix: service.name.clone(),
-                prefix,
+            ScratchPolicy::PerRunSubdir {
+                manual: built.manual,
             },
+            prefix,
         )
     }
     .with_sandboxes(registry.to_vec())
@@ -1436,7 +1474,13 @@ fn build_service(
         // with the worktree adapter, so the interpreter's tagged step start/result
         // lines and the real git-command lines ride the one stamped sink — on both
         // surfaces.
-        .with_narration(Some(narration));
+        .with_narration(Some(narration))
+        // The keyless run-name clock + file-log tee (ADR-0050): the same shared clock
+        // the sink stamps with (so a run's dir name and its log stamps read one
+        // instant), and the headless tee the `PerRunSubdir` path installs each fire's
+        // `<name>.log` into (`None` interactive/`validate`/`doctor`).
+        .with_naming_clock(Arc::clone(stamp_clock))
+        .with_run_log(run_log);
 
     Ok(SupervisedService {
         name: service.name.clone(),
@@ -1475,9 +1519,13 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
 }
 
 /// The per-service scratch root (the per-run/per-attempt subdir is created
-/// beneath it): `<tmp>/afkd/<service>`.
+/// beneath it): `<root>/.afkd/runs/<service>` (ADR-0050 §2/§6b). Anchored on the
+/// service's declared `root` (`work_dir`) — **not** the disposable per-run worktree
+/// copy (§2) — so a finished run's scratch dir and its `<name>.log` sibling persist on
+/// disk to be inspected, and the per-service segment keeps two services sharing a
+/// `root` from colliding on an identical run name (§6b).
 fn scratch_root(service: &Service) -> std::path::PathBuf {
-    std::env::temp_dir().join("afkd").join(&service.name)
+    service.root.join(RUNS_SUBDIR).join(&service.name)
 }
 
 /// Assemble the skill-preparation config the engine resolves/stages/grants an
@@ -2393,6 +2441,30 @@ mod tests {
             .root("afkd.conf")
             .load()
             .unwrap()
+    }
+
+    /// ADR-0050 §2/§6b: the per-service scratch anchor is the persistent
+    /// `<root>/.afkd/runs/<service>` (not `temp_dir()`), and two services sharing a
+    /// `root` get **distinct** `runs/<service>/` parents — the structural cross-service
+    /// isolation that keeps them from colliding on an identical run name.
+    #[test]
+    fn scratch_root_is_under_root_dot_afkd_runs_and_is_per_service() {
+        let config = load_src(
+            "service alpha {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n\
+             service beta {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n",
+        );
+        let alpha = &config.services[0];
+        let beta = &config.services[1];
+        assert_eq!(
+            scratch_root(alpha),
+            std::path::Path::new("/srv/shared/.afkd/runs/alpha")
+        );
+        assert_eq!(
+            scratch_root(beta),
+            std::path::Path::new("/srv/shared/.afkd/runs/beta")
+        );
+        // Same root, distinct per-service parents (§6b structural isolation).
+        assert_ne!(scratch_root(alpha), scratch_root(beta));
     }
 
     /// `spark_style` resolves each configured token to its style, defaults to
