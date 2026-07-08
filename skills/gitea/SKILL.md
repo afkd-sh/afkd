@@ -1,7 +1,7 @@
 ---
 name: gitea
-description: Read and post comments on the Gitea issue or pull request this run works on, read and post attachments on it, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to fetch a file a human attached (that is where a pasted screenshot or log lives, not in the comment text) so you can look at it, to reply once you have addressed feedback (the reply is what marks the round done), to attach an artifact back onto the issue/PR, and to open a PR linking back to the originating issue — not routine chatter.
-allowed-tools: Bash(*/post_comment.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_attachment.py *)
+description: Read and post comments on the Gitea issue or pull request this run works on, read and post attachments on it, ask a clarifying question that parks the issue until a human replies, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to fetch a file a human attached (that is where a pasted screenshot or log lives, not in the comment text) so you can look at it, to ask before implementing when the issue is genuinely ambiguous, to reply once you have addressed feedback (the reply is what marks the round done), to attach an artifact back onto the issue/PR, and to open a PR linking back to the originating issue — not routine chatter.
+allowed-tools: Bash(*/post_comment.py *), Bash(*/ask.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_attachment.py *)
 requires-executables: [python3, git]
 ---
 
@@ -24,6 +24,24 @@ rejects it and exits non-zero.
 !`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
 Pass `--issue N` to post to a different issue/PR than the active one.
+
+## Ask for clarification and park the run
+
+When an issue does not give you enough to implement it confidently — and reading
+the code and its comments has not resolved it — ask BEFORE doing the work. List
+your specific questions, then run the helper with them as its single argument
+(**substitute your real questions** for the placeholder):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/ask.py" "<REPLACE WITH YOUR QUESTIONS>"`
+
+In one step it posts your questions as a comment on the active issue **and** marks
+the run "needs input". afkd then **parks** the issue: it drops the claim, labels
+it `afkd/awaiting-reply`, and unassigns it — without closing it. When a human
+replies, afkd re-claims it on a later poll and a fresh run starts with the answer
+in the thread (read it with `list_comments.py`). After a successful call, **stop**
+— do not start implementing; the work resumes in the next run. Ask only about
+genuine ambiguities (unclear intent, a product decision, a missing acceptance
+criterion), not things the code would answer.
 
 ## Attachments
 
@@ -80,7 +98,8 @@ ADR-0017):
   `$AFKD_SCRATCH_DIR/issue/number`). `list_comments.py`/`post_comment.py` accept
   `--issue N` to override it for a different issue/PR.
 - `AFKD_SCRATCH_DIR` — additionally required by `fetch_attachment.py` (the
-  download destination).
+  download destination). `ask.py` writes its park marker at the service root
+  (`.afkd/needs-input`), not in scratch, so it needs no extra env.
 - `GITEA_PR_BASE` — the PR base branch, defaulting to `main`.
 
 ## Failure handling

@@ -69,6 +69,7 @@ fn cfg(
         on_pick,
         on_done,
         on_fail,
+        on_needs_input: Vec::new(),
     }
 }
 

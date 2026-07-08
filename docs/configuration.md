@@ -385,6 +385,7 @@ provider trigger; its token stays in the provider layer.
 | `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
+| `on_needs_input`| `{ <actions> }`   | optional extras when a run parks for a reply       |
 
 **Exactly one** of `repo` (a single `owner/name`) or `org` (every repo of an org)
 is required — naming neither or both is rejected. `author_me` is **not** a key
@@ -421,6 +422,39 @@ trigger gitea {
   on_fail { label_remove "afkd/working"; unassign }
 }
 ```
+
+**The clarification gate.** A run has a third outcome between finish and fail:
+when the issue is too ambiguous to implement, the agent can **ask first**. Give a
+worker the bundled `gitea` skill (see [Skills](#skills)); its **ask** action posts
+the agent's questions on the issue and writes the marker `.afkd/needs-input` at the
+service root. The trigger reads that marker at the end of the run and *parks* the
+issue instead of failing it — drops the claim, labels it `afkd/awaiting-reply`,
+unassigns, **without closing it**. The label is managed by the trigger itself, so
+the gate holds even with no `on_needs_input` block; `on_needs_input` is only for
+extras (a custom label, say). A parked issue is **re-claimed automatically on a
+later poll once a human replies** with a comment newer than the bot's last word —
+a fresh run starts with the answer in the thread (read it via the `gitea` skill).
+The exchange repeats until the agent has what it needs, then it proceeds to
+`on_done` as usual.
+
+Two requirements make this work:
+
+- **Run in-repo (no `in_worktree`).** The one marker must be visible to the agent,
+  the workflow, and the trigger — a worktree copy is torn down and invisible to the
+  trigger, so the gate would silently not park.
+- **Stop the run at the ask, yourself.** The marker parks the issue, but the engine
+  does not halt the workflow for you — so in a multi-step workflow, gate the rest on
+  the marker so nothing runs after the ask:
+
+  ```conf
+  run_agent fixer { prompt """… run the gitea skill's ask action if unclear …""" }
+  if file_exists ".afkd/needs-input" { fail "parked: awaiting a human reply" }
+  # reviewer / commit / PR steps below never run when the agent asked
+  ```
+
+  The `fail` aborts the run; the trigger reclassifies that fault into the park. Clear
+  the marker at the top of the run (`rm -f .afkd/needs-input`). A single-step
+  workflow (the ask is the last thing) needs no guard — the run simply ends.
 
 ### `gitea_pr_review` (pull-request review)
 
@@ -839,10 +873,12 @@ agent helper {
 ```
 
 **Provider write-back skill.** One bundled `gitea` skill lets an agent push
-results back to Gitea, exposing three actions: it opens a pull request for the
+results back to Gitea, exposing several actions: it opens a pull request for the
 branch the run just committed (linking `Closes #N` back to the originating
-issue), and lists and posts comments on the active issue or PR. List it in a
-worker's `skills` so an agent driven by a `gitea` trigger can complete the loop:
+issue), lists and posts comments on the active issue or PR, reads and posts
+attachments, and — for the [clarification gate](#gitea-issues) — asks a question
+that parks the issue until a human replies. List it in a worker's `skills` so an
+agent driven by a `gitea` trigger can complete the loop:
 
 ```conf
 worker claude { model sonnet; skills gitea }

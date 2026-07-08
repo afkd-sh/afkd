@@ -14,7 +14,7 @@
 //! already carrying `afkd/claimed` is never re-picked (a human's or a crashed
 //! run's). To retry such an issue, a human removes the label / re-opens it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,8 +32,9 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
-    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, creds_env, has_new_human_comment, panic_message, park_issue,
+    unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO,
+    ENV_SCRATCH_DIR, ISSUE_DIR, NEEDS_INPUT_PATH, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -53,6 +54,19 @@ struct Unit {
     body: String,
 }
 
+/// The terminal disposition of a unit's attempts. The clarification gate adds a
+/// third outcome alongside the original clean/failed pair: a run that asked for
+/// human input and **parks** the issue rather than finishing or failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// An attempt completed cleanly (`on_done`).
+    Clean,
+    /// An attempt asked for human input (the `needs-input` marker; park).
+    NeedsInput,
+    /// Every attempt faulted (`on_fail`).
+    Failed,
+}
+
 /// The Gitea issue trigger.
 pub struct GiteaIssueTrigger {
     client: Box<dyn GiteaClient>,
@@ -63,6 +77,9 @@ pub struct GiteaIssueTrigger {
     on_pick: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
+    /// Actions run when a unit **parks** awaiting human input (the clarification
+    /// gate). Optional extras; the trigger manages the `afkd/awaiting-reply` label.
+    on_needs_input: Vec<LifecycleAction>,
     /// Root the per-unit-attempt scratch directories are created under.
     scratch_root: PathBuf,
     /// Working directory each run uses (the service root).
@@ -119,6 +136,7 @@ impl GiteaIssueTrigger {
             on_pick: cfg.on_pick.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
+            on_needs_input: cfg.on_needs_input.clone(),
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
             creds_env: creds_env(cfg),
@@ -204,21 +222,53 @@ impl GiteaIssueTrigger {
         }
     }
 
+    /// The candidate issues to consider this poll for one repo: those carrying the
+    /// **source label** (fresh work) plus those carrying **`afkd/awaiting-reply`**
+    /// (parked work due for re-arm), deduplicated by number. Parked issues are
+    /// listed separately because the source label may not survive the claim (a
+    /// config may drop it, or a human may) — re-arm must not depend on it.
+    fn candidates(&self, repo: &Repo) -> Result<Vec<Issue>, GiteaError> {
+        let mut out = self.client.list_issues(repo, "open", &self.source_label)?;
+        let mut seen: HashSet<u64> = out.iter().map(|i| i.number).collect();
+        for issue in self.client.list_issues(repo, "open", AWAITING_LABEL)? {
+            if seen.insert(issue.number) {
+                out.push(issue);
+            }
+        }
+        Ok(out)
+    }
+
     /// Find the first eligible issue across the polled repos and claim it.
     fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GiteaError> {
         for repo in self.repos()? {
-            let issues = self.client.list_issues(&repo, "open", &self.source_label)?;
-            for issue in issues {
+            for issue in self.candidates(&repo)? {
                 if !self.eligible(&issue) {
                     continue;
                 }
-                if claim_issue(&*self.client, &repo, issue.number, me)? {
-                    // First claim of this issue: on_pick runs now.
-                    if let Err(e) =
-                        apply_actions(&*self.client, &repo, issue.number, &self.on_pick, me)
-                    {
-                        self.log_err(&e);
+                // A parked (awaiting-reply) issue is the back half of the
+                // clarification gate: re-claim it only once a human has replied
+                // newer than the bot's last word. Non-awaiting issues skip the
+                // (per-issue) comment read entirely.
+                let parked = issue.has_label(AWAITING_LABEL);
+                if parked {
+                    let comments = self.client.list_issue_comments(&repo, issue.number)?;
+                    if !has_new_human_comment(&comments, me) {
+                        continue;
                     }
+                }
+                if claim_issue(&*self.client, &repo, issue.number, me)? {
+                    // Re-claim of a parked issue: drop the awaiting-reply marker so
+                    // the gate is clean for the next round.
+                    if parked {
+                        self.apply(
+                            &repo,
+                            issue.number,
+                            &[LifecycleAction::LabelRemove(AWAITING_LABEL.to_string())],
+                            me,
+                        );
+                    }
+                    // First claim of this issue: on_pick runs now.
+                    self.apply(&repo, issue.number, &self.on_pick, me);
                     return Ok(Some(Unit {
                         repo,
                         number: issue.number,
@@ -259,8 +309,18 @@ impl GiteaIssueTrigger {
         }
     }
 
-    /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle (`on_done` clean, `on_fail` otherwise).
+    /// Apply a lifecycle moment's actions, logging the first failure (the moment
+    /// "did not fully apply"). The single place the terminal moments and the claim
+    /// funnel through.
+    fn apply(&self, repo: &Repo, index: u64, actions: &[LifecycleAction], me: &str) {
+        if let Err(e) = apply_actions(&*self.client, repo, index, actions, me) {
+            self.log_err(&e);
+        }
+    }
+
+    /// The unit body: attempts until terminal, then the matching lifecycle —
+    /// `on_done` (clean), `on_fail` (exhausted), or the **park** (a run asked for
+    /// human input via the `needs-input` marker).
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -268,38 +328,52 @@ impl GiteaIssueTrigger {
         unit: &Unit,
         me: &str,
     ) {
-        let clean = self.run_attempts(runner, stop, unit);
-        let actions = if clean { &self.on_done } else { &self.on_fail };
-        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
-            self.log_err(&e);
+        match self.run_attempts(runner, stop, unit) {
+            Outcome::Clean => self.apply(&unit.repo, unit.number, &self.on_done, me),
+            Outcome::Failed => self.apply(&unit.repo, unit.number, &self.on_fail, me),
+            Outcome::NeedsInput => {
+                // Park the issue (awaiting-reply label, claim dropped, unassigned),
+                // then run any user-configured extras. The trigger owns the awaiting
+                // label so the gate holds even with an empty block.
+                if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number) {
+                    self.log_err(&e);
+                }
+                self.apply(&unit.repo, unit.number, &self.on_needs_input, me);
+            }
         }
     }
 
-    /// Run up to `max_attempts` attempts, stopping on the first clean run.
+    /// Run up to `max_attempts` attempts, stopping on the first terminal outcome
+    /// that is not a retryable fault. A `needs-input` park is terminal like a clean
+    /// run — it never burns the remaining attempts.
     fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> bool {
+    ) -> Outcome {
         for n in 1..=self.max_attempts {
             match self.run_one_attempt(runner, stop, unit, n) {
-                Signal::Proceed | Signal::Break => return true,
-                Signal::Fault(_) => {}
+                Outcome::Clean => return Outcome::Clean,
+                Outcome::NeedsInput => return Outcome::NeedsInput,
+                Outcome::Failed => {}
             }
         }
-        false
+        Outcome::Failed
     }
 
     /// Prepare a fresh per-unit-attempt scratch directory (task brief + issue
-    /// number), then run the service workflow once against it.
+    /// number), run the service workflow once against it, then read the disposition:
+    /// a `needs-input` marker under the scratch root means the agent asked for human
+    /// input (park, [`Outcome::NeedsInput`]); otherwise the engine signal maps to
+    /// clean or failed.
     fn run_one_attempt(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
         n: u32,
-    ) -> Signal {
+    ) -> Outcome {
         // Mint the §5 run name (`…-issue-<number>-<attempt>`) once, shared by the dir
         // and the run token; `unit_key` stays the claim identity, untouched (§6a).
         let name = unit_run_name(
@@ -323,7 +397,19 @@ impl GiteaIssueTrigger {
             scratch.to_string_lossy().into_owned(),
         );
         ctx = ctx.with_stop(stop.clone());
-        runner.run_once(&ctx)
+        let signal = runner.run_once(&ctx);
+        // The marker is authoritative: when the agent asked for input (the `gitea`
+        // skill's ask action wrote `.afkd/needs-input` at the service root and the
+        // workflow gate then `fail`ed to stop the run), reclassify that fault as a
+        // PARK, not a failure. Read relative to the working dir — the pipeline runs
+        // in-repo (no worktree), so the one marker the agent wrote is right here.
+        if self.working_dir.join(NEEDS_INPUT_PATH).is_file() {
+            return Outcome::NeedsInput;
+        }
+        match signal {
+            Signal::Proceed | Signal::Break => Outcome::Clean,
+            Signal::Fault(_) => Outcome::Failed,
+        }
     }
 
     /// Create the scratch directory and write the task brief + issue number into
@@ -465,6 +551,38 @@ mod tests {
         }
     }
 
+    /// A runner that simulates the bundled `gitea` skill's ask action: it writes the
+    /// `needs-input` marker into the attempt's scratch dir, then returns cleanly — the
+    /// run that asks for human input. Counts its runs so a test can prove a park never
+    /// burns the remaining attempts.
+    struct MarkerRunner {
+        runs: Mutex<u32>,
+    }
+    impl MarkerRunner {
+        fn new() -> Self {
+            Self {
+                runs: Mutex::new(0),
+            }
+        }
+        fn runs(&self) -> u32 {
+            *lock(&self.runs)
+        }
+    }
+    impl StepsRunner for MarkerRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            *lock(&self.runs) += 1;
+            // Stand in for the ask action: write the service-root marker (creating
+            // the `.afkd/` namespace dir first, as the real skill does).
+            let marker = base.working_dir.join(NEEDS_INPUT_PATH);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(marker, b"").unwrap();
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
     /// A capturing [`LogSink`] recording every `(stream, line)` it sees.
     struct CaptureSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
     impl LogSink for CaptureSink {
@@ -513,6 +631,7 @@ mod tests {
             on_pick,
             on_done,
             on_fail,
+            on_needs_input: Vec::new(),
         }
     }
 
@@ -753,6 +872,127 @@ mod tests {
             .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
     }
 
+    // --- The clarification gate (needs-input → park → re-arm on reply) ---
+
+    #[test]
+    fn a_needs_input_marker_parks_the_issue_without_burning_attempts() {
+        // max_attempts = 3, on_done would close — neither should happen on a park.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                3,
+                vec![],
+                vec![LifecycleAction::Close],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+        h.client
+            .patch_assignees(&repo(), 1, &["me".into()])
+            .unwrap();
+        let runner = MarkerRunner::new();
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+
+        // Parked: awaiting added, claim dropped, unassigned — and NOT closed.
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(!h.client.has_label(1, "afkd/claimed"));
+        assert!(h.client.assignees_of(1).is_empty());
+        assert!(!h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
+        // The park is terminal like a clean run: it ran once, not three times.
+        assert_eq!(runner.runs(), 1);
+    }
+
+    #[test]
+    fn on_needs_input_extras_run_after_the_park() {
+        let mut config = cfg("acme/widgets", 1, vec![], vec![], vec![]);
+        config.on_needs_input = vec![LifecycleAction::LabelAdd("needs-triage".into())];
+        let h = Harness::new(config, "me");
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+        let runner = MarkerRunner::new();
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+
+        // The trigger-managed awaiting label AND the user's extra both landed.
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(h.client.has_label(1, "needs-triage"));
+    }
+
+    #[test]
+    fn a_parked_issue_is_reclaimed_only_after_a_human_replies() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![
+                    LifecycleAction::AssignMe,
+                    LifecycleAction::LabelAdd("afkd/claimed".into()),
+                ],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        // A parked issue: source + awaiting labels; the bot's question is the last word.
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/awaiting-reply"]);
+        h.client.add_comment(1, 10, "me", 100);
+
+        // No human reply yet → skipped.
+        assert!(h.trigger.poll("me").is_none());
+
+        // A human replies after the question → re-claimable.
+        h.client.add_comment(1, 11, "human", 200);
+        let unit = h.trigger.poll("me").expect("re-claimed");
+        assert_eq!(unit.number, 1);
+        // The awaiting marker is cleared on re-claim and the claim re-applied.
+        assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(h.client.has_label(1, "afkd/claimed"));
+    }
+
+    #[test]
+    fn a_parked_issue_is_found_for_rearm_without_the_source_label() {
+        // Regression: a parked issue that lost the source label (dropped on claim, or
+        // by a human) is still discovered via `afkd/awaiting-reply` and re-claimed
+        // once a human replies. Before the fix it was invisible to the poll (the
+        // trigger only listed source-labelled issues) and re-arm never fired.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![LifecycleAction::LabelAdd("afkd/claimed".into())],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        // ONLY the awaiting label — no `afkd/ready`.
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/awaiting-reply"]);
+        h.client.add_comment(1, 10, "me", 100); // the bot's question
+
+        // Bot's question is the last word → still skipped.
+        assert!(h.trigger.poll("me").is_none());
+
+        // Human replies → found via the awaiting-reply query and re-claimed.
+        h.client.add_comment(1, 11, "human", 200);
+        let unit = h
+            .trigger
+            .poll("me")
+            .expect("re-claimed without source label");
+        assert_eq!(unit.number, 1);
+        assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
+    }
+
     // --- Unit panic is swallowed + diagnosed, the serial loop survives ---
 
     #[test]
@@ -816,10 +1056,10 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let signal = h
+        let outcome = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
-        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(outcome, Outcome::Clean);
 
         let base = &runner.seen()[0];
         // task.md + the issue number sub-location.
