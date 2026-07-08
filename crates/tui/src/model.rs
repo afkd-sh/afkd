@@ -108,6 +108,16 @@ impl Badge {
         matches!(self, Badge::Idle | Badge::Busy)
     }
 
+    /// Whether `t` (trigger) applies to a `manual` service in this state: the single
+    /// source of truth for "is a fire live", read by **both** the `[t] trigger` footer
+    /// hint (`layout.rs`) and the `fire_selected` dispatch (`interactive.rs`) so the
+    /// advertised key and the acted-on key can never drift. Only **idle** (armed and
+    /// waiting) qualifies today — a stopped/crashed/transitional/busy service cannot
+    /// fire; widen here to widen both surfaces.
+    pub fn can_fire(self) -> bool {
+        matches!(self, Badge::Idle)
+    }
+
     /// Whether the service is **alive** for the sparkline baseline gate (ADR-0036): the
     /// four live/transitional states (`Starting`/`Idle`/`Busy`/`Stopping`) render a
     /// baseline low line under the Activity column, while the terminal / not-running
@@ -2631,6 +2641,23 @@ mod tests {
         }
         for badge in [Badge::Stopped, Badge::Crashed] {
             assert!(!badge.is_alive(), "{badge:?} is not alive");
+        }
+    }
+
+    #[test]
+    fn badge_can_fire_only_when_idle() {
+        // The shared predicate the `[t] trigger` footer hint and `fire_selected` both
+        // read: a fire is live only on an armed, waiting (`Idle`) manual service. Every
+        // other state — transitional, busy, or terminal — cannot fire.
+        assert!(Badge::Idle.can_fire(), "an armed idle service can fire");
+        for badge in [
+            Badge::Starting,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ] {
+            assert!(!badge.can_fire(), "{badge:?} cannot fire");
         }
     }
 

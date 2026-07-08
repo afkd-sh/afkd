@@ -1067,7 +1067,7 @@ fn fire_selected(control: Option<&ControlSender>, model: &DashboardModel) -> boo
     let Some(card) = model.selected_card() else {
         return false;
     };
-    if !(card.manual && card.badge == Badge::Idle) {
+    if !(card.manual && card.badge.can_fire()) {
         return false;
     }
     control.send(ServiceControl::Fire {
