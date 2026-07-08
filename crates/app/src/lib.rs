@@ -828,6 +828,9 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 ///   orphan: re-bound to its running instance, no duplicate.
 /// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and
 ///   whose [`EffectiveDef`] drifted: its running instance no longer matches the config.
+/// - `changed` — the subset of `replaced ∪ adopted` whose [`EffectiveDef`] drifted,
+///   **regardless of run state** (`stale ⊆ changed`): drives the reload summary's
+///   changed count, never a marker (a stopped drift counts but earns no `*`).
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
     /// Ids present in both configs. Part of the reconcile contract (and asserted by the
@@ -843,6 +846,7 @@ pub(crate) struct Reconcile {
     pub dropped: Vec<String>,
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
+    pub changed: Vec<String>,
 }
 
 /// Reconcile a reloaded `new` config against the last-good config-of-record `old` and
@@ -894,25 +898,30 @@ pub(crate) fn reconcile(
         }
     }
 
-    // Stale: the running subset of `replaced` whose effective def drifted, plus every
-    // `adopted` id. An adopted id re-binds a running orphan whose old definition the cor
-    // no longer retains, so its running instance is presumed to predate the readded
-    // definition — flagged stale until a restart proves the match.
+    // Changed vs stale: `changed` is every `replaced` id whose effective def drifted,
+    // regardless of run state (drives the summary's count); `stale` is the running subset
+    // of that (drives the `*` marker). Both then fold in every `adopted` id — an adopted
+    // id re-binds a running orphan whose old definition the cor no longer retains, so its
+    // running instance is presumed to predate the readded definition: flagged stale until
+    // a restart proves the match, and counted as changed. `effective_def` is evaluated
+    // once per replaced id.
+    let mut changed = Vec::new();
     let mut stale = Vec::new();
     for name in &replaced {
-        if !running.contains(name) {
-            continue; // stale is running-only (a stopped service is never stale).
-        }
         let old_svc = old.config.services.iter().find(|s| &s.name == name);
         let new_svc = new.services.iter().find(|s| &s.name == name);
         if let (Some(o), Some(n)) = (old_svc, new_svc) {
             if effective_def(&old.config, o) != effective_def(new, n) {
-                stale.push(name.clone());
+                changed.push(name.clone());
+                if running.contains(name) {
+                    stale.push(name.clone()); // stale is running-only.
+                }
             }
         }
     }
-    // Adopted ids are running by construction; mark them stale (def predates the readd).
+    // Adopted ids are running by construction: stale (def predates the readd) and changed.
     stale.extend(adopted.iter().cloned());
+    changed.extend(adopted.iter().cloned());
 
     Reconcile {
         added,
@@ -921,6 +930,7 @@ pub(crate) fn reconcile(
         dropped,
         adopted,
         stale,
+        changed,
     }
 }
 
@@ -4744,9 +4754,20 @@ from . import helper
         let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "EDITED" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.stale, vec!["a"]);
-        // The same edit on a STOPPED service is never stale (running-only).
+        assert_eq!(
+            r.changed,
+            vec!["a"],
+            "running drift is also counted as changed"
+        );
+        // The same edit on a STOPPED service is never stale (running-only) but IS counted
+        // as changed (drift detection is run-state-agnostic).
         let r2 = reconcile(&old, &new, &running(&[]));
         assert!(r2.stale.is_empty(), "stale is running-only");
+        assert_eq!(
+            r2.changed,
+            vec!["a"],
+            "stopped drift still counts as changed"
+        );
     }
 
     #[test]
@@ -4810,6 +4831,10 @@ from . import helper
         assert!(
             r.stale.is_empty(),
             "an unchanged running service is not stale"
+        );
+        assert!(
+            r.changed.is_empty(),
+            "an unchanged replaced service is not counted as changed"
         );
     }
 

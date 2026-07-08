@@ -762,8 +762,9 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             for name in &result.stale {
                 // `reconcile` folds `adopted` into `stale`, but an adopted service is
                 // reported as *adopted* only — it carries no `*` (R2/C3). Skipping it here
-                // makes the displayed stale set exactly `stale − adopted`, equal to the
-                // summary's `changed` count.
+                // makes the displayed stale set exactly `stale − adopted`, the **running**
+                // subset of the summary's `changed` count (stopped drift counts but earns
+                // no `*`, so the two diverge in the stopped-drift case).
                 if result.adopted.contains(name) {
                     continue;
                 }
@@ -803,8 +804,9 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
 
 /// Build the success summary for a reload from its reconcile result (C1/C2): the locked
 /// sentence-case strings, no `~`/`+`/`-` anywhere. `changed` is the drifted-*replaced*
-/// subset — `stale` minus the `adopted` it was extended with (the two sets are disjoint,
-/// so the subtraction is exact), keeping `changed` equal to the displayed `*` count (C3).
+/// subset, run-state-agnostic — `result.changed` minus the `adopted` it was extended with
+/// (the two sets are disjoint, so the subtraction is exact). It counts stopped drift too,
+/// so it is a superset of the displayed `*` count, which stays running-only.
 ///
 /// - All four counts zero → `Config reloaded: no changes`.
 /// - Exactly one category non-zero → the noun is spelled: `Config reloaded: 3 services
@@ -817,7 +819,7 @@ fn reload_summary(result: &Reconcile) -> String {
     // `removed` counts outcomes, not mechanisms: both the still-running removed
     // (`orphaned`) and the not-running removed (`dropped`) fold into the one verb.
     let removed = result.orphaned.len() + result.dropped.len();
-    let changed = result.stale.len() - result.adopted.len();
+    let changed = result.changed.len() - result.adopted.len();
     let adopted = result.adopted.len();
 
     // The non-zero parts in fixed order, each `N <verb>` — the single source of order both
@@ -2444,23 +2446,27 @@ mod tests {
     #[test]
     fn reload_summary_emits_the_locked_strings() {
         // The C1 locked table, exact: sentence case, colon separator, no `~`/`+`/`-`.
-        // A reconcile from the four category counts (stale = changed + adopted, since the
-        // engine folds adopted into stale).
+        // A reconcile from the four category counts. `reload_summary` counts `changed`
+        // (drifted replaced + adopted, run-state-agnostic), so the closure builds that
+        // field; `stale` (running-only + adopted) mirrors it here since every `changed`
+        // case is running, but the two are distinct fields.
         // `orphaned` and `dropped` are the two contributors to `removed`; the closure
         // takes both so cases can prove the summary counts their sum, not either alone.
         let recon =
             |added: usize, orphaned: usize, dropped: usize, changed: usize, adopted: usize| {
+                // drifted replaced + adopted, folded in the order the engine builds them.
+                let drifted: Vec<String> = (0..changed)
+                    .map(|i| format!("c{i}"))
+                    .chain((0..adopted).map(|i| format!("d{i}")))
+                    .collect();
                 Reconcile {
                     added: (0..added).map(|i| format!("a{i}")).collect(),
                     replaced: vec![],
                     orphaned: (0..orphaned).map(|i| format!("o{i}")).collect(),
                     dropped: (0..dropped).map(|i| format!("p{i}")).collect(),
                     adopted: (0..adopted).map(|i| format!("d{i}")).collect(),
-                    // stale carries the changed services AND the adopted ones folded in.
-                    stale: (0..changed)
-                        .map(|i| format!("c{i}"))
-                        .chain((0..adopted).map(|i| format!("d{i}")))
-                        .collect(),
+                    stale: drifted.clone(),
+                    changed: drifted,
                 }
             };
 
@@ -2572,10 +2578,11 @@ mod tests {
     }
 
     #[test]
-    fn reload_changed_but_empty_diff_is_success_not_noop() {
+    fn reload_stopped_drift_counts_as_changed() {
         // A single *stopped* service whose body is edited: the config differs (so not a
-        // no-op) but `stale` is running-only, so the reconcile diff is all-empty. The
-        // "no changes" success summary stands — never the byte-identical "Config unchanged" no-op.
+        // no-op) and the drift is counted run-state-agnostically → "1 service changed". The
+        // `*` marker stays running-only, so the stopped card carries none. Still never the
+        // byte-identical "Config unchanged" no-op, and nothing running is touched.
         let (path, mut model, cor, groups) = reload_setup(
             "reload-empty-diff",
             r#"service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }"#,
@@ -2609,11 +2616,16 @@ mod tests {
         let flash = model
             .flash_message(Instant::now())
             .expect("a changed reload flashes");
-        // The config differs but the reconcile diff is all-empty → the "no changes" summary
-        // (success), never the byte-identical "Config unchanged" no-op.
-        assert_eq!(flash, "Config reloaded: no changes", "got {flash:?}");
+        // The stopped service's body drifted → counted as changed, run-state-agnostic;
+        // never the byte-identical "Config unchanged" no-op.
+        assert_eq!(flash, "Config reloaded: 1 service changed", "got {flash:?}");
         assert_ne!(flash, "Config unchanged", "a changed config is not a no-op");
-        assert_eq!(classify(&rx), (0, 0, 0), "the empty diff touches nothing");
+        assert_eq!(classify(&rx), (0, 0, 0), "stopped drift touches nothing");
+        // The `*` marker is running-only: a stopped drift carries none.
+        assert!(
+            !model.cards.iter().find(|c| c.name == "a").unwrap().stale,
+            "a stopped drift gets no `*` marker"
+        );
     }
 
     #[test]
