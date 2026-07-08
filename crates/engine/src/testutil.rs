@@ -612,11 +612,14 @@ enum WatchStep {
 /// filter + debounce + single-slot path is exercised with **no real filesystem**
 /// (exactly as [`FakeClock`] does for time and [`FakeWallClock`] for the calendar).
 ///
-/// It captures the real run stop on the first call so a [`WatchStep::StopThenInterrupted`]
-/// step can model a graceful shutdown that arrives mid-window.
+/// It holds the trigger's real run stop so a [`WatchStep::StopThenInterrupted`] step
+/// can model a graceful shutdown that arrives mid-window. The trigger hands
+/// `next_events` a fire-scoped *child* of the run stop (the `[t]` gate wake), so the
+/// arg can no longer be scraped for the run stop — flipping a child never cascades
+/// back up to its parent, so the real stop must be injected here.
 pub struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
-    real_stop: Mutex<Option<StopToken>>,
+    run_stop: StopToken,
 }
 
 /// A builder for a [`FakeFsWatch`]'s scripted [`WatchStep`] sequence — reads in test
@@ -662,26 +665,19 @@ impl WatchScript {
 }
 
 impl FakeFsWatch {
-    /// A fake source replaying `script`, one step per `next_events` call. An
-    /// exhausted script behaves like an idle block that ends on stop.
-    pub fn new(script: WatchScript) -> Self {
+    /// A fake source replaying `script`, one step per `next_events` call, over the
+    /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip
+    /// it). An exhausted script behaves like an idle block that ends on stop.
+    pub fn new(script: WatchScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
-            real_stop: Mutex::new(None),
+            run_stop,
         }
     }
 }
 
 impl FsWatch for FakeFsWatch {
     fn next_events(&self, stop: &StopToken) -> WatchOutcome {
-        // Capture the real run stop on the first (idle) call — the debounce children
-        // the trigger creates later all descend from it.
-        {
-            let mut held = lock(&self.real_stop);
-            if held.is_none() {
-                *held = Some(stop.clone());
-            }
-        }
         let step = lock(&self.steps).pop_front();
         match step {
             Some(WatchStep::Events(events)) => WatchOutcome::Events(events),
@@ -698,14 +694,11 @@ impl FsWatch for FakeFsWatch {
                 block_until_stopped(stop);
                 WatchOutcome::Interrupted
             }
-            // A real shutdown arriving mid-window: flip the real run stop (captured on
-            // the first call), which cascades into the debounce child `stop`, then
-            // report `Interrupted`. The trigger disambiguates by reading the real
-            // stop and drains without firing.
+            // A real shutdown arriving mid-window: flip the real run stop, which
+            // cascades into the debounce child `stop`, then report `Interrupted`. The
+            // trigger disambiguates by reading the real stop and drains without firing.
             Some(WatchStep::StopThenInterrupted) => {
-                if let Some(real) = lock(&self.real_stop).as_ref() {
-                    real.stop();
-                }
+                self.run_stop.stop();
                 block_until_stopped(stop);
                 WatchOutcome::Interrupted
             }
@@ -718,84 +711,6 @@ impl FsWatch for FakeFsWatch {
 fn block_until_stopped(stop: &StopToken) {
     while !stop.is_stopped() {
         stop.wait_timeout(Dur::from_millis(5));
-    }
-}
-
-/// One scripted step a [`FakeFireSource`] replays from a [`FireScript`], modelling what
-/// the operator-fire source does on the next `next_fire` call.
-#[derive(Debug, Clone, Copy)]
-enum FireStep {
-    /// An operator fire signal arrived: return [`FireOutcome::Fire`] immediately.
-    Fire,
-    /// The stop was flipped before a fire: return [`FireOutcome::Interrupted`].
-    Interrupted,
-}
-
-/// A builder for a [`FakeFireSource`]'s scripted [`FireStep`] sequence — reads in test
-/// order (`.fire().fire().interrupted()`), one step consumed per `next_fire` (mirrors
-/// [`WatchScript`] for the file-watch source).
-#[derive(Default)]
-pub struct FireScript {
-    steps: Vec<FireStep>,
-}
-
-impl FireScript {
-    /// An empty script (blocks on the first `next_fire` until the stop is flipped).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The next `next_fire` returns [`FireOutcome::Fire`] — an operator fire.
-    pub fn fire(mut self) -> Self {
-        self.steps.push(FireStep::Fire);
-        self
-    }
-
-    /// The next `next_fire` returns [`FireOutcome::Interrupted`] — a stop drains the loop.
-    pub fn interrupted(mut self) -> Self {
-        self.steps.push(FireStep::Interrupted);
-        self
-    }
-}
-
-/// A scripted, OS-free [`FireSource`] for the `manual` trigger tests: replays a
-/// [`FireScript`] of [`FireStep`]s, one per `next_fire` call, so the fire loop is
-/// exercised deterministically with **no threads or timing** (mirrors [`FakeFsWatch`]
-/// for the file-watch trigger). An exhausted script blocks until the stop is flipped,
-/// then returns `Interrupted`, so a drive loop never busy-spins past its script.
-///
-/// [`request`](FireSource::request) pushes a `Fire` onto the (remaining) script, keeping
-/// the producer path coherent so a test can prove `Trigger::fire` reaches the source.
-pub struct FakeFireSource {
-    steps: Mutex<VecDeque<FireStep>>,
-}
-
-impl FakeFireSource {
-    /// A fake source replaying `script`, one step per `next_fire` call.
-    pub fn new(script: FireScript) -> Self {
-        Self {
-            steps: Mutex::new(script.steps.into_iter().collect()),
-        }
-    }
-}
-
-impl crate::trigger::FireSource for FakeFireSource {
-    fn next_fire(&self, stop: &StopToken) -> crate::trigger::FireOutcome {
-        use crate::trigger::FireOutcome;
-        let step = lock(&self.steps).pop_front();
-        match step {
-            Some(FireStep::Fire) => FireOutcome::Fire,
-            Some(FireStep::Interrupted) => FireOutcome::Interrupted,
-            // Exhausted script: block until the stop drains it, then report Interrupted.
-            None => {
-                block_until_stopped(stop);
-                FireOutcome::Interrupted
-            }
-        }
-    }
-
-    fn request(&self) {
-        lock(&self.steps).push_back(FireStep::Fire);
     }
 }
 

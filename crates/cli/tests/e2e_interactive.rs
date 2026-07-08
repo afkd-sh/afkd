@@ -219,19 +219,19 @@ fn interactive_reload_key_reloads_the_config() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
-/// A service with a `manual` trigger never fires on its own — it
-/// arms `Idle` and advertises the `[t] trigger` footer hint, but its `on_trigger` runs
-/// only when the operator presses **`t`**. The service's `run_cmd` appends a line to
-/// `fires.log`; before `t` the log does not exist, and one `t` produces **exactly one**
-/// line (which does not grow — a manual service does not re-fire on its own). Uses the
-/// braceless `trigger manual` form to prove it loads end-to-end. No worker stub is needed
-/// (a plain `run_cmd`), and a manual fire is deterministic, so there is no timing flake.
+/// A service with a `none` trigger (no native source) never fires on its own — it arms
+/// `Idle` and advertises the `[t] trigger` footer hint, but its `on_trigger` runs only when
+/// the operator presses **`t`**. The service's `run_cmd` appends a line to `fires.log`;
+/// before `t` the log does not exist, and one `t` produces **exactly one** line (which does
+/// not grow — a `none` service does not re-fire on its own). Uses the braceless
+/// `trigger none` form to prove it loads end-to-end. No worker stub is needed (a plain
+/// `run_cmd`), and an on-demand fire is deterministic, so there is no timing flake.
 #[test]
-fn interactive_trigger_key_fires_a_manual_service_once() {
+fn interactive_trigger_key_fires_a_none_service_once() {
     let dir = dir_with_config(
         r#"
         service svc {
-          trigger manual
+          trigger none
           on_trigger { run_cmd "echo fired >> fires.log" }
         }
         "#,
@@ -240,7 +240,7 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     let tui = spawn_captured(dir.path(), &["-i"]);
     let log = dir.path().join("fires.log");
 
-    // The manual service arms `Idle` and advertises `[t] trigger` (selected row 0), but
+    // The `none` service arms `Idle` and advertises `[t] trigger` (selected row 0), but
     // fires nothing on its own: the log must not exist yet.
     assert!(
         tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")
@@ -250,7 +250,7 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     );
     assert!(
         !log.exists(),
-        "a manual service fired without `t` (fires.log exists); last screen:\n{}",
+        "a `none` service fired without `t` (fires.log exists); last screen:\n{}",
         tui.screen()
     );
 
@@ -258,11 +258,11 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     tui.send(b"t");
     assert!(
         wait_for(&log, RENDER_BUDGET),
-        "`t` never fired the manual service (fires.log did not appear); last screen:\n{}",
+        "`t` never fired the `none` service (fires.log did not appear); last screen:\n{}",
         tui.screen()
     );
 
-    // Exactly one run, and the manual service does not re-fire on its own: over a bounded
+    // Exactly one run, and the `none` service does not re-fire on its own: over a bounded
     // window the line count never exceeds one, and settles at exactly one.
     let lines = || {
         std::fs::read_to_string(&log)
@@ -273,7 +273,7 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     while std::time::Instant::now() < deadline {
         assert!(
             lines() <= 1,
-            "a manual service re-fired without `t`: {} lines",
+            "a `none` service re-fired without `t`: {} lines",
             lines()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -285,7 +285,7 @@ fn interactive_trigger_key_fires_a_manual_service_once() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
-/// The end-to-end **self-restart** proof (ADR-0049): a manual service whose body is the
+/// The end-to-end **self-restart** proof (ADR-0049): a `none` service whose body is the
 /// new `afkd_restart` step, fired with `t`, drains the supervisor on the same path `q`
 /// uses and re-execs `main` into the freshly-installed binary at `$HOME/.local/bin/afkd`.
 /// Here that install path holds a stub that drops a marker and exits 0, so the marker's
@@ -300,7 +300,7 @@ fn interactive_afkd_restart_re_execs_the_installed_binary() {
     let dir = dir_with_config(
         r#"
         service self_restart {
-          trigger manual
+          trigger none
           run { afkd_restart }
         }
         "#,
@@ -323,7 +323,7 @@ fn interactive_afkd_restart_re_execs_the_installed_binary() {
     let tui = spawn_captured(dir.path(), &["-i"]);
     let marker = dir.path().join("restarted.marker");
 
-    // The manual service arms Idle with the `[t] trigger` hint and fires nothing on its
+    // The `none` service arms Idle with the `[t] trigger` hint and fires nothing on its
     // own — the marker must not exist yet.
     assert!(
         tui.wait_until(RENDER_BUDGET, |s| s.contains("Idle")

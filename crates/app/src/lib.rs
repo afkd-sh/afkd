@@ -147,10 +147,11 @@ const MONTHLY_KIND: &str = "monthly";
 /// `afkd-system`; this name is the engine-native `watch`.
 const WATCH_KIND: &str = "watch";
 
-/// The built-in `manual` trigger's kind: a service that fires **only** on the
-/// operator's `t` key (no schedule). Core, not a vendor — registered next to
-/// [`INTERVAL_KIND`].
-const MANUAL_KIND: &str = "manual";
+/// The built-in `none` trigger's kind: a service with **no native trigger source** that
+/// fires **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
+/// registered next to [`INTERVAL_KIND`]. Shared with the `interactive` sibling, which
+/// reads it to stamp the on-demand `-m` run-naming signal.
+const NONE_KIND: &str = "none";
 
 /// Load and validate the configuration rooted at `path` from the filesystem.
 ///
@@ -1434,9 +1435,9 @@ fn build_service(
             prefix,
         )
     } else {
-        // The keyless path (interval/daily/hourly/watch/monthly and manual `t`): the
-        // manual signal (ADR-0050 §6a) rides `built.manual` set by the manual factory,
-        // so the naming layer emits `-m` for a manual fire and nothing for the others.
+        // The keyless path (interval/daily/hourly/watch/monthly and the `none` `t`): the
+        // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `none` factory,
+        // so the naming layer emits `-m` for an on-demand fire and nothing for the others.
         ServiceRunner::with_scratch_policy(
             Arc::clone(router),
             Arc::clone(process_groups),

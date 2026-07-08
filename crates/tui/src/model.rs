@@ -108,12 +108,12 @@ impl Badge {
         matches!(self, Badge::Idle | Badge::Busy)
     }
 
-    /// Whether `t` (trigger) applies to a `manual` service in this state: the single
-    /// source of truth for "is a fire live", read by **both** the `[t] trigger` footer
-    /// hint (`layout.rs`) and the `fire_selected` dispatch (`interactive.rs`) so the
-    /// advertised key and the acted-on key can never drift. Only **idle** (armed and
-    /// waiting) qualifies today — a stopped/crashed/transitional/busy service cannot
-    /// fire; widen here to widen both surfaces.
+    /// Whether `t` (trigger) applies to a service in this state: the single source of
+    /// truth for "is a fire live", read by **both** the `[t] trigger` footer hint
+    /// (`layout.rs`) and the `fire_selected` dispatch (`interactive.rs`) so the advertised
+    /// key and the acted-on key can never drift. A fire forces one run of any idle service
+    /// whatever its trigger kind; only **idle** (armed and waiting) qualifies — a
+    /// stopped/crashed/transitional/busy service cannot fire.
     pub fn can_fire(self) -> bool {
         matches!(self, Badge::Idle)
     }
@@ -232,11 +232,6 @@ pub struct CardModel {
     /// config (ADR-0024 §0.5) — the sandbox/net indicator source, never probed.
     // retained for ADR-0026 sandbox/net indicator (control seam slice consumes it)
     pub confined: bool,
-    /// Whether the service has a `manual` trigger — fired only on the operator's `t` key,
-    /// never on a schedule. Seeded app-side from the trigger kind (the app reads it for
-    /// the `[t] trigger` footer hint and the gated `t` dispatch). Defaults `false`; kinds
-    /// other than `manual` never set it.
-    pub manual: bool,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -346,9 +341,6 @@ impl CardModel {
             trigger_detail: trigger_label.clone(),
             trigger_label,
             confined,
-            // Defaults `false`; the app overwrites it (like `trigger_detail`) for a
-            // `manual`-kind service after seeding.
-            manual: false,
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,
@@ -1596,16 +1588,12 @@ impl DashboardModel {
                 trigger_label,
                 trigger_detail,
                 confined,
-                manual,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
                 // badge to `Stopped` so it renders `stopped` and `s` (can_start) works —
                 // a `Starting` card could not be started.
                 let mut card = CardModel::seed(service, trigger_label, confined);
                 card.trigger_detail = trigger_detail;
-                // A reload-added manual service must show `[t]` and accept `t`, so carry
-                // the flag onto the card (mirrors `seed_dashboard`).
-                card.manual = manual;
                 // A bare seed starts at the floor; a card added after a resize adopts the
                 // current high-water depth so it stays a comparable time series with its
                 // peers (ADR-0036), not a stale 256.
@@ -2219,10 +2207,9 @@ mod tests {
         m.apply(
             ServiceEvent::Added {
                 service: "late".into(),
-                trigger_label: "manual".into(),
-                trigger_detail: "manual".into(),
+                trigger_label: "none".into(),
+                trigger_detail: "none".into(),
                 confined: false,
-                manual: true,
             },
             Instant::now(),
         );
@@ -3825,7 +3812,6 @@ mod tests {
                 trigger_label: "interval 5s".into(),
                 trigger_detail: "interval · every 5s".into(),
                 confined: true,
-                manual: false,
             },
             Instant::now(),
         );

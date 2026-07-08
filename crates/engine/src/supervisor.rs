@@ -775,9 +775,9 @@ fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
 ///   `Running`, still-`Stopping`, or unknown service is a no-op — guarding against a
 ///   double-spawn and against racing a thread whose `cleanup` has not yet finished.
 /// - `Fire { name }`: route an operator fire signal to a `Running` service's retained
-///   trigger via [`Trigger::fire`](crate::trigger::Trigger::fire) (the `manual` kind's
-///   `t` key). A no-op for a `Stopping`/`Stopped`/unknown service — only a live drive can
-///   be fired.
+///   trigger via [`Trigger::fire`](crate::trigger::Trigger::fire) (the `[t]` key, which
+///   forces one run of any idle service). A no-op for a `Stopping`/`Stopped`/unknown
+///   service — only a live drive can be fired.
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
@@ -820,10 +820,11 @@ fn dispatch_control(
                 });
         }
         ServiceControl::Fire { name } => {
-            // Route an operator fire signal (the `manual` kind's `t`) to the running
-            // service's retained trigger. Only a `Running` entry has a live drive loop to
-            // fire; a `Stopping`/`Stopped`/unknown service has none, so the fire is a
-            // defensive no-op (the UI already gates `t` to a running idle manual service).
+            // Route an operator fire signal (the `[t]` key) to the running service's
+            // retained trigger, forcing one run whatever its kind. Only a `Running` entry
+            // has a live drive loop to fire; a `Stopping`/`Stopped`/unknown service has
+            // none, so the fire is a defensive no-op (the UI already gates `t` to a
+            // running idle service).
             // The fire never touches lifecycle state — it just wakes the blocked drive.
             if let Some(service) = services.get(&name) {
                 if matches!(service.state, ServiceState::Running { .. }) {
@@ -1011,7 +1012,7 @@ mod tests {
         CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, ScriptedSignals,
         Tick,
     };
-    use crate::trigger::{IntervalTrigger, ManualGate, ManualTrigger};
+    use crate::trigger::{IntervalTrigger, NoneTrigger};
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
@@ -2276,18 +2277,19 @@ mod tests {
     }
 
     #[test]
-    fn fire_runs_a_running_manual_service_once_and_ignores_a_stopped_one() {
-        // ServiceControl::Fire routes an operator signal to a Running manual service's
+    fn fire_runs_a_running_none_service_once_and_ignores_a_stopped_one() {
+        // ServiceControl::Fire routes an operator signal to a Running `none` service's
         // trigger, firing exactly one run per signal; a Fire to a Stopped service fires
-        // nothing (it has no live drive to wake). The trigger is a real ManualTrigger over
-        // a real ManualGate, so this exercises the whole gate → drive path.
+        // nothing (it has no live drive to wake). The trigger is a real NoneTrigger over a
+        // real FireGate, so this exercises the whole gate → drive path.
         let runner = Arc::new(CountingRunner::new());
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
-            trigger: Arc::new(ManualTrigger::new(Box::new(ManualGate::new()), base())),
+            trigger: Arc::new(NoneTrigger::new(base())),
             runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
-            // Manual ignores the clock, so an empty script suffices.
+            // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
+            // which the fire (or the shutdown) wakes at once.
             clock: Arc::new(FakeClock::new(Vec::new())),
             init: Vec::new(),
             cleanup: Vec::new(),
@@ -2310,12 +2312,12 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        // Armed but idle: a manual service fires nothing on its own.
+        // Armed but idle: a `none` service fires nothing on its own.
         wait_for(&events, "armed:svc");
         assert_eq!(
             runner.runs(),
             0,
-            "a manual service performs no automatic run"
+            "a `none` service performs no automatic run"
         );
 
         // Fire it: exactly one run lands (the gate wakes the blocked drive immediately).

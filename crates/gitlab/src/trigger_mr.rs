@@ -22,15 +22,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use afkd_engine::clock::{Clock, WaitOutcome};
+use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::Trigger;
+use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
@@ -67,6 +68,9 @@ pub struct GitlabMrReviewTrigger {
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
+    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
+    /// immediate forced poll (a unit runs iff one is eligible right then).
+    gate: FireGate,
 }
 
 /// The kind label this trigger stamps into a run name (ADR-0050 §5).
@@ -96,6 +100,7 @@ impl GitlabMrReviewTrigger {
             report: ReportHandle::noop(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
+            gate: FireGate::new(),
         }
     }
 
@@ -320,9 +325,11 @@ impl Trigger for GitlabMrReviewTrigger {
         // Strictly serial: each poll claims at most one MR and runs it to
         // completion inline before the next `wait` (no fan-out).
         loop {
-            match clock.wait(self.poll_interval, stop) {
-                WaitOutcome::Interrupted => break,
-                WaitOutcome::Elapsed => {
+            match wait_or_fire(&self.gate, clock, self.poll_interval, stop) {
+                FireWait::Interrupted => break,
+                // A native poll tick or an operator `[t]` force-fire both poll now: a
+                // forced fire is an immediate poll (a unit runs iff one is eligible).
+                FireWait::Elapsed | FireWait::Fired => {
                     if me.is_none() {
                         me = self.resolve_me();
                     }
@@ -335,6 +342,10 @@ impl Trigger for GitlabMrReviewTrigger {
                 }
             }
         }
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -394,6 +405,7 @@ mod tests {
     use super::*;
     use crate::client::{Action, MockClient};
     use crate::common::lock;
+    use afkd_engine::clock::WaitOutcome;
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::time::{Instant, UNIX_EPOCH};
@@ -744,6 +756,27 @@ mod tests {
 
         h.trigger.drive(&runner, &clock, &stop);
         assert_eq!(runner.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_forced_fire_polls_immediately() {
+        // An operator `[t]` forces an immediate poll — a `Fired` beat claims and
+        // runs an eligible MR just as an `Elapsed` beat would. A pre-`fire()` turns the
+        // first `Interrupted` tick into a forced poll, then the stop drains.
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client.add_note(7, 1, 99, "human", 100);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([WaitOutcome::Interrupted, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.fire(); // operator pressed `t`
+        h.trigger.drive(&runner, &clock, &stop);
+        assert_eq!(
+            runner.seen().len(),
+            1,
+            "a forced fire polls and runs one eligible MR"
+        );
     }
 
     #[test]

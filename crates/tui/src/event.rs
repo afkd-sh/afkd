@@ -158,9 +158,6 @@ pub enum ServiceEvent {
         trigger_detail: String,
         /// Whether the new service applies an `in_sandbox` scope (the indicator).
         confined: bool,
-        /// Whether the new service has a `manual` trigger — so a reload-added manual
-        /// service shows `[t]` and accepts `t` (parallel to `confined`).
-        manual: bool,
     },
     /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
     /// card orphan; its running badge is left untouched.

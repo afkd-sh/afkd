@@ -72,10 +72,10 @@ pub enum Control {
     /// `x`: stop the **selected** service (the app resolves the name + sends the
     /// engine `ServiceControl::Stop`). Neutral — no engine type reaches the shell.
     StopSelected,
-    /// `t`: fire the **selected** service (the `manual` trigger kind's on-demand run).
-    /// The app resolves the name + gates it (manual & idle) and sends the engine
-    /// `ServiceControl::Fire`. Neutral — no engine type reaches the shell; a `t` on a
-    /// non-manual / non-idle service is a gated no-op app-side.
+    /// `t`: fire the **selected** service — forces one run of any idle service, whatever
+    /// its trigger kind. The app resolves the name + gates it (idle only) and sends the
+    /// engine `ServiceControl::Fire`. Neutral — no engine type reaches the shell; a `t`
+    /// on a non-idle service is a gated no-op app-side.
     FireSelected,
     /// `Ctrl-R`: reload the config (ADR-0028 cold reload). The app rebuilds against the
     /// retained chokepoint, reconciles against the running set, and applies — neutral
@@ -1345,7 +1345,7 @@ fn translate_log_key(key: KeyEvent) -> Control {
 }
 
 /// List-mode keys (not typing): quit (`q`/Ctrl-C), start/stop the selected service
-/// (`s`/`x`, ADR-0026), fire the selected `manual` service (`t`), restart the selected
+/// (`s`/`x`, ADR-0026), fire the selected idle service (`t`), restart the selected
 /// service (`r`) / reload the config
 /// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
 /// number-jump (`1`–`9`, 1-based over the visible set), `/` to begin filtering, Esc to
@@ -1367,8 +1367,8 @@ fn translate_list_key(key: KeyEvent) -> Control {
         // s = start, x = stop the selected service (distinct keys, ADR-0026).
         KeyCode::Char('s') => Control::StartSelected,
         KeyCode::Char('x') => Control::StopSelected,
-        // t = fire the selected service (the `manual` trigger's on-demand run). The app
-        // gates it to a manual, idle service; a `t` elsewhere is a silent no-op.
+        // t = fire the selected service, forcing one run whatever its kind. The app
+        // gates it to an idle service; a `t` on a non-idle service is a silent no-op.
         KeyCode::Char('t') => Control::FireSelected,
         // r = restart the selected service (ADR-0028).
         KeyCode::Char('r') => Control::RestartSelected,

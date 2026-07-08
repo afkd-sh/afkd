@@ -32,7 +32,7 @@ use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, Ser
 use crate::{
     build_first, build_reload, installed_binary_path, outcome_of, reconcile, sandbox_registry,
     spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild,
-    SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WATCH_KIND,
+    SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -543,8 +543,8 @@ fn dispatch_control(
         Ok(Control::StopSelected) if !model.is_quitting() => {
             send_control(control, model, false, None)
         }
-        // `t`: fire the selected service (the `manual` trigger's on-demand run, ADR-0026).
-        // Gated app-side to a manual, idle service; a `t` elsewhere is a no-op that does
+        // `t`: force an immediate run of the selected service (ADR-0026). Gated app-side
+        // to an idle service of any trigger kind; a `t` elsewhere is a no-op that does
         // not redraw. Inert once quitting (the run is winding down).
         Ok(Control::FireSelected) if !model.is_quitting() => fire_selected(control, model),
         // `Ctrl-R`: reload the config (ADR-0028) — rebuild, reconcile, apply. Inert while
@@ -721,7 +721,6 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
                             trigger_label: added_trigger_label(&new, name),
                             trigger_detail: added_trigger_detail(&new, name),
                             confined: added_confined(&new, name),
-                            manual: added_manual(&new, name),
                         },
                         now,
                     );
@@ -951,18 +950,6 @@ fn added_trigger_detail(config: &Config, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether an added service has a `manual` trigger (ADR-0028), mirroring
-/// `seed_dashboard`'s `manual` flag — so a reload-added manual service shows `[t]` and
-/// accepts `t`. The sibling of [`added_confined`].
-fn added_manual(config: &Config, name: &str) -> bool {
-    config
-        .services
-        .iter()
-        .find(|s| s.name == name)
-        .map(|svc| svc.trigger.kind == MANUAL_KIND)
-        .unwrap_or(false)
-}
-
 /// Whether an added service applies an `in_sandbox` scope (ADR-0028), mirroring
 /// `seed_dashboard`'s sandbox indicator: resolved against the new config's registry.
 fn added_confined(config: &Config, name: &str) -> bool {
@@ -1081,13 +1068,13 @@ fn send_control(
 }
 
 /// Translate a `t` press into an engine [`ServiceControl::Fire`] for the **selected**
-/// service and send it (the `manual` trigger's on-demand run, ADR-0026).
+/// service and send it — a forced immediate run of any idle service (ADR-0026).
 ///
-/// The sibling of [`send_control`], gated to a service that is both `manual` and `Idle`:
-/// a fire only makes sense on an armed, waiting manual service. A `t` on a non-manual
-/// service, or on a manual one that is stopped/busy/mid-transition, is a silent no-op
-/// (mirroring how a mis-fired `s`/`x` is gated out). With no control sender (a refused,
-/// never-running config) it is a no-op.
+/// The sibling of [`send_control`], gated only to an **idle** service ([`Badge::can_fire`]):
+/// a fire forces one run of an armed, waiting service whatever its trigger kind. A `t` on a
+/// service that is stopped/busy/mid-transition is a silent no-op (mirroring how a mis-fired
+/// `s`/`x` is gated out). With no control sender (a refused, never-running config) it is a
+/// no-op.
 ///
 /// Returns `true` only on the path that actually sends the command; the no-sender /
 /// no-card / gated-out early-returns yield `false`, so a mis-fired `t` does not redraw.
@@ -1099,7 +1086,7 @@ fn fire_selected(control: Option<&ControlSender>, model: &DashboardModel) -> boo
     let Some(card) = model.selected_card() else {
         return false;
     };
-    if !(card.manual && card.badge.can_fire()) {
+    if !card.badge.can_fire() {
         return false;
     }
     control.send(ServiceControl::Fire {
@@ -1127,8 +1114,6 @@ fn seed_dashboard(config: &Config, config_path: &Path) -> DashboardModel {
             // The expanded info-view trigger string is formatted app-side and handed
             // across pre-rendered (ADR-0034 §2): the settings tree never enters the core.
             card.trigger_detail = trigger_detail(svc);
-            // Flag a `manual`-trigger service so the footer shows `[t]` and `t` fires it.
-            card.manual = svc.trigger.kind == MANUAL_KIND;
             // Mirror the reconcile-`Added` fold (model.rs): an `autostart false`
             // service is parked `Stopped`, so seed it `Stopped` synchronously rather
             // than flashing the `Starting` default until the async `service_paused(true)`
@@ -1166,7 +1151,7 @@ fn trigger_label(service: &Service) -> String {
 }
 
 /// List-valued keys are space-joined; scalar keys are echoed verbatim. Only keys
-/// actually set appear; a kind outside the expansion set (gitea, `manual`, unknown)
+/// actually set appear; a kind outside the expansion set (gitea, `none`, unknown)
 /// degrades to the bare kind — the same value those info-view rows show today.
 /// Formatted app-side so the settings tree never enters the pure core (the
 /// ADR-0030/ADR-0024 boundary).
@@ -1201,7 +1186,7 @@ fn trigger_detail(service: &Service) -> String {
             ("max_attempts", false),
         ]
     } else {
-        // gitea (excluded by scope), `manual`, and any unknown kind → bare kind.
+        // gitea (excluded by scope), `none`, and any unknown kind → bare kind.
         return kind.to_string();
     };
 
@@ -1292,7 +1277,7 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("deploy_stage", "none", false),
                 CardModel::seed("nightly_docs", "interval·1h", false),
             ],
         )
@@ -1380,24 +1365,24 @@ mod tests {
         send_control(None, &mut model, false, None); // no panic, nothing to assert beyond that
     }
 
-    /// A model whose selected (row 0) card is a `manual`-trigger service — the fire tests'
-    /// sibling of [`control_model`].
+    /// A two-card model for the fire tests — the sibling of [`control_model`]. Row 0 is a
+    /// `none` (operator-only) service, row 1 a scheduled interval one; `t` forces a run of
+    /// whichever is selected and idle.
     fn fire_model() -> DashboardModel {
-        let mut manual_card = CardModel::seed("deploy_stage", "manual", false);
-        manual_card.manual = true;
         DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
-                manual_card,
+                CardModel::seed("deploy_stage", "none", false),
                 CardModel::seed("nightly_docs", "interval·1h", false),
             ],
         )
     }
 
     #[test]
-    fn fire_selected_sends_fire_for_a_manual_idle_service() {
-        // `t` on an armed (idle) selected manual service sends ServiceControl::Fire.
+    fn fire_selected_sends_fire_for_an_idle_service() {
+        // AC: `t` on an armed (idle) selected service sends ServiceControl::Fire, whatever
+        // its trigger kind (here the `none` service on row 0).
         let (sender, rx) = control_channel();
         let mut model = fire_model();
         model.apply(
@@ -1414,13 +1399,12 @@ mod tests {
     }
 
     #[test]
-    fn fire_selected_is_gated_to_manual_and_idle() {
-        //  - a non-manual idle service does not fire,
-        //  - a manual service that is not idle (stopped) does not fire.
-        // Neither sends a command, and both return `false` (no redraw).
+    fn fire_selected_fires_any_idle_kind_but_is_gated_by_state() {
+        // AC: `t` forces a run of ANY idle service — a scheduled (non-`none`) idle service
+        // now fires — but the gate is state-only: a stopped service does not fire.
         let (sender, rx) = control_channel();
 
-        // Non-manual idle: select the scheduled row (row 1), arm it idle → gated out.
+        // A scheduled (interval) idle service: select row 1, arm it idle → it FIRES now.
         let mut model = fire_model();
         model.apply_intent(afkd_tui::UiIntent::SelectDown);
         model.apply(
@@ -1430,12 +1414,15 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            !fire_selected(Some(&sender), &model),
-            "non-manual must not fire"
+            fire_selected(Some(&sender), &model),
+            "any idle service fires, whatever its kind"
         );
-        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServiceControl::Fire { name } if name == "nightly_docs"
+        ));
 
-        // Manual but stopped (not idle): gated out.
+        // A stopped service (not idle): gated out.
         let mut model = fire_model();
         model.apply(
             ServiceEvent::Paused {
@@ -1446,7 +1433,7 @@ mod tests {
         );
         assert!(
             !fire_selected(Some(&sender), &model),
-            "a stopped manual must not fire"
+            "a stopped service must not fire"
         );
         assert!(rx.try_recv().is_err());
     }
@@ -2324,18 +2311,18 @@ mod tests {
     }
 
     #[test]
-    fn manual_trigger_renders_as_the_bare_kind() {
-        // A `manual` trigger has no settings, so both the compact label and the
-        // expanded info-view detail render as the bare `"manual"` (no settings row) — the
-        // braced and braceless config forms are identical here (regression lock; no
-        // production change beyond `manual` being outside the expansion set).
-        assert_eq!(detail_of(r#"manual { }"#), "manual");
-        assert_eq!(label_of(r#"manual { }"#), "manual");
+    fn none_trigger_renders_as_the_bare_kind() {
+        // A `none` trigger has no settings, so both the compact label and the expanded
+        // info-view detail render as the bare `"none"` (no settings row) — the braced and
+        // braceless config forms are identical here (regression lock; `none` is outside
+        // the expansion set).
+        assert_eq!(detail_of(r#"none { }"#), "none");
+        assert_eq!(label_of(r#"none { }"#), "none");
         // Braceless form loads and renders the same.
-        let config = load_src(r#"service s { trigger manual on_trigger { run_cmd "true" } }"#);
+        let config = load_src(r#"service s { trigger none on_trigger { run_cmd "true" } }"#);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        assert_eq!(trigger_detail(svc), "manual");
-        assert_eq!(trigger_label(svc), "manual");
+        assert_eq!(trigger_detail(svc), "none");
+        assert_eq!(trigger_label(svc), "none");
     }
 
     /// Build a one-service config with the given `trigger <body>` and return that
@@ -2983,7 +2970,6 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
                 trigger_label: "interval 1s".into(),
                 trigger_detail: "interval · every 1s".into(),
                 confined: false,
-                manual: false,
             },
             Instant::now(),
         );
@@ -3057,7 +3043,6 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
                 trigger_label: "interval 1s".into(),
                 trigger_detail: "interval · every 1s".into(),
                 confined: false,
-                manual: false,
             },
             Instant::now(),
         );

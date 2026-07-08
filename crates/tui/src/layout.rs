@@ -78,9 +78,6 @@ pub struct Row {
     /// the shell renders a trailing `!` sigil on the name. A flag, not a badge — the
     /// orphan keeps its running badge.
     pub orphan: bool,
-    /// Whether the service has a `manual` trigger — copied from the card so the
-    /// selected-service footer shows `[t] trigger` for it and omits it otherwise.
-    pub manual: bool,
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -226,7 +223,6 @@ pub fn list_view(
                 // drain frame, not a config-state surface).
                 stale: !model.is_quitting() && card.stale,
                 orphan: !model.is_quitting() && card.orphan,
-                manual: card.manual,
             }
         })
         .collect();
@@ -378,10 +374,10 @@ fn footer(
             // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
             // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
             let mut hints = control_hints(row.badge);
-            // A `manual` service advertises its on-demand fire key (`t`), state-gated
-            // exactly like `[s]`/`[x]`: only when a fire is live (`can_fire`, i.e. Idle),
-            // matching the `fire_selected` dispatch so the key is never inert when shown.
-            if row.manual && row.badge.can_fire() {
+            // Any idle service advertises its force-fire key (`t`), state-gated exactly
+            // like `[s]`/`[x]`: only when a fire is live (`can_fire`, i.e. Idle), matching
+            // the `fire_selected` dispatch so the key is never inert when shown.
+            if row.badge.can_fire() {
                 hints.push("[t] trigger");
             }
             // Omit `[r] restart` while the card is mid-transition (Starting/Stopping), so
@@ -990,15 +986,14 @@ mod tests {
     }
 
     #[test]
-    fn footer_shows_trigger_only_for_a_selected_manual_service() {
-        // The selected-service footer shows `[t] trigger` iff the selected service
-        // has a `manual` trigger and its badge `can_fire()` (Idle), and omits it for
-        // every other selection — matching the `fire_selected` dispatch gate.
-        let mut manual_card = CardModel::seed("deploy", "manual", false);
-        manual_card.manual = true;
-        let scheduled = CardModel::seed("nightly", "interval·1h", false);
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![manual_card, scheduled]);
-        // Arm both to Idle (the state `t` pairs with), so the hint is on a real fireable row.
+    fn footer_shows_trigger_for_any_selected_idle_service() {
+        // The selected-service footer shows `[t] trigger` for ANY idle service (whatever
+        // its trigger kind), gated only by the badge `can_fire()` (Idle) — matching the
+        // `fire_selected` dispatch gate, which now forces a run of any idle service.
+        let a = CardModel::seed("deploy", "none", false);
+        let b = CardModel::seed("nightly", "interval·1h", false);
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![a, b]);
+        // Arm both to Idle (the state `t` pairs with).
         m.apply(
             ServiceEvent::Armed {
                 service: "deploy".into(),
@@ -1012,31 +1007,31 @@ mod tests {
             m.started,
         );
 
-        // Row 0 (manual, Idle) selected → the footer advertises `[t] trigger`.
+        // Row 0 (`none`, Idle) selected → the footer advertises `[t] trigger`.
         let v = view(&m, m.started);
         assert!(
             v.footer.contains("[t] trigger"),
-            "manual Idle footer: {:?}",
+            "idle none footer: {:?}",
             v.footer
         );
 
-        // Select row 1 (non-manual) → the hint is omitted.
+        // Select row 1 (a scheduled interval service) → it is idle too, so the hint STILL
+        // shows: `t` forces a run of any idle service, not just a `none` one.
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
         assert!(
-            !v.footer.contains("[t] trigger"),
-            "non-manual footer: {:?}",
+            v.footer.contains("[t] trigger"),
+            "any idle service advertises `[t]`: {:?}",
             v.footer
         );
 
-        // The badge dimension: a selected manual row shows `[t] trigger` **only** when it
-        // can fire (Idle). Drive it through each non-Idle state and assert the hint is
-        // gone — the dispatch is inert there, so the label must be too.
+        // The badge dimension: a selected idle row shows `[t] trigger` **only** when it can
+        // fire (Idle). Drive it through each non-Idle state and assert the hint is gone —
+        // the dispatch is inert there, so the label must be too.
         //
-        // A fresh manual card driven by `events` to the target state, selected at row 0.
-        fn manual_footer(events: &[ServiceEvent]) -> String {
-            let mut card = CardModel::seed("deploy", "manual", false);
-            card.manual = true;
+        // A fresh card driven by `events` to the target state, selected at row 0.
+        fn state_footer(events: &[ServiceEvent]) -> String {
+            let card = CardModel::seed("deploy", "interval·1h", false);
             let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![card]);
             for ev in events {
                 m.apply(ev.clone(), m.started);
@@ -1081,17 +1076,17 @@ mod tests {
             ),
         ];
         for (state, events) in non_idle {
-            let footer = manual_footer(&events);
+            let footer = state_footer(&events);
             assert!(
                 !footer.contains("[t] trigger"),
-                "manual {state} footer must omit the inert `[t] trigger`: {footer:?}"
+                "{state} footer must omit the inert `[t] trigger`: {footer:?}"
             );
         }
         // Re-assert the Idle case shows it, through the same helper.
-        let idle = manual_footer(&[ServiceEvent::Armed { service: deploy() }]);
+        let idle = state_footer(&[ServiceEvent::Armed { service: deploy() }]);
         assert!(
             idle.contains("[t] trigger"),
-            "manual Idle footer shows `[t] trigger`: {idle:?}"
+            "idle footer shows `[t] trigger`: {idle:?}"
         );
     }
 

@@ -25,7 +25,7 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[1–9]       jump to row",
             "[s]         start service",
             "[x]         stop service",
-            "[t]         trigger service (manual only)",
+            "[t]         trigger an idle service",
             "[r]         restart service",
             "[ctrl-r]    reload config",
             "[l]         log view",

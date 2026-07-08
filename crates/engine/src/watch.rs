@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
-use crate::fire::FireSlot;
+use crate::fire::{FireGate, FireSlot};
 use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use crate::glob::glob_matches;
 use crate::step::StepsRunner;
@@ -159,6 +159,9 @@ pub struct WatchTrigger {
     /// The monotonic clock the debounce timer waits on.
     clock: Arc<dyn Clock + Send + Sync>,
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): a `request` wakes an idle watch to run
+    /// once, disambiguated from a real stop by the fire-scoped child token.
+    gate: FireGate,
 }
 
 impl WatchTrigger {
@@ -181,6 +184,7 @@ impl WatchTrigger {
             debounce,
             clock,
             base,
+            gate: FireGate::new(),
         }
     }
 
@@ -195,13 +199,23 @@ impl WatchTrigger {
         let mut armed = false;
         loop {
             if stop.is_stopped() {
+                // A real stop drains a still-pending force-fire — a shutdown is not a fire.
+                self.gate.take();
                 return;
+            }
+            // An operator `[t]` force-fire (set between beats, in the UI-gate race, or
+            // while a debounce window was open) runs once at the top of the beat and does
+            // not disturb the (possibly still-armed) window.
+            if self.gate.take() {
+                let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                continue;
             }
             if armed {
                 let outcome = self.wait_armed(stop);
                 if stop.is_stopped() {
                     // A real stop (propagated into the debounce child) drains the
                     // loop — a shutdown is not a quiet-window fire.
+                    self.gate.take();
                     return;
                 }
                 match outcome {
@@ -219,15 +233,30 @@ impl WatchTrigger {
                     }
                 }
             } else {
-                // Idle: block on the source until a batch (or stop) arrives.
-                match self.source.next_events(stop) {
-                    WatchOutcome::Interrupted => return,
+                // Idle: block on the source under the gate's wake child so an operator
+                // fire wakes it at once (the child is flipped by `request`), while a real
+                // stop still cascades in and drains.
+                let wake = self.gate.begin_wait(stop);
+                let outcome = self.source.next_events(&wake);
+                self.gate.end_wait();
+                match outcome {
                     WatchOutcome::Events(events) => {
                         if self.any_matches(&events) {
                             armed = true;
                         }
                         // A batch with no matching event leaves us idle (no window
                         // opened): loop back and block again.
+                    }
+                    WatchOutcome::Interrupted => {
+                        // Distinguish a force-fire (the wake child flipped, but not the
+                        // real stop) from a real stop / the source draining: a fire loops
+                        // back so the top-of-loop `take` runs it; anything else ends the
+                        // loop.
+                        let forced = wake.is_stopped() && !stop.is_stopped();
+                        if !forced {
+                            self.gate.take();
+                            return;
+                        }
                     }
                 }
             }
@@ -302,6 +331,10 @@ impl crate::trigger::Trigger for WatchTrigger {
         // a deterministic `FakeClock` into the trigger directly.
         self.run(runner, stop);
     }
+
+    fn fire(&self) {
+        self.gate.request();
+    }
 }
 
 #[cfg(test)]
@@ -337,10 +370,11 @@ mod tests {
         filter: WatchFilter,
         clock_ticks: impl IntoIterator<Item = Tick>,
     ) -> (WatchTrigger, CountingRunner, StopToken) {
-        let source = Box::new(FakeFsWatch::new(script));
+        let stop = StopToken::new();
+        let source = Box::new(FakeFsWatch::new(script, stop.clone()));
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FakeClock::new(clock_ticks));
         let trigger = WatchTrigger::new(source, filter, Duration::from_millis(5), clock, base());
-        (trigger, CountingRunner::new(), StopToken::new())
+        (trigger, CountingRunner::new(), stop)
     }
 
     // --- WatchFilter (pure) ------------------------------------------------
@@ -553,6 +587,59 @@ mod tests {
             trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::UntilStop]);
         trigger.drive(&runner, &FakeClock::new([]), &stop);
         assert_eq!(runner.runs(), 0, "a real stop while armed does not fire");
+    }
+
+    #[test]
+    fn a_pending_force_fire_runs_once_at_the_top_of_the_beat() {
+        // An operator `[t]` force-fire on an idle watch service runs once, whatever
+        // the filesystem does. A pre-`fire()` is taken at the top of the first beat (before
+        // any source read); the exhausted source then drains the loop. Exactly one run.
+        let (trigger, runner, stop) = trigger_with(
+            WatchScript::new().interrupted(),
+            filter(vec![], &[], &[]),
+            [],
+        );
+        trigger.fire(); // operator pressed `t` before the loop parks
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        assert_eq!(
+            runner.runs(),
+            1,
+            "a forced fire runs once with no filesystem event"
+        );
+    }
+
+    #[test]
+    fn a_force_fire_while_idle_blocked_wakes_and_runs_once() {
+        // A fire that arrives while the watch is BLOCKED on an idle source
+        // read wakes it immediately (the gate flips the wait's child), and it runs once —
+        // then the exhausted source drains. The idle read blocks on the wake child
+        // (`.quiet()`) until the fire from the other thread flips it.
+        let stop = StopToken::new();
+        let source = Box::new(FakeFsWatch::new(WatchScript::new().quiet(), stop.clone()));
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FakeClock::new([]));
+        let trigger = Arc::new(WatchTrigger::new(
+            source,
+            filter(vec![], &[], &[]),
+            Duration::from_millis(5),
+            clock,
+            base(),
+        ));
+        let runner = Arc::new(CountingRunner::new());
+
+        let t = Arc::clone(&trigger);
+        let r = Arc::clone(&runner);
+        let s = stop.clone();
+        let driver = std::thread::spawn(move || t.drive(r.as_ref(), &FakeClock::new([]), &s));
+        // Give the drive time to park on the idle read, then fire from this thread.
+        std::thread::sleep(Duration::from_millis(20));
+        trigger.fire();
+        driver.join().unwrap();
+
+        assert_eq!(
+            runner.runs(),
+            1,
+            "an idle-blocked watch wakes on `[t]` and runs once"
+        );
     }
 
     #[test]

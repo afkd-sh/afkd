@@ -33,11 +33,12 @@ use crate::supervisor::SupervisedService;
 ///   fire drains, run its `cleanup`, then park the service. A no-op if it is
 ///   already stopped.
 /// - [`Fire`](ServiceControl::Fire) — deliver an **operator fire signal** to the named
-///   service's trigger (the `manual` kind's `t` key): route it to the running service's
-///   retained `Trigger` via [`Trigger::fire`](crate::trigger::Trigger::fire), so its
-///   blocked drive loop runs once. A no-op if the service is not currently running (a
+///   service's trigger (the `[t]` key, which forces one run of any idle service): route
+///   it to the running service's retained `Trigger` via
+///   [`Trigger::fire`](crate::trigger::Trigger::fire), whatever its kind, so its blocked
+///   drive loop runs once. A no-op if the service is not currently running (a
 ///   parked/again-arming service has no live drive to fire; the UI already gates it to a
-///   running, idle manual service).
+///   running, idle service).
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
@@ -63,8 +64,9 @@ pub enum ServiceControl {
     },
     /// Stop (drain → cleanup → park) the named service — only if it is running.
     Stop(String),
-    /// Deliver an operator fire signal to the named `manual` service's trigger — only
-    /// if it is currently running. A no-op otherwise (nothing to fire).
+    /// Deliver an operator fire signal to the named service's trigger, forcing one run
+    /// whatever its kind — only if it is currently running. A no-op otherwise (nothing
+    /// to fire).
     Fire {
         /// The service whose trigger to fire.
         name: String,

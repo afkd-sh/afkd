@@ -58,7 +58,7 @@ pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use suggest::nearest as nearest_keyword;
 pub use triggers::{
-    daily_config, hourly_config, manual_config, monthly_config, watch_config, DailyConfig,
+    daily_config, hourly_config, monthly_config, none_config, watch_config, DailyConfig,
     EventKindToken, HourlyConfig, MonthlyConfig, WatchConfig,
 };
 pub use warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};

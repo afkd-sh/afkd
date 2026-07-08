@@ -93,7 +93,7 @@ service rebuild_docs {
 ## Triggers
 
 There are nine trigger kinds. `interval`, `daily`, `hourly`, `monthly`, `watch`,
-and `manual` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
+and `none` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
 **provider** triggers. Exactly one trigger per service.
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
@@ -219,26 +219,29 @@ trigger watch {
 }
 ```
 
-### `manual`
+### `none`
 
-Fires **only on demand** — never on a schedule. A `manual` service arms and sits
-idle until the operator fires it by hand with the **`t`** key on the selected
-service in the interactive dashboard (`afkd run -i`). This is the way to express
-"run only when I say so, on no schedule at all": every other trigger needs *some*
-cadence, whereas `manual` has none.
+A service with **no native trigger source** — it never fires on a schedule or a
+poll. A `none` service arms and sits idle until the operator fires it by hand with
+the **`t`** key on the selected service in the interactive dashboard (`afkd run
+-i`). This is the way to express "run only when I say so, on no schedule at all":
+every other trigger needs *some* cadence, whereas `none` has none.
 
-`manual` takes **no settings** — the block is optional, so both forms are legal:
+`none` takes **no settings** — the block is optional, so both forms are legal:
 
 ```conf
-service deploy { trigger manual         on_trigger { run_cmd "…" } }   # braceless
-service deploy { trigger manual { }     on_trigger { run_cmd "…" } }   # empty block
+service deploy { trigger none         on_trigger { run_cmd "…" } }   # braceless
+service deploy { trigger none { }     on_trigger { run_cmd "…" } }   # empty block
 ```
 
-An empty block is valid; any key inside `manual { }` is rejected. `autostart`
-still applies: an `autostart false` manual service is parked `stopped` at boot
-(start it with `s`, then fire with `t`); by default it is armed and idle, waiting
-for `t`. The `[t] trigger` hint appears in the footer only while a `manual`
-service is selected.
+An empty block is valid; any key inside `none { }` is rejected. `autostart` still
+applies: an `autostart false` `none` service is parked `stopped` at boot (start it
+with `s`, then fire with `t`); by default it is armed and idle, waiting for `t`.
+
+The **`t`** key is not limited to `none` services: it force-runs **any** started,
+idle service — pressing it on a scheduled or provider service inserts one immediate
+run without disturbing its schedule. The `[t] trigger` hint appears in the footer
+whenever the selected service is idle.
 
 ### `trello`
 

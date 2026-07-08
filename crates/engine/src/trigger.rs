@@ -10,12 +10,11 @@
 //! `run_once` out across background unit threads it joins before returning, which
 //! needs the shared reference to be `Send` (hence the runner `Sync`).
 
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
-use crate::fire::FireSlot;
+use crate::fire::{FireGate, FireSlot};
 use crate::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
@@ -27,15 +26,66 @@ pub trait Trigger {
     /// waiting via `clock`, until `stop` is flipped — then return once drained.
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken);
 
-    /// Deliver an **operator fire signal** to a trigger that fires on demand (the
-    /// `manual` kind). The default is a no-op, inherited by every scheduled/vendor
-    /// trigger — a fire signal to a service that fires on a schedule is meaningless.
-    /// Only [`ManualTrigger`] overrides it, pushing the fire onto its source so the
-    /// blocked drive loop runs once. Called by the supervisor's
-    /// [`ServiceControl::Fire`](crate::control::ServiceControl::Fire) dispatch, which
-    /// reaches it through the retained `Arc<dyn Trigger>` so it composes with stop/drain
-    /// and re-arm without new global state.
+    /// Deliver an **operator fire signal** (the `[t]` key) to force one immediate run
+    /// of this service, whatever its trigger kind. Every concrete trigger overrides
+    /// this to forward the fire onto its [`FireGate`](crate::fire::FireGate), which
+    /// wakes the blocked drive loop so it runs once on its next beat — inserted
+    /// alongside, never replacing, the native schedule (see [`wait_or_fire`]). The
+    /// default is a harmless no-op for any trigger that opts out. Called by the
+    /// supervisor's [`ServiceControl::Fire`](crate::control::ServiceControl::Fire)
+    /// dispatch, which reaches it through the retained `Arc<dyn Trigger>` so it composes
+    /// with stop/drain and re-arm without new global state.
     fn fire(&self) {}
+}
+
+/// How a [`wait_or_fire`] beat ended: the native wait elapsed, an operator fire woke
+/// it, or a real stop drained the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireWait {
+    /// The native wait ran its full duration (the schedule's own tick / poll interval).
+    Elapsed,
+    /// An operator pressed `[t]`: force one run this beat, without touching the schedule.
+    Fired,
+    /// The loop's stop was flipped: drain, no further run (a pending fire is discarded).
+    Interrupted,
+}
+
+/// Wait `dur` on `clock`, waking early on either a real stop **or** an operator fire —
+/// the shared force-fire seam every clock-based drive loop routes its wait through.
+///
+/// The wait blocks on a **fire-scoped child** of `stop` ([`FireGate::begin_wait`]): a
+/// [`FireGate::request`] flips that child (waking this wait immediately), and a real
+/// stop cascades into it (draining the loop). The two are disambiguated after the fact
+/// by reading the parent `stop`. With no fire pending this is byte-compatible with the
+/// bare `clock.wait(dur, stop)` it replaces — `Elapsed` and `Interrupted` map straight
+/// through — so every existing schedule test passes unchanged. A stop **drains** a
+/// pending fire (a shutdown is not a fire), so a pending fire cannot leak across a re-arm.
+pub fn wait_or_fire(
+    gate: &FireGate,
+    clock: &dyn Clock,
+    dur: Duration,
+    stop: &StopToken,
+) -> FireWait {
+    let wake = gate.begin_wait(stop);
+    let outcome = clock.wait(dur, &wake);
+    gate.end_wait();
+    match outcome {
+        // The native wait ran to completion: a schedule tick / poll interval elapsed.
+        WaitOutcome::Elapsed => FireWait::Elapsed,
+        WaitOutcome::Interrupted => {
+            if stop.is_stopped() {
+                // A real shutdown: drain, discarding any still-pending fire.
+                gate.take();
+                FireWait::Interrupted
+            } else if gate.take() {
+                // The operator fired: the child was flipped by a `request`, not a stop.
+                FireWait::Fired
+            } else {
+                // A spurious/real interrupt with no fire pending: treat as a drain.
+                FireWait::Interrupted
+            }
+        }
+    }
 }
 
 /// Fires a service on a fixed interval: *interruptible wait → run once → wait*.
@@ -43,9 +93,16 @@ pub trait Trigger {
 /// The interval is the **gap between** runs, not a firing rate: the next wait
 /// only begins after the current run finishes, so runs are strictly serialized
 /// and never overlap. A stop during the wait ends the loop with no further run.
+///
+/// The loop is **deadline-based** so an operator `[t]` force-fire *inserts* a run
+/// without resetting the cadence: a native elapse re-anchors the next deadline from the
+/// run, but a forced fire runs once and leaves the pending deadline untouched, so the
+/// next scheduled run still lands on its original instant.
 pub struct IntervalTrigger {
     every: Duration,
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): a `request` wakes the wait to insert a run.
+    gate: FireGate,
 }
 
 impl IntervalTrigger {
@@ -54,7 +111,11 @@ impl IntervalTrigger {
 
     /// An interval trigger firing every `every`, building each run from `base`.
     pub fn new(every: Duration, base: RunContext) -> Self {
-        Self { every, base }
+        Self {
+            every,
+            base,
+            gate: FireGate::new(),
+        }
     }
 
     /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
@@ -65,22 +126,37 @@ impl IntervalTrigger {
 
 impl Trigger for IntervalTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        // Anchor the next run on an absolute deadline so a forced fire can insert a run
+        // without shifting it: `Elapsed` re-anchors from the run (the "gap between runs"
+        // contract), `Fired` leaves the deadline where it was.
+        let mut deadline = clock.now() + self.every;
         loop {
-            match clock.wait(self.every, stop) {
+            let gap = deadline.saturating_duration_since(clock.now());
+            match wait_or_fire(&self.gate, clock, gap, stop) {
                 // Stop arrived during the wait: end the loop, no further run.
-                WaitOutcome::Interrupted => return,
-                // The gap elapsed: run exactly once, then wait again. The call
-                // is synchronous, so the next wait cannot overlap this run.
+                FireWait::Interrupted => return,
+                // The gap elapsed: run exactly once, then re-anchor the deadline. The
+                // call is synchronous, so the next wait cannot overlap this run.
                 //
-                // Stamp this loop's `stop` onto the per-run context (ADR-0009
-                // §8) so the interpreter can observe a graceful-shutdown flip —
-                // the same token this trigger already waits on. Slice-A plumbing:
-                // no current step reads it, so the run is otherwise unchanged.
-                WaitOutcome::Elapsed => {
+                // Stamp this loop's `stop` onto the per-run context (ADR-0009 §8) so the
+                // interpreter can observe a graceful-shutdown flip — the same token this
+                // trigger already waits on.
+                FireWait::Elapsed => {
+                    let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                    deadline = clock.now() + self.every;
+                }
+                // The operator pressed `[t]`: run once **now**, but leave the deadline
+                // untouched so the pending scheduled run still lands on its instant — the
+                // forced run is inserted, not a cadence restart.
+                FireWait::Fired => {
                     let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
                 }
             }
         }
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -97,6 +173,9 @@ pub struct DailyTrigger {
     schedule: DailySchedule,
     wall: Box<dyn WallClock + Send + Sync>,
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): a `request` forces one run without
+    /// touching the civil schedule (see [`drive_wall_clock`]).
+    gate: FireGate,
 }
 
 impl DailyTrigger {
@@ -111,17 +190,22 @@ impl DailyTrigger {
             schedule,
             wall,
             base,
+            gate: FireGate::new(),
         }
     }
 }
 
 impl Trigger for DailyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, || {
+        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
             let now = self.wall.civil_now(self.schedule.tz());
             let next = self.schedule.next_gap(&now);
             (next, crate::schedule::fire_instant(&now, &next))
         });
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -132,6 +216,8 @@ pub struct HourlyTrigger {
     schedule: HourlySchedule,
     wall: Box<dyn WallClock + Send + Sync>,
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): forces one run off-schedule.
+    gate: FireGate,
 }
 
 impl HourlyTrigger {
@@ -146,17 +232,22 @@ impl HourlyTrigger {
             schedule,
             wall,
             base,
+            gate: FireGate::new(),
         }
     }
 }
 
 impl Trigger for HourlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, || {
+        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
             let now = self.wall.civil_now(self.schedule.tz());
             let next = self.schedule.next_gap(&now);
             (next, crate::schedule::fire_instant(&now, &next))
         });
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -169,6 +260,8 @@ pub struct MonthlyTrigger {
     schedule: MonthlySchedule,
     wall: Box<dyn WallClock + Send + Sync>,
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): forces one run off-schedule.
+    gate: FireGate,
 }
 
 impl MonthlyTrigger {
@@ -183,17 +276,22 @@ impl MonthlyTrigger {
             schedule,
             wall,
             base,
+            gate: FireGate::new(),
         }
     }
 }
 
 impl Trigger for MonthlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, || {
+        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
             let now = self.wall.civil_now(self.schedule.tz());
             let next = self.schedule.next_gap(&now);
             (next, crate::schedule::fire_instant(&now, &next))
         });
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -222,11 +320,17 @@ impl Trigger for MonthlyTrigger {
 /// `docs/timed-trigger-fire-once-audit.md`). The ratchet is loop-local, so a re-arm
 /// (`Stop`/`Start`, reload) starts a fresh `drive` with `last_fired == None` —
 /// cross-restart de-dup stays on the `next_gap` edge-skip, never a persisted back-fire.
+///
+/// An operator `[t]` force-fire (`gate`) rides the same wait via [`wait_or_fire`]: a
+/// `Fired` beat runs once **without** touching `last_fired` or the ratchet, so the civil
+/// schedule is untouched — the next iteration recomputes `next_fire` fresh and the day's
+/// real target still fires on its instant.
 fn drive_wall_clock(
     runner: &(dyn StepsRunner + Sync),
     clock: &dyn Clock,
     stop: &StopToken,
     base: &RunContext,
+    gate: &FireGate,
     next_fire: impl Fn() -> (crate::schedule::NextFire, i64),
 ) {
     // A single pending slot (ADR-0016 §4): in this synchronous loop a fire is taken
@@ -242,10 +346,16 @@ fn drive_wall_clock(
     let mut last_fired: Option<i64> = None;
     loop {
         let (next, fired_instant) = next_fire();
-        match clock.wait(next.gap, stop) {
+        match wait_or_fire(gate, clock, next.gap, stop) {
             // Stop arrived during the wait: end the loop, no further run.
-            WaitOutcome::Interrupted => return,
-            WaitOutcome::Elapsed => {
+            FireWait::Interrupted => return,
+            // The operator pressed `[t]`: force one run without disturbing the civil
+            // schedule — `last_fired`/the ratchet stay put, so the day's real target
+            // still fires on its instant on a later iteration.
+            FireWait::Fired => {
+                let _ = runner.run_once(&base.clone().with_stop(stop.clone()));
+            }
+            FireWait::Elapsed => {
                 // The wait fully elapsed. Fire only when it actually **reached** a
                 // target (`reached`) AND that instant is strictly newer than the last
                 // fired. `reached` gates a capped drift-recheck step (`!reached`), which
@@ -266,151 +376,58 @@ fn drive_wall_clock(
     }
 }
 
-/// How a [`FireSource::next_fire`] call ended (mirrors [`crate::fswatch::WatchOutcome`]
-/// for the file-watch source and [`WaitOutcome`] for the monotonic clock): either an
-/// operator fire signal was delivered, or the stop was flipped while blocked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FireOutcome {
-    /// An operator fire signal arrived: run once.
-    Fire,
-    /// The stop token was flipped before a fire arrived: the trigger drains.
-    Interrupted,
-}
-
-/// A fakeable source of **operator fire signals** for the [`ManualTrigger`] — the
-/// on-demand analogue of the file-watch [`FsWatch`](crate::fswatch::FsWatch) source.
+/// Fires a service **only on operator demand** (the `none` kind, ADR-0028): a service
+/// with **no native trigger source** — no schedule, no clock, no poll. It performs
+/// **zero** automatic runs; its sole firing path is the `[t]` key routed in as a
+/// [`ServiceControl::Fire`](crate::control::ServiceControl::Fire).
 ///
-/// Defined here (pure engine), satisfied by the production [`ManualGate`], faked in
-/// tests. The trigger only asks "block until the next fire (or a stop)"; the supervisor
-/// pushes a fire in through [`request`](FireSource::request) when the operator presses
-/// `t`. Stop is honoured **at the source** ([`next_fire`](FireSource::next_fire) returns
-/// [`FireOutcome::Interrupted`] when the [`StopToken`] is flipped), exactly as `FsWatch`
-/// drains a watching service.
-pub trait FireSource {
-    /// Block until the next operator fire signal, or return [`FireOutcome::Interrupted`]
-    /// when `stop` is flipped. Wakes immediately on a [`request`](FireSource::request)
-    /// and promptly (within the source's stop-poll window) on a stop.
-    fn next_fire(&self, stop: &StopToken) -> FireOutcome;
-
-    /// Record one pending fire and wake a blocked [`next_fire`](FireSource::next_fire) —
-    /// the producer half, called from [`ManualTrigger::fire`] via the supervisor.
-    fn request(&self);
-}
-
-/// The production [`FireSource`] for the `manual` trigger: a pending-fire counter behind
-/// a [`Condvar`], so a [`request`](FireSource::request) wakes a blocked
-/// [`next_fire`](FireSource::next_fire) **immediately** (condvar notify) and a stop is
-/// honoured within [`STOP_POLL`](ManualGate::STOP_POLL) — the exact accepted idiom of
-/// `SystemFsWatch::next_events` (a `recv_timeout(STOP_POLL)` poll loop).
-///
-/// The count coalesces to a bounded pending value, so a burst of `t` presses that lands
-/// while a run is in flight collapses honestly — there is no debounce window and the
-/// drive loop is synchronous, so runs never overlap. Cloning the retained `Arc<dyn
-/// Trigger>` shares the same gate across re-arms, so a fire signalled after a `Stop`/
-/// `Start` cycle still lands on the live drive.
-pub struct ManualGate {
-    /// The pending-fire count and its wake condvar, shared so `request` (producer) and
-    /// `next_fire` (consumer) rendezvous on one lock.
-    inner: Arc<(Mutex<u64>, Condvar)>,
-}
-
-impl ManualGate {
-    /// How long a blocked [`next_fire`](FireSource::next_fire) parks between stop checks,
-    /// so a flipped [`StopToken`] is honoured promptly without busy-spinning the CPU.
-    /// Matches the `SystemFsWatch` precedent (`50ms`); a `request` wakes it sooner via
-    /// the condvar notify, so this only bounds the *stop* latency.
-    pub const STOP_POLL: Duration = Duration::from_millis(50);
-
-    /// A fresh gate with no pending fires.
-    pub fn new() -> Self {
-        Self {
-            inner: Arc::new((Mutex::new(0), Condvar::new())),
-        }
-    }
-}
-
-impl Default for ManualGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl FireSource for ManualGate {
-    fn next_fire(&self, stop: &StopToken) -> FireOutcome {
-        let (lock, cv) = &*self.inner;
-        let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            // Honour the stop first, then take a pending fire, then park until the next
-            // notify or poll. Stop-first matches the interval/watch convention: a stop
-            // **drains without firing** any still-pending work — a shutdown is not a fire.
-            if stop.is_stopped() {
-                return FireOutcome::Interrupted;
-            }
-            if *pending > 0 {
-                *pending -= 1;
-                return FireOutcome::Fire;
-            }
-            let (guard, _timeout) = cv
-                .wait_timeout(pending, Self::STOP_POLL)
-                .unwrap_or_else(|p| p.into_inner());
-            pending = guard;
-        }
-    }
-
-    fn request(&self) {
-        let (lock, cv) = &*self.inner;
-        let mut pending = lock.lock().unwrap_or_else(|p| p.into_inner());
-        *pending += 1;
-        cv.notify_all();
-    }
-}
-
-/// Fires a service **only on operator demand** (the `manual` kind): *block on the source
-/// until a fire signal (or a stop) → run once → block again*. No schedule, no clock — a
-/// `manual` service performs **zero** automatic runs; its sole firing path is the `t`
-/// key routed in as a [`ServiceControl::Fire`](crate::control::ServiceControl::Fire).
-///
-/// The drive loop mirrors the interval/watch shape: a synchronous "block on a stop-aware
-/// source, run once, repeat" loop, so runs never overlap by construction (the run is a
-/// blocking call, so the next block cannot start until it returns). The supervisor
-/// delivers a fire through [`Trigger::fire`], which forwards to the source's
-/// [`request`](FireSource::request).
-pub struct ManualTrigger {
-    source: Box<dyn FireSource + Send + Sync>,
+/// It rides the same [`FireGate`] as every other trigger, so a `none` service is just
+/// "the trigger whose native wait never elapses": the drive loop parks on the gate over a
+/// long [`IDLE_CAP`](NoneTrigger::IDLE_CAP) window (a fire or a stop wakes it at once, the
+/// cap only bounds a spurious re-arm), runs once per fire, and never overlaps by
+/// construction (the run is synchronous, so the next park cannot start until it returns).
+pub struct NoneTrigger {
     base: RunContext,
+    /// The operator force-fire gate (`[t]`): the trigger's **only** firing path.
+    gate: FireGate,
 }
 
-impl ManualTrigger {
-    /// A manual trigger over `source` (the production [`ManualGate`], or a scripted fake
-    /// in tests), building each run from `base`.
-    pub fn new(source: Box<dyn FireSource + Send + Sync>, base: RunContext) -> Self {
-        Self { source, base }
+impl NoneTrigger {
+    /// The idle cap the drive loop parks over between fires. A fire (or a stop) wakes it
+    /// immediately via the gate's child token, so this only bounds a spurious re-arm — it
+    /// is not a schedule (a `none` service never fires on the clock).
+    pub const IDLE_CAP: Duration = Duration::from_secs(3600);
+
+    /// A `none` trigger building each run from `base`, firing only on the operator's `[t]`.
+    pub fn new(base: RunContext) -> Self {
+        Self {
+            base,
+            gate: FireGate::new(),
+        }
     }
 }
 
-impl Trigger for ManualTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), _clock: &dyn Clock, stop: &StopToken) {
-        // `manual` never consults the clock: it blocks on the fire source until an
-        // operator signal (run once) or a stop (drain). The synchronous loop keeps runs
-        // strictly serialized — a second fire that lands mid-run is coalesced by the
-        // source and taken on the next iteration.
+impl Trigger for NoneTrigger {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        // Park on the gate over the idle cap: a fire runs once, a stop drains, an elapsed
+        // cap simply re-arms (a `none` service never fires on the clock).
         loop {
-            match self.source.next_fire(stop) {
-                // Stop drained the source: end the loop, no further run.
-                FireOutcome::Interrupted => return,
+            match wait_or_fire(&self.gate, clock, Self::IDLE_CAP, stop) {
+                // Stop arrived: end the loop, no further run.
+                FireWait::Interrupted => return,
                 // An operator fired: run exactly once, stamping this loop's stop so the
-                // run observes a graceful-shutdown flip (ADR-0009 §8), then block again.
-                FireOutcome::Fire => {
+                // run observes a graceful-shutdown flip (ADR-0009 §8), then park again.
+                FireWait::Fired => {
                     let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
                 }
+                // The idle cap elapsed with no fire: re-arm and park again.
+                FireWait::Elapsed => {}
             }
         }
     }
 
     fn fire(&self) {
-        // The operator pressed `t`: push a pending fire onto the source, waking the
-        // blocked `drive` loop to run once.
-        self.source.request();
+        self.gate.request();
     }
 }
 
@@ -420,10 +437,9 @@ mod tests {
     use crate::context::RunToken;
     use crate::schedule::{all_days, MonthlySchedule};
     use crate::sync::StopToken;
-    use crate::testutil::{
-        CountingRunner, FakeClock, FakeFireSource, FakeWallClock, FireScript, Tick,
-    };
+    use crate::testutil::{CountingRunner, FakeClock, FakeWallClock, Tick};
     use crate::wallclock::{CivilTime, Weekday};
+    use std::sync::Arc;
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
@@ -839,116 +855,169 @@ mod tests {
         );
     }
 
-    // --- manual trigger (fire on operator demand) --------------------------
-
-    /// A manual trigger over a scripted [`FakeFireSource`], with a counting runner and a
-    /// fresh stop.
-    fn manual_with(script: FireScript) -> (ManualTrigger, CountingRunner, StopToken) {
-        let source = Box::new(FakeFireSource::new(script));
-        let trigger = ManualTrigger::new(source, base());
-        (trigger, CountingRunner::new(), StopToken::new())
-    }
+    // --- operator force-fire (`[t]`) on scheduled triggers -----------------
 
     #[test]
-    fn manual_never_fires_without_a_signal() {
-        // A manual service performs ZERO automatic runs. The trigger ignores the
-        // clock entirely, so even a clock full of Elapsed ticks yields no run: with
-        // nothing signalled the source drains and `drive` returns having fired nothing.
-        let (trigger, runner, stop) = manual_with(FireScript::new().interrupted());
-        trigger.drive(
-            &runner,
-            &FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Elapsed]),
-            &stop,
-        );
-        assert_eq!(runner.runs(), 0, "no signal ⇒ no automatic run");
-    }
-
-    #[test]
-    fn manual_fires_once_per_signal_then_drains() {
-        // One run per fire signal. Two scripted fires → exactly two runs, then the
-        // interrupt drains the loop.
-        let (trigger, runner, stop) = manual_with(FireScript::new().fire().fire().interrupted());
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 2, "one run per fire signal");
-    }
-
-    #[test]
-    fn manual_prompt_stop_runs_nothing() {
-        // A pre-flipped stop drains at once with no run — the prompt-stop path.
-        let (trigger, runner, stop) = manual_with(FireScript::new());
-        stop.stop();
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 0);
-    }
-
-    #[test]
-    fn manual_trigger_fire_routes_a_signal_to_the_source() {
-        // `Trigger::fire` forwards to the source's `request`, so a subsequent `next_fire`
-        // yields a `Fire`. Driving after a fire runs once, then the exhausted script
-        // drains on the flipped stop.
-        let source = Box::new(FakeFireSource::new(FireScript::new()));
-        let trigger = ManualTrigger::new(source, base());
-        let runner = CountingRunner::new();
-        let stop = StopToken::new();
-        trigger.fire(); // operator pressed `t`
-                        // The exhausted script blocks until stop after replaying the one requested fire;
-                        // flip the stop up front so the post-run block returns Interrupted at once.
-        stop.stop();
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
-        assert_eq!(runner.runs(), 1, "a fired signal produces exactly one run");
-    }
-
-    #[test]
-    fn manual_gate_wakes_on_request_and_honours_a_mid_block_stop() {
-        // The production gate: a `request` before `next_fire` returns `Fire` at once; a
-        // second `next_fire` blocks (nothing pending) until a mid-block `stop` wakes it to
-        // `Interrupted` (mirrors the watch source's mid-block-stop test).
-        let gate = Arc::new(ManualGate::new());
-        let stop = StopToken::new();
-        gate.request();
-        assert_eq!(gate.next_fire(&stop), FireOutcome::Fire);
-
-        let g = Arc::clone(&gate);
-        let s = stop.clone();
-        let waiter = std::thread::spawn(move || g.next_fire(&s));
-        // Give the waiter time to park on the condvar, then flip the stop.
-        std::thread::sleep(Duration::from_millis(20));
-        stop.stop();
-        assert_eq!(waiter.join().unwrap(), FireOutcome::Interrupted);
-    }
-
-    #[test]
-    fn manual_gate_default_matches_new_and_fires_once() {
-        // `ManualGate::default()` is `new()` — a fresh gate with no pending fires. A
-        // request→next_fire round-trip yields exactly one `Fire`, then (nothing pending) a
-        // flipped stop drains it to `Interrupted`, byte-for-byte as a `new()` gate would.
-        let gate = ManualGate::default();
-        let stop = StopToken::new();
-        gate.request();
-        assert_eq!(gate.next_fire(&stop), FireOutcome::Fire);
-        stop.stop();
-        assert_eq!(gate.next_fire(&stop), FireOutcome::Interrupted);
-    }
-
-    #[test]
-    fn scheduled_trigger_fire_default_is_inert() {
-        // `Trigger::fire`'s default is a no-op inherited by every scheduled trigger — an
-        // operator fire signal to a service that fires on a schedule is meaningless. Firing
-        // an `IntervalTrigger` neither panics nor perturbs its subsequent drive: the loop
-        // still fires strictly on the clock's elapsed ticks, unaffected by the stray signal.
+    fn interval_force_fire_inserts_one_run_without_dropping_native_ticks() {
+        // A forced fire on an interval service INSERTS one run — it neither replaces
+        // nor drops a native tick. Pre-`fire()` sets the pending fire; the first beat's
+        // `UntilStop` wakes on the gate's flipped child (the forced run), then two native
+        // `Elapsed` ticks each run, then a stop drains. Three runs = one forced + two
+        // native, proving the forced run rides alongside the schedule.
         let trigger = IntervalTrigger::with_default_interval(base());
-        trigger.fire(); // inherited default: inert
+        trigger.fire(); // operator pressed `t` before the loop parks
         let runner = CountingRunner::new();
-        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let clock = FakeClock::new([
+            Tick::UntilStop, // woken by the pending fire → forced run
+            Tick::Elapsed,   // native tick
+            Tick::Elapsed,   // native tick
+            Tick::Interrupted,
+        ]);
         let stop = StopToken::new();
 
         trigger.drive(&runner, &clock, &stop);
 
         assert_eq!(
             runner.runs(),
-            1,
-            "the default fire is inert: only the clock drives an interval trigger"
+            3,
+            "one forced run is inserted alongside every native tick, none dropped"
         );
+    }
+
+    #[test]
+    fn wall_clock_force_fire_runs_even_when_not_reaching() {
+        // `[t]` forces a run on a wall-clock service even when the schedule is far
+        // from reaching, and it leaves the civil schedule untouched. civil_now 10:00 is 3h
+        // from the 13:00 target (a capped, non-reaching step that never fires natively);
+        // pre-`fire()` forces one run anyway. A following read at 12:59:30 reaches the
+        // target and STILL fires — proof the forced run did not advance `last_fired`.
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let wall = Box::new(FakeWallClock::new([
+            civ(Weekday::Mon, 10, 0, 0),   // far (capped) → forced run only
+            civ(Weekday::Mon, 12, 59, 30), // reaching → native run
+        ]));
+        let trigger = DailyTrigger::new(sched, wall, base());
+        trigger.fire(); // operator pressed `t` before the loop parks
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([
+            Tick::UntilStop, // woken by the pending fire → forced run (non-reaching step)
+            Tick::Elapsed,   // reaching step → native run
+            Tick::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.runs(),
+            2,
+            "the forced run fires off-schedule and leaves the day's target to fire too"
+        );
+    }
+
+    /// A runner that fires `on_first` re-entrantly during its **first** run — used to
+    /// prove a fire landing mid-run stays sequential (the second run happens after the
+    /// first returns, never in parallel).
+    struct ReentrantRunner {
+        runs: std::sync::atomic::AtomicUsize,
+        on_first: Box<dyn Fn() + Send + Sync>,
+    }
+    impl ReentrantRunner {
+        fn new(on_first: impl Fn() + Send + Sync + 'static) -> Self {
+            Self {
+                runs: std::sync::atomic::AtomicUsize::new(0),
+                on_first: Box::new(on_first),
+            }
+        }
+        fn runs(&self) -> usize {
+            self.runs.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    impl StepsRunner for ReentrantRunner {
+        fn run_once(&self, _base: &RunContext) -> crate::signal::Signal {
+            let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                (self.on_first)();
+            }
+            crate::signal::Signal::Proceed
+        }
+        fn run_body(
+            &self,
+            _base: &RunContext,
+            _body: &[afkd_config::Step],
+        ) -> crate::signal::Signal {
+            crate::signal::Signal::Proceed
+        }
+    }
+
+    #[test]
+    fn force_fire_while_busy_stays_sequential() {
+        // Overlap-safety: a fire that lands WHILE a run is in flight does not start a
+        // second concurrent run — the synchronous drive loop only takes the pending fire
+        // on its next beat, after the current run returns. The runner fires the trigger
+        // during its first run; the forced follow-up therefore runs strictly afterward.
+        let trigger = Arc::new(IntervalTrigger::with_default_interval(base()));
+        let t = Arc::clone(&trigger);
+        let runner = ReentrantRunner::new(move || t.fire());
+        // First beat elapses natively (run #1, which fires the trigger mid-run); the
+        // second beat is woken by that pending fire (run #2); then a stop drains.
+        let clock = FakeClock::new([Tick::Elapsed, Tick::UntilStop, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.runs(),
+            2,
+            "the mid-run fire produces exactly one sequential follow-up, never a parallel run"
+        );
+    }
+
+    // --- `none` trigger (fire only on operator demand) ---------------------
+
+    #[test]
+    fn none_never_fires_without_a_signal() {
+        // AC "zero automatic runs": a `none` service never fires on the clock. Even a
+        // clock full of `Elapsed` idle-cap ticks yields no run; the stop drains the loop.
+        let trigger = NoneTrigger::new(base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 0, "no signal ⇒ no automatic run");
+    }
+
+    #[test]
+    fn none_fires_once_per_operator_signal() {
+        // AC "fires only via `t`": a pre-`fire()` forces exactly one run — the parked
+        // idle wait wakes on the gate's flipped child — then the stop drains the loop.
+        let trigger = NoneTrigger::new(base());
+        trigger.fire(); // operator pressed `t`
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(runner.runs(), 1, "one run per operator fire signal");
+    }
+
+    #[test]
+    fn none_prompt_stop_runs_nothing() {
+        // A pre-flipped stop drains at once with no run — the prompt-stop path.
+        let trigger = NoneTrigger::new(base());
+        let runner = CountingRunner::new();
+        let stop = StopToken::new();
+        stop.stop();
+        trigger.drive(&runner, &FakeClock::new([Tick::UntilStop]), &stop);
+        assert_eq!(runner.runs(), 0);
     }
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect

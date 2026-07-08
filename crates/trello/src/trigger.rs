@@ -24,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
@@ -31,7 +32,7 @@ use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::Trigger;
+use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, LifecycleAction, ListPosition};
@@ -130,6 +131,9 @@ pub struct TrelloTrigger {
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
+    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
+    /// immediate forced poll (a card is claimed/run iff one is eligible right then).
+    gate: FireGate,
 }
 
 /// The kind label this trigger stamps into a run name (ADR-0050 §5).
@@ -173,6 +177,7 @@ impl TrelloTrigger {
             report: ReportHandle::noop(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
+            gate: FireGate::new(),
         }
     }
 
@@ -483,15 +488,23 @@ impl Trigger for TrelloTrigger {
         // completion inline before the next `wait`, so a service provably has one
         // live unit at a time and `drive` returns only once the loop breaks.
         loop {
-            match clock.wait(self.poll_interval, stop) {
-                WaitOutcome::Interrupted => break,
-                WaitOutcome::Elapsed => {
+            match wait_or_fire(&self.gate, clock, self.poll_interval, stop) {
+                FireWait::Interrupted => break,
+                // A native poll tick or an operator `[t]` force-fire both poll now: a
+                // forced fire is an immediate poll (a card is claimed/run iff one is
+                // eligible right then). The nested settle wait inside `poll` stays on the
+                // raw `stop`, so a fire never aborts an in-flight claim.
+                FireWait::Elapsed | FireWait::Fired => {
                     if let Some(unit) = self.poll(clock, stop) {
                         self.run_unit(runner, stop, &unit);
                     }
                 }
             }
         }
+    }
+
+    fn fire(&self) {
+        self.gate.request();
     }
 }
 
@@ -2567,6 +2580,42 @@ mod tests {
         assert!(acts
             .iter()
             .any(|a| matches!(a, Action::DeleteComment { .. })));
+    }
+
+    #[test]
+    fn a_forced_fire_polls_immediately() {
+        // An operator `[t]` forces an immediate poll — a `Fired` beat claims and
+        // runs an eligible card just as an `Elapsed` beat would. A pre-`fire()` turns the
+        // first `Interrupted` tick into a forced poll; the settle wait (raw `stop`) then
+        // elapses, the card runs, and the next `Interrupted` drains the loop.
+        let h = Harness::new(
+            cfg(
+                1,
+                vec![move_to("In Progress")],
+                vec![move_to("Review")],
+                vec![],
+            ),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        // forced poll (Interrupted+pending fire) -> settle (Elapsed) -> run; next poll Interrupt.
+        let clock = StepClock::new([
+            WaitOutcome::Interrupted,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        h.trigger.fire(); // operator pressed `t`
+        h.trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            runner.seen().len(),
+            1,
+            "a forced fire polls and runs one eligible card"
+        );
     }
 
     #[test]
