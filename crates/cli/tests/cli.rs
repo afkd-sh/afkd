@@ -872,6 +872,169 @@ fn doctor_returns_immediately_without_polling() {
     assert_eq!(status.code(), Some(0), "a valid config is ready");
 }
 
+// --- colour: decided by the stream, not by `$TERM` --------------------------
+//
+// `termcolor`'s `ColorChoice::Auto` consults `TERM`/`NO_COLOR` and leaves tty
+// detection to the caller, so the renderer gates each stream on its own
+// `is_terminal()`. The locks below: a redirect is plain whatever `TERM` says (and
+// byte-identical either way), a real terminal still gets colour, `NO_COLOR` still
+// suppresses it there, and the two streams are decided independently. The pty tests
+// reuse the [`PtyMaster`]/`openpty` scaffolding of the run-mode section below —
+// they want a tty-shaped fd, not a *controlling* terminal, so no `pre_exec` hook.
+
+/// An ESC byte: the presence of any is the presence of an ANSI escape sequence.
+const ESC: u8 = 0x1b;
+
+/// Run `args` twice against the same `home` — once with `TERM` set, once with it
+/// removed, `NO_COLOR` removed from both — and assert the captured stdout/stderr are
+/// byte-identical and escape-free. `TERM` set with `NO_COLOR` unset is precisely the
+/// configuration that wrote escapes into the pipe before the fix; the same `home`
+/// across both arms keeps the paths in the output identical.
+fn assert_piped_output_ignores_term(home: &TempDir, args: &[&str], code: i32) {
+    let run = |term: Option<&str>| {
+        let mut c = cmd_with_home(home);
+        c.args(args).env_remove("NO_COLOR");
+        match term {
+            Some(t) => c.env("TERM", t),
+            None => c.env_remove("TERM"),
+        };
+        let out = c.output().expect("run afkd on a pipe");
+        assert_eq!(out.status.code(), Some(code), "exit code is deterministic");
+        out
+    };
+    let with_term = run(Some("xterm-256color"));
+    let without_term = run(None);
+
+    for (stream, a, b) in [
+        ("stdout", &with_term.stdout, &without_term.stdout),
+        ("stderr", &with_term.stderr, &without_term.stderr),
+    ] {
+        assert!(
+            !a.contains(&ESC),
+            "piped {stream} carries an ANSI escape with TERM set: {:?}",
+            String::from_utf8_lossy(a)
+        );
+        assert_eq!(
+            a,
+            b,
+            "piped {stream} differs with and without TERM:\n  with: {:?}\n   w/o: {:?}",
+            String::from_utf8_lossy(a),
+            String::from_utf8_lossy(b)
+        );
+    }
+}
+
+#[test]
+fn piped_doctor_output_is_byte_identical_with_and_without_term() {
+    // `afkd doctor > f` from a shell with `TERM` set must produce a file with no ANSI
+    // escapes. An interval-only config declares no host need ⇒ zero probes, exit 0,
+    // fully deterministic output. assert_cmd gives the child a pipe, so this *is* the
+    // redirect. Covers the stdout half (doctor's report is stdout-only).
+    let home = home_with_config(r#"service s { trigger interval { } run { run_cmd "true" } }"#);
+    assert_piped_output_ignores_term(&home, &["doctor"], 0);
+}
+
+#[test]
+fn piped_validate_card_is_byte_identical_with_and_without_term() {
+    // The stderr half: an invalid config (no action block) renders the findings card to
+    // stderr and the `✗ invalid` verdict to stdout, colouring the glyph on both. Piped,
+    // both must stay plain — and identical whatever `TERM` says.
+    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    assert_piped_output_ignores_term(&home, &["validate"], 1);
+}
+
+/// Spawn `afkd validate` with `HOME`/CWD at `home`, **stderr on a pty slave** and
+/// **stdout on an ordinary pipe** — the mixed shape that proves the two streams are
+/// decided from their own handles. `NO_COLOR` is removed, then `env` is applied on top.
+/// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
+/// of the master reaches end-of-stream instead of blocking forever.
+fn spawn_validate_with_stderr_on_pty(
+    home: &TempDir,
+    env: &[(&str, &str)],
+) -> (std::process::Child, PtyMaster) {
+    let mut master_fd: libc::c_int = -1;
+    let mut slave_fd: libc::c_int = -1;
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
+    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
+    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+    let mut cmd = StdCommand::new(bin_path());
+    cmd.current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .env_remove("NO_COLOR")
+        .envs(env.iter().copied())
+        .arg("validate")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave));
+    let child = cmd.spawn().expect("spawn afkd validate");
+    // `cmd` still holds the slave fd it dup'd into the child; while any copy stays open
+    // the master never sees end-of-stream. Drop it before anyone reads the master.
+    drop(cmd);
+    (child, PtyMaster { fd: master })
+}
+
+/// A `validate`-invalid home whose findings card is a handful of bytes — far under the
+/// pty's buffer, so the child never blocks on an undrained master.
+fn home_with_invalid_config() -> TempDir {
+    home_with_config(r#"service s { trigger interval { } }"#)
+}
+
+#[test]
+fn a_tty_stderr_is_coloured_while_a_piped_stdout_stays_plain() {
+    // Colour survives on a real terminal, and the two handles are decided independently:
+    // one run, stderr on a pty and stdout on a pipe. A single shared `is_terminal()`
+    // answer would fail this whichever way it resolved.
+    let home = home_with_invalid_config();
+    let (child, master) = spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm")]);
+    let out = child.wait_with_output().expect("await validate");
+    assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
+
+    let tty_stderr = master.read_all();
+    assert!(
+        tty_stderr.windows(5).any(|w| w == b"\x1b[31m"),
+        "the findings card's `✗` is red on a tty stderr: {:?}",
+        String::from_utf8_lossy(&tty_stderr)
+    );
+    assert!(
+        !out.stdout.contains(&ESC),
+        "the piped stdout verdict stays plain: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn no_color_suppresses_colour_on_a_tty_stderr() {
+    // The tty branch stays `ColorChoice::Auto`, not `Always`: on a real terminal
+    // `NO_COLOR` still suppresses the escape.
+    let home = home_with_invalid_config();
+    let (child, master) =
+        spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm"), ("NO_COLOR", "1")]);
+    let out = child.wait_with_output().expect("await validate");
+    assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
+
+    let tty_stderr = master.read_all();
+    assert!(
+        !tty_stderr.contains(&ESC),
+        "NO_COLOR suppresses colour even on a tty: {:?}",
+        String::from_utf8_lossy(&tty_stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&tty_stderr).contains('✗'),
+        "the plain findings card is still written"
+    );
+}
+
 // --- run mode: supervised run + shutdown -----------------------------------
 //
 // Running requires `-i` now (the headless streaming mode is gone), so these drive
@@ -912,6 +1075,37 @@ impl PtyMaster {
                 std::io::Error::last_os_error()
             );
             written += n as usize;
+        }
+    }
+
+    /// Drain the master to end-of-stream and return the bytes the child wrote to its
+    /// slave. Once the last slave fd is closed a Linux master read yields the buffered
+    /// bytes and *then* fails with `EIO` rather than returning `0`, so both spell
+    /// end-of-stream here (the hazard `spawn_pty` in `tests/common/` documents). Call it
+    /// only after the child has exited and the parent's slave copy is dropped.
+    fn read_all(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = unsafe {
+                libc::read(
+                    self.fd.as_raw_fd(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n == 0 {
+                return out;
+            }
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                return match err.raw_os_error() {
+                    Some(libc::EIO) => out,
+                    Some(libc::EINTR) => continue,
+                    _ => panic!("read from pty master failed: {err}"),
+                };
+            }
+            out.extend_from_slice(&buf[..n as usize]);
         }
     }
 }

@@ -9,7 +9,7 @@ use afkd_app::{
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 /// One-line description of what afkd does, shown under the title.
@@ -24,17 +24,42 @@ const ITEM_WIDTH: usize = 15;
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 18;
 
+/// Decide a stream's [`ColorChoice`] from whether that stream is a terminal.
+///
+/// `termcolor`'s [`ColorChoice::Auto`] consults `TERM`/`NO_COLOR` only — it leaves tty
+/// detection to the caller, so `Auto` alone would write escapes into a redirect from any
+/// shell with `TERM` set. Off a terminal we therefore ask for `Never`; on one we keep
+/// `Auto`, so `NO_COLOR` and `TERM=dumb` still suppress colour exactly as before.
+fn color_choice(is_tty: bool) -> ColorChoice {
+    if is_tty {
+        ColorChoice::Auto
+    } else {
+        ColorChoice::Never
+    }
+}
+
+/// Open stdout as a color-aware sink, coloured only when stdout itself is a terminal.
+fn stdout_stream() -> StandardStream {
+    StandardStream::stdout(color_choice(io::stdout().is_terminal()))
+}
+
+/// Open stderr as a color-aware sink, coloured only when stderr itself is a terminal.
+/// Decided from stderr's own handle: one stream may be a terminal while the other is piped.
+fn stderr_stream() -> StandardStream {
+    StandardStream::stderr(color_choice(io::stderr().is_terminal()))
+}
+
 /// Print the polished help screen to stdout — the `-h`/`--help` path; the caller
 /// exits with success.
 pub fn help(version: &str) {
-    let mut out = StandardStream::stdout(ColorChoice::Auto);
+    let mut out = stdout_stream();
     let _ = write_usage(&mut out, version);
 }
 
 /// Render the title, tagline, and the aligned `USAGE`/`COMMANDS`/`OPTIONS`/
-/// `EXAMPLES` sections to any color-aware sink. All styling lives here; color
-/// auto-disables on a non-TTY and honors `NO_COLOR` because the public entry
-/// point opens the stream with [`ColorChoice::Auto`].
+/// `EXAMPLES` sections to any color-aware sink. All styling lives here; the public
+/// entry point opens the stream `Never` off a terminal and `Auto` on one (see
+/// [`color_choice`]), so a redirect is plain and `NO_COLOR` still honoured on a TTY.
 fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     bold(out, "afkd")?;
     writeln!(out, " {version}")?;
@@ -181,7 +206,7 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     // **stderr** (the glyph coloured through a color-aware sink), the verdict to
     // **stdout** (the established "notices to stderr, verdict to stdout" split).
     if !report.errors.is_empty() {
-        let mut out = StandardStream::stderr(ColorChoice::Auto);
+        let mut out = stderr_stream();
         let _ = write_findings_card(&mut out, &report.errors, &report.warnings, path);
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
@@ -193,7 +218,7 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
             report.stopped_early,
             k_files,
         );
-        let _ = write_severity_line(&mut StandardStream::stdout(ColorChoice::Auto), &verdict);
+        let _ = write_severity_line(&mut stdout_stream(), &verdict);
         return;
     }
 
@@ -202,12 +227,9 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     // empty-workflow nudges (empty for a deprecation-only config, so the byte-for-byte
     // lock still holds). Routing warnings-only through the old path, not the mixed
     // renderer, is what preserves the regression lock (AC D).
-    let _ = write_warning_notices(
-        &mut StandardStream::stderr(ColorChoice::Auto),
-        &report.warnings,
-    );
+    let _ = write_warning_notices(&mut stderr_stream(), &report.warnings);
     let verdict = valid_verdict(path);
-    let _ = write_severity_line(&mut StandardStream::stdout(ColorChoice::Auto), &verdict);
+    let _ = write_severity_line(&mut stdout_stream(), &verdict);
 }
 
 /// One row of the unified findings card, worded once by the config core: the severity
@@ -362,8 +384,9 @@ fn glyph_color(glyph: char) -> Option<Color> {
 /// Write one line to a color-aware sink, colouring **only** the leading severity glyph
 /// (the first char [`glyph_color`] recognizes) in place and leaving the prefix, the
 /// tail, and the newline plain. A line carrying no severity glyph is written wholly
-/// plain. Honours `NO_COLOR`/non-TTY through the sink's `ColorChoice::Auto`, so a piped
-/// capture is exactly `line + "\n"` — the byte-for-byte plain lock every helper guards.
+/// plain. Production sinks are opened `Never` off a terminal and `Auto` on one (see
+/// [`color_choice`]), so a piped capture is exactly `line + "\n"` — the byte-for-byte
+/// plain lock every helper guards — and `NO_COLOR` still suppresses on a TTY.
 fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
     if let Some((idx, glyph, color)) = line
         .char_indices()
@@ -384,9 +407,9 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
 
 /// Write the unified findings card to a color-aware sink, colouring **only** the glyph
 /// (`✗` red, `⚠` yellow, via [`glyph_color`]) and leaving the aligned tail plain.
-/// Honours `NO_COLOR`/non-TTY exactly as the existing banner (the sink is opened
-/// `ColorChoice::Auto`), so a piped capture is the plain aligned block [`findings_rows`]
-/// returns.
+/// Degrades exactly as the existing banner (the sink is opened `Never` off a terminal,
+/// `Auto` on one — see [`color_choice`]), so a piped capture is the plain aligned block
+/// [`findings_rows`] returns.
 fn write_findings_card(
     out: &mut dyn WriteColor,
     errors: &[Finding],
@@ -652,7 +675,7 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
 /// operator knows part of the gap is "investigate the probe", not "provision a
 /// tool".
 pub fn report(path: &str, report: &ReadinessReport) {
-    let _ = write_report(&mut StandardStream::stdout(ColorChoice::Auto), path, report);
+    let _ = write_report(&mut stdout_stream(), path, report);
 }
 
 /// Render a readiness report to any color-aware sink (ADR-0014 §8) — the implementation
@@ -800,7 +823,7 @@ pub fn error(err: &anyhow::Error) {
 /// only formats a `Display`, learning nothing of `$HOME`. Config-core faults no
 /// longer reach here: they render through the aligned findings card ([`validate_report`]).
 fn config_message(err: &dyn std::fmt::Display) {
-    let mut out = StandardStream::stderr(ColorChoice::Auto);
+    let mut out = stderr_stream();
     bold_red(&mut out, "Could not load configuration:");
     let _ = writeln!(out, " {err}");
 }
@@ -835,7 +858,7 @@ pub fn config_fault(path: &Path, err: ConfigError) {
 /// The bold-red "An unexpected error occurred" banner, a generic suggested fix,
 /// and the indented cause chain (the only diagnostic available here).
 fn unexpected_error(err: &anyhow::Error) {
-    let mut out = StandardStream::stderr(ColorChoice::Auto);
+    let mut out = stderr_stream();
     bold_red(&mut out, "An unexpected error occurred");
     let _ = writeln!(out);
     let _ = writeln!(out, "  Please report this if it persists.");
@@ -864,6 +887,15 @@ mod tests {
         let mut buf = NoColor::new(Vec::new());
         write_usage(&mut buf, version).expect("write to in-memory buffer");
         String::from_utf8(buf.into_inner()).expect("utf-8")
+    }
+
+    #[test]
+    fn color_choice_is_auto_on_a_tty_and_never_off_it() {
+        // The whole fix in one seam: `Auto` never inspects the stream, so off a terminal
+        // we must say `Never` outright. Keeping `Auto` (not `Always`) on the tty branch is
+        // what leaves `NO_COLOR`/`TERM=dumb` working there.
+        assert_eq!(color_choice(true), ColorChoice::Auto);
+        assert_eq!(color_choice(false), ColorChoice::Never);
     }
 
     #[test]
