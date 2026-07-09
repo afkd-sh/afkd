@@ -18,11 +18,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use afkd_config::{Agent, Prompt, Step, Workflow};
+use afkd_config::{Agent, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow};
 
 use crate::clock::Clock;
 use crate::command::{CommandRunner, CommandStatus};
 use crate::context::RunContext;
+use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
 use crate::log::LogStream;
 use crate::narrate;
@@ -153,6 +154,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
         Step::AfkdQuitAndRestart { .. } => "afkd_quit_and_restart",
+        Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
         Step::If { .. } => "if",
@@ -740,6 +742,42 @@ impl<'a> Interpreter<'a> {
                 // the interactive drive loop folds the observer event onto the
                 // same interrupt/StopToken path `q` uses.
                 ctx.report.restart_requested();
+                Flow::proceed()
+            }
+            Step::AfkdLifecycle { action, target, .. } => {
+                // ADR-0052 §5: enqueue the verb's `ServiceControl` onto the channel the
+                // supervisor's select loop drains, and return. `wait`/`timeout` cannot
+                // be `Some` past validate in this release, so the step is
+                // unconditionally fire-and-forget.
+                //
+                // §6's "self actions must defer" is free, and for a stronger reason
+                // than the ADR states: the supervisor is free to dispatch a queued
+                // `Stop(self)`/`Restart(self)` *while* this fire is still in flight —
+                // the select loop and the service thread are concurrent. It is safe
+                // anyway because `dispatch_control` only flips the service's
+                // `StopToken` and off-loads the join to a joiner thread, and that token
+                // is read at the trigger's drive-loop boundary, so the in-flight fire
+                // always finishes through `cleanup`. Nothing re-enters this body.
+                let Some(name) = (match target {
+                    LifecycleTarget::Named(name) => Some(name.clone()),
+                    // No service to be: a detached control handle anyway (a bare
+                    // `run_workflow`, `load`, `doctor`), so resolving `self` or not is
+                    // behaviourally indistinguishable — the command reaches nothing
+                    // either way.
+                    LifecycleTarget::SelfService => ctx.service.clone(),
+                }) else {
+                    return Flow::proceed();
+                };
+                let keyword = action.keyword();
+                // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
+                // bracket — it hands the command off and returns.
+                self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
+                ctx.control.send(match action {
+                    LifecycleAction::Start => ServiceControl::Start { name, recipe: None },
+                    LifecycleAction::Stop => ServiceControl::Stop(name),
+                    LifecycleAction::Restart => ServiceControl::Restart { name },
+                    LifecycleAction::Trigger => ServiceControl::Fire { name },
+                });
                 Flow::proceed()
             }
             Step::InWorktree { rev, body } => {
@@ -2095,6 +2133,155 @@ mod tests {
             vec!["restart_requested:svc".to_string()],
         );
         assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    // --- the per-service lifecycle verbs (ADR-0052 §5/§6) ---------------------
+
+    /// One lifecycle step, fire-and-forget (`wait`/`timeout` cannot be `Some` past
+    /// validate in this release).
+    fn lifecycle(action: LifecycleAction, target: LifecycleTarget) -> Step {
+        Step::AfkdLifecycle {
+            action,
+            target,
+            wait: None,
+            timeout: None,
+            line: 0,
+        }
+    }
+
+    /// Run one lifecycle step against a context carrying an attached control handle
+    /// and the given `service` identity, returning the signal and every command the
+    /// supervisor would have received.
+    fn dispatched(step: Step, service: Option<&str>) -> (Signal, Vec<ServiceControl>) {
+        let p = Parts::new();
+        let (tx, rx) = crate::control::control_channel();
+        let mut c = ctx().with_control(crate::control::ControlHandle::new(tx));
+        if let Some(name) = service {
+            c = c.with_service(name);
+        }
+        let signal = p.interp().run(&[step], &c);
+        (signal, rx.try_iter().collect())
+    }
+
+    /// ADR-0052 §5: each verb maps onto exactly one `ServiceControl`, enqueued onto
+    /// the channel `dispatch_control` drains. `ServiceControl` is not `PartialEq`, so
+    /// the assertion is on the variant + name, as `control.rs`'s own tests do.
+    #[test]
+    fn each_lifecycle_verb_enqueues_its_control() {
+        let (signal, sent) = dispatched(
+            lifecycle(LifecycleAction::Stop, LifecycleTarget::Named("db".into())),
+            Some("me"),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert!(
+            matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "db"),
+            "got {sent:?}"
+        );
+
+        // `afkd_start <name>` re-arms from the retained spec: no replacement recipe.
+        let (_, sent) = dispatched(
+            lifecycle(LifecycleAction::Start, LifecycleTarget::Named("db".into())),
+            Some("me"),
+        );
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ServiceControl::Start { name, recipe: None }] if name == "db"
+            ),
+            "got {sent:?}"
+        );
+
+        let (_, sent) = dispatched(
+            lifecycle(
+                LifecycleAction::Restart,
+                LifecycleTarget::Named("db".into()),
+            ),
+            Some("me"),
+        );
+        assert!(
+            matches!(sent.as_slice(), [ServiceControl::Restart { name }] if name == "db"),
+            "got {sent:?}"
+        );
+
+        // `afkd_trigger` is exactly the `t`-key path — the same `Fire` the dashboard
+        // sends, so the `m` manual-run accounting is inherited unchanged.
+        let (_, sent) = dispatched(
+            lifecycle(
+                LifecycleAction::Trigger,
+                LifecycleTarget::Named("db".into()),
+            ),
+            Some("me"),
+        );
+        assert!(
+            matches!(sent.as_slice(), [ServiceControl::Fire { name }] if name == "db"),
+            "got {sent:?}"
+        );
+    }
+
+    /// ADR-0052 §6: `self` resolves to the running service's name, read off the
+    /// context the supervisor's `ReportingRunner` stamped.
+    #[test]
+    fn a_self_target_resolves_to_the_running_service() {
+        let (signal, sent) = dispatched(
+            lifecycle(LifecycleAction::Stop, LifecycleTarget::SelfService),
+            Some("me"),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert!(
+            matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "me"),
+            "got {sent:?}"
+        );
+    }
+
+    /// A `self` step outside a supervised service is a silent no-op: those are
+    /// exactly the contexts where the control handle is detached too, so resolving
+    /// `self` or not is behaviourally indistinguishable — nothing is reachable.
+    #[test]
+    fn a_self_target_without_a_service_is_a_silent_no_op() {
+        let (signal, sent) = dispatched(
+            lifecycle(LifecycleAction::Stop, LifecycleTarget::SelfService),
+            None,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert!(sent.is_empty(), "got {sent:?}");
+    }
+
+    /// On a detached handle (`run`/`load`/`doctor`) the step proceeds without a
+    /// panic and the sequence continues — the byte-for-byte-unchanged headless
+    /// guarantee of §5.
+    #[test]
+    fn a_lifecycle_step_on_a_detached_handle_proceeds() {
+        let p = Parts::new();
+        let signal = p.interp().run(
+            &[
+                lifecycle(LifecycleAction::Stop, LifecycleTarget::Named("db".into())),
+                Step::RunCmd {
+                    cmd: "after".into(),
+                    timeout: None,
+                    detached: false,
+                },
+            ],
+            // `ctx()` carries `ControlHandle::noop()` and no service.
+            &ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    /// The step narrates one `OK` line naming the verb and the resolved service —
+    /// there is no duration to bracket with a `RUN`/`OK` pair.
+    #[test]
+    fn a_lifecycle_step_narrates_the_queued_command() {
+        let p = Parts::new();
+        let lines = p.narrated(&[lifecycle(
+            LifecycleAction::Restart,
+            LifecycleTarget::Named("db".into()),
+        )]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("afkd_restart db (queued)"),
+            "got {lines:?}"
+        );
     }
 
     #[test]

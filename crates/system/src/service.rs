@@ -333,6 +333,13 @@ impl ServiceRunner {
                 // reset to the no-op default here — silently dropping every
                 // breadcrumb for the interval/daily/hourly/watch triggers.
                 ctx.report = base.report.clone();
+                // Carry the write-side control handle and the service's identity
+                // forward for the same reason (ADR-0052 §5/§6): without them a
+                // lifecycle step under an interval/daily/hourly/watch trigger would
+                // hold the detached `ControlHandle::noop` and an unresolvable `self`,
+                // so `afkd_stop`/`afkd_trigger`/… would silently reach nothing.
+                ctx.control = base.control.clone();
+                ctx.service = base.service.clone();
                 ctx
             }
             // The trigger already prepared (and populated) the scratch directory;
@@ -719,6 +726,51 @@ mod tests {
             *rec.0.lock().unwrap(),
             vec!["svc:▶ coder".to_string()],
             "the run_agent breadcrumb reached the recorder through the rebuilt context",
+        );
+    }
+
+    #[test]
+    fn perrunsubdir_fire_carries_the_control_handle_and_identity_through_context_for() {
+        // ADR-0052 §5/§6, the exact sibling of the report-handle carry above: a real
+        // PerRunSubdir fire (the interval/daily/hourly/watch path) rebuilds its
+        // context, so the supervisor-stamped control handle and service name must be
+        // carried through it — otherwise every per-service lifecycle verb under those
+        // triggers holds a detached handle and an unresolvable `self`, and reaches
+        // nothing. `afkd_stop self` in the body must arrive on the channel as
+        // `Stop("svc")`.
+        use afkd_config::{LifecycleAction, LifecycleTarget};
+        use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
+
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::AfkdLifecycle {
+                    action: LifecycleAction::Stop,
+                    target: LifecycleTarget::SelfService,
+                    wait: None,
+                    timeout: None,
+                    line: 1,
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("svc"),
+        );
+
+        let (tx, rx) = control_channel();
+        let base = base_in(&dir)
+            .with_control(ControlHandle::new(tx))
+            .with_service("svc");
+        assert_eq!(runner.run_once(&base), Signal::Proceed);
+
+        let sent: Vec<ServiceControl> = rx.try_iter().collect();
+        assert!(
+            matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),
+            "expected one Stop(\"svc\") through the rebuilt context, got {sent:?}"
         );
     }
 

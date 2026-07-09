@@ -162,6 +162,41 @@ pub enum Step {
         /// Source line of the `afkd_quit_and_restart` keyword (unused at execution).
         line: usize,
     },
+    /// Drive **one service's** lifecycle from a running body (ADR-0052 §3):
+    /// `afkd_start` / `afkd_stop` / `afkd_restart` / `afkd_trigger`, each taking a
+    /// `self | <name>` operand and an optional same-line `{ wait; timeout }` bag.
+    ///
+    /// One variant carrying an [`action`](LifecycleAction) — not four near-duplicate
+    /// variants: the four verbs share grammar, validation, and dispatch, and differ
+    /// only in the `ServiceControl` the engine emits (§5). Not to be confused with
+    /// the nullary, daemon-wide [`Step::AfkdQuitAndRestart`] (§2).
+    ///
+    /// A `Named` operand resolves against the **authored** service names at load
+    /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
+    /// expands to `foo (1)`, `foo (2)`, … at the very end of validation (ADR-0047),
+    /// and those names are not writable as an operand (a name is a bare `Word`), so
+    /// `afkd_stop foo` validates against the authored `foo` and then reaches no
+    /// runtime service — the same unknown-name no-op `dispatch_control` already
+    /// gives. A pre-existing consequence of `instances`, surfaced here.
+    AfkdLifecycle {
+        /// Which lifecycle verb was written.
+        action: LifecycleAction,
+        /// The service the verb acts on: the executing one, or a named one.
+        target: LifecycleTarget,
+        /// Whether the step blocks until the supervisor confirms the action
+        /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default.
+        ///
+        /// **This release ships the fire-and-forget half only.** The field is parsed
+        /// and modelled to the ADR's final shape so the wait card touches only
+        /// `validate` + the engine, but `validate` today rejects `wait true`
+        /// outright, and a `None` on a `Named` target fires-and-forgets rather than
+        /// applying §4's `wait = true` default.
+        wait: Option<bool>,
+        /// The deadline bounding a blocking `wait` (ADR-0052 §4); `None` ⇒ unbounded.
+        timeout: Option<Duration>,
+        /// Source line of the verb keyword (for the validate-time diagnostics).
+        line: usize,
+    },
     /// Cut an isolated working copy from a base revision and run a nested body
     /// (ADR-0015 §3). An **execution-context wrapper** (`in_` prefix, body = a
     /// uniform step list): `in_worktree <rev> { steps }`, where `<rev>` is the
@@ -297,6 +332,49 @@ pub enum Step {
         /// splice, then the including file's path (ADR-0039 §C).
         file: Option<PathBuf>,
     },
+}
+
+/// Which per-service lifecycle verb a [`Step::AfkdLifecycle`] spells (ADR-0052 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleAction {
+    /// `afkd_start` — re-arm a stopped service (a no-op if it is running).
+    Start,
+    /// `afkd_stop` — drain, clean up, and park a running service.
+    Stop,
+    /// `afkd_restart` — stop a service and re-arm it on the `Stopped` edge.
+    Restart,
+    /// `afkd_trigger` — force one run of a service, exactly as the `[t]` key does.
+    Trigger,
+}
+
+impl LifecycleAction {
+    /// The verb's keyword spelling — the **single source** of the four strings, so
+    /// the parser, the serializer, the step label, and the fault messages cannot
+    /// drift apart.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            LifecycleAction::Start => "afkd_start",
+            LifecycleAction::Stop => "afkd_stop",
+            LifecycleAction::Restart => "afkd_restart",
+            LifecycleAction::Trigger => "afkd_trigger",
+        }
+    }
+}
+
+/// Which service a [`Step::AfkdLifecycle`] acts on (ADR-0052 §3): the one executing
+/// the step, or one named outright.
+///
+/// `self` is a reserved word **only in this operand position** — it lexes as an
+/// ordinary bare `Word`, so there is no lexer change — and it selects
+/// [`SelfService`](LifecycleTarget::SelfService) whether written bare or quoted (the
+/// operand's bare/quoted spellings must agree). A service literally *named* `self` is
+/// therefore untargetable by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleTarget {
+    /// The `self` operand: the service whose body is executing the step.
+    SelfService,
+    /// A named service, resolved against the authored names at load time.
+    Named(String),
 }
 
 /// One environment binding inside an `env { … }` baseline or an `in_env { … }`

@@ -613,6 +613,81 @@ pub enum ConfigError {
         /// Line of the `const` keyword.
         line: usize,
     },
+
+    /// A per-service lifecycle verb was written with no `self | <name>` operand
+    /// (ADR-0052 §3). A parse-time fault: the operand is required, so the step's
+    /// shape is not recognizable without it.
+    ///
+    /// For `afkd_restart` the `suggestion` is `afkd_quit_and_restart` — the
+    /// migration pointer ADR-0052 §2 mandates, since the old daemon-wide keyword is
+    /// now this per-service verb and a bare `afkd_restart` is exactly what an
+    /// un-migrated config writes. It is named directly rather than computed by
+    /// [`crate::suggest::nearest`] (the rename is nine edits, far past the
+    /// near-typo bound). The other three verbs carry no hint.
+    #[error("`{step}` needs a `self` or service-name operand (line {line})")]
+    MissingLifecycleOperand {
+        /// The verb keyword written without an operand.
+        step: &'static str,
+        /// Line on which the verb appears.
+        line: usize,
+        /// The migration pointer for a bare `afkd_restart`; `None` for the rest.
+        suggestion: Option<String>,
+    },
+
+    /// A per-service lifecycle verb named a service no `service` block defines
+    /// (ADR-0052 §8). The name registry is static, so an unknown operand faults at
+    /// load — mirroring [`Self::UnknownSandbox`], and carrying a "did you mean …?"
+    /// when a defined service name is a plausible typo.
+    #[error("unknown service: {name} (line {line})")]
+    UnknownService {
+        /// The unresolved service name written at the reference site.
+        name: String,
+        /// Line of the lifecycle step.
+        line: usize,
+        /// The nearest defined service name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// `afkd_start self` (ADR-0052 §8): a `self` start is nonsense — the service
+    /// executing the step is by definition already running — so it is rejected
+    /// statically rather than dispatched into the `Start` guard's silent no-op.
+    #[error("`afkd_start self` is meaningless: the service is already running (line {line})")]
+    SelfStartNotAllowed {
+        /// Line of the `afkd_start self` step.
+        line: usize,
+    },
+
+    /// A `self`-targeted lifecycle verb asked to `wait true` (ADR-0052 §4/§8). A
+    /// `self` action **defers**: it cannot even begin until the run that enqueued it
+    /// has returned, so there is nothing this run could coherently wait on — waiting
+    /// would deadlock. Rejected loudly at load, never silently flipped to `false`.
+    #[error("`{step} self` cannot `wait`: the action runs after this body returns (line {line})")]
+    SelfWaitNotAllowed {
+        /// The verb keyword the `wait true` was written on.
+        step: &'static str,
+        /// Line of the offending prop.
+        line: usize,
+    },
+
+    /// A lifecycle verb asked for a blocking `wait` or a `timeout` bounding one, and
+    /// this release dispatches **fire-and-forget only** (ADR-0052 §4, staged behind a
+    /// later change). Accepting the prop and ignoring it would let the config surface
+    /// lie — `afkd_stop db; afkd_start db_new` would race with no diagnostic — so the
+    /// half the dispatch cannot honour faults at load. `timeout` falls under the same
+    /// rule: with no wait to bound, it is dead config, exactly as `run_cmd`'s
+    /// `detached` + `timeout` pair is ([`Self::MutuallyExclusiveProps`]).
+    ///
+    /// **Temporary.** The card implementing ADR-0052 §4's blocking wait deletes this
+    /// variant.
+    #[error("`{step}` does not support `{prop}` yet: only fire-and-forget (line {line})")]
+    LifecycleWaitUnsupported {
+        /// The verb keyword the unsupported prop was written on.
+        step: &'static str,
+        /// The unsupported prop (`wait` or `timeout`).
+        prop: &'static str,
+        /// Line of the offending prop's step.
+        line: usize,
+    },
 }
 
 impl ConfigError {
@@ -631,6 +706,8 @@ impl ConfigError {
             | ConfigError::UnknownSandbox { suggestion, .. }
             | ConfigError::UnknownStep { suggestion, .. }
             | ConfigError::UndefinedConst { suggestion, .. }
+            | ConfigError::MissingLifecycleOperand { suggestion, .. }
+            | ConfigError::UnknownService { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
             _ => None,
         }
@@ -707,7 +784,12 @@ impl ConfigError {
             | ConfigError::UndefinedConst { line, .. }
             | ConfigError::ConstCycle { line, .. }
             | ConfigError::ConstNotScalar { line, .. }
-            | ConfigError::ConstMissingValue { line, .. } => Some(*line),
+            | ConfigError::ConstMissingValue { line, .. }
+            | ConfigError::MissingLifecycleOperand { line, .. }
+            | ConfigError::UnknownService { line, .. }
+            | ConfigError::SelfStartNotAllowed { line }
+            | ConfigError::SelfWaitNotAllowed { line, .. }
+            | ConfigError::LifecycleWaitUnsupported { line, .. } => Some(*line),
         }
     }
 
@@ -867,6 +949,19 @@ impl ConfigError {
             ConfigError::ConstMissingValue { name, .. } => {
                 format!("const `{name}` has no value")
             }
+            ConfigError::MissingLifecycleOperand { step, .. } => {
+                format!("`{step}` has no service operand")
+            }
+            ConfigError::UnknownService { name, .. } => format!("unknown service `{name}`"),
+            ConfigError::SelfStartNotAllowed { .. } => {
+                "`afkd_start self` is meaningless (it is already running)".to_string()
+            }
+            ConfigError::SelfWaitNotAllowed { step, .. } => {
+                format!("`{step} self` cannot wait on itself")
+            }
+            ConfigError::LifecycleWaitUnsupported { step, prop, .. } => {
+                format!("{step}: `{prop}` is not supported yet")
+            }
         }
     }
 
@@ -983,6 +1078,27 @@ impl ConfigError {
             ConfigError::ConstMissingValue { .. } => {
                 "give it a value: `const NAME value`".to_string()
             }
+            // A bare `afkd_restart` is far more likely an un-migrated daemon step
+            // than a lifecycle verb missing its operand, so the migration pointer
+            // leads; the other verbs get the operand's shape instead.
+            ConfigError::MissingLifecycleOperand { step, .. } => {
+                let hint = did_you_mean();
+                if hint.is_empty() {
+                    format!("write `{step} self` or `{step} <service>`")
+                } else {
+                    hint
+                }
+            }
+            ConfigError::UnknownService { .. } => did_you_mean(),
+            ConfigError::SelfStartNotAllowed { .. } => {
+                "drop the step, or name another service".to_string()
+            }
+            ConfigError::SelfWaitNotAllowed { .. } => {
+                "drop `wait`; a `self` action runs after this body".to_string()
+            }
+            ConfigError::LifecycleWaitUnsupported { prop, .. } => {
+                format!("drop `{prop}`; the step fires and forgets")
+            }
         }
     }
 }
@@ -1057,12 +1173,40 @@ mod tests {
             Some("run_agent"),
         );
 
+        assert_eq!(
+            ConfigError::MissingLifecycleOperand {
+                step: "afkd_restart",
+                line: 1,
+                suggestion: Some("afkd_quit_and_restart".into()),
+            }
+            .suggestion(),
+            Some("afkd_quit_and_restart"),
+        );
+        assert_eq!(
+            ConfigError::UnknownService {
+                name: "nightlyy".into(),
+                line: 1,
+                suggestion: Some("nightly".into()),
+            }
+            .suggestion(),
+            Some("nightly"),
+        );
+
         // A carrier with no candidate answers None.
         assert_eq!(
             ConfigError::UnknownStep {
                 word: "zzz".into(),
                 line: 1,
                 owner: "workflow `w`".into(),
+                suggestion: None,
+            }
+            .suggestion(),
+            None,
+        );
+        assert_eq!(
+            ConfigError::MissingLifecycleOperand {
+                step: "afkd_stop",
+                line: 1,
                 suggestion: None,
             }
             .suggestion(),
@@ -1280,6 +1424,26 @@ mod tests {
                 name: "X".into(),
                 line: 1,
             },
+            ConfigError::MissingLifecycleOperand {
+                step: "afkd_restart",
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::UnknownService {
+                name: "ghost".into(),
+                line: 1,
+                suggestion: None,
+            },
+            ConfigError::SelfStartNotAllowed { line: 1 },
+            ConfigError::SelfWaitNotAllowed {
+                step: "afkd_stop",
+                line: 1,
+            },
+            ConfigError::LifecycleWaitUnsupported {
+                step: "afkd_stop",
+                prop: "wait",
+                line: 1,
+            },
         ];
         for err in &recoverable {
             assert!(!err.is_fatal(), "expected recoverable: {err:?}");
@@ -1439,6 +1603,77 @@ mod tests {
             suggestion: None,
         };
         assert_eq!(bare.fix_note(), "");
+
+        // The lifecycle verbs (ADR-0052). A bare `afkd_restart` leads with the
+        // migration pointer; the other verbs get the operand's shape instead.
+        let bare_restart = ConfigError::MissingLifecycleOperand {
+            step: "afkd_restart",
+            line: 2,
+            suggestion: Some("afkd_quit_and_restart".into()),
+        };
+        assert_eq!(
+            bare_restart.card_message(),
+            "`afkd_restart` has no service operand"
+        );
+        assert_eq!(
+            bare_restart.fix_note(),
+            "did you mean `afkd_quit_and_restart`?"
+        );
+
+        let bare_stop = ConfigError::MissingLifecycleOperand {
+            step: "afkd_stop",
+            line: 2,
+            suggestion: None,
+        };
+        assert_eq!(
+            bare_stop.fix_note(),
+            "write `afkd_stop self` or `afkd_stop <service>`"
+        );
+
+        let unknown_service = ConfigError::UnknownService {
+            name: "nightlyy".into(),
+            line: 9,
+            suggestion: Some("nightly".into()),
+        };
+        assert_eq!(unknown_service.card_message(), "unknown service `nightlyy`");
+        assert_eq!(unknown_service.fix_note(), "did you mean `nightly`?");
+
+        let self_start = ConfigError::SelfStartNotAllowed { line: 3 };
+        assert_eq!(
+            self_start.card_message(),
+            "`afkd_start self` is meaningless (it is already running)"
+        );
+        assert_eq!(
+            self_start.fix_note(),
+            "drop the step, or name another service"
+        );
+
+        let self_wait = ConfigError::SelfWaitNotAllowed {
+            step: "afkd_stop",
+            line: 3,
+        };
+        assert_eq!(
+            self_wait.card_message(),
+            "`afkd_stop self` cannot wait on itself"
+        );
+        assert_eq!(
+            self_wait.fix_note(),
+            "drop `wait`; a `self` action runs after this body"
+        );
+
+        let no_wait_yet = ConfigError::LifecycleWaitUnsupported {
+            step: "afkd_restart",
+            prop: "timeout",
+            line: 3,
+        };
+        assert_eq!(
+            no_wait_yet.card_message(),
+            "afkd_restart: `timeout` is not supported yet"
+        );
+        assert_eq!(
+            no_wait_yet.fix_note(),
+            "drop `timeout`; the step fires and forgets"
+        );
     }
 
     /// `InvalidStepProp`'s fix branches on the expected value kind so it never

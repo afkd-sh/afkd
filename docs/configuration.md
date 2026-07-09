@@ -655,6 +655,11 @@ sequence of steps. The complete set of step keywords:
 | `in_sandbox NAME { … }`       | confine the body under a named sandbox (Linux/bwrap)       |
 | `in_parallel { … }`           | run each direct child as a concurrent branch (fail-fast join) |
 | `in_env { <bindings> } { … }` | scope environment bindings around a body                   |
+| `afkd_start <name>`           | re-arm a stopped service (no-op if it is running)          |
+| `afkd_stop <self\|name>`      | drain, clean up, and park a running service                |
+| `afkd_restart <self\|name>`   | stop **one service** and re-arm it                         |
+| `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
+| `afkd_quit_and_restart`       | restart the **whole daemon** into the freshly-installed binary |
 
 Notes:
 
@@ -669,6 +674,18 @@ Notes:
   when the guard *fails*. A trailing `else { … }` — placed directly after the body's
   `}` — runs when that body was skipped. `fail` aborts the sequence outright, with an
   optional `"reason"` string for the fault message.
+- The four **per-service** lifecycle verbs take a required operand: `self` (the
+  service running the step) or the name of a defined `service`. `afkd_start` takes a
+  name only — a `self` start is meaningless, and rejected at load, as is an operand
+  naming no service. Don't confuse them with **`afkd_quit_and_restart`**, which takes
+  no operand and restarts *afkd itself*.
+- A `self` action **defers**: it is queued and runs once the current body has
+  returned, so `afkd_stop self` finishes the run (through `cleanup`) and then parks
+  the service. A parked service stays parked across a reload, until an `afkd_start`.
+- Each verb takes an optional same-line `{ wait <bool>; timeout <duration> }` bag.
+  This release dispatches **fire-and-forget only**: the step queues its command and
+  returns, so `wait true` and any `timeout` are load errors for now, and `wait false`
+  is the accepted value.
 
 ```conf
 run {

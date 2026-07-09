@@ -203,6 +203,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
         Step::AfkdQuitAndRestart { .. } => "afkd_quit_and_restart",
+        Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
         Step::If { .. } => "if",
@@ -263,6 +264,7 @@ fn collect_steps<'a>(
             | Step::Sleep { .. }
             | Step::Break { .. }
             | Step::AfkdQuitAndRestart { .. }
+            | Step::AfkdLifecycle { .. }
             | Step::Fail { .. } => {}
         }
     }
@@ -356,6 +358,11 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::ConstCycle { .. } => "ConstCycle",
         ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
         ConfigError::ConstMissingValue { .. } => "ConstMissingValue",
+        ConfigError::MissingLifecycleOperand { .. } => "MissingLifecycleOperand",
+        ConfigError::UnknownService { .. } => "UnknownService",
+        ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",
+        ConfigError::SelfWaitNotAllowed { .. } => "SelfWaitNotAllowed",
+        ConfigError::LifecycleWaitUnsupported { .. } => "LifecycleWaitUnsupported",
     }
 }
 

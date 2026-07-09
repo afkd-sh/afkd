@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::grammar::RawService;
-use crate::model::{Config, EnvBinding, Sandbox, Service, SparklineStyleSetting, Step, Workflow};
+use crate::model::{
+    Config, EnvBinding, LifecycleAction, LifecycleTarget, Sandbox, Service, SparklineStyleSetting,
+    Step, Workflow,
+};
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
@@ -121,6 +124,14 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         .iter()
         .map(|s| (s.name.clone(), s.instances))
         .collect();
+    // The registry a lifecycle verb's `<name>` operand resolves against: the
+    // **authored** service names, read here for the same reason as the counts above
+    // — `lower_services` moves the vec. Authored, not lowered: a triggerless service
+    // is dropped from the lowered list, and naming it would then mint a spurious
+    // `UnknownService` on top of its own `ServiceWithoutTrigger`. Authored, not
+    // expanded: `instances N` renames its copies `foo (1)`, `foo (2)`, … only on the
+    // clean path, and the operator writes against the name in the config.
+    let service_names: Vec<String> = raw.services.iter().map(|s| s.name.clone()).collect();
     // Both must run over the raw services before `lower_services` consumes the vec:
     // the lowered `Service` drops the "was `work_dir` declared" signal (by design), so
     // the absoluteness rule can only distinguish a declared relative path from the
@@ -138,6 +149,10 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // `afkd-sandbox` algebra's job, ADR-0011 §6).
     reject_unknown_in_sandbox_refs(&raw.workflows, &services, &raw.sandboxes, &mut errors);
     reject_relative_sandbox_paths(&raw.sandboxes, &mut errors);
+    // ADR-0052 §8: a lifecycle verb's semantic rules — an unknown service operand,
+    // `afkd_start self`, and a `self` that asks to `wait` — plus the props this
+    // release's fire-and-forget dispatch cannot honour.
+    reject_bad_lifecycle_steps(&raw.workflows, &services, &service_names, &mut errors);
     // ADR-0023: every `env`/`in_env` binding must use a well-formed variable name
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
@@ -508,6 +523,114 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox], errors: &mut 
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
             | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes, errors),
+            _ => {}
+        }
+    }
+}
+
+/// Reject every per-service lifecycle step that breaks one of ADR-0052 §8's
+/// semantic rules, or that asks for a wait this release cannot honour (§4).
+///
+/// Registry-aware, so it lives here rather than in the grammar: the operand names a
+/// service, and the authored names are known only after the whole include graph has
+/// been spliced. Same shape as [`reject_unknown_in_sandbox_refs`] — a batch per
+/// definition, file-stamped by [`extend_located`], recursing into every body-bearing
+/// step and every service lifecycle body.
+fn reject_bad_lifecycle_steps(
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
+    names: &[String],
+    errors: &mut Vec<Finding>,
+) {
+    for wf in workflows {
+        let mut batch = Vec::new();
+        walk_for_bad_lifecycle(&wf.item.steps, names, &mut batch);
+        extend_located(errors, &wf.file, batch);
+    }
+    for svc in services {
+        let mut batch = Vec::new();
+        walk_for_bad_lifecycle(&svc.item.init, names, &mut batch);
+        walk_for_bad_lifecycle(&svc.item.on_trigger, names, &mut batch);
+        walk_for_bad_lifecycle(&svc.item.cleanup, names, &mut batch);
+        extend_located(errors, &svc.file, batch);
+    }
+}
+
+/// Check one lifecycle step, pushing at most one fault.
+///
+/// The precedence puts the two **permanent** rules (§8's `afkd_start self`, §4's
+/// `self` + `wait true`) ahead of the temporary "no wait yet" rejection, so a config
+/// that is wrong on both counts hears the fault that will still be a fault once the
+/// wait card lands. The unknown-name check runs last: it is the only registry-aware
+/// one, and the shape rules read better before it.
+fn check_lifecycle_step(
+    action: LifecycleAction,
+    target: &LifecycleTarget,
+    wait: Option<bool>,
+    timeout: Option<std::time::Duration>,
+    line: usize,
+    names: &[String],
+    errors: &mut Vec<ConfigError>,
+) {
+    let step = action.keyword();
+    let is_self = matches!(target, LifecycleTarget::SelfService);
+    if is_self && action == LifecycleAction::Start {
+        errors.push(ConfigError::SelfStartNotAllowed { line });
+    } else if is_self && wait == Some(true) {
+        errors.push(ConfigError::SelfWaitNotAllowed { step, line });
+    } else if wait == Some(true) {
+        // This release dispatches fire-and-forget only, so a `Named` target's
+        // `wait true` is a promise nothing keeps. `wait false` is the accepted value;
+        // an omitted `wait` fires-and-forgets (ADR-0052 §4's `Named` default lands
+        // with the wait card, and flips that).
+        errors.push(ConfigError::LifecycleWaitUnsupported {
+            step,
+            prop: "wait",
+            line,
+        });
+    } else if timeout.is_some() {
+        // With no wait to bound, a `timeout` is unconditionally dead config — the
+        // reasoning that makes `run_cmd`'s `detached` + `timeout` a fault today.
+        errors.push(ConfigError::LifecycleWaitUnsupported {
+            step,
+            prop: "timeout",
+            line,
+        });
+    } else if let LifecycleTarget::Named(name) = target {
+        if !names.iter().any(|n| n == name) {
+            let candidates: Vec<&str> = names.iter().map(String::as_str).collect();
+            errors.push(ConfigError::UnknownService {
+                suggestion: crate::suggest::nearest(name, &candidates),
+                name: name.clone(),
+                line,
+            });
+        }
+    }
+}
+
+/// Walk `steps`, checking every lifecycle verb. Recurses into every body-bearing
+/// step and keeps walking after a hit, exactly as [`walk_for_unknown_sandbox`] does.
+fn walk_for_bad_lifecycle(steps: &[Step], names: &[String], errors: &mut Vec<ConfigError>) {
+    for step in steps {
+        match step {
+            Step::AfkdLifecycle {
+                action,
+                target,
+                wait,
+                timeout,
+                line,
+            } => check_lifecycle_step(*action, target, *wait, *timeout, *line, names, errors),
+            Step::If {
+                body, else_body, ..
+            } => {
+                walk_for_bad_lifecycle(body, names, errors);
+                walk_for_bad_lifecycle(else_body, names, errors);
+            }
+            Step::Repeat { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InEnv { body, .. }
+            | Step::InParallel { body } => walk_for_bad_lifecycle(body, names, errors),
             _ => {}
         }
     }
@@ -1386,6 +1509,171 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, ConfigError::UnknownSandbox { .. }));
+    }
+
+    // --- the per-service lifecycle verbs (ADR-0052 §8) --------------------------
+
+    /// A config defining service `nightly` plus a workflow whose body is `body`.
+    fn with_nightly(body: &str) -> String {
+        format!(
+            "service nightly {{\n  trigger none\n  run {{ run_cmd \"true\" }}\n}}\n\
+             workflow w {{\n{body}\n}}\n"
+        )
+    }
+
+    /// ADR-0052 §8: the name registry is static, so a lifecycle verb naming no
+    /// defined service faults at load — at the *step's* line, with a did-you-mean
+    /// over the service names.
+    #[test]
+    fn an_unknown_service_operand_faults_with_a_hint() {
+        let err = load(&with_nightly("  afkd_stop nightlyy")).unwrap_err();
+        match err {
+            ConfigError::UnknownService {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(name, "nightlyy");
+                assert_eq!(line, 6, "the step's own line");
+                assert_eq!(suggestion.as_deref(), Some("nightly"));
+            }
+            other => panic!("expected an unknown-service fault, got {other:?}"),
+        }
+    }
+
+    /// ADR-0052 §8: a `self` start is nonsense — the service executing the step is
+    /// already running — so it is rejected statically.
+    #[test]
+    fn afkd_start_self_is_a_load_error() {
+        let err = load(&with_nightly("  afkd_start self")).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::SelfStartNotAllowed { line: 6 }),
+            "got {err:?}"
+        );
+    }
+
+    /// ADR-0052 §4/§8: a `self` action defers past this run's return, so it can never
+    /// wait on itself. The fault is permanent, and takes precedence over the
+    /// temporary "no wait yet" rejection — a config wrong on both counts hears the
+    /// one that survives the wait card.
+    #[test]
+    fn self_plus_wait_true_is_a_load_error() {
+        let err = load(&with_nightly("  afkd_stop self { wait true }")).unwrap_err();
+        match err {
+            ConfigError::SelfWaitNotAllowed { step, line } => {
+                assert_eq!(step, "afkd_stop");
+                assert_eq!(line, 6);
+            }
+            other => panic!("expected a self-wait fault, got {other:?}"),
+        }
+    }
+
+    /// This release dispatches fire-and-forget only, so a `Named` target's
+    /// `wait true` — and any `timeout`, which with no wait to bound is dead config —
+    /// faults at load rather than loading and silently doing nothing.
+    #[test]
+    fn wait_true_and_timeout_are_unsupported_for_now() {
+        for (body, prop) in [
+            ("  afkd_stop nightly { wait true }", "wait"),
+            ("  afkd_stop nightly { timeout 30s }", "timeout"),
+            // `self` too: it is not the `wait true` rule that rejects a `self` timeout.
+            ("  afkd_stop self { timeout 30s }", "timeout"),
+        ] {
+            match load(&with_nightly(body)).unwrap_err() {
+                ConfigError::LifecycleWaitUnsupported {
+                    step,
+                    prop: got_prop,
+                    line,
+                } => {
+                    assert_eq!(step, "afkd_stop", "{body}");
+                    assert_eq!(got_prop, prop, "{body}");
+                    assert_eq!(line, 6, "{body}");
+                }
+                other => panic!("{body}: expected an unsupported-prop fault, got {other:?}"),
+            }
+        }
+    }
+
+    /// The positive control: `wait false` is the accepted value, and an omitted
+    /// `wait` fires-and-forgets rather than applying ADR-0052 §4's `Named` default
+    /// (which lands with the wait card). Both load clean.
+    #[test]
+    fn wait_false_loads_clean() {
+        for body in [
+            "  afkd_stop nightly { wait false }",
+            "  afkd_stop nightly",
+            "  afkd_restart nightly",
+            "  afkd_trigger self",
+        ] {
+            assert!(
+                load(&with_nightly(body)).is_ok(),
+                "{body} should load clean"
+            );
+        }
+    }
+
+    /// The walk recurses into every body-bearing step, in a workflow and in each of a
+    /// service's three lifecycle bodies.
+    #[test]
+    fn lifecycle_steps_are_checked_in_nested_bodies_and_workflows() {
+        // A workflow, through two body-bearing wrappers.
+        let nested =
+            load("workflow w {\n  in_parallel {\n    times 2 { afkd_stop ghost }\n  }\n}\n")
+                .unwrap_err();
+        assert!(
+            matches!(nested, ConfigError::UnknownService { .. }),
+            "nested workflow body: got {nested:?}"
+        );
+
+        // Each of a service's three lifecycle bodies, through an `if` body. `run` is
+        // required, so it carries the bad step itself rather than a second copy.
+        for (init, run, cleanup) in [
+            (
+                "if run_cmd \"true\" { afkd_stop ghost }",
+                "run_cmd \"true\"",
+                "",
+            ),
+            ("", "if run_cmd \"true\" { afkd_stop ghost }", ""),
+            (
+                "",
+                "run_cmd \"true\"",
+                "if run_cmd \"true\" { afkd_stop ghost }",
+            ),
+        ] {
+            let src = format!(
+                "service s {{\n  trigger none\n  init {{ {init} }}\n  \
+                 run {{ {run} }}\n  cleanup {{ {cleanup} }}\n}}\n"
+            );
+            let err = load(&src).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::UnknownService { .. }),
+                "{src}: got {err:?}"
+            );
+        }
+    }
+
+    /// The registry is the **authored** service names, captured before
+    /// `lower_services` drops a triggerless service: naming `db` raises only `db`'s
+    /// own `ServiceWithoutTrigger`, never a spurious `UnknownService` on top of it.
+    #[test]
+    fn a_triggerless_service_still_registers_its_name() {
+        let outcome = collect(
+            "service db { run { run_cmd \"true\" } }\n\
+             workflow w { afkd_stop db }\n",
+        );
+        assert!(has_error(&outcome, |e| matches!(
+            e,
+            ConfigError::ServiceWithoutTrigger { .. }
+        )));
+        assert!(
+            !has_error(&outcome, |e| matches!(
+                e,
+                ConfigError::UnknownService { .. }
+            )),
+            "{:?}",
+            outcome.errors
+        );
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
     }
 
     #[test]

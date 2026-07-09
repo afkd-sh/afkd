@@ -1993,6 +1993,10 @@ mod tests {
                 // body is this step alone, and it must count as a non-empty action set
                 // (ADR-0049).
                 | Step::AfkdQuitAndRestart { .. }
+                // A per-service lifecycle verb is a terminal action leaf too: a service
+                // whose only body step is `afkd_stop self` has a non-empty action set
+                // (ADR-0052).
+                | Step::AfkdLifecycle { .. }
                 // `fail` is a terminal action leaf: a service whose only reachable
                 // step is a `fail` still has a non-empty action set (ADR-0039).
                 | Step::Fail { .. } => count += 1,
@@ -2454,6 +2458,19 @@ mod tests {
             .root("afkd.conf")
             .load()
             .unwrap()
+    }
+
+    /// ADR-0052: a per-service lifecycle verb is a terminal action leaf, so a service
+    /// whose whole body is `afkd_stop self` has a **non-empty** reachable action set —
+    /// the guarantee the shipped-corpus contract asserts over every service.
+    #[test]
+    fn a_lifecycle_verb_counts_as_a_reachable_action() {
+        let config = load_src("service parker {\n  trigger none\n  run { afkd_stop self }\n}\n");
+        let mut seen = Vec::new();
+        assert_eq!(
+            count_reachable_action_steps(&config.services[0].on_trigger, &config, &mut seen),
+            1,
+        );
     }
 
     /// ADR-0050 §2/§6b: the per-service scratch anchor is the persistent

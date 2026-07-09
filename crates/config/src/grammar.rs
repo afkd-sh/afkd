@@ -68,7 +68,10 @@ const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// wrappers carry the `in_` prefix (`in_worktree`/`in_sandbox`/`in_parallel`,
 /// ADR-0015 §3); `if`/`times`/`break` stay bare. `worktree` was renamed to
 /// `in_worktree` (ADR-0015 §3): a config still using `worktree` faults as an
-/// unknown step, earning an `in_worktree` "did you mean …?" hint.
+/// unknown step, earning an `in_worktree` "did you mean …?" hint. The `afkd_`
+/// prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): nullary
+/// `afkd_quit_and_restart` restarts *afkd*; the four operand-taking verbs each act
+/// on *one service*.
 const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
@@ -80,6 +83,10 @@ const STEP_KEYWORDS: &[&str] = &[
     "create_dir",
     "break",
     "afkd_quit_and_restart",
+    "afkd_start",
+    "afkd_stop",
+    "afkd_restart",
+    "afkd_trigger",
     "in_worktree",
     "in_sandbox",
     "if",
@@ -147,6 +154,12 @@ const AGENT_OVERRIDE_KEYS: &[&str] = &["prompt", "prompt_file", "timeout", "work
 /// as in the agent override.
 const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 
+/// The props a per-service lifecycle verb's optional same-line bag may carry
+/// (ADR-0052 §3): `wait` blocks until the supervisor confirms the action, and
+/// `timeout` bounds that wait. Any other key is an unknown-property fault with a
+/// "did you mean …?" hint, exactly as in the `run_cmd` bag.
+const LIFECYCLE_KEYS: &[&str] = &["wait", "timeout"];
+
 /// The boolean props each fallible command step declares (ADR-0033 §2). An
 /// undeclared key is recorded as an [`UnknownProperty`] (with a did-you-mean
 /// hint) and rejected by [`crate::validate`]; a declared key's value is validated
@@ -168,6 +181,16 @@ const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
 struct RunCmdProps {
     timeout: Option<Duration>,
     detached: bool,
+}
+
+/// The typed props parsed out of a lifecycle verb's prop bag (ADR-0052 §3): `wait`
+/// (`None` ⇒ the target-dependent default) and `timeout` (`None` ⇒ unbounded).
+/// Both are parsed to the ADR's final shape here; [`crate::validate`] gates the
+/// half this release's fire-and-forget dispatch cannot honour.
+#[derive(Default)]
+struct LifecycleProps {
+    wait: Option<bool>,
+    timeout: Option<Duration>,
 }
 
 /// One file's parse result: its top-level items, in source order, plus any
@@ -1536,6 +1559,37 @@ impl<'t> Productions<'t> {
             // under a live supervisor" judgement is a validate/runtime concern, not
             // a grammar one.
             "afkd_quit_and_restart" => Ok(Step::AfkdQuitAndRestart { line }),
+            // The four per-service lifecycle verbs (ADR-0052 §3), one shape:
+            // `keyword <self|name> { wait <bool>; timeout <dur> }?`. Parse stays
+            // purely structural — `afkd_start self`, an unknown service name, and a
+            // `self` that asks to `wait` are all registry-aware or semantic rules,
+            // so they belong to `validate` (§8).
+            "afkd_start" | "afkd_stop" | "afkd_restart" | "afkd_trigger" => {
+                let action = match w.as_str() {
+                    "afkd_start" => LifecycleAction::Start,
+                    "afkd_stop" => LifecycleAction::Stop,
+                    "afkd_restart" => LifecycleAction::Restart,
+                    // The match arm above admits nothing else.
+                    _ => LifecycleAction::Trigger,
+                };
+                let target = self.parse_lifecycle_target(action, line)?;
+                // The prop bag is optional and **same-line**, the `run_agent`/`run_cmd`
+                // rule verbatim (a `Newline` token intervenes otherwise), so a bare
+                // `afkd_stop nightly` never swallows the next step's block.
+                let props = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
+                    let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
+                    self.parse_lifecycle_props(action, open)?
+                } else {
+                    LifecycleProps::default()
+                };
+                Ok(Step::AfkdLifecycle {
+                    action,
+                    target,
+                    wait: props.wait,
+                    timeout: props.timeout,
+                    line,
+                })
+            }
             "in_worktree" => {
                 // `in_worktree <rev> { steps }` (ADR-0015 §3): an execution-context
                 // wrapper. The `<rev>` is the revision the copy is cut from, read as
@@ -1867,6 +1921,126 @@ impl<'t> Productions<'t> {
                     let key = w.clone();
                     self.cur.bump();
                     self.skip_unknown(key, tok.line, "run_cmd", RUN_CMD_KEYS);
+                }
+                _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
+            }
+        }
+    }
+
+    /// Read a lifecycle verb's required `self | <name>` operand (ADR-0052 §3).
+    ///
+    /// The accepted token kinds are [`expect_value`]'s — a bare `Word`, a quoted
+    /// `Str`, or a `Prompt` — read through the same [`read_opt_value`], so
+    /// `afkd_stop nightly` and `afkd_stop "nightly"` are equivalent. The *value*
+    /// `self` selects [`LifecycleTarget::SelfService`] whichever way it is spelled,
+    /// which is the only reading under which the bare and quoted forms agree.
+    ///
+    /// A missing operand does **not** replay `expect_value`'s faults: ADR-0052 §2
+    /// requires a bare `afkd_restart` — the un-migrated daemon step — to fault with a
+    /// hint pointing at `afkd_quit_and_restart`, and neither `UnexpectedTopLevel` nor
+    /// `UnexpectedBrace` carries a suggestion. So absence raises the verb-specific
+    /// [`ConfigError::MissingLifecycleOperand`] instead.
+    ///
+    /// An empty operand (`afkd_stop ""`) is a value, not a parse fault — the
+    /// `read_value` leniency `run_cmd ""` already has (DECIDE D54). `validate` then
+    /// rejects it as an unknown service.
+    fn parse_lifecycle_target(
+        &mut self,
+        action: LifecycleAction,
+        line: usize,
+    ) -> Result<LifecycleTarget, ConfigError> {
+        if !matches!(
+            self.cur.peek().map(|t| &t.kind),
+            Some(TokKind::Word(_) | TokKind::Str(_) | TokKind::Prompt(_))
+        ) {
+            return Err(ConfigError::MissingLifecycleOperand {
+                step: action.keyword(),
+                line,
+                // The one migration pointer ADR-0052 §2 mandates. Named directly, not
+                // computed: `afkd_restart` → `afkd_quit_and_restart` is nine edits,
+                // far past `suggest::nearest`'s distance-2 near-typo bound.
+                suggestion: match action {
+                    LifecycleAction::Restart => Some("afkd_quit_and_restart".to_string()),
+                    _ => None,
+                },
+            });
+        }
+        // The peek guaranteed a value atom, so the fallback is never taken.
+        Ok(match read_opt_value(&mut self.cur).unwrap_or_default() {
+            name if name == "self" => LifecycleTarget::SelfService,
+            name => LifecycleTarget::Named(name),
+        })
+    }
+
+    /// Parse a lifecycle verb's optional `{ wait <bool>; timeout <dur> }` prop bag
+    /// (ADR-0052 §3), opened by the `{` at `open`.
+    ///
+    /// Both props are **strict**, like `run_cmd`'s: the value is read bare or quoted
+    /// through [`read_opt_value`] and typed by the shared readers —
+    /// [`parse_bool`](crate::settings::parse_bool) and [`parse_duration`] — so a
+    /// missing or unparseable value is a [`ConfigError::InvalidStepProp`] rather than
+    /// a silent default. Repeated props are last-wins (the typed-field idiom
+    /// `RunCmdProps` set). An undeclared key takes the lenient
+    /// record-then-reject path, surfacing as [`ConfigError::UnknownProperty`] with a
+    /// did-you-mean hint at validate time.
+    ///
+    /// No pair is mutually exclusive here: `wait`/`timeout` compose (a bounded wait),
+    /// and the half this release cannot dispatch is gated by `validate`, not by the
+    /// grammar.
+    fn parse_lifecycle_props(
+        &mut self,
+        action: LifecycleAction,
+        open: usize,
+    ) -> Result<LifecycleProps, ConfigError> {
+        let step = action.keyword();
+        let mut props = LifecycleProps::default();
+        let mut first = true;
+        loop {
+            self.require_separator(&mut first)?;
+            let Some(tok) = self.cur.peek().cloned() else {
+                return Err(ConfigError::UnclosedBlock { line: open });
+            };
+            match &tok.kind {
+                TokKind::RBrace => {
+                    self.cur.bump();
+                    return Ok(props);
+                }
+                TokKind::Word(w) if w == "wait" => {
+                    self.cur.bump();
+                    let raw = read_opt_value(&mut self.cur);
+                    match raw.as_deref().and_then(crate::settings::parse_bool) {
+                        Some(b) => props.wait = Some(b),
+                        None => {
+                            return Err(ConfigError::InvalidStepProp {
+                                step,
+                                prop: "wait".into(),
+                                value: raw.unwrap_or_default(),
+                                expected: "boolean".into(),
+                                line: tok.line,
+                            })
+                        }
+                    }
+                }
+                TokKind::Word(w) if w == "timeout" => {
+                    self.cur.bump();
+                    let raw = read_opt_value(&mut self.cur);
+                    match raw.as_deref().and_then(parse_duration) {
+                        Some(dur) => props.timeout = Some(dur),
+                        None => {
+                            return Err(ConfigError::InvalidStepProp {
+                                step,
+                                prop: "timeout".into(),
+                                value: raw.unwrap_or_default(),
+                                expected: "duration".into(),
+                                line: tok.line,
+                            })
+                        }
+                    }
+                }
+                TokKind::Word(w) => {
+                    let key = w.clone();
+                    self.cur.bump();
+                    self.skip_unknown(key, tok.line, step, LIFECYCLE_KEYS);
                 }
                 _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
             }
@@ -5659,25 +5833,265 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         assert!(matches!(steps(&out)[0], Step::AfkdQuitAndRestart { .. }));
     }
 
-    /// ADR-0052 §2 renamed `afkd_restart` to `afkd_quit_and_restart` as a **hard
-    /// break**, not a silent alias: the old keyword is no longer a step, so it
-    /// faults as unknown. (No "did you mean …?" hint: the rename is nine edits,
-    /// far past `suggest::nearest`'s distance-2 near-typo bound.)
+    // --- The per-service lifecycle verbs (ADR-0052 §3) ------------------------
+
+    /// The steps of workflow `w` whose body is `body`, loaded beside a service
+    /// `nightly` so a `Named` operand resolves.
     ///
-    /// The per-service-verbs card re-adds `afkd_restart` as a verb taking
-    /// `self | <name>`; when it does, this test is **replaced** by a
-    /// missing-operand + did-you-mean test, not deleted.
+    /// The plain `steps()` helper cannot be used: it goes through `load()`, hence
+    /// through `validate`, whose `UnknownService` check would reject every named
+    /// operand in a config that defines no services.
+    fn lifecycle_steps(body: &str) -> Vec<Step> {
+        let src = format!(
+            "service nightly {{\n  trigger none\n  run {{ run_cmd \"true\" }}\n}}\n\
+             workflow w {{\n{body}\n}}\n"
+        );
+        load(&src)
+            .unwrap_or_else(|e| panic!("body {body:?} failed to load: {e:?}"))
+            .workflows[0]
+            .steps
+            .clone()
+    }
+
+    /// The steps of `workflow w { <body> }` straight from the **grammar**, skipping
+    /// `validate`. The parse of a shape `validate` rejects (a `timeout`, an
+    /// `afkd_start self`) can only be asserted here.
+    fn parse_body(body: &str) -> Vec<Step> {
+        let src = format!("workflow w {{\n{body}\n}}\n");
+        let parsed = super::parse(&crate::lexer::lex(&src))
+            .unwrap_or_else(|e| panic!("body {body:?} failed to parse: {e:?}"));
+        match parsed.items.into_iter().next() {
+            Some(super::Item::Workflow(wf)) => wf.steps,
+            _ => panic!("body {body:?} did not parse to a workflow"),
+        }
+    }
+
+    /// The load fault a `workflow w { <body> }` raises, with the `nightly` service
+    /// defined (so only the body's own faults surface).
+    fn lifecycle_err(body: &str) -> ConfigError {
+        let src = format!(
+            "service nightly {{\n  trigger none\n  run {{ run_cmd \"true\" }}\n}}\n\
+             workflow w {{\n{body}\n}}\n"
+        );
+        load(&src).expect_err("expected a load fault")
+    }
+
+    /// Each of the four verbs parses to its own `LifecycleAction` with a `Named`
+    /// operand and an empty prop bag (ADR-0052 §3).
     #[test]
-    fn afkd_restart_keyword_now_faults_as_an_unknown_step() {
-        let err = load("workflow w {\n  afkd_restart\n}\n").unwrap_err();
-        match err {
-            ConfigError::UnknownStep {
-                word, suggestion, ..
-            } => {
-                assert_eq!(word, "afkd_restart");
-                assert_eq!(suggestion, None, "nine edits: past the near-typo bound");
+    fn each_lifecycle_verb_parses_with_a_named_operand() {
+        for (keyword, action) in [
+            ("afkd_start", LifecycleAction::Start),
+            ("afkd_stop", LifecycleAction::Stop),
+            ("afkd_restart", LifecycleAction::Restart),
+            ("afkd_trigger", LifecycleAction::Trigger),
+        ] {
+            match &lifecycle_steps(&format!("{keyword} nightly"))[0] {
+                Step::AfkdLifecycle {
+                    action: got,
+                    target,
+                    wait,
+                    timeout,
+                    ..
+                } => {
+                    assert_eq!(*got, action, "{keyword}");
+                    assert_eq!(
+                        *target,
+                        LifecycleTarget::Named("nightly".into()),
+                        "{keyword}"
+                    );
+                    assert_eq!(*wait, None, "{keyword}");
+                    assert_eq!(*timeout, None, "{keyword}");
+                }
+                other => panic!("{keyword}: expected a lifecycle step, got {other:?}"),
             }
-            other => panic!("expected unknown-step, got {other:?}"),
+        }
+    }
+
+    /// ADR-0052 §3: the operand is read through the shared value reader, so a bare
+    /// and a quoted service name are equivalent.
+    #[test]
+    fn a_lifecycle_operand_reads_bare_or_quoted() {
+        assert_eq!(
+            lifecycle_steps("afkd_stop nightly"),
+            lifecycle_steps("afkd_stop \"nightly\""),
+        );
+    }
+
+    /// ADR-0052 §3: `self` is reserved **only** in this operand position — it lexes
+    /// as an ordinary `Word`, needing no lexer change — and it is the *value* `self`
+    /// that selects `SelfService`, so the bare and quoted spellings agree here too.
+    #[test]
+    fn self_is_a_reserved_operand_bare_or_quoted() {
+        for body in ["afkd_stop self", "afkd_stop \"self\""] {
+            match &lifecycle_steps(body)[0] {
+                Step::AfkdLifecycle { target, .. } => {
+                    assert_eq!(*target, LifecycleTarget::SelfService, "{body}");
+                }
+                other => panic!("{body}: expected a lifecycle step, got {other:?}"),
+            }
+        }
+    }
+
+    /// The optional same-line bag carries both props, typed by the shared readers.
+    /// (`validate` rejects the `timeout` in this release — pinned separately.)
+    #[test]
+    fn a_lifecycle_prop_bag_parses_wait_and_timeout() {
+        // Parsed straight from the grammar: `load` would reject the `timeout`.
+        let steps = parse_body("afkd_stop self { wait false; timeout 30s }");
+        match &steps[0] {
+            Step::AfkdLifecycle { wait, timeout, .. } => {
+                assert_eq!(*wait, Some(false));
+                assert_eq!(*timeout, Some(Duration::from_secs(30)));
+            }
+            other => panic!("expected a lifecycle step, got {other:?}"),
+        }
+    }
+
+    /// The bag opens only on the operand's own line (the `run_agent`/`run_cmd` rule),
+    /// so a block-less verb never swallows the next step's block.
+    #[test]
+    fn a_blockless_lifecycle_step_does_not_eat_the_next_steps_block() {
+        let body = lifecycle_steps("afkd_stop self\ntimes 2 { break }");
+        assert!(
+            matches!(
+                body.as_slice(),
+                [
+                    Step::AfkdLifecycle {
+                        target: LifecycleTarget::SelfService,
+                        wait: None,
+                        ..
+                    },
+                    Step::Repeat { times: 2, .. }
+                ]
+            ),
+            "expected two steps, got {body:?}"
+        );
+    }
+
+    /// ADR-0052 §2: after the rename, keyword `afkd_restart` **is** the per-service
+    /// verb and requires an operand, so an un-migrated daemon-wide `afkd_restart`
+    /// faults as a missing operand carrying the migration pointer. (The hint is named
+    /// directly, not computed: nine edits is far past `suggest::nearest`'s bound.)
+    ///
+    /// Replaces `afkd_restart_keyword_now_faults_as_an_unknown_step`, exactly as that
+    /// test's doc comment foretold.
+    #[test]
+    fn bare_afkd_restart_faults_with_a_migration_hint() {
+        match lifecycle_err("  afkd_restart") {
+            ConfigError::MissingLifecycleOperand {
+                step, suggestion, ..
+            } => {
+                assert_eq!(step, "afkd_restart");
+                assert_eq!(suggestion.as_deref(), Some("afkd_quit_and_restart"));
+            }
+            other => panic!("expected a missing-operand fault, got {other:?}"),
+        }
+    }
+
+    /// Only `afkd_restart` carries the migration pointer; the other three verbs fault
+    /// with no hint. A same-line `{` where the operand belongs is a missing operand
+    /// too — the bag never stands in for the name.
+    #[test]
+    fn a_missing_operand_on_the_other_verbs_carries_no_hint() {
+        for body in [
+            "  afkd_stop",
+            "  afkd_start",
+            "  afkd_trigger",
+            "  afkd_stop { wait false }",
+        ] {
+            match lifecycle_err(body) {
+                ConfigError::MissingLifecycleOperand { suggestion, .. } => {
+                    assert_eq!(suggestion, None, "{body}");
+                }
+                other => panic!("{body}: expected a missing-operand fault, got {other:?}"),
+            }
+        }
+    }
+
+    /// Both props are strict: an unparseable value is an `InvalidStepProp` naming the
+    /// verb, the prop, and the expected kind — never a silent default.
+    #[test]
+    fn a_bad_lifecycle_prop_value_is_a_hard_fault() {
+        for (body, prop, expected) in [
+            ("  afkd_stop self { wait maybe }", "wait", "boolean"),
+            ("  afkd_stop self { timeout 30x }", "timeout", "duration"),
+            // A truly-absent value is rejected the same way a bad one is.
+            ("  afkd_stop self { wait }", "wait", "boolean"),
+        ] {
+            match lifecycle_err(body) {
+                ConfigError::InvalidStepProp {
+                    step,
+                    prop: got_prop,
+                    expected: got_expected,
+                    ..
+                } => {
+                    assert_eq!(step, "afkd_stop", "{body}");
+                    assert_eq!(got_prop, prop, "{body}");
+                    assert_eq!(got_expected, expected, "{body}");
+                }
+                other => panic!("{body}: expected an invalid-prop fault, got {other:?}"),
+            }
+        }
+    }
+
+    /// An undeclared bag key takes the lenient record-then-reject path, surfacing as
+    /// an `UnknownProperty` with a did-you-mean hint at validate time.
+    #[test]
+    fn an_unknown_lifecycle_prop_is_recorded_with_a_hint() {
+        match lifecycle_err("  afkd_stop self { waite false }") {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "waite");
+                assert_eq!(context, "afkd_stop");
+                assert_eq!(suggestion.as_deref(), Some("wait"));
+            }
+            other => panic!("expected an unknown-property fault, got {other:?}"),
+        }
+    }
+
+    /// The keyword strings are not compiler-checked: `ser_step` and the `parse_step`
+    /// arm are independent literals, and `AfkdLifecycle` is excluded from `arb_step`
+    /// (its parser-filled `line`, and a generated `Named` operand naming no service),
+    /// so `wellformed_configs_roundtrip` never pins them against each other — this
+    /// does, over all four actions.
+    #[test]
+    fn afkd_lifecycle_round_trips_through_the_serializer() {
+        for action in [
+            LifecycleAction::Start,
+            LifecycleAction::Stop,
+            LifecycleAction::Restart,
+            LifecycleAction::Trigger,
+        ] {
+            let step = Step::AfkdLifecycle {
+                action,
+                // `SelfService`: a `Named` operand would need the round-trip's config to
+                // define that service. `afkd_start self` is a validate fault, so the
+                // re-parse goes through the grammar directly.
+                target: LifecycleTarget::SelfService,
+                wait: None,
+                timeout: None,
+                line: 0,
+            };
+            let mut out = String::new();
+            ser_step(&step, &mut out);
+            assert_eq!(out, format!("{} self", action.keyword()));
+
+            match &parse_body(&out)[0] {
+                Step::AfkdLifecycle {
+                    action: got,
+                    target,
+                    ..
+                } => {
+                    assert_eq!(*got, action);
+                    assert_eq!(*target, LifecycleTarget::SelfService);
+                }
+                other => panic!("expected a lifecycle step, got {other:?}"),
+            }
         }
     }
 
@@ -5880,6 +6294,20 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             // so the proptest never reaches this arm; it is pinned instead by the
             // dedicated `afkd_quit_and_restart_round_trips_through_the_serializer`.
             Step::AfkdQuitAndRestart { .. } => out.push_str("afkd_quit_and_restart"),
+            // Excluded from `arb_step` for two reasons: the parser-filled `line`
+            // would not survive the `line: 0` round-trip, and a generated `Named`
+            // operand would name no service, tripping the `UnknownService` check the
+            // round-trip's `load` runs. Pinned instead by the dedicated
+            // `afkd_lifecycle_round_trips_through_the_serializer`. The prop bag is
+            // elided, as the filesystem verbs' bags are: the bare form is the one the
+            // round-trip proves unchanged.
+            Step::AfkdLifecycle { action, target, .. } => {
+                let operand = match target {
+                    LifecycleTarget::SelfService => "self",
+                    LifecycleTarget::Named(name) => name,
+                };
+                out.push_str(&format!("{} {operand}", action.keyword()));
+            }
             Step::Sleep { dur } => out.push_str(&format!("sleep {}s", dur.as_secs())),
             Step::RunAgent { name, over } => {
                 out.push_str(&format!("run_agent {name} {{\n"));

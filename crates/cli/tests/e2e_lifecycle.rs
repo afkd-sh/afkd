@@ -272,3 +272,178 @@ fn run_cmd_timeout_faults_the_fire_but_the_service_keeps_running() {
         "the step after the timed-out run_cmd was skipped (the fire faulted)"
     );
 }
+
+// --- the per-service lifecycle verbs (ADR-0052) ------------------------------
+//
+// Each of these drives one verb through the **whole** chain — grammar → validate →
+// the interpreter's `ControlHandle` → the supervisor's `dispatch_control` → the
+// by-name registry — with the real binary, and reads the result off disk. A driver
+// service does the verb once (guarded by a marker, so the interval's re-fires are
+// harmless) against a target service that could not have produced the artifact on
+// its own.
+
+/// `afkd_trigger <name>` is exactly the `[t]` key: it routes a `ServiceControl::Fire`
+/// to the named service's trigger. The target has a `none` trigger, so it fires only
+/// when forced — `fired.log` existing at all proves the control crossed from the
+/// driver's body into the supervisor and reached the target's `FireGate`.
+#[test]
+fn afkd_trigger_forces_a_run_of_a_none_service() {
+    let dir = dir_with_config(
+        r#"
+        service target {
+          trigger none
+          run { run_cmd "echo fired >> fired.log" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_trigger target
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), "fired.log");
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "fired.log"), "fired");
+}
+
+/// `afkd_stop self` (ADR-0052 §6/§7) **defers**: the in-flight fire finishes through
+/// `cleanup`, then the queued `Stop` parks the service. The sentinel is `cleanup`'s
+/// own marker, waited for *before* `q` is sent — under a broken dispatch it would
+/// appear only at the quit-drain, so the wait would time out. Once parked the service
+/// stays parked: the tick count stops growing while the daemon still runs.
+#[test]
+fn afkd_stop_self_parks_the_service_after_its_cleanup() {
+    let dir = dir_with_config(
+        r#"
+        service parker {
+          trigger interval { every 100ms }
+          run {
+            run_cmd "echo tick >> ticks.log"
+            afkd_stop self
+          }
+          cleanup { run_cmd "touch parked.marker" }
+        }
+        "#,
+    );
+
+    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    // `cleanup` ran without a quit having been asked for: the deferred `Stop` was
+    // dispatched, drained the service, and parked it.
+    let parked = wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10));
+
+    // A parked service does not re-fire. Sample the tick count across several
+    // interval periods; it must not grow.
+    let ticks = || std::fs::read_to_string(dir.path().join("ticks.log")).unwrap_or_default();
+    std::thread::sleep(Duration::from_millis(500));
+    let settled = ticks();
+    std::thread::sleep(Duration::from_millis(500));
+    let later = ticks();
+
+    master.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    assert!(
+        parked,
+        "`afkd_stop self` never parked the service; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(settled, later, "a parked service kept firing");
+    assert!(
+        !settled.is_empty(),
+        "the fire that stopped itself still ran"
+    );
+}
+
+/// `afkd_start <name>` re-arms a service parked `autostart false` — and arming re-runs
+/// `init` (ADR-0026), so the target's `init` marker appearing proves the `Start`
+/// reached the registry. The target's `run` is never reachable on its own (a `none`
+/// trigger), so nothing else could have armed it.
+#[test]
+fn afkd_start_arms_a_service_parked_by_autostart_false() {
+    let dir = dir_with_config(
+        r#"
+        service target {
+          autostart false
+          trigger none
+          init { run_cmd "touch armed.marker" }
+          run { run_cmd "true" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_start target
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), "armed.marker");
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+}
+
+/// `afkd_restart <name>` (ADR-0052 §5) stops the target and re-arms it **on the
+/// `Stopped` edge**, inside the supervisor — the edge the interactive `r` key tracks
+/// in its front-end `pending_restart` set, which a config step cannot reach. Arming
+/// re-runs `init`, so a second `init` line proves the re-arm happened: a plain
+/// `Stop`-then-`Start` would have lost the race against the `Start` guard.
+#[test]
+fn afkd_restart_stops_and_rearms_the_named_service() {
+    let dir = dir_with_config(
+        r#"
+        service target {
+          trigger none
+          init { run_cmd "echo armed >> inits.log" }
+          run { run_cmd "true" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_restart target
+            }
+          }
+        }
+        "#,
+    );
+
+    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let inits = dir.path().join("inits.log");
+    // Two `init` lines: the boot arm, then the restart's re-arm.
+    let rearmed = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let body = std::fs::read_to_string(&inits).unwrap_or_default();
+            if body.lines().count() >= 2 {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    master.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    assert!(
+        rearmed,
+        "`afkd_restart target` never re-armed the target; inits.log=\n{}\nstderr=\n{}",
+        std::fs::read_to_string(&inits).unwrap_or_default(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+}

@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::model::{Prompt, Step};
+use crate::model::{LifecycleTarget, Prompt, Step};
 use crate::raw::RawConfig;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -612,6 +612,14 @@ fn walk_step(
             walk_settings(props, resolver, names, file, errors);
         }
         Step::Break { .. } | Step::AfkdQuitAndRestart { .. } | Step::Sleep { .. } => {}
+        Step::AfkdLifecycle { target, .. } => {
+            // A `Named` operand is a definition-name reference (like `in_sandbox
+            // NAME`), so `@CONST` substitutes here and `validate` — which runs after
+            // `resolve` — name-checks the result. `self` is a reserved literal.
+            if let LifecycleTarget::Named(name) = target {
+                subst_scalar(name, resolver, names, &at(def_line), errors);
+            }
+        }
         Step::InWorktree { rev, body } => {
             subst_scalar(rev, resolver, names, &at(def_line), errors);
             walk_steps(body, resolver, names, file, def_line, errors);
@@ -786,6 +794,32 @@ mod tests {
             }
             other => panic!("expected a run_agent step, got {other:?}"),
         }
+    }
+
+    /// A lifecycle verb's `<name>` operand is an ordinary scalar slot, so a `@CONST`
+    /// substitutes there — `resolve` runs before `validate`, so the *substituted*
+    /// name is what the unknown-service check sees (ADR-0052 §8).
+    #[test]
+    fn a_const_service_name_substitutes_into_a_lifecycle_operand() {
+        let cfg = load(
+            "const NIGHTLY nightly\n\
+             service nightly { trigger none run { run_cmd \"true\" } }\n\
+             workflow w { afkd_stop @NIGHTLY }",
+        )
+        .unwrap();
+        match &cfg.workflows[0].steps[0] {
+            Step::AfkdLifecycle { target, .. } => {
+                assert_eq!(*target, LifecycleTarget::Named("nightly".into()));
+            }
+            other => panic!("expected a lifecycle step, got {other:?}"),
+        }
+
+        // And an undefined const in that slot faults before the name check does.
+        let o = collect("workflow w { afkd_stop @GHOST }");
+        assert!(matches!(
+            find(&o, |e| matches!(e, ConfigError::UndefinedConst { .. })).error,
+            ConfigError::UndefinedConst { .. }
+        ));
     }
 
     // --- @{NAME} interpolation ------------------------------------------------
