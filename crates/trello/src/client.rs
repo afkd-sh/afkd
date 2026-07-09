@@ -10,12 +10,13 @@
 //! Errors are typed [`BoardError`]s tagged with the stage they struck; an HTTP
 //! failure never panics.
 
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use crate::board::{BoardClient, BoardError, Card, CheckItem, Checklist, Comment};
-use crate::settings::ListPosition;
+use crate::settings::{ListPosition, MemberRef};
 
 /// The Trello REST base (`https://api.trello.com/1`).
 pub const TRELLO_BASE: &str = "https://api.trello.com/1";
@@ -40,6 +41,10 @@ pub struct TrelloClient {
     /// budgets so a wedged board request becomes an error rather than an
     /// unbounded hang.
     agent: ureq::Agent,
+    /// The id of the member `key`+`token` authenticate as, memoized on first use.
+    /// The credentials are fixed for the client's life, so the authed identity
+    /// cannot change under the memo.
+    me: OnceLock<String>,
 }
 
 impl TrelloClient {
@@ -88,6 +93,7 @@ impl TrelloClient {
             key: key.into(),
             token: token.into(),
             agent,
+            me: OnceLock::new(),
         }
     }
 
@@ -100,6 +106,90 @@ impl TrelloClient {
             .query("token", &self.token);
         body(stage, req.call())
     }
+
+    /// The id of the member these credentials authenticate as (`GET /members/me`),
+    /// fetched once and memoized.
+    ///
+    /// The memo is a cache, not a lock: two threads arriving before either
+    /// finishes may both issue the GET, and `get_or_init` keeps one. Since the
+    /// credentials are fixed the two answers are identical, so the race costs a
+    /// request, never correctness.
+    fn me(&self, stage: &'static str) -> Result<String, BoardError> {
+        if let Some(id) = self.me.get() {
+            return Ok(id.clone());
+        }
+        let id = parse_member_id(stage, &self.get(stage, "/members/me")?)?;
+        Ok(self.me.get_or_init(|| id).clone())
+    }
+
+    /// The id of the board member with `username`, or [`BoardError::MemberNotFound`].
+    ///
+    /// Deliberately **not** memoized: a board's membership is live state that can
+    /// change under a long-lived client.
+    fn resolve_member(
+        &self,
+        stage: &'static str,
+        board_id: &str,
+        username: &str,
+    ) -> Result<String, BoardError> {
+        let body = self.get(stage, &format!("/boards/{board_id}/members"))?;
+        parse_members(stage, &body)?
+            .into_iter()
+            .find(|(_, name)| name == username)
+            .map(|(id, _)| id)
+            .ok_or_else(|| BoardError::MemberNotFound {
+                stage,
+                name: username.to_string(),
+            })
+    }
+
+    /// Attach member `member_id` to card `card_id`.
+    ///
+    /// Unlike the other calls this inspects the *body* of a non-success response
+    /// (which [`body`] discards), because Trello faults a re-add rather than
+    /// treating it as a no-op: an [`already_a_member`] fault is swallowed so the
+    /// action stays idempotent across retries. Every other status still errors.
+    fn attach_member(
+        &self,
+        stage: &'static str,
+        card_id: &str,
+        member_id: &str,
+    ) -> Result<(), BoardError> {
+        let req = self
+            .agent
+            .post(&format!("{}/cards/{card_id}/idMembers", self.base))
+            .query("value", member_id)
+            .query("key", &self.key)
+            .query("token", &self.token);
+        match req.call() {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(status, resp)) => {
+                let body = resp.into_string().unwrap_or_default();
+                if already_a_member(status, &body) {
+                    Ok(())
+                } else {
+                    Err(BoardError::Status { stage, status })
+                }
+            }
+            Err(ureq::Error::Transport(t)) => Err(BoardError::Transport {
+                stage,
+                reason: transport_reason(&t),
+            }),
+        }
+    }
+}
+
+/// Whether an attach-member fault means "this member is already on the card".
+///
+/// Narrow on purpose: only a `400` whose body carries one of Trello's two
+/// phrasings for a re-add. A genuinely bad member id is also a `400`, with a
+/// different body, and must still fault rather than silently claim success.
+fn already_a_member(status: u16, body: &str) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let body = body.to_ascii_lowercase();
+    body.contains("already a member") || body.contains("already on the card")
 }
 
 /// Execute a built request, mapping ureq's outcome onto a [`BoardError`] and
@@ -287,6 +377,22 @@ impl BoardClient for TrelloClient {
             .query("token", &self.token);
         body(stage, req.call()).map(|_| ())
     }
+
+    fn add_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError> {
+        let stage = "add member";
+        // Resolve the operand to a member id first, so an unknown username faults
+        // before anything is posted to the card.
+        let member_id = match member {
+            MemberRef::SelfMember => self.me(stage)?,
+            MemberRef::Username(username) => self.resolve_member(stage, board_id, username)?,
+        };
+        self.attach_member(stage, card_id, &member_id)
+    }
 }
 
 /// Recover a Trello action/comment's post time from its id.
@@ -336,6 +442,35 @@ pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<(String, Stri
             Some((id, name))
         })
         .collect())
+}
+
+/// Parse a board's `members` array into `(id, username)` pairs.
+///
+/// Mirrors [`parse_labels`]: the username→id resolve needs only those two fields,
+/// so a member missing either is skipped (they can never match a configured name).
+pub fn parse_members(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of members"))?;
+    Ok(array
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?.to_string();
+            let username = m.get("username")?.as_str()?.to_string();
+            Some((id, username))
+        })
+        .collect())
+}
+
+/// Parse the `id` of the authed member from a `GET /members/me` response body.
+pub fn parse_member_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
+    let value = decode(stage, body)?;
+    value
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| decode_err(stage, "authed member missing id"))
 }
 
 /// Parse the `id` of a freshly created object (a label) from its response body.
@@ -936,6 +1071,203 @@ mod tests {
     }
 
     #[test]
+    fn add_member_self_resolves_me_once_and_posts() {
+        // Two `self` adds on the same client: the authed id is fetched once and
+        // memoized, so the second add goes straight to the attach POST.
+        let me = r#"{"id":"me1","username":"afkd-bot"}"#;
+        let stub = Stub::serve_seq(vec![
+            ok_json_close(me),
+            ok_json_close("{}"),
+            ok_json_close("{}"),
+        ]);
+        let client = stub.client("k", "t");
+
+        client
+            .add_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+        client
+            .add_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+
+        let reqs = stub.captured_seq(3);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/members/me");
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idMembers");
+        assert!(
+            reqs[1].has_query("value", "me1"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+        // The memo holds: the second add issues no second `GET /members/me`.
+        assert_eq!(reqs[2].method, "POST");
+        assert_eq!(reqs[2].path(), "/cards/CARD/idMembers");
+        assert!(reqs[2].has_query("value", "me1"));
+    }
+
+    #[test]
+    fn add_member_by_username_resolves_and_posts() {
+        // A username is resolved against the board's members, then attached by id.
+        let members = r#"[{"id":"m1","username":"marisa"},{"id":"m2","username":"robin"}]"#;
+        let stub = Stub::serve_seq(vec![ok_json_close(members), ok_json_close("{}")]);
+        let client = stub.client("k", "t");
+
+        client
+            .add_member("BID", "CARD", &MemberRef::Username("marisa".into()))
+            .unwrap();
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/members");
+        assert!(reqs[0].has_query("key", "k"));
+        assert!(reqs[0].has_query("token", "t"));
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idMembers");
+        assert!(
+            reqs[1].has_query("value", "m1"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+    }
+
+    #[test]
+    fn add_member_unknown_username_is_member_not_found_and_posts_nothing() {
+        // Resolution precedes the attach, so an unrecognized username never posts.
+        // Exactly one response is queued: the stub's accept loop ends after the GET,
+        // and the single captured request pins that it was the GET.
+        let stub = Stub::serve_seq(vec![ok_json_close("[]")]);
+        let client = stub.client("k", "t");
+
+        let err = client
+            .add_member("BID", "CARD", &MemberRef::Username("ghost".into()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BoardError::MemberNotFound { stage: "add member", name } if name == "ghost"),
+            "got {err:?}"
+        );
+
+        let reqs = stub.captured_seq(1);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/members");
+    }
+
+    #[test]
+    fn two_add_members_post_both_and_clear_nothing() {
+        // The additive contract at the request level: two members, two attach POSTs
+        // carrying distinct ids, and nothing that replaces or clears the member set.
+        // Board membership is deliberately uncached, so each add re-resolves it.
+        let members = r#"[{"id":"m1","username":"marisa"},{"id":"m2","username":"robin"}]"#;
+        let stub = Stub::serve_seq(vec![
+            ok_json_close(members),
+            ok_json_close("{}"),
+            ok_json_close(members),
+            ok_json_close("{}"),
+        ]);
+        let client = stub.client("k", "t");
+
+        client
+            .add_member("BID", "CARD", &MemberRef::Username("marisa".into()))
+            .unwrap();
+        client
+            .add_member("BID", "CARD", &MemberRef::Username("robin".into()))
+            .unwrap();
+
+        let reqs = stub.captured_seq(4);
+        assert_eq!(reqs[0].path(), "/boards/BID/members");
+        assert_eq!(reqs[2].path(), "/boards/BID/members");
+        assert!(reqs[1].has_query("value", "m1"));
+        assert!(reqs[3].has_query("value", "m2"));
+        // Nothing replaces the member set: no PUT/DELETE, and no request rewrites
+        // the card itself (`PUT /cards/CARD?idMembers=…` would be the replace).
+        for req in &reqs {
+            assert!(
+                req.method == "GET" || req.method == "POST",
+                "unexpected {} {}",
+                req.method,
+                req.target
+            );
+            assert_ne!(req.path(), "/cards/CARD", "nothing rewrites the card");
+        }
+    }
+
+    #[test]
+    fn add_member_swallows_the_already_a_member_fault() {
+        // Trello faults a re-add rather than treating it as a no-op; the narrow
+        // 400-with-that-message swallow keeps `add_member` idempotent across retries.
+        let me = r#"{"id":"me1"}"#;
+        let already = r#"{"message":"member is already on the card"}"#;
+        let fault = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+            already.len(),
+            already
+        );
+        let stub = Stub::serve_seq(vec![ok_json_close(me), fault]);
+        let client = stub.client("k", "t");
+
+        client
+            .add_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[1].path(), "/cards/CARD/idMembers");
+    }
+
+    #[test]
+    fn add_member_surfaces_an_unrecognized_attach_fault() {
+        // A 400 that is *not* the re-add fault (here: a bad member id) still errors,
+        // rather than silently claiming the member was added.
+        let me = r#"{"id":"me1"}"#;
+        let bad = r#"{"message":"invalid value for idMember"}"#;
+        let fault = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+            bad.len(),
+            bad
+        );
+        let stub = Stub::serve_seq(vec![ok_json_close(me), fault]);
+        let client = stub.client("k", "t");
+
+        let err = client
+            .add_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Status {
+                    stage: "add member",
+                    status: 400
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured_seq(2);
+    }
+
+    #[test]
+    fn add_member_maps_a_transport_failure_on_the_attach() {
+        // The attach POST inspects the error body itself, so it cannot reuse `body`'s
+        // outcome mapping and its transport arm needs its own proof. The `me` GET is
+        // served; the attach connection is then closed with no reply at all, which is
+        // a transport failure — tagged with the `add member` stage.
+        let stub = Stub::serve_seq(vec![ok_json_close(r#"{"id":"me1"}"#), String::new()]);
+        let client = stub.client("k", "t");
+
+        let err = client
+            .add_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Transport {
+                    stage: "add member",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured_seq(2);
+    }
+
+    #[test]
     fn non_success_status_maps_to_status_error_tagged_with_stage() {
         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
         let stub = Stub::serve(resp);
@@ -1196,6 +1528,61 @@ mod tests {
                 ("l2".to_string(), "Blocked".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn parse_members_finds_id_and_username_pairs() {
+        let body = r#"[{"id":"m1","username":"marisa","fullName":"Marisa"},
+                       {"id":"m2","username":"robin"},
+                       {"id":"m3","fullName":"No Username"}]"#;
+        let members = parse_members("add member", body).unwrap();
+        // The third member carries no username and is skipped.
+        assert_eq!(
+            members,
+            vec![
+                ("m1".to_string(), "marisa".to_string()),
+                ("m2".to_string(), "robin".to_string()),
+            ]
+        );
+        let err = parse_members("add member", r#"{"not":"an array"}"#).unwrap_err();
+        assert!(matches!(
+            err,
+            BoardError::Decode {
+                stage: "add member",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_member_id_reads_the_id_else_decode_errors() {
+        assert_eq!(
+            parse_member_id("add member", r#"{"id":"me1","username":"afkd-bot"}"#).unwrap(),
+            "me1"
+        );
+        let err = parse_member_id("add member", "{}").unwrap_err();
+        assert!(matches!(
+            err,
+            BoardError::Decode {
+                stage: "add member",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn already_a_member_only_matches_the_documented_fault() {
+        // Trello's two phrasings for a re-add, matched case-insensitively on a 400.
+        assert!(already_a_member(
+            400,
+            "member is already a member of the card"
+        ));
+        assert!(already_a_member(400, "That member is Already On The Card"));
+        // A different 400 (a bad member id) must still fault, as must any other
+        // status carrying the message.
+        assert!(!already_a_member(400, "invalid value for idMember"));
+        assert!(!already_a_member(404, "already a member"));
+        assert!(!already_a_member(500, ""));
     }
 
     #[test]

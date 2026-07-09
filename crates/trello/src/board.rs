@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use thiserror::Error;
 
-use crate::settings::ListPosition;
+use crate::settings::{ListPosition, MemberRef};
 
 /// A card on the board: the unit of work the trigger turns into a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +106,14 @@ pub enum BoardError {
         /// The list name that was sought.
         name: String,
     },
+    /// A named member was not found on the board.
+    #[error("trello {stage}: no member named '{name}'")]
+    MemberNotFound {
+        /// The stage of work the call belonged to.
+        stage: &'static str,
+        /// The member username that was sought.
+        name: String,
+    },
 }
 
 impl BoardError {
@@ -115,7 +123,8 @@ impl BoardError {
             BoardError::Status { stage, .. }
             | BoardError::Transport { stage, .. }
             | BoardError::Decode { stage, .. }
-            | BoardError::ListNotFound { stage, .. } => stage,
+            | BoardError::ListNotFound { stage, .. }
+            | BoardError::MemberNotFound { stage, .. } => stage,
         }
     }
 }
@@ -159,6 +168,19 @@ pub trait BoardClient: Send + Sync {
     /// against board `board_id` (creating the label there if it does not yet
     /// exist). Idempotent: attaching an already-attached label is a no-op.
     fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError>;
+
+    /// Add `member` to card `card_id`, resolving a
+    /// [`Username`](MemberRef::Username) against board `board_id` and
+    /// [`SelfMember`](MemberRef::SelfMember) to the member the client's
+    /// credentials authenticate as. Additive and idempotent: a card holds many
+    /// members, and re-adding one already on the card is a no-op. A member who is
+    /// not on the board is a [`BoardError::MemberNotFound`].
+    fn add_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError>;
 }
 
 /// Sharing a board behind an [`Arc`](std::sync::Arc) keeps it a `BoardClient`,
@@ -195,6 +217,14 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     }
     fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError> {
         (**self).add_label(board_id, card_id, label_name)
+    }
+    fn add_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError> {
+        (**self).add_member(board_id, card_id, member)
     }
 }
 
@@ -257,6 +287,13 @@ mod mock {
             card: String,
             /// The label name.
             label: String,
+        },
+        /// A member was added to a card.
+        AddMember {
+            /// The card the member was added to.
+            card: String,
+            /// Who was added, as configured.
+            member: MemberRef,
         },
     }
 
@@ -527,6 +564,20 @@ mod mock {
             });
             Ok(())
         }
+
+        fn add_member(
+            &self,
+            _board_id: &str,
+            card_id: &str,
+            member: &MemberRef,
+        ) -> Result<(), BoardError> {
+            self.guard("add member")?;
+            lock(&self.actions).push(Action::AddMember {
+                card: card_id.to_string(),
+                member: member.clone(),
+            });
+            Ok(())
+        }
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -686,6 +737,32 @@ mod mock {
     }
 
     #[test]
+    fn add_member_records_the_action() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board
+            .add_member("BID", "c1", &MemberRef::SelfMember)
+            .unwrap();
+        board
+            .add_member("BID", "c1", &MemberRef::Username("marisa".into()))
+            .unwrap();
+        assert_eq!(
+            board.actions(),
+            vec![
+                Action::AddMember {
+                    card: "c1".into(),
+                    member: MemberRef::SelfMember,
+                },
+                Action::AddMember {
+                    card: "c1".into(),
+                    member: MemberRef::Username("marisa".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn failure_injection_covers_every_stage() {
         for stage in [
             "resolve list",
@@ -696,6 +773,7 @@ mod mock {
             "archive card",
             "complete card",
             "add label",
+            "add member",
         ] {
             let board = MockBoard::new();
             board.add_list("src");
@@ -710,6 +788,7 @@ mod mock {
                 "archive card" => board.archive_card("c1").err(),
                 "complete card" => board.complete_card("c1").err(),
                 "add label" => board.add_label("b", "c1", "x").err(),
+                "add member" => board.add_member("b", "c1", &MemberRef::SelfMember).err(),
                 _ => unreachable!(),
             };
             assert_eq!(err.expect("stage fails").stage(), stage);
@@ -756,6 +835,14 @@ mod board_error_tests {
             .stage(),
             "resolve list"
         );
+        assert_eq!(
+            BoardError::MemberNotFound {
+                stage: "add member",
+                name: "ghost".into()
+            }
+            .stage(),
+            "add member"
+        );
     }
 
     #[test]
@@ -776,6 +863,9 @@ mod board_error_tests {
         board.complete_card("c1").unwrap();
         board.archive_card("c1").unwrap();
         board.add_label("b", "c1", "Problem").unwrap();
+        board
+            .add_member("b", "c1", &MemberRef::Username("marisa".into()))
+            .unwrap();
 
         // The Arc handle and the inner board are the same state.
         assert!(board
@@ -789,5 +879,10 @@ mod board_error_tests {
         assert!(board.actions().iter().any(
             |a| matches!(a, Action::AddLabel { card, label } if card == "c1" && label == "Problem")
         ));
+        assert!(board.actions().iter().any(|a| matches!(
+            a,
+            Action::AddMember { card, member }
+                if card == "c1" && *member == MemberRef::Username("marisa".into())
+        )));
     }
 }

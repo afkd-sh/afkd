@@ -28,7 +28,9 @@ pub mod trigger;
 
 pub use board::{BoardClient, BoardError, Card, Comment};
 pub use client::TrelloClient;
-pub use settings::{board_config, derive_board_id, BoardConfig, LifecycleAction, ListPosition};
+pub use settings::{
+    board_config, derive_board_id, BoardConfig, LifecycleAction, ListPosition, MemberRef,
+};
 pub use trigger::TrelloTrigger;
 
 /// The trigger-kind token this provider serves (ADR-0006 §3). The config root

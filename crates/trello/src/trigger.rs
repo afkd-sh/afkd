@@ -35,7 +35,7 @@ use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
-use crate::settings::{BoardConfig, LifecycleAction, ListPosition};
+use crate::settings::{BoardConfig, LifecycleAction, ListPosition, MemberRef};
 
 /// Marker prefix on a claim comment (the lightweight lock).
 const CLAIM_MARKER: &str = "[afkd-claim]";
@@ -460,6 +460,9 @@ impl TrelloTrigger {
             LifecycleAction::AddLabel { name } => {
                 self.board.add_label(&self.board_id, &card.id, name)?;
             }
+            LifecycleAction::AddMember(member) => {
+                self.board.add_member(&self.board_id, &card.id, member)?;
+            }
         }
         self.narrate(&action_line(action, card));
         Ok(())
@@ -607,6 +610,10 @@ fn action_line(action: &LifecycleAction, card: &Card) -> String {
         LifecycleAction::AddLabel { name } => {
             format!("{ACTION_TAG} adding label \"{name}\" to card \"{title}\"")
         }
+        LifecycleAction::AddMember(member) => {
+            let who = member_word(member);
+            format!("{ACTION_TAG} adding member \"{who}\" to card \"{title}\"")
+        }
     }
 }
 
@@ -615,6 +622,16 @@ fn position_word(position: ListPosition) -> &'static str {
     match position {
         ListPosition::Top => "top",
         ListPosition::Bottom => "bottom",
+    }
+}
+
+/// The member word logged for an add-member's [`MemberRef`]: the **configured**
+/// operand, never the board id or username it resolves to — the same doctrine
+/// [`action_line`] follows for a move's list name.
+fn member_word(member: &MemberRef) -> &str {
+    match member {
+        MemberRef::SelfMember => "self",
+        MemberRef::Username(username) => username,
     }
 }
 
@@ -987,6 +1004,10 @@ mod tests {
         LifecycleAction::AddLabel {
             name: name.to_string(),
         }
+    }
+
+    fn add_member_named(username: &str) -> LifecycleAction {
+        LifecycleAction::AddMember(MemberRef::Username(username.to_string()))
     }
 
     fn cfg(
@@ -2271,6 +2292,90 @@ mod tests {
         assert!(outs[0].contains("Problem"));
         assert!(outs[0].contains("Fix the bug"));
         assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn add_member_logs_friendly_line() {
+        // A successful add_member narrates one tagged line naming the member and the
+        // card title, on Stdout, with no error signal.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+        };
+
+        assert!(h
+            .trigger
+            .apply_actions(&[add_member_named("marisa")], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("marisa"));
+        assert!(outs[0].contains("Fix the bug"));
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn add_member_self_logs_the_configured_operand() {
+        // The line names the operand as configured — `self` — never the board id it
+        // resolves to, nor the username behind it.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+        };
+
+        assert!(h
+            .trigger
+            .apply_actions(&[LifecycleAction::AddMember(MemberRef::SelfMember)], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(
+            outs,
+            vec![format!(
+                "{ACTION_TAG} adding member \"self\" to card \"Fix the bug\""
+            )]
+        );
+        assert!(!outs[0].contains("BID"), "board id leaked: {}", outs[0]);
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn a_failed_add_member_emits_no_success_line_and_stops_the_moment() {
+        // A failing add_member narrates nothing, routes through `log_board`, and stops
+        // the moment: the `move_to` queued behind it never reaches the board.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        h.board.add_list("In Progress");
+        h.board.fail("add member");
+        let card = Card {
+            id: "card1".into(),
+            title: "T".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+        };
+
+        assert!(!h
+            .trigger
+            .apply_actions(&[add_member_named("marisa"), move_to("In Progress")], &card));
+
+        assert!(stdout_lines(&h).is_empty());
+        let errs = stderr_lines(&h);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].starts_with("afkd:"));
+        let events = h.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("service_error:svc:"));
+        // The moment's remaining actions did not run.
+        assert!(!h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Move { .. })));
     }
 
     #[test]

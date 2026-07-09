@@ -2621,6 +2621,41 @@ mod tests {
     }
 
     #[test]
+    fn trello_add_member_reads_bare_and_quoted_self() {
+        // The `self` operand is spelled bare or quoted; a settings value carries no
+        // quoting by the time `board_config` reads it, so both parse to the same
+        // `SelfMember`. Proven through the REAL grammar — this is the only place in
+        // the tree where parsed config text meets `afkd_trello::board_config`; a
+        // hand-built `SettingsTree` could not tell the two spellings apart.
+        use afkd_trello::{LifecycleAction, MemberRef};
+        let cfg = load_src(
+            r#"
+            service board {
+              trigger trello {
+                board "https://trello.com/b/X/y"
+                api_key "k"
+                token "t"
+                on_pick { add_member self }
+                on_done { add_member "self" }
+                on_fail { add_member "marisa" }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            "#,
+        );
+        let board = afkd_trello::board_config(&cfg.services[0].trigger.settings).expect("valid");
+        let want_self = vec![LifecycleAction::AddMember(MemberRef::SelfMember)];
+        assert_eq!(board.on_pick, want_self);
+        assert_eq!(board.on_done, want_self);
+        assert_eq!(
+            board.on_fail,
+            vec![LifecycleAction::AddMember(MemberRef::Username(
+                "marisa".into()
+            ))]
+        );
+    }
+
+    #[test]
     fn build_services_drives_both_interval_and_trello() {
         let cfg = load_src(
             r#"

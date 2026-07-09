@@ -25,6 +25,22 @@ pub enum ListPosition {
     Bottom,
 }
 
+/// Who an `add_member` action names.
+///
+/// Follows ADR-0052 §3's `LifecycleTarget` precedent: the reserved operand `self`
+/// selects the member the trigger's credentials authenticate as, whether written
+/// bare (`add_member self`) or quoted (`add_member "self"`) — by the time this
+/// parser sees the operand it is a [`SettingsValue::Scalar`] and the quoting is
+/// gone. The consequence is that a board member whose username is literally
+/// `self` cannot be named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberRef {
+    /// The member the trigger's credentials authenticate as.
+    SelfMember,
+    /// A board member named by their Trello **username**.
+    Username(String),
+}
+
 /// A lifecycle action performed on a task's card at a moment in its life.
 ///
 /// The settings parser flattens an `on_*` block into a flat, ordered list of
@@ -48,6 +64,10 @@ pub enum LifecycleAction {
         /// The label's name on the board.
         name: String,
     },
+    /// Add a member to the card. Additive and idempotent: a card holds many
+    /// members, so two of these leave two members on it, and re-adding a member
+    /// already on the card is a no-op.
+    AddMember(MemberRef),
 }
 
 /// A validated Trello trigger configuration, parsed from the generic settings
@@ -122,7 +142,13 @@ const ALLOWED_KEYS: &[&str] = &[
 ];
 
 /// The lifecycle actions a `on_*` block recognizes.
-const LIFECYCLE_KEYS: &[&str] = &["mark_complete", "archive", "move_to", "add_label"];
+const LIFECYCLE_KEYS: &[&str] = &[
+    "mark_complete",
+    "archive",
+    "move_to",
+    "add_label",
+    "add_member",
+];
 
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
 pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsError> {
@@ -195,6 +221,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "archive" => LifecycleAction::Archive,
             "move_to" => parse_move_to(entry)?,
             "add_label" => parse_add_label(entry)?,
+            "add_member" => parse_add_member(entry)?,
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -247,6 +274,27 @@ fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsErr
             key: "add_label".to_string(),
             line: entry.line,
             problem: "`add_label` expects a label name".to_string(),
+        }),
+    }
+}
+
+/// Parse an `add_member` entry into a [`LifecycleAction::AddMember`].
+///
+/// The entry's own scalar value names the member: the reserved operand `self`
+/// (matched case-sensitively — Trello usernames are lowercase) or a Trello
+/// username. A non-scalar/missing value is a fault, mirroring `parse_add_label`.
+fn parse_add_member(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(who)) if who == "self" => {
+            Ok(LifecycleAction::AddMember(MemberRef::SelfMember))
+        }
+        Some(SettingsValue::Scalar(who)) => {
+            Ok(LifecycleAction::AddMember(MemberRef::Username(who.clone())))
+        }
+        _ => Err(SettingsError {
+            key: "add_member".to_string(),
+            line: entry.line,
+            problem: "`add_member` expects a member name".to_string(),
         }),
     }
 }
@@ -385,6 +433,52 @@ mod tests {
         assert_eq!(err.key, "add_label");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    #[test]
+    fn add_member_parses_self_and_a_username() {
+        // The reserved `self` operand selects the authed member; any other scalar
+        // names a board member by username.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![
+                    block("on_pick", vec![scalar("add_member", "self")]),
+                    block("on_fail", vec![scalar("add_member", "marisa")]),
+                ],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_pick,
+            vec![LifecycleAction::AddMember(MemberRef::SelfMember)]
+        );
+        assert_eq!(
+            cfg.on_fail,
+            vec![LifecycleAction::AddMember(MemberRef::Username(
+                "marisa".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn add_member_without_a_name_faults() {
+        // An `add_member` whose value is not a scalar (here: no value at all) names
+        // no member, which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_fail",
+            vec![SettingsEntry {
+                key: "add_member".into(),
+                line: 9,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "add_member");
+        assert_eq!(err.line, 9);
+        assert!(err.problem.contains("member"), "{}", err.problem);
     }
 
     #[test]
