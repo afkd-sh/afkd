@@ -608,7 +608,13 @@ mod tests {
         // day 24 at 13:00 (=780); civil_now says June 24 12:59:30 (30s away → reaching).
         // The first Elapsed fires once; the second tick interrupts. (The `civ` helper's
         // fixed date is June 24, so day 24 is the current day-of-month.)
-        let sched = MonthlySchedule::new(vec![780], vec![24], false, "Europe/Amsterdam".into());
+        let sched = MonthlySchedule::new(
+            vec![780],
+            vec![24],
+            false,
+            Vec::new(),
+            "Europe/Amsterdam".into(),
+        );
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]));
         let trigger = MonthlyTrigger::new(sched, wall, base());
         let runner = CountingRunner::new();
@@ -624,7 +630,7 @@ mod tests {
     fn monthly_capped_drift_step_does_not_fire() {
         // day 24 at 13:00, but civil_now says 10:00 (3h away → capped, not reaching): the
         // Elapsed wait is a drift recheck, NO fire. The next tick interrupts.
-        let sched = MonthlySchedule::new(vec![780], vec![24], false, String::new());
+        let sched = MonthlySchedule::new(vec![780], vec![24], false, Vec::new(), String::new());
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 10, 0, 0)]));
         let trigger = MonthlyTrigger::new(sched, wall, base());
         let runner = CountingRunner::new();
@@ -638,7 +644,13 @@ mod tests {
 
     #[test]
     fn monthly_threads_the_configured_zone_into_civil_now() {
-        let sched = MonthlySchedule::new(vec![780], vec![24], false, "Europe/Amsterdam".into());
+        let sched = MonthlySchedule::new(
+            vec![780],
+            vec![24],
+            false,
+            Vec::new(),
+            "Europe/Amsterdam".into(),
+        );
         let wall = FakeWallClock::new([civ(Weekday::Mon, 12, 59, 30)]);
         let wall_handle = std::sync::Arc::new(wall);
         let driver = WallClockProbe(std::sync::Arc::clone(&wall_handle));

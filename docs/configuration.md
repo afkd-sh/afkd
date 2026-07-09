@@ -248,12 +248,28 @@ Fires at wall-clock times, on chosen day(s)-of-month.
 
 | Key        | Value                          | Notes                                       |
 |------------|--------------------------------|---------------------------------------------|
-| `day`      | `1`..`31` and/or `last` (one or more) | required; `last` = each month's real last day |
+| `day`      | `1`..`31`, `last`, and/or `<ordinal>-<weekday>` (one or more) | required; `last` = each month's real last day |
 | `at`       | `"HH:MM"` (one or more)        | required; 24-hour wall-clock times          |
 | `timezone` | IANA zone name                 | e.g. `"Europe/Amsterdam"`; absent ⇒ system-local |
 
 **Cadence.** As `daily`: wall-clock scheduled, **edge-triggered with no
 catch-up**, fires once on each target's first real occurrence, runs serialized.
+
+**Ordinal weekdays.** A `day` token may also name an occurrence of a weekday within
+the month: `<ordinal>-<weekday>`, where the ordinal is one of `first` `second`
+`third` `fourth` `fifth` `last` and the weekday is one of `mon` `tue` `wed` `thu`
+`fri` `sat` `sun` (the same words `daily`'s `days` uses). So `first-mon` is the first
+Monday of each month and `last-fri` the last Friday. The spelling is **one way only**
+— lowercase word ordinal, hyphen, three-letter weekday — so `1st-mon`, `mon-first`,
+`first-monday`, and `first_mon` are all rejected, each with a "did you mean …?" hint.
+
+`day` is a **set**: the month's firing days are the union of every token, sorted and
+de-duplicated. On a month whose 1st is a Monday, `day 1 first-mon` fires once, not
+twice.
+
+**`last` and `last-fri` are different tokens** and do not interact. `last` is the
+month's real last day, whatever weekday that falls on; `last-fri` is the last Friday.
+The hyphen is the whole difference.
 
 **Overshoot.** A numeric `day` above 28 (`29`/`30`/`31`) is accepted but does not
 occur in every month: it earns a load-time **warning** and at runtime simply fires
@@ -262,9 +278,14 @@ seven months a year and silently skips Feb/Apr/Jun/Sep/Nov. Use `day last` when 
 mean "the last day of every month" — it fires every month (28/29/30/31 as
 appropriate) and never warns.
 
+A `fifth-<weekday>` overshoots the same way: not every month has a fifth Monday, so it
+warns at load and at runtime fires only in the months that do. `first-` … `fourth-`
+always occur, and `last-<weekday>` always exists, so none of them ever warns — use
+`last-mon` when you mean "the last Monday of every month".
+
 ```conf
 trigger monthly {
-  day      1 15 last
+  day      1 last first-mon last-fri
   at       "09:00"
   timezone "Europe/Amsterdam"
 }

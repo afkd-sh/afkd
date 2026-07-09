@@ -596,15 +596,23 @@ pub(crate) fn unknown_model_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
-/// Render each [`ConfigWarning::MonthlyDayOvershoot`] as a standalone `  ⚠ <message>`
-/// line (its own [`Display`] owns the wording, incl. the `→ day N does not occur in …`
-/// tail), for the warnings-only `✓` path (ADR-0048). Empty for a config with no
-/// overshoot, so a config that raises none is byte-for-byte unchanged. Mirrors
-/// [`unknown_model_lines`].
+/// Render each monthly overshoot warning — numeric
+/// ([`ConfigWarning::MonthlyDayOvershoot`], ADR-0048) or ordinal
+/// ([`ConfigWarning::MonthlyOrdinalOvershoot`], ADR-0054) — as a standalone
+/// `  ⚠ <message>` line (each variant's own [`Display`] owns the wording, incl. the
+/// `→ … those months are skipped` tail), for the warnings-only `✓` path. Empty for a
+/// config with no overshoot, so a config that raises none is byte-for-byte unchanged.
+/// Mirrors [`unknown_model_lines`].
 pub(crate) fn monthly_overshoot_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
-        .filter(|w| matches!(w, ConfigWarning::MonthlyDayOvershoot { .. }))
+        .filter(|w| {
+            matches!(
+                w,
+                ConfigWarning::MonthlyDayOvershoot { .. }
+                    | ConfigWarning::MonthlyOrdinalOvershoot { .. }
+            )
+        })
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1634,6 +1642,30 @@ mod tests {
         );
         // A slice with no monthly overshoot contributes nothing.
         assert!(monthly_overshoot_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+    }
+
+    #[test]
+    fn monthly_overshoot_lines_renders_the_ordinal_variant() {
+        // The ordinal sibling (ADR-0054) lands on the same `⚠` surface as the numeric
+        // one, with its month-independent fix tail; a deprecation still contributes none.
+        let w = ConfigWarning::MonthlyOrdinalOvershoot {
+            service: "sweep".into(),
+            tokens: vec!["fifth-mon".into()],
+            line: 4,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            monthly_overshoot_lines(std::slice::from_ref(&w)),
+            vec![
+                "  ⚠ afkd.conf:4  monthly day `fifth-mon` in `sweep` overshoots short months  \
+                 → a fifth weekday does not occur in every month; those months are skipped"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            monthly_overshoot_lines(&[w, dep("a.conf", 1, "root", "work_dir", "s")]).len(),
+            1
+        );
     }
 
     #[test]

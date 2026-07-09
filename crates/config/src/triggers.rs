@@ -21,6 +21,7 @@
 use std::time::Duration;
 
 use crate::settings::{SettingsError, SettingsTree};
+use crate::suggest;
 
 /// The settings keys a `daily` trigger recognizes (ADR-0016 §3); any other is
 /// rejected with a "did you mean …?" hint (ADR-0004 §3 strictness).
@@ -30,7 +31,8 @@ const DAILY_KEYS: &[&str] = &["at", "days", "timezone"];
 const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
 
 /// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
-/// with the weekday `days` swapped for a day-of-month `day` list.
+/// with the weekday `days` swapped for a day-of-month `day` list, whose vocabulary
+/// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
 const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
 
 /// The settings keys a `watch` trigger recognizes (ADR-0016 §3). Note there is **no
@@ -48,6 +50,27 @@ const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 /// The `days` flag-list tokens, in Monday-first order — the index in this list is
 /// the weekday's `0..=6` ordinal the engine maps to its `Weekday`.
 const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// The full weekday names, parallel to [`WEEKDAY_TOKENS`] — never accepted, only used
+/// by the suggester to map a `first-monday` mistake back onto `first-mon`.
+const WEEKDAY_NAMES: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// The ordinal half of a `monthly` `day` list's `<ordinal>-<weekday>` token, in the
+/// order [`OrdinalToken`] declares its variants (ADR-0054).
+const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth", "last"];
+
+/// The numeric ordinal spellings, parallel to [`ORDINAL_TOKENS`] — never accepted (the
+/// spelling is one way only), only used by the suggester to map `1st-mon` back onto
+/// `first-mon`. `last` has no numeric form, so this list is one shorter.
+const ORDINAL_NUMERALS: &[&str] = &["1st", "2nd", "3rd", "4th", "5th"];
 
 /// A validated `daily` trigger configuration (ADR-0016 §3): fire at one or more
 /// times of day, on a set of weekdays, in a named zone.
@@ -79,14 +102,66 @@ pub struct HourlyConfig {
     pub timezone: String,
 }
 
-/// A validated `monthly` trigger configuration (ADR-0048): fire at one or more
-/// times of day, on a set of days-of-month, in a named zone. Mirrors [`DailyConfig`]
-/// with the weekday set swapped for a day-of-month list plus a `last` keyword.
+/// The ordinal half of an [`OrdinalDayToken`] — "the *first* Monday", "the *last*
+/// Friday" (ADR-0054). The declaration order **is** the [`Ord`] order
+/// (`First < … < Fifth < Last`), so a token set sorts chronologically-ish and
+/// de-duplicates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OrdinalToken {
+    /// `first-<wd>` — the 1st such weekday of the month.
+    First,
+    /// `second-<wd>` — the 2nd such weekday.
+    Second,
+    /// `third-<wd>` — the 3rd such weekday.
+    Third,
+    /// `fourth-<wd>` — the 4th such weekday.
+    Fourth,
+    /// `fifth-<wd>` — the 5th such weekday; does **not** occur in every month.
+    Fifth,
+    /// `last-<wd>` — the final such weekday, whichever occurrence that is. Always exists.
+    Last,
+}
+
+impl OrdinalToken {
+    /// The ordinal word as written in the DSL — the index into [`ORDINAL_TOKENS`].
+    fn token(self) -> &'static str {
+        ORDINAL_TOKENS[self as usize]
+    }
+}
+
+/// A `monthly` `day` list's **ordinal weekday** token: `first-mon`, `last-fri`
+/// (ADR-0054). A parsed DSL token the engine lowers to its own calendar type, exactly
+/// as [`EventKindToken`] is lowered to the engine's `EventKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OrdinalDayToken {
+    /// Which occurrence of the weekday within the month.
+    pub ordinal: OrdinalToken,
+    /// The weekday, as a Monday-first `0..=6` ordinal (the [`parse_days`] encoding).
+    pub weekday: u8,
+}
+
+impl OrdinalDayToken {
+    /// The canonical `first-mon` spelling — the one place the token is rendered, reused
+    /// by the overshoot warning and the "did you mean …?" suggester.
+    pub fn token(&self) -> String {
+        format!(
+            "{}-{}",
+            self.ordinal.token(),
+            WEEKDAY_TOKENS[usize::from(self.weekday)]
+        )
+    }
+}
+
+/// A validated `monthly` trigger configuration (ADR-0048, ADR-0054): fire at one or
+/// more times of day, on a set of days-of-month, in a named zone. Mirrors
+/// [`DailyConfig`] with the weekday set swapped for a day-of-month list plus a `last`
+/// keyword and ordinal-weekday tokens.
 ///
 /// `at` is minutes since midnight (`0..=1439`), always non-empty; `days` is the
 /// numeric day-of-month set (`1..=31`), sorted/de-duplicated; `last` records that the
-/// `last` keyword (⇒ the actual last day of each month) was present. The combined
-/// firing set (`days` ∪ `last`) is always non-empty after validation. `day_line` is
+/// `last` keyword (⇒ the actual last day of each month) was present; `ordinals` holds
+/// the `<ordinal>-<weekday>` tokens, sorted/de-duplicated. The combined firing set
+/// (`days` ∪ `last` ∪ `ordinals`) is always non-empty after validation. `day_line` is
 /// the source line of the `day` setting — carried so the app factory (which knows the
 /// service name) can build the overshoot warning at a usable `path:line`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -97,6 +172,8 @@ pub struct MonthlyConfig {
     pub days: Vec<u8>,
     /// Whether the `last` keyword was present (⇒ fire on each month's real last day).
     pub last: bool,
+    /// Ordinal-weekday tokens (`first-mon`, `last-fri`), sorted and de-duplicated.
+    pub ordinals: Vec<OrdinalDayToken>,
     /// IANA zone name (empty ⇒ system-local). Opaque to config.
     pub timezone: String,
     /// Source line of the `day` setting, for the overshoot warning's `location()`.
@@ -111,6 +188,19 @@ impl MonthlyConfig {
     /// counted here.
     pub fn overshoot_days(&self) -> Vec<u8> {
         self.days.iter().copied().filter(|&d| d > 28).collect()
+    }
+
+    /// The **overshooting** ordinal tokens, canonically spelled — those with a `fifth`
+    /// ordinal, which does not occur in every month (ADR-0054, the `day 31` rule one
+    /// step on). The `Fifth` threshold lives here beside [`Self::overshoot_days`]'s
+    /// `28`, so the app factory that builds the warning re-encodes neither it nor the
+    /// spelling. `first`…`fourth` always occur; `last-<wd>` always exists.
+    pub fn overshoot_ordinals(&self) -> Vec<String> {
+        self.ordinals
+            .iter()
+            .filter(|o| o.ordinal == OrdinalToken::Fifth)
+            .map(OrdinalDayToken::token)
+            .collect()
     }
 }
 
@@ -258,23 +348,29 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
 }
 
 /// Validate a `monthly` trigger's settings into a [`MonthlyConfig`], or report the
-/// first bad setting (ADR-0048). Mirrors [`daily_config`]: `at` is required and each
-/// entry must be a `"HH:MM"` time of day; `day` is a required list of days-of-month
-/// (`1..=31` or the `last` keyword); `timezone` is an optional opaque string. Both
-/// `at` and the combined day set are required and non-empty (a `monthly` with no fire
-/// time, or no day-of-month, can never fire — a fault, not a default).
+/// first bad setting (ADR-0048, ADR-0054). Mirrors [`daily_config`]: `at` is required
+/// and each entry must be a `"HH:MM"` time of day; `day` is a required list of
+/// days-of-month (`1..=31`, the `last` keyword, or an `<ordinal>-<weekday>` token);
+/// `timezone` is an optional opaque string. Both `at` and the combined day set are
+/// required and non-empty (a `monthly` with no fire time, or no day-of-month, can never
+/// fire — a fault, not a default).
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
     settings.reject_unknown(MONTHLY_KEYS)?;
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at", settings.block_line())?;
-    let (days, last) = parse_days_of_month(settings)?;
-    // The combined firing set (numerics ∪ `last`) must be non-empty, like `at`: a
-    // `monthly` with no day-of-month can never fire.
-    if days.is_empty() && !last {
+    let DayTokens {
+        days,
+        last,
+        ordinals,
+    } = parse_days_of_month(settings)?;
+    // The combined firing set (numerics ∪ `last` ∪ ordinals) must be non-empty, like
+    // `at`: a `monthly` with no day-of-month can never fire.
+    if days.is_empty() && !last && ordinals.is_empty() {
         return Err(bad(
             "day",
             settings.block_line(),
-            "setting `day` is required and must list at least one day-of-month (1..=31 or `last`)"
+            "setting `day` is required and must list at least one day-of-month \
+             (1..=31, `last`, or an ordinal weekday like `first-mon`)"
                 .to_string(),
         ));
     }
@@ -282,6 +378,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
         at,
         days,
         last,
+        ordinals,
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
@@ -290,37 +387,157 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
     })
 }
 
-/// Parse the required `day` flag-list into a numeric day-of-month set plus a `last`
-/// flag. Each token is either the `last` keyword (⇒ set the flag) or a `1..=31`
-/// integer; `0`, `>=32`, and any non-numeric-non-`last` token are faults. The
-/// numerics are de-duplicated and sorted, mirroring [`parse_days`].
-fn parse_days_of_month(settings: &SettingsTree) -> Result<(Vec<u8>, bool), SettingsError> {
+/// The three kinds of token a `monthly` `day` flag-list mixes, as parsed by
+/// [`parse_days_of_month`]. The firing set is their union (ADR-0054).
+struct DayTokens {
+    /// Numeric days-of-month, sorted and de-duplicated.
+    days: Vec<u8>,
+    /// Whether the bare `last` keyword was present.
+    last: bool,
+    /// Ordinal-weekday tokens, sorted and de-duplicated.
+    ordinals: Vec<OrdinalDayToken>,
+}
+
+/// Parse the required `day` flag-list into its numeric / `last` / ordinal-weekday
+/// parts. Each token is classified in order: the bare `last` keyword (⇒ set the flag),
+/// a `1..=31` integer, then an `<ordinal>-<weekday>` word (ADR-0054). `0`, `>=32`, and
+/// anything else are faults, each carrying an ADR-0004 §3 "did you mean …?" hint when a
+/// plausible token is near. Numerics and ordinals are de-duplicated and sorted,
+/// mirroring [`parse_days`].
+fn parse_days_of_month(settings: &SettingsTree) -> Result<DayTokens, SettingsError> {
     let tokens = settings.list("day");
     let line = setting_line(settings, "day");
     let mut days: Vec<u8> = Vec::with_capacity(tokens.len());
+    let mut ordinals: Vec<OrdinalDayToken> = Vec::new();
     let mut last = false;
     for tok in tokens {
         if tok == "last" {
             last = true;
             continue;
         }
-        let day = tok
-            .parse::<u8>()
-            .ok()
-            .filter(|d| (1..=31).contains(d))
-            .ok_or_else(|| {
-                bad(
-                    "day",
-                    line,
-                    format!("`{tok}` is not a day-of-month (1..=31 or `last`)"),
-                )
-            })?;
-        if !days.contains(&day) {
-            days.push(day);
+        if let Some(day) = tok.parse::<u8>().ok().filter(|d| (1..=31).contains(d)) {
+            if !days.contains(&day) {
+                days.push(day);
+            }
+            continue;
+        }
+        let ordinal = parse_ordinal_day(&tok).ok_or_else(|| {
+            let hint = match suggest_day_token(&tok) {
+                Some(s) => format!("; did you mean `{s}`?"),
+                None => String::new(),
+            };
+            bad(
+                "day",
+                line,
+                format!(
+                    "`{tok}` is not a day-of-month (1..=31, `last`, or an ordinal \
+                     weekday like `first-mon`/`last-fri`){hint}"
+                ),
+            )
+        })?;
+        if !ordinals.contains(&ordinal) {
+            ordinals.push(ordinal);
         }
     }
     days.sort_unstable();
-    Ok((days, last))
+    ordinals.sort_unstable();
+    Ok(DayTokens {
+        days,
+        last,
+        ordinals,
+    })
+}
+
+/// Parse one canonical `<ordinal>-<weekday>` token (`first-mon`, `last-fri`) — the
+/// **only** accepted spelling: lowercase word ordinal, hyphen, three-letter weekday
+/// abbreviation, in that order (ADR-0054). The weekday vocabulary is [`WEEKDAY_TOKENS`],
+/// shared with `daily`'s `days`, not a fork of it.
+fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
+    let (ord, wd) = tok.split_once('-')?;
+    let ordinal = match ORDINAL_TOKENS.iter().position(|o| *o == ord)? {
+        0 => OrdinalToken::First,
+        1 => OrdinalToken::Second,
+        2 => OrdinalToken::Third,
+        3 => OrdinalToken::Fourth,
+        4 => OrdinalToken::Fifth,
+        _ => OrdinalToken::Last,
+    };
+    let weekday = WEEKDAY_TOKENS.iter().position(|w| *w == wd)? as u8;
+    Some(OrdinalDayToken { ordinal, weekday })
+}
+
+/// The "did you mean …?" candidate for a rejected `day` token, or `None` when nothing
+/// plausibly matches (the honest no-guess [`suggest::nearest`] documents).
+///
+/// A raw edit-distance call cannot serve this vocabulary: `1st-mon` is two edits from
+/// the *valid* `last-mon` and `mon-first` / `first-monday` are out of its bound
+/// entirely. So the token is classified **structurally** — halves are recognized in
+/// either order, through the numeric (`1st`) and full-name (`monday`) spellings, and an
+/// underscore is read as a hyphen — and only the per-half typo case (`frist-mon`) falls
+/// back to `nearest`.
+fn suggest_day_token(tok: &str) -> Option<String> {
+    let norm = tok.to_ascii_lowercase().replace('_', "-");
+    let parts: Vec<&str> = norm.split('-').collect();
+    match parts[..] {
+        [a, b] => {
+            for (ord, wd) in [(a, b), (b, a)] {
+                if let (Some(ord), Some(wd)) = (ordinal_like(ord), weekday_like(wd)) {
+                    return Some(format!("{ord}-{wd}"));
+                }
+            }
+            None
+        }
+        // A bare weekday (`day mon`) is the likeliest mistake of all — `daily`'s `days`
+        // sits one section away in the docs — so it is nudged toward the first occurrence.
+        // Spelled **exactly**: a fuzzy match here would read `lst` as the weekday `sat`
+        // and hide the `last` the fallback below finds.
+        [one] => weekday_word(one).map(|wd| format!("first-{wd}")),
+        _ => None,
+    }
+    // Every hyphenated token is reachable structurally above, so the fallback only has
+    // to cover the one bare word in the vocabulary (`lst` ⇒ `last`). Handing `nearest`
+    // the ordinal words here would let it suggest a bare `first`, which is no token.
+    .or_else(|| suggest::nearest(&norm, &["last"]))
+}
+
+/// The ordinal word `part` spells outright: itself, or its numeral form (`1st` ⇒
+/// `first` — never accepted, only suggested). `None` when it is neither.
+fn ordinal_word(part: &str) -> Option<&'static str> {
+    let numeral = || ORDINAL_NUMERALS.iter().position(|n| *n == part);
+    ORDINAL_TOKENS
+        .iter()
+        .position(|o| *o == part)
+        .or_else(numeral)
+        .map(|i| ORDINAL_TOKENS[i])
+}
+
+/// The weekday abbreviation `part` spells outright: itself, or its full name (`monday`
+/// ⇒ `mon` — never accepted, only suggested). `None` when it is neither.
+fn weekday_word(part: &str) -> Option<&'static str> {
+    let full_name = || WEEKDAY_NAMES.iter().position(|n| *n == part);
+    WEEKDAY_TOKENS
+        .iter()
+        .position(|w| *w == part)
+        .or_else(full_name)
+        .map(|i| WEEKDAY_TOKENS[i])
+}
+
+/// The canonical ordinal word `part` most likely means — [`ordinal_word`] widened by a
+/// near typo (`frist` ⇒ `first`). `None` when it is not ordinal-shaped at all.
+fn ordinal_like(part: &str) -> Option<&'static str> {
+    ordinal_word(part).or_else(|| {
+        let near = suggest::nearest(part, ORDINAL_TOKENS)?;
+        ORDINAL_TOKENS.iter().find(|o| **o == near).copied()
+    })
+}
+
+/// The canonical weekday abbreviation `part` most likely means — [`weekday_word`]
+/// widened by a near typo (`mo` ⇒ `mon`). `None` when it is not weekday-shaped at all.
+fn weekday_like(part: &str) -> Option<&'static str> {
+    weekday_word(part).or_else(|| {
+        let near = suggest::nearest(part, WEEKDAY_TOKENS)?;
+        WEEKDAY_TOKENS.iter().find(|w| **w == near).copied()
+    })
 }
 
 /// Read `key` as a list of `"HH:MM"` times, each parsed to minutes since midnight.
@@ -714,6 +931,240 @@ mod tests {
         let cfg =
             monthly_config(&tree(vec![scalar("day", "31"), scalar("at", "09:00")])).expect("valid");
         assert_eq!(cfg.day_line, 5); // the test `scalar`/`list` helpers stamp line 5
+    }
+
+    // --- monthly ordinal weekdays (ADR-0054) -------------------------------
+
+    /// Shorthand for the token an `<ordinal>-<weekday>` word parses to.
+    fn ord(ordinal: OrdinalToken, weekday: u8) -> OrdinalDayToken {
+        OrdinalDayToken { ordinal, weekday }
+    }
+
+    /// Every ordinal word × a weekday round-trips through the parser and back out
+    /// through the canonical `token()` spelling.
+    #[test]
+    fn monthly_parses_every_ordinal_weekday() {
+        let cfg = monthly_config(&tree(vec![
+            list(
+                "day",
+                &[
+                    "first-mon",
+                    "second-tue",
+                    "third-wed",
+                    "fourth-thu",
+                    "fifth-fri",
+                    "last-sat",
+                ],
+            ),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid monthly");
+        assert_eq!(
+            cfg.ordinals,
+            vec![
+                ord(OrdinalToken::First, 0),
+                ord(OrdinalToken::Second, 1),
+                ord(OrdinalToken::Third, 2),
+                ord(OrdinalToken::Fourth, 3),
+                ord(OrdinalToken::Fifth, 4),
+                ord(OrdinalToken::Last, 5),
+            ]
+        );
+        let spelled: Vec<String> = cfg.ordinals.iter().map(OrdinalDayToken::token).collect();
+        assert_eq!(
+            spelled,
+            vec![
+                "first-mon",
+                "second-tue",
+                "third-wed",
+                "fourth-thu",
+                "fifth-fri",
+                "last-sat",
+            ]
+        );
+        // `sun` is the one weekday the round-trip above misses (six ordinals, seven days).
+        let sunday = monthly_config(&tree(vec![
+            scalar("day", "first-sun"),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert_eq!(sunday.ordinals, vec![ord(OrdinalToken::First, 6)]);
+    }
+
+    #[test]
+    fn monthly_mixes_numerics_last_and_ordinals() {
+        let cfg = monthly_config(&tree(vec![
+            list("day", &["1", "last", "first-mon", "last-fri"]),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid monthly");
+        assert_eq!(cfg.days, vec![1]);
+        assert!(cfg.last);
+        assert_eq!(
+            cfg.ordinals,
+            vec![ord(OrdinalToken::First, 0), ord(OrdinalToken::Last, 4)]
+        );
+    }
+
+    /// Ordinals sort by their declaration order (`First < … < Fifth < Last`) and
+    /// de-duplicate, exactly as the numeric days do.
+    #[test]
+    fn monthly_dedupes_and_sorts_ordinals() {
+        let cfg = monthly_config(&tree(vec![
+            list("day", &["last-fri", "first-mon", "last-fri"]),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.ordinals,
+            vec![ord(OrdinalToken::First, 0), ord(OrdinalToken::Last, 4)]
+        );
+    }
+
+    /// Only `fifth-*` overshoots. `first`…`fourth` always occur and `last-<wd>`
+    /// always exists, so neither is reported.
+    #[test]
+    fn monthly_only_fifth_ordinals_overshoot() {
+        let quiet = monthly_config(&tree(vec![
+            list(
+                "day",
+                &[
+                    "first-mon",
+                    "second-mon",
+                    "third-mon",
+                    "fourth-mon",
+                    "last-fri",
+                ],
+            ),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert!(quiet.overshoot_ordinals().is_empty());
+
+        let loud = monthly_config(&tree(vec![
+            list("day", &["fifth-mon", "first-tue", "fifth-fri"]),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert_eq!(loud.overshoot_ordinals(), vec!["fifth-mon", "fifth-fri"]);
+    }
+
+    /// An ordinal alone satisfies the required-non-empty day set (no numerics, no `last`).
+    #[test]
+    fn monthly_an_ordinal_alone_satisfies_the_required_day_set() {
+        let cfg = monthly_config(&tree(vec![
+            scalar("day", "last-fri"),
+            scalar("at", "09:00"),
+        ]))
+        .expect("day last-fri parses");
+        assert!(cfg.days.is_empty());
+        assert!(!cfg.last);
+        assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
+    }
+
+    /// A pre-ADR-0054 numeric config carries no ordinals and no ordinal overshoot —
+    /// `day 1 15 last` behaves exactly as it did.
+    #[test]
+    fn monthly_numeric_only_config_has_no_ordinals() {
+        let cfg = monthly_config(&tree(vec![
+            list("day", &["1", "15", "last"]),
+            scalar("at", "09:00"),
+        ]))
+        .expect("valid");
+        assert!(cfg.ordinals.is_empty());
+        assert!(cfg.overshoot_ordinals().is_empty());
+        assert!(cfg.overshoot_days().is_empty());
+    }
+
+    /// The required-`day` message names the ordinal form alongside the numerics/`last`.
+    #[test]
+    fn monthly_required_day_message_names_the_ordinal_form() {
+        let err = monthly_config(&tree(vec![scalar("at", "09:00")])).unwrap_err();
+        assert!(err.problem.contains("first-mon"), "{}", err.problem);
+    }
+
+    /// The spelling is one way only. Each rejected spelling faults **and** earns a
+    /// "did you mean …?" hint naming the valid token — the numeral form, the swapped
+    /// order, the full weekday name, an underscore, and a plain typo. The base message
+    /// keeps the `day-of-month` substring the CLI e2e pins.
+    #[test]
+    fn monthly_rejects_every_misspelled_ordinal_with_a_hint() {
+        for spelling in [
+            "1st-mon",
+            "mon-first",
+            "first-monday",
+            "first_mon",
+            "frist-mon",
+            "mon",
+        ] {
+            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
+                .unwrap_err();
+            assert_eq!(err.key, "day");
+            assert!(
+                err.problem.contains("day-of-month"),
+                "{spelling}: {}",
+                err.problem
+            );
+            assert!(
+                err.problem.contains("did you mean `first-mon`?"),
+                "{spelling}: {}",
+                err.problem
+            );
+        }
+    }
+
+    /// A wild token earns **no** guess — the honest-no-suggestion property `suggest.rs`
+    /// documents — while a near-miss on the one bare word still resolves to `last`.
+    #[test]
+    fn monthly_suggests_nothing_for_a_wild_day_token() {
+        let wild =
+            monthly_config(&tree(vec![scalar("day", "xyzzy"), scalar("at", "09:00")])).unwrap_err();
+        assert!(!wild.problem.contains("did you mean"), "{}", wild.problem);
+
+        let near =
+            monthly_config(&tree(vec![scalar("day", "lst"), scalar("at", "09:00")])).unwrap_err();
+        assert!(
+            near.problem.contains("did you mean `last`?"),
+            "{}",
+            near.problem
+        );
+    }
+
+    /// An out-of-range numeric keeps the numeric fault, unchanged and unhinted: `32`/`0`
+    /// are not ordinal-shaped, so the structural suggester declines them.
+    #[test]
+    fn monthly_out_of_range_numerics_carry_no_ordinal_hint() {
+        for spelling in ["0", "32"] {
+            let err = monthly_config(&tree(vec![scalar("day", spelling), scalar("at", "09:00")]))
+                .unwrap_err();
+            assert!(
+                err.problem.contains("day-of-month") && !err.problem.contains("did you mean"),
+                "{spelling}: {}",
+                err.problem
+            );
+        }
+    }
+
+    /// A hyphenated token whose halves are individually meaningless is rejected without a
+    /// guess (`parse_ordinal_day` sees no `-`-split match, the suggester none either).
+    #[test]
+    fn monthly_rejects_an_unknown_ordinal_or_weekday_half() {
+        let bad_wd = monthly_config(&tree(vec![
+            scalar("day", "first-xyz"),
+            scalar("at", "09:00"),
+        ]))
+        .unwrap_err();
+        assert!(
+            !bad_wd.problem.contains("did you mean"),
+            "{}",
+            bad_wd.problem
+        );
+        let bad_ord = monthly_config(&tree(vec![
+            scalar("day", "sixth-mon"),
+            scalar("at", "09:00"),
+        ]))
+        .unwrap_err();
+        assert_eq!(bad_ord.key, "day");
     }
 
     // --- hourly ------------------------------------------------------------

@@ -265,6 +265,63 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
 }
 
 #[test]
+fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
+    // ADR-0054: a `fifth-mon` overshoot is a NUDGE, not a fault — one
+    // aligned `⚠` line naming the token and the month-independent skip, and the config
+    // is still valid (exit 0, `✓ … valid`). The sibling of the `day 31` case above.
+    let dir = dir_with_config(
+        "service sweep { trigger monthly { day fifth-mon; at \"09:00\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "an overshoot warning never changes the exit code"
+    );
+    assert!(
+        stderr.contains(
+            "monthly day `fifth-mon` in `sweep` overshoots short months  \
+             → a fifth weekday does not occur in every month; those months are skipped"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn monthly_ordinal_weekdays_parse_and_stay_silent() {
+    let dir = dir_with_config(
+        "service reports { trigger monthly { day 1 last first-mon last-fri; at \"09:00\" } \
+         run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(
+        !stderr.contains("overshoots"),
+        "an ordinal monthly with no fifth is silent: {stderr:?}"
+    );
+}
+
+#[test]
+fn monthly_misspelled_ordinal_is_an_error_with_a_hint() {
+    // ADR-0054: the spelling is one way only — `1st-mon` faults with an aligned `✗`,
+    // exit 1, and a "did you mean …?" hint naming the valid token.
+    let dir = dir_with_config(
+        "service s { trigger monthly { day 1st-mon; at \"09:00\" } run { run_cmd \"true\" } }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "a misspelled ordinal is a fault");
+    assert!(stderr.contains("did you mean `first-mon`?"), "{stderr}");
+    assert!(stderr.contains('✗'), "an aligned ✗ line: {stderr}");
+    assert!(stdout.contains(": invalid"), "{stdout}");
+}
+
+#[test]
 fn monthly_day_32_is_an_error() {
     // ADR-0048: an out-of-range `day 32` is a hard fault (not an overshoot warning) —
     // it faults at wiring with an aligned `✗`, exit 1, `✗ … invalid`.

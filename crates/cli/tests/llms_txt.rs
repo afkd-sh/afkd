@@ -296,6 +296,13 @@ const NON_KEY_TOKENS: &[&str] = &[
     "fri",
     "sat",
     "sun",
+    // The ordinal half of a `monthly` `day` ordinal-weekday token
+    // (`crates/config/src/triggers.rs` `ORDINAL_TOKENS`); `last` is above.
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
     // Duration units (`crates/config/src/cursor.rs` `parse_duration`).
     "ms",
     "s",

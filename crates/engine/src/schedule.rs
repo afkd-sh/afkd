@@ -216,31 +216,79 @@ impl HourlySchedule {
     }
 }
 
+/// Which occurrence of a weekday within a month an [`OrdinalDay`] selects — the
+/// engine-side mirror of the config's `OrdinalToken`, exactly as the engine's
+/// [`EventKind`](crate::fswatch::EventKind) mirrors its config token (ADR-0054).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Nth {
+    /// The 1st such weekday of the month.
+    First,
+    /// The 2nd such weekday.
+    Second,
+    /// The 3rd such weekday.
+    Third,
+    /// The 4th such weekday.
+    Fourth,
+    /// The 5th such weekday; does **not** occur in every month.
+    Fifth,
+    /// The final such weekday, whichever occurrence that is. Always exists.
+    Last,
+}
+
+/// An **ordinal weekday** target: "the first Monday", "the last Friday" (ADR-0054).
+/// Resolved against a concrete month by [`resolve_ordinal`], which answers `None` when
+/// that month has no such occurrence (a `Fifth` in a short month).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OrdinalDay {
+    /// Which occurrence within the month.
+    pub nth: Nth,
+    /// The weekday selected.
+    pub weekday: Weekday,
+}
+
 /// A validated `monthly` schedule: fire at one or more wall-clock times of day, on an
-/// allowed set of days-of-month (numeric `1..=31` plus an optional `last` = each
-/// month's real last day), in a named zone (ADR-0048).
+/// allowed set of days-of-month — numeric `1..=31`, an optional `last` (= each month's
+/// real last day), and ordinal weekdays (`first-mon`, `last-fri`) — in a named zone
+/// (ADR-0048, ADR-0054). The three kinds union into each month's firing set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlySchedule {
     /// Target times of day, minutes since midnight (`0..=1439`), sorted/de-duplicated.
     /// Always non-empty (a monthly with no `at` is a config fault).
     at: Vec<u32>,
     /// Numeric target days-of-month (`1..=31`), sorted/de-duplicated. May be empty when
-    /// only `last` is configured.
+    /// only `last`/`ordinals` are configured.
     days: Vec<u8>,
     /// Whether to also fire on each month's real last day (`day last`).
     last: bool,
+    /// Ordinal-weekday targets, sorted/de-duplicated. Resolved per month.
+    ordinals: Vec<OrdinalDay>,
     /// The IANA zone name passed to `civil_now` (empty ⇒ system-local).
     tz: String,
 }
 
 impl MonthlySchedule {
     /// Build a monthly schedule from target minutes-of-day, target days-of-month, the
-    /// `last` flag, and a zone. `at` and `days` are sorted/de-duplicated here so the
-    /// search is monotonic.
-    pub fn new(at: Vec<u32>, days: Vec<u8>, last: bool, tz: String) -> Self {
+    /// `last` flag, the ordinal-weekday targets, and a zone. `at`, `days`, and
+    /// `ordinals` are sorted/de-duplicated here so the search is monotonic.
+    pub fn new(
+        at: Vec<u32>,
+        days: Vec<u8>,
+        last: bool,
+        ordinals: Vec<OrdinalDay>,
+        tz: String,
+    ) -> Self {
         let at = sorted_unique_u32(at);
         let days = sorted_unique_u8(days);
-        Self { at, days, last, tz }
+        let mut ordinals = ordinals;
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Self {
+            at,
+            days,
+            last,
+            ordinals,
+            tz,
+        }
     }
 
     /// The IANA zone name this schedule reads `civil_now` in.
@@ -251,10 +299,9 @@ impl MonthlySchedule {
     /// The gap from `now` to the next firing instant.
     ///
     /// Walks forward **month by month** over a bounded [`SEARCH_MONTHS`] horizon: for
-    /// each month it resolves that month's real firing days (`{d ∈ days : d ≤ dim}`
-    /// plus `dim` when `last`, where `dim` is the days in that month), then for each
-    /// firing day (ascending) × each `at` (ascending) computes the whole-minute gap via
-    /// a serial day-number and takes the **first candidate strictly after now**
+    /// each month it resolves that month's real firing days ([`Self::fire_days`]), then
+    /// for each firing day (ascending) × each `at` (ascending) computes the whole-minute
+    /// gap via a serial day-number and takes the **first candidate strictly after now**
     /// (edge-skipping a target exactly at `now`, matching daily's `t > day_minutes`).
     /// A month lacking a configured day is simply skipped — no clamp, no shift
     /// (ADR-0048). Returns a capped, non-reaching step when the true gap exceeds
@@ -264,16 +311,7 @@ impl MonthlySchedule {
         let now_minutes = i64::from(now.minutes_of_day());
         for offset in 0..SEARCH_MONTHS {
             let (year, month) = advance_month(now.year, now.month, offset);
-            let dim = days_in_month(year, month);
-            // This month's firing days: numerics that exist this month, plus the real
-            // last day when `last`. Sorted/unique so the day loop is chronological.
-            let mut fire_days: Vec<u8> = self.days.iter().copied().filter(|&d| d <= dim).collect();
-            if self.last {
-                fire_days.push(dim);
-            }
-            fire_days.sort_unstable();
-            fire_days.dedup();
-            for day in fire_days {
+            for day in self.fire_days(year, month) {
                 let target_serial = days_from_civil(year, month, day);
                 for &at in &self.at {
                     // Whole minutes from `now` to this candidate instant. Day loop is
@@ -293,6 +331,58 @@ impl MonthlySchedule {
             reached: false,
         }
     }
+
+    /// The **union** of this schedule's firing days in `(year, month)`, ascending and
+    /// de-duplicated: the numerics that exist this month, the real last day when `last`,
+    /// and each ordinal weekday that occurs (ADR-0054). A numeric or ordinal that does
+    /// not occur simply contributes nothing — no clamp, no shift — so `day 31` skips
+    /// February and `fifth-mon` skips a month with only four Mondays.
+    ///
+    /// The de-duplication is the union's: `day 1 first-mon` on a month whose 1st *is* a
+    /// Monday yields a single `1`, so the schedule fires once, not twice.
+    fn fire_days(&self, year: i32, month: u8) -> Vec<u8> {
+        let dim = days_in_month(year, month);
+        let mut fire_days: Vec<u8> = self.days.iter().copied().filter(|&d| d <= dim).collect();
+        if self.last {
+            fire_days.push(dim);
+        }
+        fire_days.extend(
+            self.ordinals
+                .iter()
+                .filter_map(|od| resolve_ordinal(year, month, *od)),
+        );
+        fire_days.sort_unstable();
+        fire_days.dedup();
+        fire_days
+    }
+}
+
+/// The Monday-first `0..=6` weekday index of the **1st** of `(year, month)`. The
+/// 1970-01-01 epoch [`days_from_civil`] counts from was a **Thursday** (index 3), so the
+/// index is `(serial + 3) mod 7`; `rem_euclid` keeps pre-epoch dates correct.
+fn weekday_of_first(year: i32, month: u8) -> u8 {
+    (days_from_civil(year, month, 1) + 3).rem_euclid(7) as u8
+}
+
+/// The day-of-month an [`OrdinalDay`] resolves to in `(year, month)`, or `None` when
+/// that month has no such occurrence — the `Nth::Fifth` overshoot (ADR-0054).
+///
+/// The first occurrence of the weekday is `1 + ((wd - weekday_of_1st) mod 7)`, and the
+/// `n`-th is `first + 7*(n-1)`, kept only when it fits the month. `Nth::Last` steps as
+/// far as the month allows, so it always resolves (`first <= 7 <= days_in_month`).
+fn resolve_ordinal(year: i32, month: u8, od: OrdinalDay) -> Option<u8> {
+    let dim = days_in_month(year, month);
+    let shift = (od.weekday.index() + 7 - weekday_of_first(year, month)) % 7;
+    let first = 1 + shift;
+    let day = match od.nth {
+        Nth::First => first,
+        Nth::Second => first + 7,
+        Nth::Third => first + 14,
+        Nth::Fourth => first + 21,
+        Nth::Fifth => first + 28,
+        Nth::Last => first + 7 * ((dim - first) / 7),
+    };
+    (day <= dim).then_some(day)
 }
 
 /// The `(year, month)` reached by advancing `(year, month)` forward by `offset`
@@ -657,7 +747,7 @@ mod tests {
     #[test]
     fn monthly_fires_on_a_configured_day() {
         // day 1/15 at 09:00; now Jan 15 08:59:30 → the 15th's 09:00 is 30s away.
-        let sched = MonthlySchedule::new(vec![540], vec![1, 15], false, String::new());
+        let sched = MonthlySchedule::new(vec![540], vec![1, 15], false, Vec::new(), String::new());
         assert_eq!(
             sched.next_gap(&civ_on(2026, 1, 15, 8, 59, 30)),
             reaching(30)
@@ -668,14 +758,15 @@ mod tests {
     fn monthly_edge_skips_target_at_now() {
         // day 15 at 09:00; now exactly Jan 15 09:00:00 → the 09:00 fire is edge-skipped,
         // next is Feb 15 (far → capped).
-        let sched = MonthlySchedule::new(vec![540], vec![15], false, String::new());
+        let sched = MonthlySchedule::new(vec![540], vec![15], false, Vec::new(), String::new());
         assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 9, 0, 0)), capped());
     }
 
     #[test]
     fn monthly_picks_the_next_at_the_same_day() {
         // day 15 at 09:00/17:00; now Jan 15 16:59:30 → 09:00 is past, 17:00 is 30s away.
-        let sched = MonthlySchedule::new(vec![540, 1020], vec![15], false, String::new());
+        let sched =
+            MonthlySchedule::new(vec![540, 1020], vec![15], false, Vec::new(), String::new());
         assert_eq!(
             sched.next_gap(&civ_on(2026, 1, 15, 16, 59, 30)),
             reaching(30)
@@ -686,7 +777,7 @@ mod tests {
     fn monthly_rolls_into_the_next_month() {
         // day 1 at 00:00; now Jan 31 23:59:30 → no day-1 left in Jan, next is Feb 1 00:00
         // (30s away, crossing the month boundary).
-        let sched = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        let sched = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
         assert_eq!(
             sched.next_gap(&civ_on(2026, 1, 31, 23, 59, 30)),
             reaching(30)
@@ -697,7 +788,7 @@ mod tests {
     fn monthly_rolls_into_the_next_year() {
         // day 1 at 00:00; now Dec 31 23:59:30 → next is Jan 1 next year 00:00, 30s away
         // (crossing the year boundary via the serial day-number arithmetic).
-        let sched = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        let sched = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
         assert_eq!(
             sched.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
             reaching(30)
@@ -707,7 +798,7 @@ mod tests {
     #[test]
     fn monthly_day_31_fires_in_a_31_day_month() {
         // day 31 at 09:00; now Jan 31 08:59:30 → the 31st exists in January, 30s away.
-        let sched = MonthlySchedule::new(vec![540], vec![31], false, String::new());
+        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
         assert_eq!(
             sched.next_gap(&civ_on(2026, 1, 31, 8, 59, 30)),
             reaching(30)
@@ -720,14 +811,14 @@ mod tests {
         // does NOT occur in Feb, so it is skipped, not clamped to the 28th: no fire today
         // (next is Mar 31, far → capped). Contrast with `monthly_last_fires_every_month`,
         // where `last` DOES fire on Feb 28.
-        let sched = MonthlySchedule::new(vec![540], vec![31], false, String::new());
+        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
         assert_eq!(sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)), capped());
     }
 
     #[test]
     fn monthly_last_fires_every_month() {
         // `day last` at 09:00 fires on each month's real last day, whatever its length.
-        let sched = MonthlySchedule::new(vec![540], Vec::new(), true, String::new());
+        let sched = MonthlySchedule::new(vec![540], Vec::new(), true, Vec::new(), String::new());
         // Non-leap February: the 28th.
         assert_eq!(
             sched.next_gap(&civ_on(2026, 2, 28, 8, 59, 30)),
@@ -755,22 +846,281 @@ mod tests {
         // A degenerate empty numeric set with no `last` (cannot arise from the config,
         // which requires a non-empty day set, but the search must still terminate):
         // no firing day anywhere in the horizon → a capped, non-reaching wait.
-        let sched = MonthlySchedule::new(vec![540], Vec::new(), false, String::new());
+        let sched = MonthlySchedule::new(vec![540], Vec::new(), false, Vec::new(), String::new());
         assert_eq!(sched.next_gap(&civ_on(2026, 1, 15, 10, 0, 0)), capped());
     }
 
     #[test]
     fn monthly_at_and_days_sorted_and_deduped() {
-        let sched =
-            MonthlySchedule::new(vec![540, 120, 540], vec![15, 1, 15], false, String::new());
+        let sched = MonthlySchedule::new(
+            vec![540, 120, 540],
+            vec![15, 1, 15],
+            false,
+            Vec::new(),
+            String::new(),
+        );
         assert_eq!(sched.at, vec![120, 540]);
         assert_eq!(sched.days, vec![1, 15]);
     }
 
     #[test]
     fn monthly_tz_is_carried() {
-        let sched = MonthlySchedule::new(vec![540], vec![1], false, "Europe/Amsterdam".into());
+        let sched = MonthlySchedule::new(
+            vec![540],
+            vec![1],
+            false,
+            Vec::new(),
+            "Europe/Amsterdam".into(),
+        );
         assert_eq!(sched.tz(), "Europe/Amsterdam");
+    }
+
+    // --- monthly ordinal weekdays (ADR-0054) -------------------------------
+
+    /// Shorthand for an ordinal-weekday target.
+    fn od(nth: Nth, weekday: Weekday) -> OrdinalDay {
+        OrdinalDay { nth, weekday }
+    }
+
+    /// A monthly schedule over ordinals alone, at 09:00.
+    fn ordinal_sched(ordinals: Vec<OrdinalDay>) -> MonthlySchedule {
+        MonthlySchedule::new(vec![540], Vec::new(), false, ordinals, String::new())
+    }
+
+    /// `weekday_of_first` across all seven residues: 2026 happens to start a month on
+    /// each weekday — Jun(Mon) Sep(Tue) Apr(Wed) Jan(Thu) May(Fri) Aug(Sat) Feb(Sun) —
+    /// and in every case `first-<that weekday>` resolves to the 1st.
+    #[test]
+    fn weekday_of_first_covers_every_residue() {
+        let months = [
+            (6, Weekday::Mon),
+            (9, Weekday::Tue),
+            (4, Weekday::Wed),
+            (1, Weekday::Thu),
+            (5, Weekday::Fri),
+            (8, Weekday::Sat),
+            (2, Weekday::Sun),
+        ];
+        for (month, weekday) in months {
+            assert_eq!(
+                weekday_of_first(2026, month),
+                weekday.index(),
+                "month {month}"
+            );
+            assert_eq!(
+                resolve_ordinal(2026, month, od(Nth::First, weekday)),
+                Some(1),
+                "first-{weekday:?} of 2026-{month:02}"
+            );
+        }
+        // Pre-epoch dates stay correct (the `rem_euclid`, not `%`, in `weekday_of_first`):
+        // 1969-01-01 was a Wednesday.
+        assert_eq!(weekday_of_first(1969, 1), Weekday::Wed.index());
+    }
+
+    /// Every ordinal resolved against one month. June 2026 begins on a Monday (30 days),
+    /// so its Mondays are 1/8/15/22/29 — there is a fifth, and `last-mon` is it.
+    #[test]
+    fn resolve_ordinal_walks_a_months_weekdays() {
+        let mondays = [
+            (Nth::First, Some(1)),
+            (Nth::Second, Some(8)),
+            (Nth::Third, Some(15)),
+            (Nth::Fourth, Some(22)),
+            (Nth::Fifth, Some(29)),
+            (Nth::Last, Some(29)),
+        ];
+        for (nth, expected) in mondays {
+            assert_eq!(
+                resolve_ordinal(2026, 6, od(nth, Weekday::Mon)),
+                expected,
+                "{nth:?}-mon of 2026-06"
+            );
+        }
+    }
+
+    /// A non-leap February starting on a Monday (Feb 2027, 28 days) has exactly four
+    /// Mondays: `fifth-mon` does not exist, and `last-mon == fourth-mon`.
+    #[test]
+    fn resolve_ordinal_short_february_has_no_fifth_monday() {
+        assert_eq!(
+            resolve_ordinal(2027, 2, od(Nth::Fourth, Weekday::Mon)),
+            Some(22)
+        );
+        assert_eq!(
+            resolve_ordinal(2027, 2, od(Nth::Last, Weekday::Mon)),
+            Some(22)
+        );
+        assert_eq!(resolve_ordinal(2027, 2, od(Nth::Fifth, Weekday::Mon)), None);
+    }
+
+    /// A fifth weekday *can* occur in a leap February: Feb 2024 begins on a Thursday and
+    /// has 29 days, so its fifth Thursday is the 29th — and `last-thu` is the same day.
+    #[test]
+    fn resolve_ordinal_leap_february_can_hold_a_fifth() {
+        assert_eq!(
+            resolve_ordinal(2024, 2, od(Nth::Fifth, Weekday::Thu)),
+            Some(29)
+        );
+        assert_eq!(
+            resolve_ordinal(2024, 2, od(Nth::Last, Weekday::Thu)),
+            Some(29)
+        );
+        // Any other weekday tops out at four occurrences that month.
+        assert_eq!(resolve_ordinal(2024, 2, od(Nth::Fifth, Weekday::Fri)), None);
+    }
+
+    /// A 31-day month with five Sundays: May 2026's Sundays are 3/10/17/24/31.
+    #[test]
+    fn resolve_ordinal_thirty_one_day_month_with_five_sundays() {
+        assert_eq!(
+            resolve_ordinal(2026, 5, od(Nth::Fifth, Weekday::Sun)),
+            Some(31)
+        );
+        assert_eq!(
+            resolve_ordinal(2026, 5, od(Nth::Last, Weekday::Sun)),
+            Some(31)
+        );
+    }
+
+    /// `day 1 last first-mon last-fri` fires on the **union** of its tokens, sorted
+    /// and de-duplicated. June 2026 begins on a Monday and has 30 days, so the 1st is
+    /// *both* `day 1` and `first-mon` and appears exactly **once**; `last-fri` is the
+    /// 26th and `last` the 30th. `next_gap` alone could not distinguish a doubled day,
+    /// which is why the union is asserted here directly.
+    #[test]
+    fn monthly_fire_days_are_the_deduped_union() {
+        let sched = MonthlySchedule::new(
+            vec![540],
+            vec![1],
+            true,
+            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)],
+            String::new(),
+        );
+        assert_eq!(sched.fire_days(2026, 6), vec![1, 26, 30]);
+    }
+
+    /// The same schedule, driven through `next_gap`: it reaches each of the three union
+    /// days at 09:00 and does **not** fire on a day outside the union.
+    #[test]
+    fn monthly_union_fires_on_each_of_its_days() {
+        let sched = MonthlySchedule::new(
+            vec![540],
+            vec![1],
+            true,
+            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)],
+            String::new(),
+        );
+        for day in [1, 26, 30] {
+            assert_eq!(
+                sched.next_gap(&civ_on(2026, 6, day, 8, 59, 30)),
+                reaching(30),
+                "2026-06-{day:02}"
+            );
+        }
+        // The 2nd is in none of the three, so 09:00 that day is not a target.
+        assert_eq!(sched.next_gap(&civ_on(2026, 6, 2, 8, 59, 30)), capped());
+    }
+
+    /// Same month, same instant, only the ordinal differs. April 2026
+    /// begins on a Wednesday, so its Mondays are 6/13/20/27 — `fourth-mon` and `last-mon`
+    /// both land on the 27th and fire, while `fifth-mon` has no occurrence to fire on.
+    #[test]
+    fn monthly_fifth_ordinal_skips_a_month_without_one() {
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fourth, Weekday::Mon)])
+                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Last, Weekday::Mon)])
+                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fifth, Weekday::Mon)])
+                .next_gap(&civ_on(2026, 4, 27, 8, 59, 30)),
+            capped()
+        );
+
+        // The card's `last-mon == fourth-mon` case: a non-leap Feb starting on a Monday.
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fourth, Weekday::Mon)])
+                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Last, Weekday::Mon)])
+                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fifth, Weekday::Mon)])
+                .next_gap(&civ_on(2027, 2, 22, 8, 59, 30)),
+            capped()
+        );
+    }
+
+    /// In the months that *do* hold a fifth weekday, a
+    /// `fifth-*` schedule fires on it — a leap Feb (2024-02-29) and a 31-day month with
+    /// five Sundays (2026-05-31).
+    #[test]
+    fn monthly_fifth_ordinal_fires_in_a_month_that_has_one() {
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fifth, Weekday::Thu)])
+                .next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Last, Weekday::Thu)])
+                .next_gap(&civ_on(2024, 2, 29, 8, 59, 30)),
+            reaching(30)
+        );
+        assert_eq!(
+            ordinal_sched(vec![od(Nth::Fifth, Weekday::Sun)])
+                .next_gap(&civ_on(2026, 5, 31, 8, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    /// An ordinal target crosses a month boundary — and a year boundary — at `00:00`,
+    /// through the serial day-number arithmetic. Jul 1 2026 is a Wednesday; Jan 1 2027 is
+    /// a Friday.
+    #[test]
+    fn monthly_ordinal_rolls_into_the_next_month_and_year() {
+        let wed = MonthlySchedule::new(
+            vec![0],
+            Vec::new(),
+            false,
+            vec![od(Nth::First, Weekday::Wed)],
+            String::new(),
+        );
+        assert_eq!(wed.next_gap(&civ_on(2026, 6, 30, 23, 59, 30)), reaching(30));
+
+        let fri = MonthlySchedule::new(
+            vec![0],
+            Vec::new(),
+            false,
+            vec![od(Nth::First, Weekday::Fri)],
+            String::new(),
+        );
+        assert_eq!(
+            fri.next_gap(&civ_on(2026, 12, 31, 23, 59, 30)),
+            reaching(30)
+        );
+    }
+
+    #[test]
+    fn monthly_ordinals_sorted_and_deduped() {
+        let sched = ordinal_sched(vec![
+            od(Nth::Last, Weekday::Fri),
+            od(Nth::First, Weekday::Mon),
+            od(Nth::Last, Weekday::Fri),
+        ]);
+        assert_eq!(
+            sched.ordinals,
+            vec![od(Nth::First, Weekday::Mon), od(Nth::Last, Weekday::Fri)]
+        );
     }
 
     // --- calendar helpers --------------------------------------------------
@@ -829,7 +1179,7 @@ mod tests {
         );
 
         // Monthly, cross-month: Jan 31 23:59:30 → Feb 1 00:00.
-        let monthly = MonthlySchedule::new(vec![0], vec![1], false, String::new());
+        let monthly = MonthlySchedule::new(vec![0], vec![1], false, Vec::new(), String::new());
         let now = civ_on(2026, 1, 31, 23, 59, 30);
         let next = monthly.next_gap(&now);
         assert!(next.reached);

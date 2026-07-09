@@ -8,7 +8,8 @@
 //! fault once: presentation layers only print the `Display`, they never re-phrase
 //! it. The variants cover a deprecated `service` key, a sandbox scope that widens
 //! against its enclosing policy, an empty `workflow`, an unrecognized worker `model`,
-//! and a `monthly` day-of-month that overshoots short months (ADR-0048).
+//! a `monthly` day-of-month that overshoots short months (ADR-0048), and a `monthly`
+//! ordinal weekday that does the same (ADR-0054).
 
 use std::path::PathBuf;
 
@@ -115,6 +116,29 @@ pub enum ConfigWarning {
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
+    /// A `monthly` trigger's `day` list names a **fifth** ordinal weekday (`fifth-mon`),
+    /// which does not occur in every month (ADR-0054 — the `day 31` rule one step on).
+    /// Non-fatal in exactly the same way: the token is accepted and the schedule fires
+    /// only in the months where that fifth weekday exists (no clamp, no shift).
+    ///
+    /// A sibling of [`ConfigWarning::MonthlyDayOvershoot`] rather than a widening of it:
+    /// which months a `fifth-mon` skips depends on the year, so its fix text can name no
+    /// fixed month set the way `day 31`'s `Feb/Apr/Jun/Sep/Nov` does.
+    /// `first`…`fourth-<wd>` always occur and `last-<wd>` always exists, so neither
+    /// produces this. Built by the app factory with an **empty** `file`, stamped at the
+    /// wiring seam (as [`ConfigWarning::MonthlyDayOvershoot`] is).
+    MonthlyOrdinalOvershoot {
+        /// Name of the service whose `monthly` trigger overshoots.
+        service: String,
+        /// The overshooting `fifth-<weekday>` tokens, canonically spelled.
+        tokens: Vec<String>,
+        /// Line the `day` setting appears on.
+        line: usize,
+        /// The source file the setting was written in — **empty** as produced by the
+        /// app factory, stamped with the root config path at the wiring seam that owns
+        /// it ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -200,7 +224,8 @@ impl ConfigWarning {
             | ConfigWarning::SandboxWidening { file, line, .. }
             | ConfigWarning::EmptyWorkflow { file, line, .. }
             | ConfigWarning::UnknownModel { file, line, .. }
-            | ConfigWarning::MonthlyDayOvershoot { file, line, .. } => {
+            | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
+            | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -218,7 +243,8 @@ impl ConfigWarning {
             | ConfigWarning::SandboxWidening { file, .. }
             | ConfigWarning::EmptyWorkflow { file, .. }
             | ConfigWarning::UnknownModel { file, .. }
-            | ConfigWarning::MonthlyDayOvershoot { file, .. } => *file = source,
+            | ConfigWarning::MonthlyDayOvershoot { file, .. }
+            | ConfigWarning::MonthlyOrdinalOvershoot { file, .. } => *file = source,
         }
         self
     }
@@ -244,6 +270,12 @@ impl ConfigWarning {
                     .join(" ");
                 format!("monthly day `{joined}` in `{service}` overshoots short months")
             }
+            ConfigWarning::MonthlyOrdinalOvershoot {
+                service, tokens, ..
+            } => {
+                let joined = tokens.join(" ");
+                format!("monthly day `{joined}` in `{service}` overshoots short months")
+            }
         }
     }
 
@@ -264,6 +296,12 @@ impl ConfigWarning {
                 let max = days.iter().copied().max().unwrap_or(0);
                 let months = skipped_months(days).join("/");
                 format!("day {max} does not occur in {months}; those months are skipped")
+            }
+            // Month-independent by necessity: which months hold a fifth Monday depends on
+            // the year, so — unlike the numeric variant — no fixed month set can be named.
+            ConfigWarning::MonthlyOrdinalOvershoot { .. } => {
+                "a fifth weekday does not occur in every month; those months are skipped"
+                    .to_string()
             }
         }
     }
@@ -429,8 +467,10 @@ impl std::fmt::Display for ConfigWarning {
             // overshoots short months  → day 31 does not occur in Feb/Apr/Jun/Sep/Nov;
             // those months are skipped` — the `DeprecatedServiceKey` body→fix shape,
             // composed from the same pieces the aligned card reuses via
-            // `card_body`/`card_fix`, so the two surfaces stay in lockstep.
-            ConfigWarning::MonthlyDayOvershoot { .. } => write!(
+            // `card_body`/`card_fix`, so the two surfaces stay in lockstep. The ordinal
+            // sibling takes the same shape with a month-independent fix tail.
+            ConfigWarning::MonthlyDayOvershoot { .. }
+            | ConfigWarning::MonthlyOrdinalOvershoot { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -620,6 +660,70 @@ mod tests {
             d30.card_fix(),
             "day 30 does not occur in Feb; those months are skipped"
         );
+    }
+
+    /// The wording is an AC: the ordinal sibling takes the numeric variant's body shape,
+    /// but its fix names **no** month set — which months hold a fifth Monday depends on
+    /// the year. `location()` is the shared `<file>:<line>`; the deprecation-only
+    /// accessors stay empty.
+    #[test]
+    fn monthly_ordinal_overshoot_renders() {
+        let w = ConfigWarning::MonthlyOrdinalOvershoot {
+            service: "sweep".to_string(),
+            tokens: vec!["fifth-mon".to_string(), "fifth-fri".to_string()],
+            line: 12,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:12");
+        assert_eq!(
+            w.card_body(),
+            "monthly day `fifth-mon fifth-fri` in `sweep` overshoots short months"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "a fifth weekday does not occur in every month; those months are skipped"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:12  monthly day `fifth-mon fifth-fri` in `sweep` overshoots short \
+             months  → a fifth weekday does not occur in every month; those months are skipped",
+        );
+        // The deprecation-only accessors never fire for this variant.
+        assert_eq!(w.deprecation_note(), "");
+        assert_eq!(w.fix_note(), "");
+        assert_eq!(w.mapping(), "");
+
+        // A single token reads the same way — the fix text is month-independent, so it
+        // does not vary with the token set the way `MonthlyDayOvershoot`'s does.
+        let one = ConfigWarning::MonthlyOrdinalOvershoot {
+            service: "svc".to_string(),
+            tokens: vec!["fifth-sun".to_string()],
+            line: 4,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            one.card_body(),
+            "monthly day `fifth-sun` in `svc` overshoots short months"
+        );
+        assert_eq!(
+            one.card_fix(),
+            "a fifth weekday does not occur in every month; those months are skipped"
+        );
+    }
+
+    /// The ordinal overshoot is produced by the app factory with an empty `file` too, and
+    /// completes at the same `with_source_file` seam.
+    #[test]
+    fn monthly_ordinal_overshoot_stamps_the_source_file() {
+        let unstamped = ConfigWarning::MonthlyOrdinalOvershoot {
+            service: "svc".to_string(),
+            tokens: vec!["fifth-mon".to_string()],
+            line: 9,
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":9");
+        let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
+        assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
     /// A monthly overshoot is produced by the app factory with an empty `file`, stamped

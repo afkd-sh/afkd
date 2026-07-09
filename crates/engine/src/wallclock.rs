@@ -71,6 +71,13 @@ pub enum Weekday {
 }
 
 impl Weekday {
+    /// This weekday's Monday-first `0..=6` ordinal — the same index the DSL `days`
+    /// flag-list order encodes. The `monthly` ordinal-weekday arithmetic counts
+    /// residues mod 7 in this basis (ADR-0054).
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
     /// The next weekday in the Mon→Sun cycle (Sun wraps to Mon). Used by the
     /// schedule arithmetic to step forward day by day looking for the next allowed
     /// `days` slot.

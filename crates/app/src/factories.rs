@@ -17,12 +17,12 @@ use std::sync::Arc;
 
 use afkd_config::{
     daily_config, hourly_config, monthly_config, none_config, watch_config, Agent, ConfigError,
-    ConfigWarning, EventKindToken, SettingsError, SettingsTree,
+    ConfigWarning, EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
-use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
+use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule, Nth, OrdinalDay};
 use afkd_engine::trigger::{
     DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
 };
@@ -85,9 +85,10 @@ pub(crate) struct BuiltTrigger {
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
     /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
-    /// `monthly` day-of-month overshoot, ADR-0048), with an **empty** `file` — stamped
-    /// with the root config path at the `collect_wiring_errors` seam, exactly as the
-    /// worker warnings are. Empty for every trigger that raises none.
+    /// `monthly` day-of-month overshoot, ADR-0048, or its ordinal-weekday sibling,
+    /// ADR-0054), with an **empty** `file` — stamped with the root config path at the
+    /// `collect_wiring_errors` seam, exactly as the worker warnings are. Empty for every
+    /// trigger that raises none.
     pub(crate) warnings: Vec<ConfigWarning>,
 }
 
@@ -302,14 +303,15 @@ fn hourly_trigger_factory(
     })
 }
 
-/// The built-in `monthly` wall-clock trigger's factory (ADR-0048): validate the
-/// `day`/`at`/`timezone` settings through the config layer and assemble a
+/// The built-in `monthly` wall-clock trigger's factory (ADR-0048, ADR-0054): validate
+/// the `day`/`at`/`timezone` settings through the config layer and assemble a
 /// [`MonthlyTrigger`] wired to the real system [`SystemWallClock`]. A numeric `day`
-/// that overshoots short months (`> 28`) is accepted but earns a non-fatal
-/// [`ConfigWarning::MonthlyDayOvershoot`] — built **here**, where the service name is
-/// known (via `ctx.service_name`), from the overshoot data the config exposes; its
+/// that overshoots short months (`> 28`), or a `fifth-<weekday>` ordinal that does the
+/// same, is accepted but earns a non-fatal [`ConfigWarning::MonthlyDayOvershoot`] /
+/// [`ConfigWarning::MonthlyOrdinalOvershoot`] — built **here**, where the service name
+/// is known (via `ctx.service_name`), from the overshoot data the config exposes; its
 /// `file` is left empty and stamped at the `collect_wiring_errors` seam, mirroring the
-/// worker-warning split. `last` never overshoots, so it raises none.
+/// worker-warning split. `last` and `last-<weekday>` never overshoot, so they raise none.
 fn monthly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -317,14 +319,24 @@ fn monthly_trigger_factory(
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = monthly_config(settings).map_err(|e| invalid_setting(MONTHLY_KIND, e))?;
     let overshoot = cfg.overshoot_days();
+    let overshoot_ordinals = cfg.overshoot_ordinals();
     let day_line = cfg.day_line;
-    let schedule = MonthlySchedule::new(cfg.at, cfg.days, cfg.last, cfg.timezone);
+    let ordinals = ordinal_days(&cfg.ordinals);
+    let schedule = MonthlySchedule::new(cfg.at, cfg.days, cfg.last, ordinals, cfg.timezone);
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     let mut warnings = Vec::new();
     if !overshoot.is_empty() {
         warnings.push(ConfigWarning::MonthlyDayOvershoot {
             service: ctx.service_name.clone(),
             days: overshoot,
+            line: day_line,
+            file: PathBuf::new(),
+        });
+    }
+    if !overshoot_ordinals.is_empty() {
+        warnings.push(ConfigWarning::MonthlyOrdinalOvershoot {
+            service: ctx.service_name.clone(),
+            tokens: overshoot_ordinals,
             line: day_line,
             file: PathBuf::new(),
         });
@@ -440,6 +452,26 @@ fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
             5 => Weekday::Sat,
             6 => Weekday::Sun,
             _ => Weekday::Mon,
+        })
+        .collect()
+}
+
+/// Lower the config layer's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s — the
+/// `monthly` `<ordinal>-<weekday>` seam (ADR-0054), a sibling of [`days_to_weekdays`]
+/// which it reuses for the weekday half.
+fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
+    ordinals
+        .iter()
+        .map(|o| OrdinalDay {
+            nth: match o.ordinal {
+                OrdinalToken::First => Nth::First,
+                OrdinalToken::Second => Nth::Second,
+                OrdinalToken::Third => Nth::Third,
+                OrdinalToken::Fourth => Nth::Fourth,
+                OrdinalToken::Fifth => Nth::Fifth,
+                OrdinalToken::Last => Nth::Last,
+            },
+            weekday: days_to_weekdays(&[o.weekday])[0],
         })
         .collect()
 }
@@ -843,6 +875,104 @@ mod tests {
         )
         .expect("day 1 last builds");
         assert!(built.warnings.is_empty());
+    }
+
+    #[test]
+    fn monthly_trigger_factory_warns_once_on_an_overshoot_ordinal() {
+        // A `fifth-mon` builds the trigger AND raises exactly
+        // one `MonthlyOrdinalOvershoot` naming the service and the canonical token, at
+        // the `day` line, with an empty `file` (stamped later at the wiring seam). The
+        // non-fifth ordinals in the same list contribute nothing.
+        let groups = ChildProcessGroups::new();
+        let built = monthly_trigger_factory(
+            &settings(&[("day", "first-mon fifth-mon last-fri"), ("at", "09:00")]),
+            &ctx("sweep"),
+            &groups,
+        )
+        .expect("fifth-mon builds");
+        assert_eq!(built.warnings.len(), 1);
+        match &built.warnings[0] {
+            ConfigWarning::MonthlyOrdinalOvershoot {
+                service,
+                tokens,
+                line,
+                file,
+            } => {
+                assert_eq!(service, "sweep");
+                assert_eq!(tokens, &vec!["fifth-mon".to_string()]);
+                assert_eq!(*line, 10); // the `day` entry's line in the tree above
+                assert!(file.as_os_str().is_empty()); // stamped later at the seam
+            }
+            other => panic!("expected MonthlyOrdinalOvershoot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn monthly_trigger_factory_non_fifth_ordinals_raise_no_warning() {
+        // `first-`…`fourth-` always occur and `last-<wd>` always exists ⇒ silent.
+        let groups = ChildProcessGroups::new();
+        let built = monthly_trigger_factory(
+            &settings(&[
+                (
+                    "day",
+                    "1 last first-mon second-tue third-wed fourth-thu last-fri",
+                ),
+                ("at", "09:00"),
+            ]),
+            &ctx("reports"),
+            &groups,
+        )
+        .expect("non-fifth ordinals build");
+        assert!(built.warnings.is_empty());
+    }
+
+    #[test]
+    fn monthly_trigger_factory_raises_both_overshoot_kinds() {
+        // A numeric and an ordinal overshoot are separate, sibling warnings — the numeric
+        // one first, each naming its own tokens.
+        let groups = ChildProcessGroups::new();
+        let built = monthly_trigger_factory(
+            &settings(&[("day", "31 fifth-sun"), ("at", "09:00")]),
+            &ctx("both"),
+            &groups,
+        )
+        .expect("builds");
+        assert_eq!(built.warnings.len(), 2);
+        assert!(matches!(
+            built.warnings[0],
+            ConfigWarning::MonthlyDayOvershoot { .. }
+        ));
+        assert!(matches!(
+            built.warnings[1],
+            ConfigWarning::MonthlyOrdinalOvershoot { .. }
+        ));
+    }
+
+    #[test]
+    fn ordinal_days_maps_every_ordinal_token() {
+        // Each config `OrdinalToken` lowers to its engine `Nth`, and the weekday half
+        // reuses `days_to_weekdays`.
+        let tokens = [
+            (OrdinalToken::First, Nth::First),
+            (OrdinalToken::Second, Nth::Second),
+            (OrdinalToken::Third, Nth::Third),
+            (OrdinalToken::Fourth, Nth::Fourth),
+            (OrdinalToken::Fifth, Nth::Fifth),
+            (OrdinalToken::Last, Nth::Last),
+        ];
+        for (ordinal, nth) in tokens {
+            assert_eq!(
+                ordinal_days(&[OrdinalDayToken {
+                    ordinal,
+                    weekday: 4
+                }]),
+                vec![OrdinalDay {
+                    nth,
+                    weekday: Weekday::Fri
+                }]
+            );
+        }
+        assert!(ordinal_days(&[]).is_empty());
     }
 
     #[test]
