@@ -80,7 +80,9 @@ the PR title as its single argument:
 
 It pushes the current branch to the origin remote (token-authenticated) and opens
 a pull request against the base branch, embedding a `Closes #N` line in the body
-when the originating issue number is known, so merging the PR auto-closes it.
+when the originating issue number is known, so merging the PR auto-closes it. On
+success it prints the new PR's number and URL (`opened pull request #N … : <url>`) —
+use them to reference the PR (its `#N` or URL) in a follow-up comment on the issue.
 
 ## Required environment
 

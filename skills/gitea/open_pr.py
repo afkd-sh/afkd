@@ -158,7 +158,7 @@ def main():
 
     # --- Open the PR. A non-2xx HTTP status is a non-zero exit the agent surfaces. ---
     payload = {"head": head, "base": pr_base, "title": title, "body": body}
-    status, _ = open_pull_request(base, repo, payload, token)
+    status, raw = open_pull_request(base, repo, payload, token)
     if not 200 <= status < 300:
         print(
             f"open_pr.py: failed to open the pull request for {repo} ({head} → {pr_base})",
@@ -166,7 +166,21 @@ def main():
         )
         sys.exit(1)
 
-    print(f"open_pr.py: opened a pull request for {repo} ({head} → {pr_base})")
+    # The created PR's number and web URL, parsed from the API response, so the agent
+    # can link the originating issue back to the PR in its follow-up comment (a plain
+    # `Closes #N` in the body only cross-references the issue → PR direction). Defensive:
+    # a body that does not parse still succeeds — the PR is open — just without the ref.
+    number, html_url = None, None
+    try:
+        created = json.loads(raw)
+        number = created.get("number")
+        html_url = created.get("html_url")
+    except (ValueError, AttributeError):
+        pass
+
+    ref = f" #{number}" if number else ""
+    url = f": {html_url}" if html_url else ""
+    print(f"open_pr.py: opened pull request{ref} for {repo} ({head} → {pr_base}){url}")
 
 
 if __name__ == "__main__":
