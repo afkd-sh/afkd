@@ -2,19 +2,21 @@
 //! provider adapter implementing the engine's unchanged [`Trigger`] seam.
 //!
 //! It polls a repository (or an org's repositories) through the mockable
-//! [`GiteaClient`] seam for issues that are **open** and carry the configured
-//! **source label**, claims one via the native assignee + `afkd/claimed`-label
-//! claim (the race-detecting `PATCH` + re-read runs here, before `on_claim`), and
-//! runs it to completion inline before polling again — strictly one issue at a
-//! time, no fan-out. Its logic — eligibility, the claim, lifecycle reflection — is
-//! unit-tested with **no network** by driving it against
-//! [`MockClient`](crate::client::MockClient) and a fake clock.
+//! [`GiteaClient`] seam for issues that are **open** and either **assigned to the
+//! bot** (the seamless signal — assigning the bot's own user *is* the queue) or
+//! carrying the optional **source label** (the classic fallback gate), claims one
+//! via the native assignee + `afkd/claimed`-label claim (the race-detecting
+//! `PATCH` + re-read runs here, before `on_claim`), and runs it to completion
+//! inline before polling again — strictly one issue at a time, no fan-out. Its
+//! logic — eligibility, the claim, lifecycle reflection — is unit-tested with **no
+//! network** by driving it against [`MockClient`](crate::client::MockClient) and a
+//! fake clock.
 //!
-//! Work is only ever claimed from the source-labelled, unclaimed set; an issue
-//! already carrying `afkd/claimed` is never re-picked (a human's or a crashed
-//! run's). To retry such an issue, a human removes the label / re-opens it.
+//! Work is only ever claimed from the assigned-or-labelled, unclaimed set; an
+//! issue already carrying `afkd/claimed` is never re-picked (a human's or a
+//! crashed run's). To retry such an issue, a human removes the label / re-opens it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -222,26 +224,36 @@ impl GiteaIssueTrigger {
         }
     }
 
-    /// The candidate issues to consider this poll for one repo: those carrying the
-    /// **source label** (fresh work) plus those carrying **`afkd/awaiting-reply`**
-    /// (parked work due for re-arm), deduplicated by number. Parked issues are
-    /// listed separately because the source label may not survive the claim (a
-    /// config may drop it, or a human may) — re-arm must not depend on it.
-    fn candidates(&self, repo: &Repo) -> Result<Vec<Issue>, GiteaError> {
-        let mut out = self.client.list_issues(repo, "open", &self.source_label)?;
-        let mut seen: HashSet<u64> = out.iter().map(|i| i.number).collect();
-        for issue in self.client.list_issues(repo, "open", AWAITING_LABEL)? {
-            if seen.insert(issue.number) {
-                out.push(issue);
-            }
-        }
-        Ok(out)
+    /// The candidate issues to consider this poll for one repo: the open issues
+    /// that are **assigned to the bot** (`me` among the assignees — the seamless
+    /// signal: assigning the bot's user *is* the queue), those carrying the
+    /// optional **source label** (the classic fallback gate), or those carrying
+    /// **`afkd/awaiting-reply`** (parked work due for re-arm). Any one signal
+    /// suffices.
+    ///
+    /// One `list_issues(.., "open", "")` (an empty `labels` query returns every
+    /// open issue) plus a client-side predicate does the whole job: Gitea's repo
+    /// issues endpoint has no dependable per-assignee filter, and each `Issue`
+    /// already carries its `assignees`. The awaiting label is kept as its own
+    /// signal because the source label may not survive the claim (a config may
+    /// drop it, or a human may) — re-arm must not depend on it.
+    fn candidates(&self, repo: &Repo, me: &str) -> Result<Vec<Issue>, GiteaError> {
+        Ok(self
+            .client
+            .list_issues(repo, "open", "")?
+            .into_iter()
+            .filter(|issue| {
+                issue.assigned_to(me)
+                    || (!self.source_label.is_empty() && issue.has_label(&self.source_label))
+                    || issue.has_label(AWAITING_LABEL)
+            })
+            .collect())
     }
 
     /// Find the first eligible issue across the polled repos and claim it.
     fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GiteaError> {
         for repo in self.repos()? {
-            for issue in self.candidates(&repo)? {
+            for issue in self.candidates(&repo, me)? {
                 if !self.eligible(&issue) {
                     continue;
                 }
@@ -283,8 +295,9 @@ impl GiteaIssueTrigger {
     }
 
     /// Whether `issue` is claimable: open and not already `afkd/claimed`. (The
-    /// `state`/`labels` filter is also applied server-side, but the mock returns
-    /// the seeded set, so the guard is enforced here too.)
+    /// `open` state is also filtered server-side, but the mock returns the seeded
+    /// set, so the guard is enforced here too; the assignment/label eligibility is
+    /// decided in [`candidates`](Self::candidates).)
     fn eligible(&self, issue: &Issue) -> bool {
         issue.state == "open" && !issue.has_label(CLAIMED_LABEL)
     }
@@ -727,6 +740,37 @@ mod tests {
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
         assert!(h.trigger.poll("me").is_none());
+    }
+
+    #[test]
+    fn an_issue_assigned_to_the_bot_is_eligible_without_the_source_label() {
+        // The seamless signal: a human assigns the bot's own user (no label), and
+        // the issue is up for grabs. Here #1 carries no `afkd/ready` but is
+        // assigned to `me`.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue_assigned(1, "Fix", "do it", &[], &["me"]);
+
+        let unit = h.trigger.poll("me").expect("claimed via assignment");
+        assert_eq!(unit.number, 1);
+    }
+
+    #[test]
+    fn without_a_source_label_an_unassigned_unlabelled_issue_is_not_picked() {
+        // Guard against the empty-label trap: `list_issues(.., "")` returns every
+        // open issue, so `candidates` must still filter. With no `source_label`,
+        // only assignment (or the awaiting marker) makes an issue eligible — a bare
+        // open issue is left alone.
+        let mut c = cfg("acme/widgets", 1, vec![], vec![], vec![]);
+        c.source_label = String::new();
+        let h = Harness::new(c, "me");
+        // Neither assigned nor labelled → ignored.
+        h.client.add_issue(1, "Bare", "not mine", &[]);
+        // Assigned to the bot → the one that gets claimed.
+        h.client
+            .add_issue_assigned(2, "Mine", "do it", &[], &["me"]);
+
+        let unit = h.trigger.poll("me").expect("claimed the assigned one");
+        assert_eq!(unit.number, 2);
     }
 
     #[test]

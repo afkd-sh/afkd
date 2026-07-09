@@ -381,13 +381,20 @@ Fires for open issues on a Gitea repository — or every repository of an org �
 and reflects progress back through the issue's assignee, labels, and state. A
 provider trigger; its token stays in the provider layer.
 
+An issue is **up for grabs** when it is **assigned to the bot** — the user the
+`token` authenticates as (e.g. a dedicated `workerbot` account) — *or* when it
+carries the optional `source_label`. Assignment is the seamless path: point the
+bot's user at an issue and the next poll picks it up, no label to remember. The
+`source_label` remains as a classic label gate for those who want it; either
+signal suffices.
+
 | Key             | Value             | Notes                                              |
 |-----------------|-------------------|----------------------------------------------------|
 | `base_url`      | `"<url>"`         | the Gitea instance base URL                        |
 | `repo`          | `"owner/name"`    | a single repository; **exactly one** of `repo`/`org` |
 | `org`           | `"<org>"`         | every repository of an org; **exactly one** of `repo`/`org` |
 | `token`         | `"<token>"`       | personal access token                              |
-| `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
+| `source_label`  | `"<label>"`       | optional label gate; alternative to assigning bot  |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`)         |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -413,9 +420,9 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
 
-**Cadence.** Polls the forge every `poll_interval` for open issues — optionally
-narrowed to those carrying `source_label` — across a single `repo` or every repo
-of an `org`; a service works **one issue at a time, to completion**, and
+**Cadence.** Polls the forge every `poll_interval` for open issues **assigned to
+the bot** (or carrying `source_label`, if set) across a single `repo` or every
+repo of an `org`; a service works **one issue at a time, to completion**, and
 `max_attempts` bounds the per-issue retries. The `on_*` actions are applied to the
 issue as work begins, finishes, or fails.
 

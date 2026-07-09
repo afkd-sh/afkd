@@ -92,6 +92,12 @@ impl Issue {
     pub fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|l| l.name == name)
     }
+
+    /// Whether `login` is one of the issue's assignees. The assignment-gated
+    /// eligibility fallback used when a repo does not define the source label.
+    pub fn assigned_to(&self, login: &str) -> bool {
+        self.assignees.iter().any(|u| u.login == login)
+    }
 }
 
 /// A pull request: the unit of work the PR-review trigger iterates. `head_branch`
@@ -939,16 +945,36 @@ mod mock {
             lock(&self.repos).insert(org.to_string(), repos.to_vec());
         }
 
-        /// Seed an issue (open, with the given labels and assignees).
+        /// Seed an issue (open, with the given labels and no assignees).
         pub fn add_issue(&self, number: u64, title: &str, body: &str, labels: &[&str]) {
+            self.add_issue_assigned(number, title, body, labels, &[]);
+        }
+
+        /// Seed an open issue with the given labels **and** assignees. Unlike
+        /// driving `patch_assignees`, this records no `Action`, so it seeds a
+        /// starting state without polluting the recorded-mutation assertions.
+        pub fn add_issue_assigned(
+            &self,
+            number: u64,
+            title: &str,
+            body: &str,
+            labels: &[&str],
+            assignees: &[&str],
+        ) {
             let labels = labels.iter().map(|n| self.label(n)).collect::<Vec<_>>();
+            let assignees = assignees
+                .iter()
+                .map(|l| User {
+                    login: (*l).to_string(),
+                })
+                .collect();
             lock(&self.issues).push(Issue {
                 number,
                 title: title.to_string(),
                 body: body.to_string(),
                 state: "open".to_string(),
                 labels,
-                assignees: Vec::new(),
+                assignees,
             });
         }
 
@@ -1100,10 +1126,15 @@ mod mock {
             labels: &str,
         ) -> Result<Vec<Issue>, GiteaError> {
             self.guard("list issues")?;
+            // Real Gitea's `labels=` filter is DEGENERATE when the named label is
+            // not defined in the repo: it silently drops the filter and returns
+            // *every* open issue (the over-claim bug the trigger must guard). Model
+            // that here — only honour the label filter when the repo defines it.
+            let defined = labels.is_empty() || lock(&self.labels).iter().any(|l| l.name == labels);
             Ok(lock(&self.issues)
                 .iter()
                 .filter(|i| state == "all" || i.state == state)
-                .filter(|i| labels.is_empty() || i.has_label(labels))
+                .filter(|i| labels.is_empty() || !defined || i.has_label(labels))
                 .cloned()
                 .collect())
         }
