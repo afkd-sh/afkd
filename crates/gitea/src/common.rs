@@ -34,19 +34,21 @@ pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
 /// prompt via a `prompt file` step referencing it by its literal path).
 pub const TASK_FILE: &str = "task.md";
 
-/// Service-root-relative marker path an agent writes (via the `gitea` skill's
+/// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
 /// `ask` action) to request the run be parked pending human input. The workflow
-/// gates on it to stop the run at the ask — `if file_exists ".afkd/needs-input"
-/// { fail … }` — and the trigger then reads it (relative to the service root) to
+/// gates on it to stop the run at the ask — `if run_cmd "test -f
+/// $AFKD_SCRATCH_DIR/needs-input" { fail … }` — and the trigger then reads it to
 /// **park** the issue rather than fail it (labels `afkd/awaiting-reply`,
-/// unassigns), re-claiming once a human replies. Lives under afkd's gitignored
-/// `.afkd/` run namespace, so it is never committed.
+/// unassigns), re-claiming once a human replies.
 ///
-/// This requires the pipeline to run **in-repo** (no `in_worktree`): the agent,
-/// the workflow gate, and the trigger must all see the one file at the service
-/// root. Under a worktree the agent's copy is torn down and invisible to the
-/// trigger, so the gate would not work.
-pub const NEEDS_INPUT_PATH: &str = ".afkd/needs-input";
+/// It lives in the attempt's scratch dir, which the agent reaches through
+/// [`ENV_SCRATCH_DIR`], for two reasons. The scratch dir is *outside* any
+/// `in_worktree` copy, so agent, gate, and trigger name the same file whether the
+/// run is in-repo or in a worktree the engine tears down. And it is minted fresh
+/// per unit-attempt, so a marker can only ever speak for the attempt that wrote
+/// it — there is no stale marker to park the next issue, and no cleanup step to
+/// forget.
+pub const NEEDS_INPUT_FILE: &str = "needs-input";
 
 /// The scratch sub-location holding the bare issue number (issue trigger), so the
 /// bundled skills can find which issue a run belongs to.

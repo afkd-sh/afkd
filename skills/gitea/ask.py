@@ -6,14 +6,15 @@
 # read action is list_comments.py, its post action post_comment.py, its PR action
 # open_pr.py). In one step it (1) posts the agent's questions as a comment on the
 # issue this run works on, via the Gitea REST API, and (2) writes the park marker
-# `.afkd/needs-input` at the service root (relative to the cwd = the repo). The
-# WORKFLOW gates on that marker (`if file_exists ".afkd/needs-input" { fail … }`)
+# `needs-input` into the run's scratch dir ($AFKD_SCRATCH_DIR). The WORKFLOW gates
+# on that marker (`if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail … }`)
 # to stop the run at the ask, and the afkd gitea trigger reads it to PARK the issue
 # (drops the claim, adds afkd/awaiting-reply, unassigns) instead of failing it;
 # once a human replies, a later poll re-claims it for a fresh run. The marker is
 # written only AFTER the comment lands, so a failed post never parks an issue with
-# no question on it. This requires an IN-REPO pipeline (no in_worktree), so the
-# agent, the workflow gate, and the trigger all see the one marker.
+# no question on it. Scratch is outside any in_worktree copy and fresh per attempt,
+# so agent, gate, and trigger name the same file whether or not the run is
+# worktreed, and no marker outlives the attempt that wrote it.
 #
 # It reads the issue number and credentials FROM THE ENVIRONMENT — the env the afkd
 # gitea trigger merges into the worker child (src/common.rs:
@@ -22,8 +23,8 @@
 # <scratch>/issue/number). It does NOT read its own path from the env
 # (CLAUDE_PLUGIN_ROOT is not exported into Bash-tool subprocesses — ADR-0017
 # Revision §5); SKILL.md passes the path on the command line, so this helper owns
-# only the API + marker mechanics. The marker path must match
-# common::NEEDS_INPUT_PATH.
+# only the API + marker mechanics. The marker name must match
+# common::NEEDS_INPUT_FILE.
 
 import argparse
 import http.client
@@ -34,12 +35,11 @@ import urllib.parse
 
 PLACEHOLDER = "<REPLACE WITH YOUR QUESTIONS>"
 
-# Service-root-relative park marker. Written relative to the run's working dir
-# (the repo — this requires an IN-REPO pipeline, no in_worktree). The workflow
-# gates on it (`if file_exists ".afkd/needs-input" { fail … }`) to stop the run
-# at the ask, and the trigger reads it to park the issue. Must match
-# crates/gitea/src/common.rs::NEEDS_INPUT_PATH.
-NEEDS_INPUT_PATH = ".afkd/needs-input"
+# Scratch-relative park marker, written under $AFKD_SCRATCH_DIR. The workflow gates
+# on it (`if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail … }`) to stop
+# the run at the ask, and the trigger reads it to park the issue. Must match
+# crates/gitea/src/common.rs::NEEDS_INPUT_FILE.
+NEEDS_INPUT_FILE = "needs-input"
 
 
 def connection(base):
@@ -113,16 +113,20 @@ def main():
         )
         sys.exit(2)
 
-    # --- Credentials + repo: required, from the inherited environment. ---
+    # --- Credentials + repo + the marker's destination: required, from the inherited
+    #     environment. Scratch is checked up front, BEFORE the post: a park we cannot
+    #     write would leave a question on the issue that nothing ever parks. ---
     token = os.environ.get("GITEA_TOKEN")
     base = os.environ.get("GITEA_BASE_URL")
     repo = os.environ.get("GITEA_REPO")
+    scratch = os.environ.get("AFKD_SCRATCH_DIR")
     missing = [
         name
         for name, value in (
             ("GITEA_TOKEN", token),
             ("GITEA_BASE_URL", base),
             ("GITEA_REPO", repo),
+            ("AFKD_SCRATCH_DIR", scratch),
         )
         if not value
     ]
@@ -151,16 +155,17 @@ def main():
         )
         sys.exit(1)
 
-    # --- Write the park marker at the service root (must match
-    #     common::NEEDS_INPUT_PATH). Relative to the cwd, which is the run's working
-    #     dir = the repo (in-repo pipeline). Create the `.afkd/` namespace dir first.
+    # --- Write the park marker into the run's scratch dir (must match
+    #     common::NEEDS_INPUT_FILE), which the trigger already created. Never
+    #     cwd-relative: under `in_worktree` the cwd is a copy that is torn down before
+    #     the trigger reads the marker.
+    marker = os.path.join(scratch, NEEDS_INPUT_FILE)
     try:
-        os.makedirs(os.path.dirname(NEEDS_INPUT_PATH), exist_ok=True)
-        with open(NEEDS_INPUT_PATH, "w", encoding="utf-8"):
+        with open(marker, "w", encoding="utf-8"):
             pass
     except OSError as e:
         print(
-            f"ask.py: posted the question but could not write the park marker {NEEDS_INPUT_PATH}: {e}",
+            f"ask.py: posted the question but could not write the park marker {marker}: {e}",
             file=sys.stderr,
         )
         sys.exit(1)

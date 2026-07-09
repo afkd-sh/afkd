@@ -32,8 +32,32 @@ use common::*;
 /// Returns the collected output. `PATH` is set explicitly so a subprocess the
 /// skill shells out to (`git`) resolves against `bin`, not the host.
 fn run_skill(rel: &str, bin: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    run_skill_in(rel, None, bin, env, args)
+}
+
+/// [`run_skill`], with the child's working directory pinned to `cwd` when given
+/// (else inherited) — for a skill whose *cwd-independence* is the thing asserted.
+///
+/// `AFKD_SCRATCH_DIR` is cleared before `env` is applied: a skill's view of scratch
+/// must come from the test, not from the ambient environment. `cargo test` may
+/// itself run as a step of an afkd run, which exports the variable into every
+/// child — so a test for the unset case would otherwise silently be a test of
+/// whatever run is driving it. Every call site that needs the variable passes it.
+fn run_skill_in(
+    rel: &str,
+    cwd: Option<&Path>,
+    bin: &Path,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> Output {
     let mut cmd = Command::new(python3_path());
-    cmd.arg(skill_path(rel)).args(args).env("PATH", bin);
+    cmd.arg(skill_path(rel))
+        .args(args)
+        .env("PATH", bin)
+        .env_remove("AFKD_SCRATCH_DIR");
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -580,6 +604,92 @@ fn gitea_list_comments_honours_issue_override() {
     assert!(
         !forge.saw("GET", "/issues/7/comments"),
         "the env number was not used when --issue overrides it"
+    );
+}
+
+/// `ask.py` posts the question and then writes its park marker **into scratch** —
+/// the file the gitea trigger probes to reclassify the run's fault into a park.
+/// The cwd is deliberately a *different* directory from scratch, and is asserted to
+/// stay clean: the marker was cwd-relative once, which made the gate silently fail
+/// under `in_worktree` (the cwd is a copy, torn down before the trigger reads it).
+#[test]
+fn gitea_ask_posts_the_question_and_writes_the_park_marker_in_scratch() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues/7/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for scratch");
+    let cwd = tempfile::TempDir::new().expect("tempdir for the cwd");
+
+    let out = run_skill_in(
+        "gitea/ask.py",
+        Some(cwd.path()),
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_ISSUE_NUMBER", "7"),
+            ("AFKD_SCRATCH_DIR", scratch.path().to_str().expect("utf-8")),
+        ],
+        &["why?"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("POST", "/issues/7/comments", "why?"),
+        "the question was posted to the issue"
+    );
+    assert!(
+        scratch.path().join("needs-input").is_file(),
+        "the park marker landed in scratch, where the trigger reads it"
+    );
+    assert!(
+        !cwd.path().join(".afkd").exists(),
+        "nothing was written relative to the cwd (a worktree copy would swallow it)"
+    );
+}
+
+/// `ask.py` without `AFKD_SCRATCH_DIR` fails **before** posting: it has nowhere to
+/// write the park marker, and a posted question that nothing can park would leave
+/// the issue claimed with a question on it forever. The dual of the "post first,
+/// mark second" ordering.
+#[test]
+fn gitea_ask_without_scratch_dir_fails_before_posting() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues/7/comments", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/ask.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+            ("GITEA_ISSUE_NUMBER", "7"),
+        ],
+        &["why?"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a missing scratch dir fails");
+    assert!(
+        stderr_of(&out).contains("AFKD_SCRATCH_DIR"),
+        "the error names the missing variable; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !forge.saw("POST", "/comments"),
+        "the question was never posted, so no issue is left asking with no park"
     );
 }
 

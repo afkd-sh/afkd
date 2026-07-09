@@ -426,9 +426,10 @@ trigger gitea {
 **The clarification gate.** A run has a third outcome between finish and fail:
 when the issue is too ambiguous to implement, the agent can **ask first**. Give a
 worker the bundled `gitea` skill (see [Skills](#skills)); its **ask** action posts
-the agent's questions on the issue and writes the marker `.afkd/needs-input` at the
-service root. The trigger reads that marker at the end of the run and *parks* the
-issue instead of failing it — drops the claim, labels it `afkd/awaiting-reply`,
+the agent's questions on the issue and writes the marker `needs-input` into the
+run's scratch dir (`$AFKD_SCRATCH_DIR`). The trigger reads that marker at the end of
+the run and *parks* the issue instead of failing it — drops the claim, labels it
+`afkd/awaiting-reply`,
 unassigns, **without closing it**. The label is managed by the trigger itself, so
 the gate holds even with no `on_needs_input` block; `on_needs_input` is only for
 extras (a custom label, say). A parked issue is **re-claimed automatically on a
@@ -437,24 +438,24 @@ a fresh run starts with the answer in the thread (read it via the `gitea` skill)
 The exchange repeats until the agent has what it needs, then it proceeds to
 `on_done` as usual.
 
-Two requirements make this work:
+The marker lives in scratch, not the working dir, so the gate works the same
+in-repo and under `in_worktree` (scratch is outside the copy the engine tears down),
+and a fresh scratch dir per attempt means no marker can outlive the run that wrote
+it. One requirement remains:
 
-- **Run in-repo (no `in_worktree`).** The one marker must be visible to the agent,
-  the workflow, and the trigger — a worktree copy is torn down and invisible to the
-  trigger, so the gate would silently not park.
 - **Stop the run at the ask, yourself.** The marker parks the issue, but the engine
   does not halt the workflow for you — so in a multi-step workflow, gate the rest on
   the marker so nothing runs after the ask:
 
   ```conf
   run_agent fixer { prompt """… run the gitea skill's ask action if unclear …""" }
-  if file_exists ".afkd/needs-input" { fail "parked: awaiting a human reply" }
+  if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
   # reviewer / commit / PR steps below never run when the agent asked
   ```
 
-  The `fail` aborts the run; the trigger reclassifies that fault into the park. Clear
-  the marker at the top of the run (`rm -f .afkd/needs-input`). A single-step
-  workflow (the ask is the last thing) needs no guard — the run simply ends.
+  The `fail` aborts the run; the trigger reclassifies that fault into the park. A
+  single-step workflow (the ask is the last thing) needs no guard — the run simply
+  ends.
 
 ### `gitea_pr_review` (pull-request review)
 

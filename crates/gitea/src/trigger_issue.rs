@@ -34,7 +34,7 @@ use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
     apply_actions, claim_issue, creds_env, has_new_human_comment, panic_message, park_issue,
     unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO,
-    ENV_SCRATCH_DIR, ISSUE_DIR, NEEDS_INPUT_PATH, NUMBER_FILE, TASK_FILE,
+    ENV_SCRATCH_DIR, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -399,11 +399,12 @@ impl GiteaIssueTrigger {
         ctx = ctx.with_stop(stop.clone());
         let signal = runner.run_once(&ctx);
         // The marker is authoritative: when the agent asked for input (the `gitea`
-        // skill's ask action wrote `.afkd/needs-input` at the service root and the
-        // workflow gate then `fail`ed to stop the run), reclassify that fault as a
-        // PARK, not a failure. Read relative to the working dir — the pipeline runs
-        // in-repo (no worktree), so the one marker the agent wrote is right here.
-        if self.working_dir.join(NEEDS_INPUT_PATH).is_file() {
+        // skill's ask action wrote `needs-input` into the scratch dir and the workflow
+        // gate then `fail`ed to stop the run), reclassify that fault as a PARK, not a
+        // failure. Read from the same `scratch` handed to the agent above: it survives
+        // an `in_worktree` teardown, and it belongs to this attempt alone, so no
+        // earlier park can speak for this one.
+        if scratch.join(NEEDS_INPUT_FILE).is_file() {
             return Outcome::NeedsInput;
         }
         match signal {
@@ -571,12 +572,27 @@ mod tests {
     impl StepsRunner for MarkerRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
             *lock(&self.runs) += 1;
-            // Stand in for the ask action: write the service-root marker (creating
-            // the `.afkd/` namespace dir first, as the real skill does).
-            let marker = base.working_dir.join(NEEDS_INPUT_PATH);
-            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-            std::fs::write(marker, b"").unwrap();
+            // Stand in for the ask action: write the marker into the attempt's scratch
+            // dir, which `prepare_scratch` already created — as the real skill does.
+            std::fs::write(base.scratch_dir.join(NEEDS_INPUT_FILE), b"").unwrap();
             Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A runner that models an ask made **inside an `in_worktree` body**: it writes
+    /// the marker into the attempt's scratch dir, destroys the working dir (the
+    /// engine's `worktrees.teardown` removing the copy the agent ran in), then faults
+    /// as the workflow's `if … { fail }` gate does.
+    struct WorktreeRunner;
+    impl StepsRunner for WorktreeRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            std::fs::write(base.scratch_dir.join(NEEDS_INPUT_FILE), b"").unwrap();
+            std::fs::create_dir_all(&base.working_dir).unwrap();
+            std::fs::remove_dir_all(&base.working_dir).unwrap();
+            Signal::Fault("parked: awaiting a human reply".into())
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
@@ -925,6 +941,125 @@ mod tests {
         // The trigger-managed awaiting label AND the user's extra both landed.
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "needs-triage"));
+    }
+
+    #[test]
+    fn a_worktree_teardown_does_not_lose_the_park_marker() {
+        // Regression: the ask ran inside an `in_worktree` body, so the working dir it
+        // saw was a copy the engine tore down before the trigger read the disposition.
+        // The marker lives in scratch, which is outside the copy — so the fault the
+        // gate raised is still reclassified into a park. Before the fix the trigger
+        // probed the (now-deleted) working dir and ran `on_fail` instead.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![],
+                vec![LifecycleAction::Close],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+        h.client
+            .patch_assignees(&repo(), 1, &["me".into()])
+            .unwrap();
+
+        h.trigger
+            .run_unit(&WorktreeRunner, &StopToken::new(), &unit(1), "me");
+
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(!h.client.has_label(1, "afkd/claimed"));
+        assert!(h.client.assignees_of(1).is_empty());
+        assert!(!h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
+    }
+
+    #[test]
+    fn a_second_run_of_the_same_issue_does_not_reuse_the_first_parks_marker() {
+        // Regression: the marker used to live at a path shared by every run of the
+        // service, and nothing ever removed it. A parked issue that a human answered
+        // then parked again on the very next run — having done the work — so `on_done`
+        // was never reached. Scratch is minted per attempt, so the second run cannot
+        // see the first's marker. Both runs share this trigger's working dir.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                3,
+                vec![],
+                vec![LifecycleAction::Close],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+
+        // The run that asks: parked, not closed.
+        h.trigger
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), "me");
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(!h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
+
+        // The re-armed run, which asks nothing: clean, so `on_done` closes the issue.
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+        assert_eq!(runner.seen().len(), 1, "the clean run took one attempt");
+        assert!(h
+            .client
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
+    }
+
+    #[test]
+    fn a_park_does_not_leak_into_a_later_issues_run() {
+        // The sibling of the above across issues: issue #1 parks, then issue #2 runs
+        // cleanly on the same service. #2 must be closed, not parked by #1's marker.
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![],
+                vec![LifecycleAction::Close],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+        h.client
+            .add_issue(2, "Other", "do that", &["afkd/ready", "afkd/claimed"]);
+
+        h.trigger
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), "me");
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit(2),
+            "me",
+        );
+
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"), "#1 parked");
+        assert!(
+            !h.client.has_label(2, "afkd/awaiting-reply"),
+            "#2 was not parked by #1's marker"
+        );
+        assert!(
+            h.client.actions().iter().any(
+                |a| matches!(a, Action::State { index, state } if *index == 2 && state == "closed")
+            ),
+            "#2 reached on_done and was closed"
+        );
     }
 
     #[test]

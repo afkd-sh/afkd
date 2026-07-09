@@ -292,6 +292,64 @@ fn gitea_lost_claim_releases_and_does_not_fire() {
     );
 }
 
+/// The clarification gate **inside `in_worktree`**: the ask writes its `needs-input`
+/// marker into `$AFKD_SCRATCH_DIR` from within the throwaway copy, the gate `fail`s
+/// to stop the run, the copy is torn down — and the trigger still finds the marker,
+/// so it **parks** the issue instead of failing it.
+///
+/// The first `run_cmd` stands in for the agent's ask (no worker provider is
+/// reachable hermetically); what follows it is the multi-step workflow gate exactly
+/// as `docs/configuration.md` teaches it. The park's positive signature is the
+/// `DELETE /issues/1/labels/1` releasing the claim: with `on_pick { assign_me }` and
+/// no `on_fail` block, nothing else on this path removes a label by id (the claim
+/// was won, so `claim_issue` never releases).
+///
+/// Before the marker moved to scratch this was `Outcome::Failed`: the marker was
+/// written into the worktree copy, `git worktree remove --force` deleted it, and the
+/// trigger probed the service root and found nothing — the issue stayed claimed
+/// forever, since `eligible()` never re-picks a claimed issue.
+#[test]
+fn gitea_in_worktree_ask_parks_the_issue() {
+    if !git_available() {
+        eprintln!("SKIP gitea_in_worktree_ask_parks_the_issue: `git` not found on PATH.");
+        return;
+    }
+    let forge = forge_with(ELIGIBLE);
+    let dir = dir_for_gitea(
+        &forge,
+        r#"on_pick { assign_me }"#,
+        r#"in_worktree HEAD {
+             run_cmd "touch $AFKD_SCRATCH_DIR/needs-input"
+             if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
+           }"#,
+    );
+    git_init_repo(dir.path());
+
+    let (child, pty) = spawn_run(dir.path());
+    let parked = forge.wait_saw("DELETE", "/issues/1/labels/1", Duration::from_secs(10));
+    pty.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        parked,
+        "the park released the claimed label; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/1/labels", "afkd/awaiting-reply"),
+        "the park labelled the issue awaiting a reply"
+    );
+    assert!(
+        forge.saw_body("PATCH", "/issues/1", r#""assignees":[]"#),
+        "the park unassigned the issue"
+    );
+    assert!(
+        !forge.saw_body("PATCH", "/issues/1", "closed"),
+        "a parked issue is left open"
+    );
+}
+
 // --- Trello ----------------------------------------------------------------
 //
 // The trello factory builds `TrelloClient::with_base(cfg.base_url, key, token)`;
