@@ -73,7 +73,7 @@ impl Badge {
     /// (`Starting` / `Idle` / `Busy` / `Stopping` / `Stopped` / `Crashed`).
     ///
     /// **Casing system (ADR-0032).** A status *state word* is a named status **value**,
-    /// exactly like the Title-Case column labels ([`COLUMN_HEADERS`]), so it leads with a
+    /// exactly like the Title-Case column labels ([`Column::label`]), so it leads with a
     /// capital — the lone definition feeding the list cell, the contextual footer, and the
     /// info/log titles, so capitalizing here lands uniformly on every status surface. What
     /// stays lowercase is true connector prose, keybinding hints, the brand `afkd`, and the
@@ -82,7 +82,7 @@ impl Badge {
     /// The labels are full words (not the old jammed 4-char abbreviations), so the `state`
     /// column is sized to the widest (`Stopping`/`Starting`); casing leaves width unchanged.
     ///
-    /// [`COLUMN_HEADERS`]: crate::layout::COLUMN_HEADERS
+    /// [`Column::label`]: crate::layout::Column::label
     pub fn label(self) -> &'static str {
         match self {
             Badge::Starting => "Starting",

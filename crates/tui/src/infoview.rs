@@ -282,8 +282,8 @@ mod tests {
 
     #[test]
     fn field_labels_are_title_case() {
-        // The info-view field labels obey the house Title/sentence-case rule
-        // (layout.rs:22-30), the same way COLUMN_HEADERS do — no label is all-lowercase.
+        // The info-view field labels obey the house Title/sentence-case rule documented on
+        // `Column::label`, the same way the list's column labels do — none is all-lowercase.
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();

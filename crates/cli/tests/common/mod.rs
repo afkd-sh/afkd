@@ -230,10 +230,11 @@ pub fn spawn_pty_with_env(
     (child, PtyMaster { fd: master })
 }
 
-/// The terminal geometry the frame-capturing harness pins ([`spawn_captured`]): wide
-/// enough that the list's `State`/`Service`/`Trigger` columns render in full, so
-/// content assertions are never defeated by truncation. The `vt100::Parser` is sized to
-/// the same grid.
+/// The terminal geometry the frame-capturing harness pins by default
+/// ([`spawn_captured`]): wide enough that the list's `State`/`Service`/`Trigger` columns
+/// render in full, so content assertions are never defeated by truncation. The
+/// `vt100::Parser` is sized to the same grid. A test that needs a different terminal
+/// width (e.g. the narrow-column layout) reaches for [`spawn_captured_sized`].
 const CAPTURE_ROWS: u16 = 40;
 const CAPTURE_COLS: u16 = 100;
 
@@ -317,9 +318,24 @@ pub fn spawn_captured_with_env(
     args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> CapturedTui {
+    spawn_captured_sized(dir, args, extra_env, CAPTURE_COLS, CAPTURE_ROWS)
+}
+
+/// Like [`spawn_captured_with_env`], but on a `cols`×`rows` PTY instead of the pinned
+/// default grid. The `vt100::Parser` is sized to match, so `screen()` reconstructs the
+/// same geometry the child laid its frame out against — which is what lets a test observe
+/// a *width-dependent* layout (the list hides its `Runs`/`Errors` columns on a narrow
+/// terminal) end-to-end rather than only through a `TestBackend`.
+pub fn spawn_captured_sized(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    cols: u16,
+    rows: u16,
+) -> CapturedTui {
     let winsize = libc::winsize {
-        ws_row: CAPTURE_ROWS,
-        ws_col: CAPTURE_COLS,
+        ws_row: rows,
+        ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -344,11 +360,7 @@ pub fn spawn_captured_with_env(
     // keeps the other for `send` (writes). The two directions of a pty are independent,
     // so concurrent use from the two threads is sound.
     let read_master = master.try_clone().expect("dup pty master for reader");
-    let parser = Arc::new(Mutex::new(vt100::Parser::new(
-        CAPTURE_ROWS,
-        CAPTURE_COLS,
-        0,
-    )));
+    let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 0)));
     let reader_parser = Arc::clone(&parser);
     let reader = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];

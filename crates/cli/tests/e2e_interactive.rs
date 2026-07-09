@@ -818,3 +818,72 @@ fn interactive_abort_keeps_a_drained_service_stopping_never_busy() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The width-derived column set, observed on a **real terminal** rather than a
+/// `TestBackend`: at 86 columns the list drops `Runs` and `Errors` so the `Activity`
+/// sparkline keeps its floor; one column wider, both are back. The boundary is inclusive
+/// (86 hides, 87 shows), and it is the off-by-one that is the whole feature — so the
+/// shipped binary is driven on both sides of it.
+///
+/// The service is named `svc` and the header/footer chrome is lowercase (`running`,
+/// `stop`), so neither `Runs` nor `Errors` can appear anywhere but the column header.
+#[test]
+fn narrow_terminal_hides_the_runs_and_errors_columns() {
+    const CONFIG: &str = r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#;
+
+    // The columns that survive at every width — the header row is fully painted once the
+    // last of them lands, so this doubles as the redraw signal.
+    let painted = |s: &str| s.contains("Service") && s.contains("Elapsed") && s.contains("svc");
+
+    let dir = dir_with_config(CONFIG);
+    let tui = spawn_captured_sized(dir.path(), &["-i"], &[], 86, 24);
+    assert!(
+        tui.wait_until(RENDER_BUDGET, painted),
+        "the list never painted at 86 cols; last screen:\n{}",
+        tui.screen()
+    );
+    let narrow = tui.screen();
+    assert!(
+        !narrow.contains("Runs"),
+        "the Runs column must be hidden at 86 cols; screen:\n{narrow}"
+    );
+    assert!(
+        !narrow.contains("Errors"),
+        "the Errors column must be hidden at 86 cols; screen:\n{narrow}"
+    );
+    assert!(
+        narrow.contains("Activity"),
+        "Activity survives the narrow layout; screen:\n{narrow}"
+    );
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(RENDER_BUDGET).status.code(),
+        Some(0),
+        "graceful quit exits 0"
+    );
+
+    // One cell wider, the eight-column layout is back — unchanged from today.
+    let dir = dir_with_config(CONFIG);
+    let tui = spawn_captured_sized(dir.path(), &["-i"], &[], 87, 24);
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| painted(s) && s.contains("Errors")),
+        "the eight-column list never painted at 87 cols; last screen:\n{}",
+        tui.screen()
+    );
+    let wide = tui.screen();
+    assert!(
+        wide.contains("Runs"),
+        "the Runs column returns at 87 cols; screen:\n{wide}"
+    );
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(RENDER_BUDGET).status.code(),
+        Some(0),
+        "graceful quit exits 0"
+    );
+}

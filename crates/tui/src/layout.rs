@@ -19,19 +19,68 @@ use crate::sparkline::{sparkline, SparkStyle};
 #[cfg(test)]
 use crate::sparkline::DEFAULT_SPARK_STYLE;
 
-/// The column headers for the list body, in render order. The shell aligns the
-/// body cells under these.
-///
-/// **Casing rule (ADR-0032).** Column headers are *labels*, so they are **Title
-/// Case** (`State`/`Service`/…) — the k9s/lazygit convention. The `#` index keeps its
-/// symbol. Status *state words* (see [`Badge::label`](crate::model::Badge::label)) and
-/// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
-/// each is a named status *value*. Only connector prose, the keybinding hints, the brand
-/// `afkd`, and the spelled `stale`/`orphan` config-state words (footer/help/info) stay
-/// lowercase.
-pub const COLUMN_HEADERS: [&str; 8] = [
-    "#", "State", "Service", "Trigger", "Runs", "Errors", "Activity", "Elapsed",
+/// One column of the list body. The **single** vocabulary the shell projects into a
+/// header label, a width `Constraint`, a body cell, and the Activity flex arithmetic —
+/// so a column the table lays out and a column the arithmetic budgets for can never be
+/// different sets. `COLUMN_ORDER` is the render order; the shell decides which columns
+/// are visible at a given terminal width (`visible_columns`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    /// The 1-based row index (the `#` cell).
+    Index,
+    /// The service's [`Badge`] glyph + state word.
+    State,
+    /// The service name (plus its reconcile sigil), content-sized.
+    Service,
+    /// The trigger·cadence label.
+    Trigger,
+    /// The bare total of fires.
+    Runs,
+    /// The bare failure count — still backed by the `fails` identifiers throughout
+    /// (`Row::fails`, `FAILS_COL_WIDTH`); only the *label* is `Errors` (ADR-0030).
+    Errors,
+    /// The activity sparkline: the lone flex sink (ADR-0036).
+    Activity,
+    /// The elapsed time of the in-flight fire.
+    Elapsed,
+}
+
+/// The list columns in render order — the one source the header, the widths, the row
+/// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
+pub(crate) const COLUMN_ORDER: [Column; 8] = [
+    Column::Index,
+    Column::State,
+    Column::Service,
+    Column::Trigger,
+    Column::Runs,
+    Column::Errors,
+    Column::Activity,
+    Column::Elapsed,
 ];
+
+impl Column {
+    /// The header label for this column. The shell aligns the body cells under these.
+    ///
+    /// **Casing rule (ADR-0032).** Column headers are *labels*, so they are **Title
+    /// Case** (`State`/`Service`/…) — the k9s/lazygit convention. The `#` index keeps its
+    /// symbol. Status *state words* (see [`Badge::label`](crate::model::Badge::label)) and
+    /// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
+    /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
+    /// `afkd`, and the spelled `stale`/`orphan` config-state words (footer/help/info) stay
+    /// lowercase.
+    pub fn label(self) -> &'static str {
+        match self {
+            Column::Index => "#",
+            Column::State => "State",
+            Column::Service => "Service",
+            Column::Trigger => "Trigger",
+            Column::Runs => "Runs",
+            Column::Errors => "Errors",
+            Column::Activity => "Activity",
+            Column::Elapsed => "Elapsed",
+        }
+    }
+}
 
 /// One rendered service row: the per-cell strings the shell drops into a `ratatui`
 /// `Row`, plus the [`Badge`] — the single source for the `state` cell: the shell
@@ -612,7 +661,7 @@ mod tests {
         // Labels are Title Case (the `#` index keeps its symbol); `Activity` replaced
         // the old `history` column (it now samples in-flight activity on a cadence).
         assert_eq!(
-            COLUMN_HEADERS,
+            COLUMN_ORDER.map(Column::label),
             ["#", "State", "Service", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
         );
     }

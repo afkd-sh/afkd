@@ -31,7 +31,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
-use crate::layout::{list_view, ListView, Row, COLUMN_HEADERS};
+use crate::layout::{list_view, Column, ListView, Row, COLUMN_ORDER};
 use crate::logview::{log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
@@ -281,10 +281,10 @@ const SELECTION_MARKER: &str = "> ";
 /// diagnostics live in the info view now, not the list row.)
 const FAILS_COL_WIDTH: u16 = 6;
 
-/// The fixed render widths of the list's non-flex columns (ADR-0036), named so the
-/// `widths` array in [`render_list`] and the Activity flex arithmetic in
-/// [`activity_col_width`] share **one** source — the resolved Activity width can never
-/// drift from what the table actually lays out. The `Service` column is content-sized
+/// The fixed render widths of the list's non-flex columns (ADR-0036), read **only** through
+/// [`column_width`] so the `widths` array in [`render_list`] and the Activity flex
+/// arithmetic in [`activity_col_width`] share one source — the resolved Activity width can
+/// never drift from what the table actually lays out. The `Service` column is content-sized
 /// ([`service_col_width`]) and Activity is the lone flex sink ([`ACTIVITY_COL_MIN`]).
 const INDEX_COL_WIDTH: u16 = 3;
 /// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
@@ -306,9 +306,65 @@ const ACTIVITY_COL_MIN: u16 = 12;
 /// `Table::column_spacing`), shared with the [`activity_col_width`] arithmetic.
 const COLUMN_SPACING: u16 = 1;
 
-/// The list table's column count (the `COLUMN_HEADERS` count), for the inter-column
-/// spacing arithmetic (`COLUMN_COUNT - 1` gaps).
-const COLUMN_COUNT: u16 = COLUMN_HEADERS.len() as u16;
+/// The widest terminal that renders the **narrow** list layout: at or below this, `Runs`
+/// and `Errors` are hidden. Inclusive — 86 hides them, 87 shows them.
+///
+/// The full eight-column layout reserves `SELECTION_MARKER_WIDTH + 7 gaps + 50 fixed +
+/// service_w`, so it needs **79** columns at [`SERVICE_COL_MIN`] and **95** at
+/// [`SERVICE_COL_MAX`] before `Activity` clears [`ACTIVITY_COL_MIN`]. Anywhere in that
+/// 79–95 band a realistic service name starves the flex sink below its floor and ratatui
+/// squeezes the sparkline into uselessness. 86 sits **inside** that band on purpose (a
+/// ~15-char name already starves `Activity` there): dropping the two columns returns 14
+/// cells — 12 from their `Length`s plus the 2 gaps that vanish with them — which clears
+/// the floor for every name length at the boundary. `Runs`/`Errors` are the two safe to
+/// drop: both are surfaced in full on the info view, so hiding them is non-lossy.
+const NARROW_MAX_WIDTH: u16 = 86;
+
+/// The list columns visible at `term_w`, in [`COLUMN_ORDER`]. **The** definition of the
+/// column set: the header row, the `widths` array, the body cells ([`row_cell`]), and the
+/// Activity flex arithmetic ([`activity_col_width`]) are all projections of this one
+/// iterator, so they cannot drift apart. Purely a function of the terminal width — no
+/// hysteresis, no state: resizing across [`NARROW_MAX_WIDTH`] flips the layout and back.
+/// **Pure** — unit-tested without a terminal.
+fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
+    let narrow = term_w <= NARROW_MAX_WIDTH;
+    COLUMN_ORDER
+        .into_iter()
+        .filter(move |c| !narrow || !matches!(c, Column::Runs | Column::Errors))
+}
+
+/// The list table's visible column count at `term_w`, for the inter-column spacing
+/// arithmetic (`column_count(term_w) - 1` gaps).
+fn column_count(term_w: u16) -> u16 {
+    visible_columns(term_w).count() as u16
+}
+
+/// The reserved render width of one column, or `None` for `Activity` — the lone flex sink,
+/// which takes whatever the others leave. The named `*_COL_WIDTH` consts land here **once**,
+/// so [`render_list`]'s `Constraint`s (via [`column_constraint`]) and
+/// [`activity_col_width`]'s budget read the same numbers. **Pure**.
+fn column_width(col: Column, service_w: u16) -> Option<u16> {
+    match col {
+        Column::Index => Some(INDEX_COL_WIDTH),
+        Column::State => Some(STATE_COL_WIDTH),
+        Column::Service => Some(service_w),
+        Column::Trigger => Some(TRIGGER_COL_WIDTH),
+        Column::Runs => Some(RUNS_COL_WIDTH),
+        Column::Errors => Some(FAILS_COL_WIDTH),
+        Column::Activity => None,
+        Column::Elapsed => Some(ELAPSED_COL_WIDTH),
+    }
+}
+
+/// The `ratatui` `Constraint` for one column: a fixed `Length` for every reserved column,
+/// `Min(ACTIVITY_COL_MIN)` for the flex sink. The lone `ratatui`-typed member of the
+/// column family, hence shell-side (ADR-0024).
+fn column_constraint(col: Column, service_w: u16) -> Constraint {
+    match column_width(col, service_w) {
+        Some(w) => Constraint::Length(w),
+        None => Constraint::Min(ACTIVITY_COL_MIN),
+    }
+}
 
 /// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
 /// (the highlight symbol is always reserved — the list always carries a selection). The
@@ -427,7 +483,15 @@ impl Shell {
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_list(frame, &view, service_w, table_state, run_state, color);
+            render_list(
+                frame,
+                &view,
+                term_w,
+                service_w,
+                table_state,
+                run_state,
+                color,
+            );
             render_overlays(frame, overlay, color);
         })?;
         Ok(())
@@ -701,6 +765,7 @@ fn force_quit_legend() -> &'static str {
 fn render_list(
     frame: &mut ratatui::Frame,
     view: &ListView,
+    term_w: u16,
     service_w: u16,
     table_state: &mut TableState,
     run_state: RunState,
@@ -730,23 +795,22 @@ fn render_list(
 
     frame.render_widget(Paragraph::new(title), chunks[0]);
 
+    // The visible column set at this width ([`visible_columns`]: `Runs`/`Errors` drop out at
+    // or below `NARROW_MAX_WIDTH`). The header labels, the width `Constraint`s, the body
+    // cells, and the `activity_col_width` the sparklines were sized against are four
+    // projections of this one set, so none can drift from what the table lays out.
+    let cols: Vec<Column> = visible_columns(term_w).collect();
+
     // Column widths: every narrow cell is a fixed `Length` ([the named `*_COL_WIDTH`
     // consts]), the Service column is sized to its content (`service_w`, passed in so it
     // matches the value `activity_col_width` budgeted against), and the Activity column is
     // the lone flex sink — leftover terminal width lands there, not in the name column.
-    // Order: # state service trigger runs fails activity elapsed.
-    let widths = [
-        Constraint::Length(INDEX_COL_WIDTH),   // #
-        Constraint::Length(STATE_COL_WIDTH),   // state (glyph + space + widest label)
-        Constraint::Length(service_w),         // service (sized to content)
-        Constraint::Length(TRIGGER_COL_WIDTH), // trigger
-        Constraint::Length(RUNS_COL_WIDTH),    // runs (bare total)
-        Constraint::Length(FAILS_COL_WIDTH),   // errors (the bare failure count)
-        Constraint::Min(ACTIVITY_COL_MIN),     // activity (the single flex sink)
-        Constraint::Length(ELAPSED_COL_WIDTH), // elapsed
-    ];
+    let widths: Vec<Constraint> = cols
+        .iter()
+        .map(|c| column_constraint(*c, service_w))
+        .collect();
 
-    let header = TableRow::new(COLUMN_HEADERS.iter().map(|c| Cell::from(*c)))
+    let header = TableRow::new(cols.iter().map(|c| Cell::from(c.label())))
         .style(Style::default().add_modifier(Modifier::BOLD));
 
     // Each row is dimmed unless it is the selected one, which bolds (and brightens under
@@ -758,7 +822,7 @@ fn render_list(
         .rows
         .iter()
         .enumerate()
-        .map(|(i, r)| render_row(r, !view.dormant && Some(i) == view.selected, color))
+        .map(|(i, r)| render_row(r, &cols, !view.dormant && Some(i) == view.selected, color))
         .collect();
 
     // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
@@ -1012,42 +1076,56 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
     }
 }
 
-/// One neutral [`Row`] → a `ratatui` table row, styled by whether it is `selected`
-/// (point 1) and tinted by its service state. The line carries [`row_line_style`]: the
-/// selection emphasis plus a color-only whole-row state hue (crashed red, stopped
-/// dark-gray, idle/live neutral), so a signal state reads across the whole line. The
-/// per-cell styles still **cascade over** it — the badge is the single source for the
-/// `state` cell (its `badge_style` fg patches over the row tint), and `fails_style`/
-/// `tag_style` keep their own accents; every other cell inherits the row tint. Cells
-/// borrow their strings from `row` (no per-frame clones).
-fn render_row(row: &Row, selected: bool, color: bool) -> TableRow<'_> {
-    let state = Line::from(vec![
-        Span::raw(row.badge.glyph().to_string()),
-        Span::raw(" "),
-        Span::raw(row.badge.label()),
-    ]);
-    // The service cell carries the name plus a single trailing ADR-0028 reconcile sigil
-    // (`*` stale / `!` orphan) when set — bound directly to the name with no separating
-    // space, styled additively so with color off the literal glyph carries the meaning and
-    // the hue is purely redundant when on. Mutually exclusive (`else if`); coexists with
-    // any badge.
-    let mut service = vec![Span::raw(row.service.as_str())];
-    if row.stale {
-        service.push(Span::styled("*", tag_style(color, Color::Blue)));
-    } else if row.orphan {
-        service.push(Span::styled("!", tag_style(color, Color::Gray)));
+/// One cell of a rendered [`Row`], keyed by its [`Column`] — the projection of the column
+/// vocabulary onto the body, beside [`Column::label`]'s onto the header and
+/// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
+/// state cell, `fails_style` for the error count) live here; they cascade over the row's
+/// own line style. Cells borrow their strings from `row` (no per-frame clones).
+fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
+    match col {
+        Column::Index => Cell::from(row.index.as_str()),
+        Column::State => {
+            let state = Line::from(vec![
+                Span::raw(row.badge.glyph().to_string()),
+                Span::raw(" "),
+                Span::raw(row.badge.label()),
+            ]);
+            Cell::from(state).style(badge_style(row.badge, color))
+        }
+        // The service cell carries the name plus a single trailing ADR-0028 reconcile sigil
+        // (`*` stale / `!` orphan) when set — bound directly to the name with no separating
+        // space, styled additively so with color off the literal glyph carries the meaning
+        // and the hue is purely redundant when on. Mutually exclusive (`else if`); coexists
+        // with any badge.
+        Column::Service => {
+            let mut service = vec![Span::raw(row.service.as_str())];
+            if row.stale {
+                service.push(Span::styled("*", tag_style(color, Color::Blue)));
+            } else if row.orphan {
+                service.push(Span::styled("!", tag_style(color, Color::Gray)));
+            }
+            Cell::from(Line::from(service))
+        }
+        Column::Trigger => Cell::from(row.trigger.as_str()),
+        Column::Runs => Cell::from(row.runs.as_str()),
+        Column::Errors => Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
+        Column::Activity => Cell::from(row.activity.as_str()),
+        Column::Elapsed => Cell::from(row.elapsed.as_str()),
     }
-    TableRow::new(vec![
-        Cell::from(row.index.as_str()),
-        Cell::from(state).style(badge_style(row.badge, color)),
-        Cell::from(Line::from(service)),
-        Cell::from(row.trigger.as_str()),
-        Cell::from(row.runs.as_str()),
-        Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
-        Cell::from(row.activity.as_str()),
-        Cell::from(row.elapsed.as_str()),
-    ])
-    .style(row_line_style(row.badge, selected, color))
+}
+
+/// One neutral [`Row`] → a `ratatui` table row over the visible `cols`, styled by whether
+/// it is `selected` (point 1) and tinted by its service state. The line carries
+/// [`row_line_style`]: the selection emphasis plus a color-only whole-row state hue
+/// (crashed red, stopped dark-gray, idle/live neutral), so a signal state reads across the
+/// whole line. The per-cell styles ([`row_cell`]) still **cascade over** it — the badge is
+/// the single source for the `state` cell (its `badge_style` fg patches over the row tint),
+/// and `fails_style`/`tag_style` keep their own accents; every other cell inherits the row
+/// tint. The `Row` stays fully populated at every width: `cols` alone decides which cells
+/// are emitted.
+fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
+    TableRow::new(cols.iter().map(|c| row_cell(row, *c, color)))
+        .style(row_line_style(row.badge, selected, color))
 }
 
 /// The content-derived fixed width for the `Service` column: the widest **visible**
@@ -1084,27 +1162,26 @@ fn service_col_width(model: &DashboardModel) -> u16 {
 /// The resolved render width of the flexing `Activity` column (ADR-0036): the terminal
 /// width minus everything [`render_list`] reserves around it — the selection marker
 /// ([`SELECTION_MARKER_WIDTH`], always reserved since the list always carries a selection),
-/// one [`COLUMN_SPACING`] cell between each of the [`COLUMN_COUNT`] columns, every
-/// fixed-width column, and the content-sized `service_w`. The table now lays out edge-to-edge
-/// (no outer frame), so the full `term_w` is budgeted. Because `Activity` is the **sole**
-/// `Constraint::Min` column and every other column is a fixed `Constraint::Length`, ratatui
-/// resolves it to exactly this remainder on any terminal wide enough for the budget (a
-/// narrower terminal squeezes columns toward [`ACTIVITY_COL_MIN`] — a documented, panic-free
-/// edge). Saturating throughout, so a tiny terminal yields `0` rather than underflowing.
+/// one [`COLUMN_SPACING`] cell between each of the [`column_count`] columns, and every
+/// reserved column width ([`column_width`], which folds in the content-sized `service_w`).
+/// Both the reserve and the gap count are taken over [`visible_columns`], the same set
+/// [`render_list`] builds its `widths` from — so a narrow terminal budgets for six columns
+/// exactly when the table draws six. The table lays out edge-to-edge (no outer frame), so
+/// the full `term_w` is budgeted. Because `Activity` is the **sole** `Constraint::Min`
+/// column and every other column is a fixed `Constraint::Length`, ratatui resolves it to
+/// exactly this remainder on any terminal wide enough for the budget (a narrower terminal
+/// squeezes columns toward [`ACTIVITY_COL_MIN`] — a documented, panic-free edge).
+/// Saturating throughout, so a tiny terminal yields `0` rather than underflowing.
 /// **Pure** — unit-tested (and calibrated against a real `TestBackend` render) without a
 /// terminal.
 fn activity_col_width(term_w: u16, service_w: u16) -> usize {
-    let fixed_cols = INDEX_COL_WIDTH
-        + STATE_COL_WIDTH
-        + TRIGGER_COL_WIDTH
-        + RUNS_COL_WIDTH
-        + FAILS_COL_WIDTH
-        + ELAPSED_COL_WIDTH;
-    let spacing = COLUMN_SPACING * (COLUMN_COUNT - 1);
+    let fixed_cols = visible_columns(term_w)
+        .filter_map(|c| column_width(c, service_w))
+        .fold(0, u16::saturating_add);
+    let spacing = COLUMN_SPACING * column_count(term_w).saturating_sub(1);
     let reserved = SELECTION_MARKER_WIDTH
         .saturating_add(spacing)
-        .saturating_add(fixed_cols)
-        .saturating_add(service_w);
+        .saturating_add(fixed_cols);
     term_w.saturating_sub(reserved) as usize
 }
 
@@ -2418,9 +2495,9 @@ mod tests {
         );
         // The `Errors` header must itself fit the column, or the title clips instead.
         assert!(
-            COLUMN_HEADERS[5].chars().count() as u16 <= FAILS_COL_WIDTH,
+            Column::Errors.label().chars().count() as u16 <= FAILS_COL_WIDTH,
             "the {:?} header must fit FAILS_COL_WIDTH ({FAILS_COL_WIDTH})",
-            COLUMN_HEADERS[5],
+            Column::Errors.label(),
         );
     }
 
@@ -2626,7 +2703,7 @@ mod tests {
             + FAILS_COL_WIDTH
             + ELAPSED_COL_WIDTH;
         let reserved =
-            SELECTION_MARKER_WIDTH + COLUMN_SPACING * (COLUMN_COUNT - 1) + fixed + service_w;
+            SELECTION_MARKER_WIDTH + COLUMN_SPACING * (column_count(120) - 1) + fixed + service_w;
         assert_eq!(
             activity_col_width(120, service_w),
             (120 - reserved) as usize,
@@ -2640,6 +2717,61 @@ mod tests {
             activity_col_width(10, service_w),
             0,
             "a tiny terminal saturates to 0"
+        );
+    }
+
+    #[test]
+    fn wide_terminal_keeps_every_column() {
+        // Above the boundary nothing moves. The `Activity` budget is checked against the
+        // eight-column formula spelled out longhand — the literal the folded
+        // `visible_columns` arithmetic replaced — so the two can be compared, not assumed
+        // equal. The 100/140/300-column render tests are the regression net for the bytes.
+        assert!(
+            visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER),
+            "one cell above the boundary every column is visible"
+        );
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 8);
+
+        let fixed = INDEX_COL_WIDTH
+            + STATE_COL_WIDTH
+            + TRIGGER_COL_WIDTH
+            + RUNS_COL_WIDTH
+            + FAILS_COL_WIDTH
+            + ELAPSED_COL_WIDTH;
+        for term_w in [87u16, 100, 140, 300] {
+            for service_w in [SERVICE_COL_MIN, 16, SERVICE_COL_MAX] {
+                let reserved = SELECTION_MARKER_WIDTH + COLUMN_SPACING * 7 + fixed + service_w;
+                assert_eq!(
+                    activity_col_width(term_w, service_w),
+                    term_w.saturating_sub(reserved) as usize,
+                    "the wide budget at {term_w}×{service_w} is today's eight-column formula"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_activity_clears_its_floor_at_every_service_width() {
+        // The assertion that would have caught the starvation bug: at the boundary the
+        // narrow layout leaves the flex sink above its floor for *every* name length — the
+        // worst case (`SERVICE_COL_MAX`) still resolves 17 cells.
+        for service_w in SERVICE_COL_MIN..=SERVICE_COL_MAX {
+            let cells = activity_col_width(NARROW_MAX_WIDTH, service_w);
+            assert!(
+                cells >= ACTIVITY_COL_MIN as usize,
+                "at {NARROW_MAX_WIDTH} cols a {service_w}-wide Service column leaves \
+                 Activity {cells} cells, below ACTIVITY_COL_MIN ({ACTIVITY_COL_MIN})"
+            );
+        }
+        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 17);
+
+        // And the counter-assertion that pins *why* the threshold is 86 rather than, say,
+        // 78: one cell wider the eight-column layout genuinely starves inside the 79–95
+        // band (4 cells, squeezed by ratatui). Widening the band is a second breakpoint —
+        // deliberately out of scope; this locks the boundary as a choice, not a guess.
+        assert!(
+            activity_col_width(NARROW_MAX_WIDTH + 1, SERVICE_COL_MAX) < ACTIVITY_COL_MIN as usize,
+            "86 is inside the starvation band on purpose"
         );
     }
 
@@ -2947,6 +3079,7 @@ mod tests {
                     render_list(
                         frame,
                         &view,
+                        w,
                         service_w,
                         &mut state,
                         RunState::Running,
@@ -3050,6 +3183,7 @@ mod tests {
                 render_list(
                     frame,
                     &view,
+                    WIDE,
                     service_w,
                     &mut state,
                     RunState::Running,
@@ -3108,6 +3242,7 @@ mod tests {
                 render_list(
                     frame,
                     &view,
+                    WIDE,
                     service_w,
                     &mut state,
                     RunState::Running,
@@ -3124,28 +3259,30 @@ mod tests {
         );
     }
 
+    /// Read buffer row `y` (0..w) into a String; the header row is ASCII, so a char
+    /// offset into it equals its terminal column.
+    fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
+        (0..w)
+            .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+            .collect()
+    }
+
+    /// The x-column where a given header label begins (its column is its byte offset for
+    /// ASCII), searching every row for the row that carries the column headers. The
+    /// header-row predicate holds in both column modes: `Service` and `Trigger` are visible
+    /// at every width.
+    fn header_x(buf: &ratatui::buffer::Buffer, w: u16, h: u16, label: &str) -> Option<usize> {
+        (0..h)
+            .map(|y| row_text(buf, y, w))
+            .find(|line| line.contains("Service") && line.contains("Trigger"))
+            .and_then(|line| line.find(label))
+    }
+
     #[test]
     fn service_column_does_not_stretch_with_terminal_width() {
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
-
-        // Read buffer row `y` (0..w) into a String; the header row is ASCII, so a char
-        // offset into it equals its terminal column.
-        fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
-            (0..w)
-                .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
-                .collect()
-        }
-
-        // The x-column where a given header label begins (its column is its byte offset for
-        // ASCII), searching every row for the row that carries the column headers.
-        fn header_x(buf: &ratatui::buffer::Buffer, w: u16, h: u16, label: &str) -> Option<usize> {
-            (0..h)
-                .map(|y| row_text(buf, y, w))
-                .find(|line| line.contains("Service") && line.contains("Trigger"))
-                .and_then(|line| line.find(label))
-        }
 
         let m = DashboardModel::seed(
             "afkd.conf",
@@ -3168,6 +3305,7 @@ mod tests {
                     render_list(
                         frame,
                         &view,
+                        w,
                         service_w,
                         &mut state,
                         RunState::Running,
@@ -3212,6 +3350,146 @@ mod tests {
         assert!(
             whole.contains("db"),
             "the second service name renders at 80 cols"
+        );
+    }
+
+    /// The rendered header row of the list at `w` columns.
+    fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
+        let terminal = render_list_buf(m, w, 24, false);
+        let buf = terminal.backend().buffer();
+        (0..24)
+            .map(|y| row_text(buf, y, w))
+            .find(|line| line.contains("Service") && line.contains("Trigger"))
+            .expect("the header row renders")
+    }
+
+    #[test]
+    fn narrow_terminal_hides_runs_and_errors() {
+        // The off-by-one is the feature, so both sides are pinned. First the pure set, where
+        // the inclusive boundary lives: 86 hides, 87 shows.
+        assert!(
+            visible_columns(NARROW_MAX_WIDTH).eq([
+                Column::Index,
+                Column::State,
+                Column::Service,
+                Column::Trigger,
+                Column::Activity,
+                Column::Elapsed,
+            ]),
+            "at the boundary the list is `# State Service Trigger Activity Elapsed`"
+        );
+        assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
+        assert_eq!(column_count(NARROW_MAX_WIDTH), 6);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 8);
+
+        // Then the header the table actually draws. The service is `svc`, so no body text
+        // can spell `Runs` or `Errors` and pass the check by accident.
+        let m = one_service_model();
+        let narrow = header_row(&m, NARROW_MAX_WIDTH);
+        for label in ["#", "State", "Service", "Trigger", "Activity", "Elapsed"] {
+            assert!(
+                narrow.contains(label),
+                "{label:?} renders at 86: {narrow:?}"
+            );
+        }
+        assert!(!narrow.contains("Runs"), "Runs is hidden at 86: {narrow:?}");
+        assert!(
+            !narrow.contains("Errors"),
+            "Errors is hidden at 86: {narrow:?}"
+        );
+
+        let wide = header_row(&m, NARROW_MAX_WIDTH + 1);
+        for label in COLUMN_ORDER.map(Column::label) {
+            assert!(wide.contains(label), "{label:?} renders at 87: {wide:?}");
+        }
+
+        // The sparkline ring is sized off `activity_col_width`, so the mode flip could in
+        // principle resize it. Confirmed, not assumed: both sides resolve well under the
+        // floor's 128-cell break-even (33 and 20 cells), so capacity is unchanged and
+        // `ring_capacity_for_grows_with_width`'s monotonicity survives the boundary.
+        assert_eq!(
+            ring_capacity_for(NARROW_MAX_WIDTH, SERVICE_COL_MIN),
+            ring_capacity_for(NARROW_MAX_WIDTH + 1, SERVICE_COL_MIN),
+            "the mode flip does not resize the sparkline ring"
+        );
+    }
+
+    #[test]
+    fn resolved_activity_width_matches_the_table_layout() {
+        // The drift guard, in *both* modes: the width `activity_col_width` budgets (and the
+        // sparkline is rendered against) must equal the width the table lays out. Measured
+        // from the header offsets — `Elapsed`'s x minus `Activity`'s, less the gap — not by
+        // counting sparkline glyphs: the lane is *built from* the budget, so a glyph count
+        // would happily agree with a wrong one. Updating only the `widths` array (or only
+        // the arithmetic) fails this symmetrically.
+        let m = one_service_model();
+        let service_w = service_col_width(&m);
+        for w in [NARROW_MAX_WIDTH, NARROW_MAX_WIDTH + 1] {
+            let terminal = render_list_buf(&m, w, 24, false);
+            let buf = terminal.backend().buffer();
+            let start = header_x(buf, w, 24, "Activity").expect("Activity header");
+            let end = header_x(buf, w, 24, "Elapsed").expect("Elapsed header");
+            let laid_out = end - start - COLUMN_SPACING as usize;
+            assert_eq!(
+                laid_out,
+                activity_col_width(w, service_w),
+                "at {w} cols the table lays out {laid_out} Activity cells"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_render_truncates_no_cell() {
+        use crate::model::{CardModel, DashboardModel};
+
+        // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column
+        // fails silently. At the boundary, with the longest Service column afkd allows, the
+        // name and every visible header must render in full.
+        const LONG: &str = "a_very_long_service_name"; // exactly SERVICE_COL_MAX cells
+        assert_eq!(LONG.chars().count() as u16, SERVICE_COL_MAX);
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(LONG, "manual", false)],
+        );
+        assert_eq!(service_col_width(&m), SERVICE_COL_MAX);
+        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 17);
+
+        let terminal = render_list_buf(&m, NARROW_MAX_WIDTH, 24, false);
+        let buf = terminal.backend().buffer();
+        let whole: String = (0..24)
+            .map(|y| row_text(buf, y, NARROW_MAX_WIDTH))
+            .collect();
+        assert!(whole.contains(LONG), "the full service name is not clipped");
+        for label in visible_columns(NARROW_MAX_WIDTH).map(Column::label) {
+            assert!(whole.contains(label), "the {label:?} header is not clipped");
+        }
+    }
+
+    #[test]
+    fn info_view_keeps_runs_and_failures_when_narrow() {
+        use crate::infoview::info_view;
+        use crate::model::UiIntent;
+        use ratatui::backend::TestBackend;
+
+        // The list-side hiding must not leak into the detail page — that non-lossiness is
+        // what licenses dropping the two columns. `info_view` takes no width at all, so one
+        // narrow render is proof for every terminal width.
+        let mut m = one_service_model();
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started).expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(NARROW_MAX_WIDTH, 24)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let whole: String = (0..24)
+            .map(|y| row_text(buf, y, NARROW_MAX_WIDTH))
+            .collect();
+        assert!(whole.contains("Runs"), "Runs stays on the info view at 86");
+        assert!(
+            whole.contains("Failures"),
+            "Failures stays on the info view at 86"
         );
     }
 
@@ -3266,6 +3544,7 @@ mod tests {
                     render_list(
                         frame,
                         &view,
+                        100,
                         service_w,
                         &mut state,
                         RunState::Running,
@@ -3406,7 +3685,7 @@ mod tests {
         state.select(if view.dormant { None } else { view.selected });
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, service_w, state, RunState::Running, color))
+            .draw(|frame| render_list(frame, &view, w, service_w, state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -3981,6 +4260,7 @@ mod tests {
                 render_list(
                     frame,
                     &view,
+                    w,
                     service_w,
                     &mut state,
                     RunState::Running,
