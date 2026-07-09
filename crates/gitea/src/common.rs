@@ -209,7 +209,7 @@ pub fn won_claim(issue: &Issue, me: &str) -> bool {
 /// Claim issue/PR `index` for `me`: assign + add the `afkd/claimed` label, then
 /// re-read and decide via [`won_claim`]. Returns whether we won. On a lost race
 /// the claim is released (remove the label by id + clear assignees) so the rival
-/// keeps it. The claim runs in the drive loop **before** `on_pick`.
+/// keeps it. The claim runs in the drive loop **before** `on_claim`.
 pub fn claim_issue(
     client: &dyn GiteaClient,
     repo: &Repo,

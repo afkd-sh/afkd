@@ -110,7 +110,7 @@ pub struct TrelloTrigger {
     settle: Duration,
     claim_lifetime: Duration,
     max_attempts: u32,
-    on_pick: Vec<LifecycleAction>,
+    on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     /// This process's claim owner identity.
@@ -168,7 +168,7 @@ impl TrelloTrigger {
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
             max_attempts: cfg.max_attempts.max(1),
-            on_pick: cfg.on_pick.clone(),
+            on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             owner: owner.into(),
@@ -286,10 +286,10 @@ impl TrelloTrigger {
             }
         };
         if wins_claim(&comments, &claim.id, self.claim_lifetime) {
-            // First claim of this card: narrate the win, then the on_pick
+            // First claim of this card: narrate the win, then the on_claim
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
-            self.apply_actions(&self.on_pick, &card);
+            self.apply_actions(&self.on_claim, &card);
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
             // just-posted claim is present but dropped by `is_afkd`; this
@@ -1030,7 +1030,7 @@ mod tests {
 
     fn cfg(
         max_attempts: u32,
-        on_pick: Vec<LifecycleAction>,
+        on_claim: Vec<LifecycleAction>,
         on_done: Vec<LifecycleAction>,
         on_fail: Vec<LifecycleAction>,
     ) -> BoardConfig {
@@ -1044,7 +1044,7 @@ mod tests {
             require_member: None,
             max_attempts,
             poll_interval: Duration::from_secs(10),
-            on_pick,
+            on_claim,
             on_done,
             on_fail,
         }
@@ -1620,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn claim_wins_runs_on_pick() {
+    fn claim_wins_runs_on_claim() {
         let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
@@ -1630,7 +1630,7 @@ mod tests {
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(!unit.claim_id.is_empty());
-        // on_pick moved the card into In Progress.
+        // on_claim moved the card into In Progress.
         assert!(h
             .board
             .actions()
@@ -1749,7 +1749,7 @@ mod tests {
     fn a_stop_during_the_settle_wait_releases_the_claim_and_claims_nothing() {
         // The settle wait after posting a claim is stop-aware: a stop flipped while we wait
         // abandons the attempt — our just-posted claim comment is deleted so the card is left
-        // unclaimed for the next run — and the poll claims nothing (no re-read, no on_pick).
+        // unclaimed for the next run — and the poll claims nothing (no re-read, no on_claim).
         let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
@@ -1766,10 +1766,10 @@ mod tests {
                 .any(|a| matches!(a, Action::DeleteComment { .. })),
             "the abandoned claim released its own comment, got {acts:?}"
         );
-        // The claim was never judged (no card_comments re-read), so on_pick never ran.
+        // The claim was never judged (no card_comments re-read), so on_claim never ran.
         assert!(
             !acts.iter().any(|a| matches!(a, Action::Move { .. })),
-            "an abandoned claim runs no on_pick lifecycle"
+            "an abandoned claim runs no on_claim lifecycle"
         );
     }
 
@@ -2557,7 +2557,7 @@ mod tests {
     #[test]
     fn a_won_claim_logs_a_friendly_line() {
         // Stretch: a won claim narrates a tagged line naming the card title,
-        // routed through the same sink, with no error signal. `on_pick` is empty
+        // routed through the same sink, with no error signal. `on_claim` is empty
         // here so the claim line is the only narration.
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1"); // title "Title"
@@ -2612,7 +2612,7 @@ mod tests {
 
     #[test]
     fn a_unit_panic_in_wind_down_is_swallowed_and_the_loop_polls_on() {
-        // `on_pick` moves the claimed card out of the pick list so the next poll
+        // `on_claim` moves the claimed card out of the pick list so the next poll
         // unambiguously claims `card2`.
         let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
@@ -2634,7 +2634,7 @@ mod tests {
         assert_eq!(next.card.id, "card2");
 
         // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
-        // panic message; no `fire_failed`. The on_pick success lines narrate on
+        // panic message; no `fire_failed`. The on_claim success lines narrate on
         // Stdout, so we count only the Stderr stream this test exercises.
         let errs = stderr_lines(&h);
         assert_eq!(errs.len(), 1);
@@ -2684,7 +2684,7 @@ mod tests {
         let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
-        // Filter to the diagnostic stream this test is about: the claimed/on_pick
+        // Filter to the diagnostic stream this test is about: the claimed/on_claim
         // success lines correctly narrate on Stdout (one per claim), so we count
         // only the single `afkd:` Stderr diagnostic the wind-down error produces.
         let errs = stderr_lines(&h);
@@ -2876,7 +2876,7 @@ mod tests {
         // The serialization lock: with the fan-out gone, two claimable cards over
         // two poll ticks are run STRICTLY sequentially — the first card's full
         // lifecycle (its on_done move to Review) lands before the second is even
-        // claimed (its on_pick move to In Progress). No `scope.spawn`, so the two
+        // claimed (its on_claim move to In Progress). No `scope.spawn`, so the two
         // units provably never overlap. Observed via the run order the runner
         // records AND the board action log's ordering.
         let h = Harness::new(
@@ -2914,7 +2914,7 @@ mod tests {
         assert_eq!(ran, vec!["card1".to_string(), "card2".to_string()]);
 
         // card1 completed (its on_done Review move) before card2 was claimed (its
-        // on_pick In Progress move) — the units never overlapped.
+        // on_claim In Progress move) — the units never overlapped.
         let acts = h.board.actions();
         let card1_done = acts
             .iter()
@@ -2923,7 +2923,7 @@ mod tests {
         let card2_started = acts
             .iter()
             .position(|a| matches!(a, Action::Move { card, list, .. } if card == "card2" && list == "In Progress"))
-            .expect("card2 reached on_pick");
+            .expect("card2 reached on_claim");
         assert!(
             card1_done < card2_started,
             "card1 must finish before card2 begins: {acts:?}"

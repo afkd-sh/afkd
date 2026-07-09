@@ -56,7 +56,7 @@ pub struct GitlabMrReviewTrigger {
     author_me: bool,
     poll_interval: Duration,
     max_attempts: u32,
-    on_pick: Vec<LifecycleAction>,
+    on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     scratch_root: PathBuf,
@@ -90,7 +90,7 @@ impl GitlabMrReviewTrigger {
             author_me: cfg.author_me,
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts.max(1),
-            on_pick: cfg.on_pick.clone(),
+            on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             scratch_root: scratch_root.into(),
@@ -186,7 +186,7 @@ impl GitlabMrReviewTrigger {
                     &self.project,
                     ItemKind::MergeRequest,
                     mr.iid,
-                    &self.on_pick,
+                    &self.on_claim,
                     me,
                 ) {
                     self.log_err(&e);
@@ -466,7 +466,7 @@ mod tests {
             author_me: true,
             max_attempts: 1,
             poll_interval: Duration::from_secs(60),
-            on_pick: vec![
+            on_claim: vec![
                 LifecycleAction::AssignMe,
                 LifecycleAction::LabelAdd("afkd::claimed".into()),
             ],
@@ -613,7 +613,7 @@ mod tests {
         let unit = h.trigger.poll(&me()).expect("claimed");
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
-        // The claim assigned us + labelled (on_pick), on the MR path.
+        // The claim assigned us + labelled (on_claim), on the MR path.
         assert!(h.client.actions().iter().any(|a| matches!(
             a,
             Action::Label { kind: ItemKind::MergeRequest, name, .. } if name == "afkd::claimed"
@@ -814,12 +814,12 @@ mod tests {
     }
 
     #[test]
-    fn an_on_pick_failure_is_logged_but_the_claim_proceeds() {
-        // `on_pick` runs after a won claim; a failure there is logged and swallowed —
-        // the unit is still taken on. Use an `on_pick` the claim itself does not
+    fn an_on_claim_failure_is_logged_but_the_claim_proceeds() {
+        // `on_claim` runs after a won claim; a failure there is logged and swallowed —
+        // the unit is still taken on. Use an `on_claim` the claim itself does not
         // perform (`close`) and fail that stage.
         let mut cfg = cfg("group/widgets");
-        cfg.on_pick = vec![LifecycleAction::Close];
+        cfg.on_claim = vec![LifecycleAction::Close];
         let mut h = Harness::new(cfg, 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(unit.iid, 7);
         assert!(
             sink.joined().contains("mock failure"),
-            "the on_pick failure was diagnosed"
+            "the on_claim failure was diagnosed"
         );
     }
 

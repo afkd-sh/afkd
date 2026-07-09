@@ -4,7 +4,7 @@
 //! It polls a repository (or an org's repositories) through the mockable
 //! [`GiteaClient`] seam for issues that are **open** and carry the configured
 //! **source label**, claims one via the native assignee + `afkd/claimed`-label
-//! claim (the race-detecting `PATCH` + re-read runs here, before `on_pick`), and
+//! claim (the race-detecting `PATCH` + re-read runs here, before `on_claim`), and
 //! runs it to completion inline before polling again — strictly one issue at a
 //! time, no fan-out. Its logic — eligibility, the claim, lifecycle reflection — is
 //! unit-tested with **no network** by driving it against
@@ -74,7 +74,7 @@ pub struct GiteaIssueTrigger {
     source_label: String,
     poll_interval: Duration,
     max_attempts: u32,
-    on_pick: Vec<LifecycleAction>,
+    on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     /// Actions run when a unit **parks** awaiting human input (the clarification
@@ -133,7 +133,7 @@ impl GiteaIssueTrigger {
             source_label: cfg.source_label.clone(),
             poll_interval: cfg.poll_interval,
             max_attempts: cfg.max_attempts.max(1),
-            on_pick: cfg.on_pick.clone(),
+            on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             on_needs_input: cfg.on_needs_input.clone(),
@@ -267,8 +267,8 @@ impl GiteaIssueTrigger {
                             me,
                         );
                     }
-                    // First claim of this issue: on_pick runs now.
-                    self.apply(&repo, issue.number, &self.on_pick, me);
+                    // First claim of this issue: on_claim runs now.
+                    self.apply(&repo, issue.number, &self.on_claim, me);
                     return Ok(Some(Unit {
                         repo,
                         number: issue.number,
@@ -631,7 +631,7 @@ mod tests {
     fn cfg(
         repo: &str,
         max_attempts: u32,
-        on_pick: Vec<LifecycleAction>,
+        on_claim: Vec<LifecycleAction>,
         on_done: Vec<LifecycleAction>,
         on_fail: Vec<LifecycleAction>,
     ) -> GiteaConfig {
@@ -644,7 +644,7 @@ mod tests {
             author_me: false,
             max_attempts,
             poll_interval: Duration::from_secs(30),
-            on_pick,
+            on_claim,
             on_done,
             on_fail,
             on_needs_input: Vec::new(),
@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn claim_runs_on_pick_assign_and_label() {
+    fn claim_runs_on_claim_assign_and_label() {
         let h = Harness::new(
             cfg(
                 "acme/widgets",
@@ -1362,10 +1362,10 @@ mod tests {
     }
 
     #[test]
-    fn an_on_pick_failure_is_logged_but_the_issue_is_still_taken_on() {
-        // `on_pick` runs after a won claim; a failure there is logged and swallowed,
+    fn an_on_claim_failure_is_logged_but_the_issue_is_still_taken_on() {
+        // `on_claim` runs after a won claim; a failure there is logged and swallowed,
         // and the unit is still returned (the claim is not rolled back). Use a
-        // `close` on_pick the claim itself does not perform and fail that stage.
+        // `close` on_claim the claim itself does not perform and fail that stage.
         let h = Harness::new(
             cfg(
                 "acme/widgets",

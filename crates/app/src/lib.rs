@@ -2635,7 +2635,7 @@ mod tests {
                 board "https://trello.com/b/X/y"
                 api_key "k"
                 token "t"
-                on_pick { add_member self }
+                on_claim { add_member self }
                 on_done { add_member "self" }
                 on_fail { add_member "marisa" }
               }
@@ -2645,7 +2645,7 @@ mod tests {
         );
         let board = afkd_trello::board_config(&cfg.services[0].trigger.settings).expect("valid");
         let want_self = vec![LifecycleAction::AddMember(MemberRef::SelfMember)];
-        assert_eq!(board.on_pick, want_self);
+        assert_eq!(board.on_claim, want_self);
         assert_eq!(board.on_done, want_self);
         assert_eq!(
             board.on_fail,
@@ -2699,7 +2699,7 @@ mod tests {
                 board "https://trello.com/b/X/y"
                 api_key "k"
                 token "t"
-                on_pick { move_to "In Progress" }
+                on_claim { move_to "In Progress" }
               }
               on_trigger { run_cmd "a" }
             }
@@ -2781,7 +2781,7 @@ mod tests {
                 repo "acme/widgets"
                 token "PAT"
                 source_label "afkd/ready"
-                on_pick { assign_me; label_add "afkd/claimed" }
+                on_claim { assign_me; label_add "afkd/claimed" }
                 on_done { close }
               }
               on_trigger { run_cmd "a" }
@@ -2870,7 +2870,7 @@ mod tests {
                 project "group/widgets"
                 token "PAT"
                 source_label "afkd::ready"
-                on_pick { assign_me; label_add "afkd::claimed" }
+                on_claim { assign_me; label_add "afkd::claimed" }
                 on_done { close }
               }
               on_trigger { run_cmd "a" }
@@ -2907,7 +2907,7 @@ mod tests {
                 repo "acme/widgets"
                 token "PAT"
                 source_label "afkd/ready"
-                on_pick { assign_me; label_add "afkd/claimed" }
+                on_claim { assign_me; label_add "afkd/claimed" }
                 on_done { close }
               }
               on_trigger { run_cmd "a" }

@@ -181,7 +181,7 @@ fn trigger_pick_runs_agent_that_posts_a_skill_comment() {
     }
     let forge = forge();
     let stub = stub_claude_dir(COMMENT);
-    let dir = dir_for_pipeline(&forge, r#"on_pick { assign_me }"#, RUN_AGENT_BODY);
+    let dir = dir_for_pipeline(&forge, r#"on_claim { assign_me }"#, RUN_AGENT_BODY);
 
     let out = run_pipeline(dir.path(), stub.path(), DONE);
 
@@ -211,7 +211,7 @@ fn agent_skill_reply_marks_the_round_done() {
     let stub = stub_claude_dir(COMMENT);
     let dir = dir_for_pipeline(
         &forge,
-        r#"on_pick { assign_me } on_done { close }"#,
+        r#"on_claim { assign_me } on_done { close }"#,
         RUN_AGENT_BODY,
     );
 
@@ -245,7 +245,7 @@ fn run_agent_runs_to_completion_and_the_sequence_proceeds() {
     let forge = forge();
     let stub = stub_claude_dir(COMMENT);
     let body = r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "echo proceeded > after.txt"; run_cmd "touch done.marker" }"#;
-    let dir = dir_for_pipeline(&forge, r#"on_pick { assign_me }"#, body);
+    let dir = dir_for_pipeline(&forge, r#"on_claim { assign_me }"#, body);
 
     let out = run_pipeline(dir.path(), stub.path(), DONE);
 

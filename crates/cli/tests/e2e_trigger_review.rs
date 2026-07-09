@@ -34,7 +34,7 @@ use common::*;
 
 /// The base config for a gitea-PR-review-triggered service rooted at `dir`, polling
 /// the loopback `forge` every 100 ms for the bot's own open PRs (`author_me`), with
-/// the given `on_pick`/`on_done`/`on_fail` blocks and `on_trigger` body.
+/// the given `on_claim`/`on_done`/`on_fail` blocks and `on_trigger` body.
 fn gitea_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str) -> String {
     format!(
         r#"
@@ -241,7 +241,7 @@ fn gitea_pr_review_claims_an_eligible_pr_and_runs_it() {
     let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
     let dir = dir_for_review(
         &forge,
-        r#"on_pick { assign_me }"#,
+        r#"on_claim { assign_me }"#,
         GUARDED_BODY,
         gitea_review_config,
     );
@@ -268,7 +268,7 @@ fn github_pr_review_claims_an_eligible_pr_and_runs_it() {
     let forge = github_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
     let dir = dir_for_review(
         &forge,
-        r#"on_pick { assign_me }"#,
+        r#"on_claim { assign_me }"#,
         GUARDED_BODY,
         github_review_config,
     );
@@ -295,7 +295,7 @@ fn gitlab_mr_review_claims_an_eligible_mr_and_runs_it() {
     let forge = gitlab_forge(GITLAB_OPEN_MR, GITLAB_HUMAN_NOTE, GITLAB_WON_REREAD);
     let dir = dir_for_review(
         &forge,
-        r#"on_pick { assign_me }"#,
+        r#"on_claim { assign_me }"#,
         GUARDED_BODY,
         gitlab_review_config,
     );
@@ -372,7 +372,7 @@ fn pr_review_lost_claim_releases_and_does_not_fire() {
     let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_RIVAL_REREAD);
     let dir = dir_for_review(
         &forge,
-        r#"on_pick { assign_me }"#,
+        r#"on_claim { assign_me }"#,
         GUARDED_BODY,
         gitea_review_config,
     );

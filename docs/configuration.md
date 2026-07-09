@@ -337,11 +337,11 @@ the provider layer.
 | `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`                          |
-| `on_pick`       | `{ <actions> }`      | card-lifecycle actions when work starts |
+| `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
 | `on_done`       | `{ <actions> }`      | card-lifecycle actions when work finishes |
 | `on_fail`       | `{ <actions> }`      | card-lifecycle actions when work fails |
 
-The actions inside an `on_pick` / `on_done` / `on_fail` block are:
+The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 
 | Action                              | Effect                                  |
 |-------------------------------------|-----------------------------------------|
@@ -369,7 +369,7 @@ trigger trello {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_pick { move_to "In Progress" { at top } }
+  on_claim { move_to "In Progress" { at top } }
   on_done { move_to "Review"      { at top } }
   on_fail { move_to "Backlog"     { at bottom } }
 }
@@ -390,7 +390,7 @@ provider trigger; its token stays in the provider layer.
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`)         |
-| `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
 | `on_needs_input`| `{ <actions> }`   | optional extras when a run parks for a reply       |
@@ -402,7 +402,7 @@ issue's *claim* — its assignee, labels, and state. Opening the PR and posting 
 reply comment are the **agent's** job, done through the bundled `gitea` skill
 (see [Skills](#skills)), not through lifecycle verbs.
 
-The actions inside an `on_pick` / `on_done` / `on_fail` block are a different
+The actions inside an `on_claim` / `on_done` / `on_fail` block are a different
 vocabulary from trello's — they act through Gitea's native primitives:
 
 | Action                  | Effect                                  |
@@ -425,7 +425,7 @@ trigger gitea {
   repo     "acme/widgets"
   token    "REPLACE_ME"
 
-  on_pick { assign_me; label_add "afkd/working" }
+  on_claim { assign_me; label_add "afkd/working" }
   on_done { label_remove "afkd/working"; close }
   on_fail { label_remove "afkd/working"; unassign }
 }
@@ -511,7 +511,7 @@ shared forge abstraction (ADR-0041).
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s`                                      |
-| `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
 
@@ -535,7 +535,7 @@ trigger gitlab {
   project  "group/widgets"
   token    "REPLACE_ME"
 
-  on_pick { assign_me; label_add "afkd::working" }
+  on_claim { assign_me; label_add "afkd::working" }
   on_done { label_remove "afkd::working"; close }
   on_fail { label_remove "afkd::working"; unassign }
 }
@@ -582,7 +582,7 @@ stays in the provider layer. Independent of the Gitea provider (ADR-0041).
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s`                                      |
-| `on_pick`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
+| `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
 
@@ -605,7 +605,7 @@ trigger github {
   repo  "acme/widgets"
   token "REPLACE_ME"
 
-  on_pick { assign_me; label_add "afkd/working" }
+  on_claim { assign_me; label_add "afkd/working" }
   on_done { label_remove "afkd/working"; close }
   on_fail { label_remove "afkd/working"; unassign }
 }

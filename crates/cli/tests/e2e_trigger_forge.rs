@@ -31,7 +31,7 @@ use common::*;
 
 /// The base config for a gitea-triggered service rooted at `dir`, polling the
 /// loopback `forge` every 100 ms for `afkd/ready` issues, with the given
-/// `on_pick`/`on_done`/`on_fail` blocks and `on_trigger` body.
+/// `on_claim`/`on_done`/`on_fail` blocks and `on_trigger` body.
 fn gitea_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str) -> String {
     format!(
         r#"
@@ -132,7 +132,7 @@ fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
 #[test]
 fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = forge_with(ELIGIBLE);
-    let dir = dir_for_gitea(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     let out = run_observing(dir.path(), DONE);
 
@@ -148,15 +148,15 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
     );
 }
 
-/// Move-on-start: the `on_pick { label_add }` claim reflection posts the claimed
+/// Move-on-start: the `on_claim { label_add }` claim reflection posts the claimed
 /// label to the issue before the steps run — observed as a captured `POST` to the
 /// issue's labels endpoint, alongside the produced marker.
 #[test]
-fn gitea_on_pick_labels_the_issue_before_the_steps_run() {
+fn gitea_on_claim_labels_the_issue_before_the_steps_run() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(
         &forge,
-        r#"on_pick { assign_me; label_add "afkd/claimed" }"#,
+        r#"on_claim { assign_me; label_add "afkd/claimed" }"#,
         GUARDED_BODY,
     );
 
@@ -165,7 +165,7 @@ fn gitea_on_pick_labels_the_issue_before_the_steps_run() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
-        "on_pick added the claimed label to the issue"
+        "on_claim added the claimed label to the issue"
     );
 }
 
@@ -264,13 +264,13 @@ fn gitea_already_claimed_issue_is_skipped() {
 /// labels/1`** (the claimed-label removal; no other lifecycle block emits it). A bare
 /// `"assignees":[]` PATCH would *not* discriminate — the `on_fail { unassign }` test
 /// above asserts that identical body. So this test pins: marker **absent** (a lost claim
-/// returns `false`, so no `on_pick`/`on_trigger` runs) **and** the release DELETE seen
+/// returns `false`, so no `on_claim`/`on_trigger` runs) **and** the release DELETE seen
 /// **and** the claim was attempted (PATCH `bot`) then re-read (GET) — proving it reached
 /// and lost the race, not that nothing ran.
 #[test]
 fn gitea_lost_claim_releases_and_does_not_fire() {
     let forge = forge_reread(ELIGIBLE, RIVAL_REREAD);
-    let dir = dir_for_gitea(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     // A lost claim never fires, so the guarded marker stays absent through the window.
     let out = expect_no_fire(dir.path(), DONE);
@@ -300,7 +300,7 @@ fn gitea_lost_claim_releases_and_does_not_fire() {
 /// The first `run_cmd` stands in for the agent's ask (no worker provider is
 /// reachable hermetically); what follows it is the multi-step workflow gate exactly
 /// as `docs/configuration.md` teaches it. The park's positive signature is the
-/// `DELETE /issues/1/labels/1` releasing the claim: with `on_pick { assign_me }` and
+/// `DELETE /issues/1/labels/1` releasing the claim: with `on_claim { assign_me }` and
 /// no `on_fail` block, nothing else on this path removes a label by id (the claim
 /// was won, so `claim_issue` never releases).
 ///
@@ -317,7 +317,7 @@ fn gitea_in_worktree_ask_parks_the_issue() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(
         &forge,
-        r#"on_pick { assign_me }"#,
+        r#"on_claim { assign_me }"#,
         r#"in_worktree HEAD {
              run_cmd "touch $AFKD_SCRATCH_DIR/needs-input"
              if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
@@ -612,7 +612,7 @@ fn github_forge_with(issue_list: &str) -> Loopback {
 #[test]
 fn github_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = github_forge_with(GH_ELIGIBLE);
-    let dir = dir_for_github(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_github(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     let out = run_observing(dir.path(), DONE);
 
@@ -635,7 +635,7 @@ fn github_poll_claims_an_eligible_issue_and_runs_it() {
 #[test]
 fn github_lost_claim_releases_and_does_not_fire() {
     let forge = github_forge_reread(GH_ELIGIBLE, GH_RIVAL_REREAD);
-    let dir = dir_for_github(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_github(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     // A lost claim never fires, so the guarded marker stays absent through the window.
     let out = expect_no_fire(dir.path(), DONE);
@@ -753,7 +753,7 @@ fn wait_saw_body(forge: &Loopback, method: &str, path: &str, body: &str, budget:
 #[test]
 fn gitlab_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = gitlab_forge_with(GL_ELIGIBLE);
-    let dir = dir_for_gitlab(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitlab(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     let out = run_observing(dir.path(), DONE);
 
@@ -777,7 +777,7 @@ fn gitlab_poll_claims_an_eligible_issue_and_runs_it() {
 #[test]
 fn gitlab_lost_claim_releases_and_does_not_fire() {
     let forge = gitlab_forge_reread(GL_ELIGIBLE, GL_RIVAL_REREAD);
-    let dir = dir_for_gitlab(&forge, r#"on_pick { assign_me }"#, GUARDED_BODY);
+    let dir = dir_for_gitlab(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
     // A lost claim never fires, so the guarded marker stays absent through the window.
     let out = expect_no_fire(dir.path(), DONE);

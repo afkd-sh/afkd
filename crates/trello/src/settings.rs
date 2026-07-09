@@ -102,7 +102,7 @@ pub struct BoardConfig {
     /// How often the board is polled; defaults to ten seconds.
     pub poll_interval: Duration,
     /// Actions performed (in order) when work on a card begins.
-    pub on_pick: Vec<LifecycleAction>,
+    pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a card's work finishes successfully.
     pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a card's work fails.
@@ -125,7 +125,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("require_member", &self.require_member)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
-            .field("on_pick", &self.on_pick)
+            .field("on_claim", &self.on_claim)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
             .finish()
@@ -143,7 +143,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "require_member",
     "max_attempts",
     "poll_interval",
-    "on_pick",
+    "on_claim",
     "on_done",
     "on_fail",
 ];
@@ -181,7 +181,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         require_member: parse_require_member(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
-        on_pick: parse_actions(settings.block("on_pick"))?,
+        on_claim: parse_actions(settings.block("on_claim"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
     };
@@ -469,7 +469,7 @@ mod tests {
             [
                 creds(),
                 vec![
-                    block("on_pick", vec![scalar("add_member", "self")]),
+                    block("on_claim", vec![scalar("add_member", "self")]),
                     block("on_fail", vec![scalar("add_member", "marisa")]),
                 ],
             ]
@@ -477,7 +477,7 @@ mod tests {
         ))
         .expect("valid");
         assert_eq!(
-            cfg.on_pick,
+            cfg.on_claim,
             vec![LifecycleAction::AddMember(MemberRef::SelfMember)]
         );
         assert_eq!(
@@ -547,7 +547,7 @@ mod tests {
         let cfg = board_config(&SettingsTree::from_entries(creds())).expect("valid");
         assert_eq!(cfg.max_attempts, 1);
         assert_eq!(cfg.poll_interval, Duration::from_secs(10));
-        assert!(cfg.on_pick.is_empty());
+        assert!(cfg.on_claim.is_empty());
     }
 
     #[test]
@@ -599,7 +599,7 @@ mod tests {
             [
                 creds(),
                 vec![block(
-                    "on_pick",
+                    "on_claim",
                     vec![move_to("In Progress", Some("bottom"))],
                 )],
             ]
@@ -607,7 +607,7 @@ mod tests {
         ))
         .expect("valid");
         assert_eq!(
-            cfg.on_pick,
+            cfg.on_claim,
             vec![LifecycleAction::MoveTo {
                 list: "In Progress".into(),
                 position: ListPosition::Bottom,
@@ -672,12 +672,13 @@ mod tests {
 
     #[test]
     fn retired_lifecycle_keys_are_rejected_without_an_alias() {
-        // The pick/done hooks were hard-renamed (from the pre-rename `start`/
-        // `finish` verbs) with no back-compat alias, so feeding a retired key
-        // must now fault as unknown rather than be silently accepted. The legacy
-        // names are assembled from fragments so the retired tokens do not survive
-        // literally in the tree (keeping it grep-clean).
-        for verb in ["start", "finish"] {
+        // The claim/done hooks were hard-renamed (from the `start`/`finish`
+        // verbs, and `claim` again from `pick`) with no back-compat alias, so
+        // feeding a retired key must now fault as unknown rather than be
+        // silently accepted. The legacy names are assembled from fragments so
+        // the retired tokens do not survive literally in the tree (keeping it
+        // grep-clean).
+        for verb in ["start", "finish", "pick"] {
             let retired = format!("on_{verb}");
             let err = board_config(&SettingsTree::from_entries(vec![block(&retired, vec![])]))
                 .unwrap_err();
@@ -685,13 +686,14 @@ mod tests {
                 err.key, retired,
                 "retired lifecycle key should be unknown: {retired}"
             );
+            assert!(err.problem.contains("unknown setting"), "{}", err.problem);
         }
     }
 
     #[test]
     fn unknown_lifecycle_action_is_rejected() {
         let err = board_config(&SettingsTree::from_entries(vec![block(
-            "on_pick",
+            "on_claim",
             vec![flag("teleport")],
         )]))
         .unwrap_err();

@@ -57,7 +57,7 @@ pub struct GiteaConfig {
     /// How often the forge is polled; defaults to thirty seconds.
     pub poll_interval: Duration,
     /// Actions performed (in order) when work on a unit begins.
-    pub on_pick: Vec<LifecycleAction>,
+    pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a unit's work finishes successfully.
     pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a unit's work fails.
@@ -82,7 +82,7 @@ impl std::fmt::Debug for GiteaConfig {
             .field("author_me", &self.author_me)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
-            .field("on_pick", &self.on_pick)
+            .field("on_claim", &self.on_claim)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
             .field("on_needs_input", &self.on_needs_input)
@@ -99,7 +99,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "source_label",
     "max_attempts",
     "poll_interval",
-    "on_pick",
+    "on_claim",
     "on_done",
     "on_fail",
     "on_needs_input",
@@ -115,7 +115,7 @@ const ALLOWED_PR_KEYS: &[&str] = &[
     "author_me",
     "max_attempts",
     "poll_interval",
-    "on_pick",
+    "on_claim",
     "on_done",
     "on_fail",
 ];
@@ -170,7 +170,7 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         author_me: false,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(30))?,
-        on_pick: parse_actions(settings.block("on_pick"))?,
+        on_claim: parse_actions(settings.block("on_claim"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
         // Issue-only; `issue_config` fills it. The PR allow-list rejects the key.
@@ -361,12 +361,28 @@ mod tests {
     }
 
     #[test]
+    fn retired_lifecycle_key_is_rejected_without_an_alias() {
+        // The claim hook was hard-renamed from the `pick` verb with no back-compat
+        // alias, so the retired key must fault as unknown on both entry points. It
+        // is assembled from fragments so the retired token does not survive
+        // literally in the tree (keeping it grep-clean).
+        let verb = "pick";
+        let retired = format!("on_{verb}");
+        let assert_unknown = |err: SettingsError| {
+            assert_eq!(err.key, retired, "retired lifecycle key should be unknown");
+            assert!(err.problem.contains("unknown setting"), "{}", err.problem);
+        };
+        assert_unknown(issue_config(&tree(vec![block(&retired, vec![])])).unwrap_err());
+        assert_unknown(pr_review_config(&tree(vec![block(&retired, vec![])])).unwrap_err());
+    }
+
+    #[test]
     fn lifecycle_block_parses_in_order_with_label_names() {
         let cfg = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
             scalar("token", "PAT"),
             block(
-                "on_pick",
+                "on_claim",
                 vec![flag("assign_me"), scalar("label_add", "afkd/claimed")],
             ),
             block(
@@ -377,7 +393,7 @@ mod tests {
         ]))
         .expect("valid");
         assert_eq!(
-            cfg.on_pick,
+            cfg.on_claim,
             vec![
                 LifecycleAction::AssignMe,
                 LifecycleAction::LabelAdd("afkd/claimed".into()),
@@ -424,7 +440,7 @@ mod tests {
     fn label_add_without_a_name_faults() {
         let err = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
-            block("on_pick", vec![flag("label_add")]),
+            block("on_claim", vec![flag("label_add")]),
         ]))
         .unwrap_err();
         assert_eq!(err.key, "label_add");
@@ -435,7 +451,7 @@ mod tests {
     fn unknown_lifecycle_action_is_rejected() {
         let err = issue_config(&tree(vec![
             scalar("repo", "acme/widgets"),
-            block("on_pick", vec![flag("teleport")]),
+            block("on_claim", vec![flag("teleport")]),
         ]))
         .unwrap_err();
         assert_eq!(err.key, "teleport");

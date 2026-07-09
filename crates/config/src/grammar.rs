@@ -4277,7 +4277,7 @@ mod tests {
                 source "addr"
                 batch 2
                 gap 45s
-                on_pick {
+                on_claim {
                   place "In Progress" { at top }
                 }
                 on_done {
@@ -4297,9 +4297,9 @@ mod tests {
 
         // A nested block whose entry carries a scalar value AND a block, kept as
         // separate parts (ADR-0007 §2.3 — no `to` fold).
-        let on_pick = t.settings.block("on_pick").expect("on_pick is a block");
-        assert_eq!(on_pick.scalar("place").unwrap(), "In Progress");
-        let place = on_pick.block("place").expect("place carries a block");
+        let on_claim = t.settings.block("on_claim").expect("on_claim is a block");
+        assert_eq!(on_claim.scalar("place").unwrap(), "In Progress");
+        let place = on_claim.block("place").expect("place carries a block");
         assert!(place.opt_scalar("to").is_none());
         assert_eq!(place.scalar("at").unwrap(), "top");
 

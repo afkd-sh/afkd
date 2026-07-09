@@ -52,7 +52,7 @@ fn forge_with(issue_list: &str) -> Forge {
 /// lifecycle actions and `max_attempts`.
 fn cfg(
     forge: &Forge,
-    on_pick: Vec<LifecycleAction>,
+    on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     max_attempts: u32,
@@ -66,7 +66,7 @@ fn cfg(
         author_me: false,
         max_attempts,
         poll_interval: Duration::from_millis(1),
-        on_pick,
+        on_claim,
         on_done,
         on_fail,
         on_needs_input: Vec::new(),
@@ -124,7 +124,7 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
 }
 
 #[test]
-fn on_pick_posts_the_assignee_and_the_claimed_label() {
+fn on_claim_posts_the_assignee_and_the_claimed_label() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(
         &forge,
@@ -143,11 +143,11 @@ fn on_pick_posts_the_assignee_and_the_claimed_label() {
 
     assert!(
         forge.saw_body("PATCH", "/issues/1", "bot"),
-        "on_pick assigned the bot"
+        "on_claim assigned the bot"
     );
     assert!(
         forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
-        "on_pick posted the claimed label"
+        "on_claim posted the claimed label"
     );
 }
 
