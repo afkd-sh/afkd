@@ -51,8 +51,8 @@ mod warning;
 pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
-    variant_name, Agent, AgentOverride, Config, EnvBinding, LifecycleAction, LifecycleTarget,
-    Prompt, Sandbox, Service, SparklineStyleSetting, Step, Trigger, Workflow,
+    variant_name, Agent, AgentOverride, Config, EnvBinding, Guard, LifecycleAction,
+    LifecycleTarget, Prompt, Sandbox, Service, SparklineStyleSetting, Step, Trigger, Workflow,
 };
 pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};

@@ -94,9 +94,10 @@ flowchart LR
 - **Supervise long-lived background processes.** Launch a dev server or a watcher
   with `run_cmd { detached true }` — afkd fires it and returns immediately, then
   probes and reaps it across the service lifecycle.
-- **Real control flow.** Branch and bail out with `if` / `if not` / `else` and
-  abort a run explicitly with `fail` — so a workflow can react to what actually
-  happened, not just march forward.
+- **Real control flow.** Branch and bail out with `if` / `else`, guard on boolean
+  expressions (`&&`, `||`, `not`, parens — short-circuiting), and abort a run
+  explicitly with `fail` — so a workflow can react to what actually happened, not
+  just march forward.
 - Much of afkd's own roadmap is driven by a Trello board: a service polls a list,
   runs a critique-gated workflow per card, and hands finished work to a human for
   review.

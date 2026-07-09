@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use afkd_config::{Agent, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow};
+use afkd_config::{Agent, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow};
 
 use crate::clock::Clock;
 use crate::command::{CommandRunner, CommandStatus};
@@ -166,7 +166,7 @@ fn step_label(step: &Step) -> &'static str {
     }
 }
 
-/// How an `if` guard renders on the `[if] <guard> -> …` decision line
+/// How a single guard **leaf** renders on the `[if] <guard> -> …` decision line
 /// (ADR-0033 §2). A `run_cmd` guard shows its command verbatim; a typed
 /// filesystem-verb guard shows `<verb> <path>`. Any other (non-command) step
 /// falls back to its label — the grammar never produces one, but the match stays
@@ -180,6 +180,50 @@ fn guard_display(step: &Step) -> String {
         Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
         Step::CreateDir { path, .. } => format!("create_dir {path}"),
         other => step_label(other).to_string(),
+    }
+}
+
+/// A guard node's binding power, for [`guard_label`]'s parenthesization.
+fn guard_precedence(guard: &Guard) -> u8 {
+    match guard {
+        Guard::Or(..) => 1,
+        Guard::And(..) => 2,
+        Guard::Not(_) => 3,
+        Guard::Cmd(_) => 4,
+    }
+}
+
+/// How a whole guard expression renders on the `[if] <guard> -> …` decision line
+/// (ADR-0053 §7). Precedence-aware: a child that binds *looser* than its parent is
+/// parenthesized, so the label re-parses to the same tree — `a && not b`,
+/// `not (a || b)`, `(a || b) && c`, `not not a`.
+///
+/// The rendering is lossy for one shape, deliberately: a `run_cmd` leaf whose
+/// command text contains `&&` shows that `&&` verbatim, indistinguishable from the
+/// operator. Quoting every leaf would churn every existing `[if] <cmd> -> …` line.
+fn guard_label(guard: &Guard) -> String {
+    // Wrap a child in parens when it binds looser than the parent context. `not`'s
+    // operand and both `&&`/`||` operands share this rule; left-associativity means
+    // an equal-precedence *right* operand also needs parens, but the grammar never
+    // builds one (`a && (b && c)` is unreachable), so equal precedence never wraps.
+    fn child(guard: &Guard, parent: u8) -> String {
+        if guard_precedence(guard) < parent {
+            format!("({})", guard_label(guard))
+        } else {
+            guard_label(guard)
+        }
+    }
+    match guard {
+        Guard::Cmd(step) => guard_display(step),
+        Guard::Not(inner) => format!("not {}", child(inner, guard_precedence(guard))),
+        Guard::And(lhs, rhs) => {
+            let p = guard_precedence(guard);
+            format!("{} && {}", child(lhs, p), child(rhs, p))
+        }
+        Guard::Or(lhs, rhs) => {
+            let p = guard_precedence(guard);
+            format!("{} || {}", child(lhs, p), child(rhs, p))
+        }
     }
 }
 
@@ -311,6 +355,25 @@ impl<'a> Interpreter<'a> {
                 LogStream::Stderr,
                 &format!("{} {text}", narrate::tag(tag_label)),
             );
+        }
+    }
+
+    /// Evaluate a guard expression to a plain `bool` (ADR-0053 §6).
+    ///
+    /// A `Cmd` leaf runs and collapses to its truthiness — `Proceed` ⇒ true, a
+    /// `Fault`/`Break` ⇒ false — so a faulting leaf *anywhere* in the expression
+    /// reads as false and never aborts the run (the ADR-0033/0039 collapse). Its
+    /// `Flow::cost` is dropped: guard leaves are commands, which cost nothing.
+    ///
+    /// `And`/`Or` are Rust's own `&&`/`||`, which **is** the short-circuit: a
+    /// side-effecting right operand runs only when the left leaves the outcome
+    /// undecided.
+    fn eval_guard(&self, guard: &Guard, ctx: &RunContext) -> bool {
+        match guard {
+            Guard::Cmd(step) => matches!(self.step_flow(step, ctx).signal, Signal::Proceed),
+            Guard::Not(inner) => !self.eval_guard(inner, ctx),
+            Guard::And(lhs, rhs) => self.eval_guard(lhs, ctx) && self.eval_guard(rhs, ctx),
+            Guard::Or(lhs, rhs) => self.eval_guard(lhs, ctx) || self.eval_guard(rhs, ctx),
         }
     }
 
@@ -833,26 +896,21 @@ impl<'a> Interpreter<'a> {
             }
             Step::If {
                 guard,
-                negate,
                 body,
                 else_body,
             } => {
-                // Evaluate the guard command **once** for truthiness (ADR-0033 §2,
-                // ADR-0039): Proceed => the guard holds; a guard Fault/Break reads as
-                // a *false* condition (the conditional swallows it). `negate` (a
-                // leading `not`) flips that test. When the resolved test is true the
+                // Evaluate the guard expression for truthiness (ADR-0033 §2,
+                // ADR-0039, ADR-0053): each leaf runs, Proceed => it holds, a
+                // Fault/Break reads as a *false* condition (the conditional swallows
+                // it). `&&`/`||` short-circuit, so a side-effecting leaf runs only
+                // when the outcome is still undecided. When the guard holds the
                 // `then` body runs; otherwise the `else_body` runs — empty ⇒ skip and
-                // proceed, exactly today's no-`else` behaviour. The guard's own
+                // proceed, exactly today's no-`else` behaviour. Each leaf's own
                 // `[RUN]`/result line comes from whatever ran it; the `[if]` line
                 // below adds only the decision arrow on top — a false `run_cmd` guard
                 // still logs its `[ERR]` without the run faulting.
-                let held = matches!(self.step_flow(guard, ctx).signal, Signal::Proceed);
-                let take_then = held ^ *negate;
-                let label = if *negate {
-                    format!("not {}", guard_display(guard))
-                } else {
-                    guard_display(guard)
-                };
+                let take_then = self.eval_guard(guard, ctx);
+                let label = guard_label(guard);
                 // Keep `-> false (skipped)` for the no-`else` case (nothing runs, as
                 // today); when an `else` body actually runs, `(skipped)` would be a
                 // lie, so narrate the distinct `-> false (else)` instead.
@@ -1146,16 +1204,20 @@ mod tests {
         bool_props("force", true)
     }
 
+    /// A single-command guard leaf.
+    fn leaf(step: Step) -> Guard {
+        Guard::Cmd(Box::new(step))
+    }
+
     /// An `if` whose guard is the `run_cmd` command `cmd` (no timeout) — a
     /// command guard (ADR-0033 §2).
     fn if_cmd(cmd: &str, body: Vec<Step>) -> Step {
         Step::If {
-            guard: Box::new(Step::RunCmd {
+            guard: leaf(Step::RunCmd {
                 cmd: cmd.into(),
                 timeout: None,
                 detached: false,
             }),
-            negate: false,
             body,
             else_body: vec![],
         }
@@ -2556,8 +2618,7 @@ mod tests {
             detached: false,
         }];
         let signal = p.run(&[Step::If {
-            guard: Box::new(Step::FileExists { path: "p".into() }),
-            negate: false,
+            guard: leaf(Step::FileExists { path: "p".into() }),
             body: body.clone(),
             else_body: vec![],
         }]);
@@ -2567,10 +2628,9 @@ mod tests {
         // Absent ⇒ body skipped, run still proceeds (no fault leaks out).
         let p = Parts::new();
         let signal = p.run(&[Step::If {
-            guard: Box::new(Step::FileExists {
+            guard: leaf(Step::FileExists {
                 path: "gone".into(),
             }),
-            negate: false,
             body,
             else_body: vec![],
         }]);
@@ -2590,8 +2650,7 @@ mod tests {
             detached: false,
         }];
         let lines = p.narrated(&[Step::If {
-            guard: Box::new(Step::DirExists { path: "p".into() }),
-            negate: false,
+            guard: leaf(Step::DirExists { path: "p".into() }),
             body,
             else_body: vec![],
         }]);
@@ -2614,8 +2673,7 @@ mod tests {
     /// An `if not <guard> { body } [else { else_body }]` step.
     fn if_not(guard: Step, body: Vec<Step>, else_body: Vec<Step>) -> Step {
         Step::If {
-            guard: Box::new(guard),
-            negate: true,
+            guard: Guard::Not(Box::new(leaf(guard))),
             body,
             else_body,
         }
@@ -2679,8 +2737,7 @@ mod tests {
         let p = Parts::new();
         p.commands.push(CommandStatus::code(1)); // guard false
         let step = Step::If {
-            guard: Box::new(cmd("guard")),
-            negate: false,
+            guard: leaf(cmd("guard")),
             body: vec![cmd("then")],
             else_body: vec![cmd("else")],
         };
@@ -2698,8 +2755,7 @@ mod tests {
         let p = Parts::new();
         p.commands.push(CommandStatus::ok()); // guard true
         let step = Step::If {
-            guard: Box::new(cmd("guard")),
-            negate: false,
+            guard: leaf(cmd("guard")),
             body: vec![cmd("then")],
             else_body: vec![cmd("else")],
         };
@@ -2715,8 +2771,7 @@ mod tests {
         let p = Parts::new();
         p.commands.push(CommandStatus::code(1)); // guard faults
         let signal = p.run(&[Step::If {
-            guard: Box::new(cmd("guard")),
-            negate: false,
+            guard: leaf(cmd("guard")),
             body: vec![cmd("then")],
             else_body: vec![cmd("else")],
         }]);
@@ -2750,13 +2805,191 @@ mod tests {
         let p = Parts::new();
         p.commands.push(CommandStatus::code(1)); // guard false
         let signal = p.run(&[Step::If {
-            guard: Box::new(cmd("guard")),
-            negate: false,
+            guard: leaf(cmd("guard")),
             body: vec![cmd("then")],
             else_body: vec![],
         }]);
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(p.commands.seen(), vec!["guard"], "body skipped");
+    }
+
+    // ---- ADR-0053: boolean expression guards --------------------------------
+
+    fn g_and(lhs: Guard, rhs: Guard) -> Guard {
+        Guard::And(Box::new(lhs), Box::new(rhs))
+    }
+
+    fn g_or(lhs: Guard, rhs: Guard) -> Guard {
+        Guard::Or(Box::new(lhs), Box::new(rhs))
+    }
+
+    fn g_not(inner: Guard) -> Guard {
+        Guard::Not(Box::new(inner))
+    }
+
+    /// An `if <guard> { body }` with no `else`.
+    fn if_guard(guard: Guard, body: Vec<Step>) -> Step {
+        Step::If {
+            guard,
+            body,
+            else_body: vec![],
+        }
+    }
+
+    /// `&&` short-circuits: a false left operand decides the expression, so the
+    /// right-hand command **never runs** and the body is skipped.
+    #[test]
+    fn and_short_circuits_on_a_false_left_operand() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // a: false
+        let signal = p.run(&[if_guard(
+            g_and(leaf(cmd("a")), leaf(cmd("b"))),
+            vec![cmd("then")],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["a"], "b never ran, body skipped");
+    }
+
+    /// `||` short-circuits: a true left operand decides the expression, so the
+    /// side-effecting right-hand command never runs and the body does.
+    #[test]
+    fn or_short_circuits_on_a_true_left_operand() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // a: true
+        let signal = p.run(&[if_guard(
+            g_or(leaf(cmd("a")), leaf(cmd("b"))),
+            vec![cmd("then")],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["a", "then"], "b never ran");
+    }
+
+    /// The card's `run_cmd A || run_cmd B` contract: when `A` faults, `B` runs —
+    /// in that order — and a succeeding `B` makes the whole guard hold. Side effects
+    /// in a guard are a documented feature (ADR-0053 §6), so both the ordering and
+    /// the short-circuit are observable through the command runner.
+    #[test]
+    fn or_runs_the_side_effecting_right_operand_only_when_the_left_faults() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // a: faults
+        p.commands.push(CommandStatus::ok()); // b: succeeds
+        let signal = p.run(&[if_guard(
+            g_or(leaf(cmd("a")), leaf(cmd("b"))),
+            vec![cmd("then")],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["a", "b", "then"]);
+    }
+
+    /// Precedence holds at eval time, not just in the parse tree: `a || b && c`
+    /// with `a` false, `b` true, `c` false evaluates `b` before `c` and is overall
+    /// false (it is `a || (b && c)`, not `(a || b) && c` — which would be true).
+    #[test]
+    fn eval_respects_and_binding_tighter_than_or() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // a: false
+        p.commands.push(CommandStatus::ok()); // b: true
+        p.commands.push(CommandStatus::code(1)); // c: false
+        let signal = p.run(&[if_guard(
+            g_or(leaf(cmd("a")), g_and(leaf(cmd("b")), leaf(cmd("c")))),
+            vec![cmd("then")],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            p.commands.seen(),
+            vec!["a", "b", "c"],
+            "c was reached only after b; the body never ran"
+        );
+    }
+
+    /// `not` evaluates the tree, not a flag: `not (a || b)` with both false holds,
+    /// and a doubled `not` is the identity.
+    #[test]
+    fn not_evaluates_over_a_compound_operand() {
+        // `not (a || b)`, both false ⇒ true ⇒ body runs (after both operands ran).
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1)); // a
+        p.commands.push(CommandStatus::code(1)); // b
+        let signal = p.run(&[if_guard(
+            g_not(g_or(leaf(cmd("a")), leaf(cmd("b")))),
+            vec![cmd("then")],
+        )]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["a", "b", "then"]);
+
+        // `not not a`, `a` true ⇒ true.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run(&[if_guard(g_not(g_not(leaf(cmd("a")))), vec![cmd("then")])]);
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["a", "then"]);
+    }
+
+    /// A faulting leaf **anywhere** in a compound guard reads as false and never
+    /// aborts the run — the ADR-0033/0039 collapse survives the tree eval. Here the
+    /// fault is on the right of an `&&` the left already let through.
+    #[test]
+    fn a_faulting_leaf_inside_a_compound_guard_does_not_abort_the_run() {
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // a: true
+        p.commands.push(CommandStatus::code(1)); // b: faults
+        let signal = p.run(&[Step::If {
+            guard: g_and(leaf(cmd("a")), leaf(cmd("b"))),
+            body: vec![cmd("then")],
+            else_body: vec![cmd("else")],
+        }]);
+        assert_eq!(signal, Signal::Proceed, "no fault escapes");
+        assert_eq!(p.commands.seen(), vec!["a", "b", "else"]);
+    }
+
+    /// The `[if]` line summarizes the whole expression with a precedence-aware
+    /// label (ADR-0053 §7): a looser-binding child is parenthesized, and the three
+    /// decision arrows are unchanged.
+    #[test]
+    fn compound_guards_narrate_a_precedence_aware_label() {
+        // `a && not b` -> true (a succeeds, b faults, so `not b` holds).
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // a
+        p.commands.push(CommandStatus::code(1)); // b
+        let lines = p.narrated(&[if_guard(
+            g_and(leaf(cmd("a")), g_not(leaf(cmd("b")))),
+            vec![],
+        )]);
+        assert!(
+            lines.iter().any(|l| l.contains("[if] a && not b -> true")),
+            "{lines:?}"
+        );
+
+        // `not (a || b)` -> false (skipped): `a` holds, so the `||` holds and the
+        // `not` does not; there is no `else`.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // a
+        let lines = p.narrated(&[if_guard(
+            g_not(g_or(leaf(cmd("a")), leaf(cmd("b")))),
+            vec![cmd("then")],
+        )]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[if] not (a || b) -> false (skipped)")),
+            "{lines:?}"
+        );
+
+        // `(a || b) && c` -> false (else): the `||` holds, `c` faults.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // a
+        p.commands.push(CommandStatus::code(1)); // c
+        let lines = p.narrated(&[Step::If {
+            guard: g_and(g_or(leaf(cmd("a")), leaf(cmd("b"))), leaf(cmd("c"))),
+            body: vec![],
+            else_body: vec![cmd("else")],
+        }]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[if] (a || b) && c -> false (else)")),
+            "{lines:?}"
+        );
     }
 
     /// C1: a bare `fail` surfaces a `Fault` whose message names the file and ends

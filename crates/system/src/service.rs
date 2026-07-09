@@ -451,7 +451,7 @@ impl StepsRunner for ServiceRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::SettingsTree;
+    use afkd_config::{Guard, SettingsTree};
     use afkd_engine::worker::{MockWorker, RunOutcome};
     use std::time::Duration;
     use tempfile::TempDir;
@@ -906,12 +906,11 @@ mod tests {
             dir.path(),
             ServiceDef {
                 on_trigger: vec![Step::If {
-                    guard: Box::new(Step::RunCmd {
+                    guard: Guard::Cmd(Box::new(Step::RunCmd {
                         cmd: "test -f /no/such/afkd/file".into(),
                         timeout: None,
                         detached: false,
-                    }),
-                    negate: false,
+                    })),
                     body: vec![Step::RunCmd {
                         cmd: "echo ran".into(),
                         timeout: None,

@@ -108,6 +108,20 @@ pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
 ];
+
+/// Where a command step is being parsed, which is what decides whether a
+/// following `{` is its prop bag (ADR-0053 §5). Chosen once per guard by
+/// [`Parser::parse_guard`] and threaded down to [`Parser::wants_bag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BagPos {
+    /// A step in a body: a same-line `{` is always the bag.
+    Statement,
+    /// The single command of a non-compound guard: the `{` is the bag only when a
+    /// second block (the if-body) follows it.
+    GuardSolo,
+    /// A leaf inside `&&`/`||`/`not`/parens: a `{` is never the bag.
+    GuardCompound,
+}
 /// Properties of a `service` block — the **preferred** spellings, used as the
 /// "did you mean …?" candidate set (so a typo is steered toward these, never the
 /// deprecated aliases). `work_dir` is the working location (deprecated alias:
@@ -675,7 +689,14 @@ impl<'t> Productions<'t> {
             TokKind::RBrace | TokKind::LBrace => {
                 Err(ConfigError::UnexpectedBrace { line: tok.line })
             }
-            TokKind::Str(_) | TokKind::Prompt(_) => Err(ConfigError::UnexpectedTopLevel {
+            // A guard operator (ADR-0053) only means something inside an `if` guard;
+            // at top level it is as stray as a bare string.
+            TokKind::Str(_)
+            | TokKind::Prompt(_)
+            | TokKind::AndAnd
+            | TokKind::OrOr
+            | TokKind::LParen
+            | TokKind::RParen => Err(ConfigError::UnexpectedTopLevel {
                 word: describe(&tok.kind),
                 line: tok.line,
             }),
@@ -1545,7 +1566,7 @@ impl<'t> Productions<'t> {
                 // step with an empty command/path. An empty operand is a legal (if
                 // useless) value, not a parse fault; the runtime, not the grammar,
                 // decides what an empty command means.
-                self.parse_command_like(&w, false, line)
+                self.parse_command_like(&w, BagPos::Statement, line)
             }
             // DECIDE N126: `break` always parses to `Step::Break`, wherever it
             // appears — a `break` outside any loop is *not* a parse fault. Loop
@@ -1612,20 +1633,12 @@ impl<'t> Productions<'t> {
                 Ok(Step::InSandbox { name, body })
             }
             "if" => {
-                // `if [not] <guard> { body } [else { else_body }]` (ADR-0033 §2,
-                // ADR-0039). The guard is a command step, evaluated for truthiness;
-                // its leading command keyword selects the typed-command guard (with
-                // its own optional bag); a non-keyword guard is a load-time fault
-                // (ADR-0038). A leading `not` inverts the test and a trailing `else`
-                // adds the branch run when the guard does not hold — both recognized
-                // only positionally here, never as step keywords.
-                let negate = matches!(
-                    self.cur.peek().map(|t| &t.kind),
-                    Some(TokKind::Word(w)) if w == "not"
-                );
-                if negate {
-                    self.cur.bump();
-                }
+                // `if <guard> { body } [else { else_body }]` (ADR-0033 §2, ADR-0039,
+                // ADR-0053). The guard is a boolean expression over command steps
+                // (`&&`, `||`, `not`, parens), parsed by `parse_guard`; a non-keyword
+                // leaf is a load-time fault (ADR-0038). A trailing `else` adds the
+                // branch run when the guard does not hold — recognized only
+                // positionally here, never as a step keyword.
                 let guard = self.parse_guard(line)?;
                 let open = expect_open_brace(&mut self.cur, line)?;
                 let body = self.parse_steps(open, owner)?;
@@ -1642,8 +1655,7 @@ impl<'t> Productions<'t> {
                     Vec::new()
                 };
                 Ok(Step::If {
-                    guard: Box::new(guard),
-                    negate,
+                    guard,
                     body,
                     else_body,
                 })
@@ -2047,15 +2059,122 @@ impl<'t> Productions<'t> {
         }
     }
 
-    /// Parse an `if` guard (ADR-0033 §2): the command the conditional evaluates
-    /// for truthiness, read before the mandatory `{ body }`.
+    /// Parse an `if` guard (ADR-0033 §2, ADR-0053 §2): the boolean expression the
+    /// conditional evaluates for truthiness, read before the mandatory `{ body }`.
     ///
-    /// A leading **command keyword** selects the typed-command form, parsed by
-    /// [`Self::parse_command_like`] in guard position so its own optional prop bag
-    /// is read only when a second block (the body) follows. Any other leading
-    /// token is a load-time fault ([`ConfigError::GuardNotCommand`], ADR-0038):
-    /// the bare-string guard form was removed, so a guard must name its command.
-    fn parse_guard(&mut self, line: usize) -> Result<Step, ConfigError> {
+    /// ```text
+    /// guard   := or_expr
+    /// or_expr := and_expr ( "||" and_expr )*
+    /// and_expr:= unary    ( "&&" unary    )*
+    /// unary   := "not" unary | primary
+    /// primary := "(" or_expr ")" | command
+    /// ```
+    ///
+    /// Precedence is `not` > `&&` > `||`, and `&&`/`||` are left-associative.
+    /// Parens leave no trace in the [`Guard`] tree.
+    ///
+    /// The bag policy is decided **once**, here, from
+    /// [`Cursor::guard_is_compound`]: a compound guard's leaves never take a prop
+    /// bag (ADR-0053 §5), because inside an expression a `{` only ever opens the
+    /// if-body. A solo guard keeps today's one-block lookahead. The decision is
+    /// threaded down as [`BagPos`].
+    ///
+    /// `budget` charges one node per `not`, `&&`, `||` and `(`, bounded by
+    /// [`MAX_NESTING_DEPTH`], so a pathological `((((…` can neither recurse the
+    /// parser off its stack nor build a tree whose `Drop` would.
+    fn parse_guard(&mut self, line: usize) -> Result<Guard, ConfigError> {
+        let pos = if self.cur.guard_is_compound() {
+            BagPos::GuardCompound
+        } else {
+            BagPos::GuardSolo
+        };
+        let mut budget = 0usize;
+        self.parse_or_expr(pos, &mut budget, line)
+    }
+
+    /// `or_expr := and_expr ( "||" and_expr )*` — left-associative.
+    fn parse_or_expr(
+        &mut self,
+        pos: BagPos,
+        budget: &mut usize,
+        line: usize,
+    ) -> Result<Guard, ConfigError> {
+        let mut lhs = self.parse_and_expr(pos, budget, line)?;
+        while matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::OrOr)) {
+            let op = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            self.charge_guard(budget, op)?;
+            let rhs = self.parse_and_expr(pos, budget, line)?;
+            lhs = Guard::Or(Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    /// `and_expr := unary ( "&&" unary )*` — left-associative, binding tighter
+    /// than `||`.
+    fn parse_and_expr(
+        &mut self,
+        pos: BagPos,
+        budget: &mut usize,
+        line: usize,
+    ) -> Result<Guard, ConfigError> {
+        let mut lhs = self.parse_unary(pos, budget, line)?;
+        while matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::AndAnd)) {
+            let op = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            self.charge_guard(budget, op)?;
+            let rhs = self.parse_unary(pos, budget, line)?;
+            lhs = Guard::And(Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    /// `unary := "not" unary | primary` — `not` binds tightest. The prefixes are
+    /// counted iteratively and wrapped afterwards, so a long `not not not …` chain
+    /// charges the budget before it ever becomes stack depth.
+    fn parse_unary(
+        &mut self,
+        pos: BagPos,
+        budget: &mut usize,
+        line: usize,
+    ) -> Result<Guard, ConfigError> {
+        let mut nots = 0usize;
+        while matches!(
+            self.cur.peek().map(|t| &t.kind),
+            Some(TokKind::Word(w)) if w == "not"
+        ) {
+            let not_line = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            self.charge_guard(budget, not_line)?;
+            nots += 1;
+        }
+        let mut guard = self.parse_primary(pos, budget, line)?;
+        for _ in 0..nots {
+            guard = Guard::Not(Box::new(guard));
+        }
+        Ok(guard)
+    }
+
+    /// `primary := "(" or_expr ")" | command` — the single place a guard leaf is
+    /// demanded, so every degenerate guard shape (`if a &&`, `if ()`, `if not`)
+    /// lands on the one [`ConfigError::GuardNotCommand`] surface.
+    fn parse_primary(
+        &mut self,
+        pos: BagPos,
+        budget: &mut usize,
+        line: usize,
+    ) -> Result<Guard, ConfigError> {
+        if let Some(Token {
+            kind: TokKind::LParen,
+            line: open,
+        }) = self.cur.peek().cloned()
+        {
+            self.cur.bump();
+            self.charge_guard(budget, open)?;
+            let inner = self.parse_or_expr(pos, budget, line)?;
+            if !matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::RParen)) {
+                return Err(ConfigError::UnclosedGuardParen { line: open });
+            }
+            self.cur.bump();
+            return Ok(inner);
+        }
         if let Some(Token {
             kind: TokKind::Word(w),
             ..
@@ -2063,7 +2182,8 @@ impl<'t> Productions<'t> {
         {
             if COMMAND_KEYWORDS.contains(&w.as_str()) {
                 self.cur.bump();
-                return self.parse_command_like(&w, true, line);
+                let cmd = self.parse_command_like(&w, pos, line)?;
+                return Ok(Guard::Cmd(Box::new(cmd)));
             }
         }
         // Not a command keyword. Classify the leading-token shape so the wording
@@ -2087,9 +2207,22 @@ impl<'t> Productions<'t> {
         })
     }
 
+    /// Charge one node against the guard expression's budget, faulting with the
+    /// existing [`ConfigError::NestingTooDeep`] backstop on overrun.
+    fn charge_guard(&self, budget: &mut usize, line: usize) -> Result<(), ConfigError> {
+        *budget += 1;
+        if *budget > MAX_NESTING_DEPTH {
+            return Err(ConfigError::NestingTooDeep {
+                line,
+                limit: MAX_NESTING_DEPTH,
+            });
+        }
+        Ok(())
+    }
+
     /// Parse one fallible command step (ADR-0033 §2) given its already-consumed
     /// `keyword`: the operand (the command line or path) then its optional prop
-    /// bag. `in_guard` controls bag association — see [`Self::wants_bag`].
+    /// bag. `pos` controls bag association — see [`Self::wants_bag`].
     ///
     /// `run_cmd` keeps its typed `timeout` bag ([`Self::parse_run_cmd_props`]); the
     /// filesystem verbs read a boolean prop bag ([`Self::parse_bool_props`]) against
@@ -2099,13 +2232,13 @@ impl<'t> Productions<'t> {
     fn parse_command_like(
         &mut self,
         keyword: &str,
-        in_guard: bool,
+        pos: BagPos,
         line: usize,
     ) -> Result<Step, ConfigError> {
         match keyword {
             "run_cmd" => {
                 let cmd = read_value(&mut self.cur);
-                let props = if self.wants_bag(in_guard) {
+                let props = if self.wants_bag(pos)? {
                     let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
                     self.parse_run_cmd_props(open)?
                 } else {
@@ -2120,60 +2253,87 @@ impl<'t> Productions<'t> {
             "file_exists" => {
                 let path = read_value(&mut self.cur);
                 // No declared props: parse-and-reject the bag, store nothing.
-                self.command_bag(in_guard, "file_exists", FILE_EXISTS_KEYS, line)?;
+                self.command_bag(pos, "file_exists", FILE_EXISTS_KEYS, line)?;
                 Ok(Step::FileExists { path })
             }
             "dir_exists" => {
                 let path = read_value(&mut self.cur);
                 // No declared props: parse-and-reject the bag, store nothing.
-                self.command_bag(in_guard, "dir_exists", DIR_EXISTS_KEYS, line)?;
+                self.command_bag(pos, "dir_exists", DIR_EXISTS_KEYS, line)?;
                 Ok(Step::DirExists { path })
             }
             "delete_file" => {
                 let path = read_value(&mut self.cur);
-                let props = self.command_bag(in_guard, "delete_file", DELETE_FILE_KEYS, line)?;
+                let props = self.command_bag(pos, "delete_file", DELETE_FILE_KEYS, line)?;
                 Ok(Step::DeleteFile { path, props })
             }
             "delete_dir" => {
                 let path = read_value(&mut self.cur);
-                let props = self.command_bag(in_guard, "delete_dir", DELETE_DIR_KEYS, line)?;
+                let props = self.command_bag(pos, "delete_dir", DELETE_DIR_KEYS, line)?;
                 Ok(Step::DeleteDir { path, props })
             }
             "create_dir" => {
                 let path = read_value(&mut self.cur);
-                let props = self.command_bag(in_guard, "create_dir", CREATE_DIR_KEYS, line)?;
+                let props = self.command_bag(pos, "create_dir", CREATE_DIR_KEYS, line)?;
                 Ok(Step::CreateDir { path, props })
             }
-            // The caller (`parse_step`/`parse_guard`) only dispatches command keywords.
+            // The caller (`parse_step`/`parse_primary`) only dispatches command keywords.
             other => unreachable!("parse_command_like on non-command keyword `{other}`"),
         }
     }
 
-    /// Whether the next token opens this command's prop bag (ADR-0033 §2).
+    /// Whether the next token opens this command's prop bag (ADR-0033 §2,
+    /// ADR-0053 §5).
     ///
     /// The bag's `{` must be the next token (a same-line brace — `read_value` stops
     /// before a newline). In **statement** position that is unambiguously the bag.
-    /// In **guard** position the conditional's own `{ body }` is also a same-line
+    /// In a **solo guard** the conditional's own `{ body }` is also a same-line
     /// block, so the bag is consumed only when a *second* block follows it (the
     /// body): `if delete_dir "p" { force true } { … }` ⇒ bag + body, while
     /// `if file_exists "p" { break }` ⇒ body only.
-    fn wants_bag(&self, in_guard: bool) -> bool {
-        if !matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
-            return false;
+    ///
+    /// Inside a **compound guard** no leaf may take a bag, so the one-block
+    /// lookahead is repurposed as a detector: a block followed by another block,
+    /// an `&&`/`||`, or a `)` was written as a bag and is a hard
+    /// [`ConfigError::GuardBagInCompound`]. Anything else is the if-body.
+    ///
+    /// The rejected bag is **consumed** before the fault is returned. It changes
+    /// nothing on the first-`Err` path, and it leaves the recovering scan on the
+    /// operator rather than inside a half-read guard, so `skip_statement` resyncs
+    /// past the whole `if` instead of reporting the trailing `&&` as a step.
+    fn wants_bag(&mut self, pos: BagPos) -> Result<bool, ConfigError> {
+        let Some(brace_line) = self
+            .cur
+            .peek()
+            .filter(|t| matches!(t.kind, TokKind::LBrace))
+            .map(|t| t.line)
+        else {
+            return Ok(false);
+        };
+        match pos {
+            BagPos::Statement => Ok(true),
+            BagPos::GuardSolo => Ok(self.cur.block_followed_by_block()),
+            BagPos::GuardCompound => {
+                if self.cur.block_followed_by_block() || self.cur.block_followed_by_guard_op() {
+                    skip_statement(&mut self.cur);
+                    Err(ConfigError::GuardBagInCompound { line: brace_line })
+                } else {
+                    Ok(false)
+                }
+            }
         }
-        !in_guard || self.cur.block_followed_by_block()
     }
 
     /// Read this command's optional prop bag, returning the stored [`SettingsTree`]
     /// (empty when no bag is present). Shared by the boolean-prop verbs.
     fn command_bag(
         &mut self,
-        in_guard: bool,
+        pos: BagPos,
         step: &'static str,
         declared: &[&str],
         line: usize,
     ) -> Result<SettingsTree, ConfigError> {
-        if self.wants_bag(in_guard) {
+        if self.wants_bag(pos)? {
             let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
             self.parse_bool_props(step, declared, open)
         } else {
@@ -2351,6 +2511,11 @@ mod tests {
     fn only_step(src: &str) -> Step {
         let cfg = load(src).unwrap();
         cfg.workflows[0].steps[0].clone()
+    }
+
+    /// A single-command guard leaf.
+    fn leaf(step: Step) -> Guard {
+        Guard::Cmd(Box::new(step))
     }
 
     /// A `run_cmd` prop bag with a `timeout` parses to the typed duration on
@@ -2683,7 +2848,7 @@ mod tests {
     fn if_guard_requires_a_command_keyword() {
         match only_step(r#"workflow w { if file_exists "p" { break } }"#) {
             Step::If { guard, body, .. } => {
-                assert_eq!(*guard, Step::FileExists { path: "p".into() });
+                assert_eq!(guard, leaf(Step::FileExists { path: "p".into() }));
                 assert!(matches!(body.as_slice(), [Step::Break { .. }]));
             }
             other => panic!("expected if with a file_exists guard, got {other:?}"),
@@ -2788,14 +2953,19 @@ mod tests {
     #[test]
     fn if_guard_command_with_a_prop_bag_then_a_body_disambiguates() {
         match only_step(r#"workflow w { if delete_dir "p" { force true } { break } }"#) {
-            Step::If { guard, body, .. } => match *guard {
-                Step::DeleteDir { path, props } => {
-                    assert_eq!(path, "p");
-                    assert!(props.bool("force").unwrap());
-                    assert!(matches!(body.as_slice(), [Step::Break { .. }]));
+            Step::If { guard, body, .. } => {
+                let Guard::Cmd(step) = guard else {
+                    panic!("expected a single-command guard, got {guard:?}")
+                };
+                match *step {
+                    Step::DeleteDir { path, props } => {
+                        assert_eq!(path, "p");
+                        assert!(props.bool("force").unwrap());
+                        assert!(matches!(body.as_slice(), [Step::Break { .. }]));
+                    }
+                    other => panic!("expected delete_dir guard, got {other:?}"),
                 }
-                other => panic!("expected delete_dir guard, got {other:?}"),
-            },
+            }
             other => panic!("expected if, got {other:?}"),
         }
     }
@@ -2806,32 +2976,39 @@ mod tests {
     #[test]
     fn if_guard_command_without_a_bag_keeps_the_block_as_the_body() {
         match only_step(r#"workflow w { if delete_file "p" { break } }"#) {
-            Step::If { guard, body, .. } => match *guard {
-                Step::DeleteFile { path, props } => {
-                    assert_eq!(path, "p");
-                    assert!(props.is_empty(), "the body block is not the bag");
-                    assert!(matches!(body.as_slice(), [Step::Break { .. }]));
+            Step::If { guard, body, .. } => {
+                let Guard::Cmd(step) = guard else {
+                    panic!("expected a single-command guard, got {guard:?}")
+                };
+                match *step {
+                    Step::DeleteFile { path, props } => {
+                        assert_eq!(path, "p");
+                        assert!(props.is_empty(), "the body block is not the bag");
+                        assert!(matches!(body.as_slice(), [Step::Break { .. }]));
+                    }
+                    other => panic!("expected delete_file guard, got {other:?}"),
                 }
-                other => panic!("expected delete_file guard, got {other:?}"),
-            },
+            }
             other => panic!("expected if, got {other:?}"),
         }
     }
 
     // ---- ADR-0039: `if not`, `else`, `fail` ---------------------------------
 
-    /// A1: a leading `not` sets `negate` on the `if`, over a command guard.
+    /// A1: a leading `not` wraps the command guard in `Guard::Not` (ADR-0053 §3 —
+    /// `not` is a real unary operator now, not an `if`-only `negate` flag).
     #[test]
-    fn if_not_parses_with_negate_true_over_a_command_guard() {
+    fn if_not_parses_to_a_not_over_a_command_guard() {
         match only_step(r#"workflow w { if not file_exists "p" { break } }"#) {
             Step::If {
                 guard,
-                negate,
                 body,
                 else_body,
             } => {
-                assert!(negate, "leading `not` sets negate");
-                assert_eq!(*guard, Step::FileExists { path: "p".into() });
+                assert_eq!(
+                    guard,
+                    Guard::Not(Box::new(leaf(Step::FileExists { path: "p".into() })))
+                );
                 assert!(matches!(body.as_slice(), [Step::Break { .. }]));
                 assert!(else_body.is_empty(), "no else ⇒ empty else_body");
             }
@@ -2844,12 +3021,11 @@ mod tests {
     fn if_else_parses_both_bodies() {
         match only_step(r#"workflow w { if run_cmd "c" { run_cmd "t" } else { run_cmd "e" } }"#) {
             Step::If {
-                negate,
+                guard,
                 body,
                 else_body,
-                ..
             } => {
-                assert!(!negate);
+                assert!(matches!(guard, Guard::Cmd(_)));
                 assert!(matches!(body.as_slice(), [Step::RunCmd { cmd, .. }] if cmd == "t"));
                 assert!(matches!(else_body.as_slice(), [Step::RunCmd { cmd, .. }] if cmd == "e"));
             }
@@ -3015,16 +3191,17 @@ mod tests {
             Step::DirExists { path: "p".into() },
         );
         match only_step(r#"workflow w { if dir_exists "p" { break } }"#) {
-            Step::If { guard, negate, .. } => {
-                assert!(!negate);
-                assert_eq!(*guard, Step::DirExists { path: "p".into() });
+            Step::If { guard, .. } => {
+                assert_eq!(guard, leaf(Step::DirExists { path: "p".into() }));
             }
             other => panic!("expected if with a dir_exists guard, got {other:?}"),
         }
         match only_step(r#"workflow w { if not dir_exists "p" { break } }"#) {
-            Step::If { guard, negate, .. } => {
-                assert!(negate, "leading `not` sets negate");
-                assert_eq!(*guard, Step::DirExists { path: "p".into() });
+            Step::If { guard, .. } => {
+                assert_eq!(
+                    guard,
+                    Guard::Not(Box::new(leaf(Step::DirExists { path: "p".into() })))
+                );
             }
             other => panic!("expected a negated dir_exists if, got {other:?}"),
         }
@@ -3689,6 +3866,272 @@ mod tests {
         assert!(svc.init.is_empty());
         assert!(svc.cleanup.is_empty());
         assert_eq!(svc.on_trigger.len(), 1);
+    }
+
+    // ---- ADR-0053: boolean expression guards --------------------------------
+
+    /// The guard of a one-step workflow's `if`.
+    fn only_guard(body: &str) -> Guard {
+        match only_step(&format!("workflow w {{ {body} }}")) {
+            Step::If { guard, .. } => guard,
+            other => panic!("expected an if, got {other:?}"),
+        }
+    }
+
+    /// A `file_exists <p>` guard leaf.
+    fn fe(path: &str) -> Guard {
+        leaf(Step::FileExists { path: path.into() })
+    }
+
+    /// A `dir_exists <p>` guard leaf.
+    fn de(path: &str) -> Guard {
+        leaf(Step::DirExists { path: path.into() })
+    }
+
+    fn and(lhs: Guard, rhs: Guard) -> Guard {
+        Guard::And(Box::new(lhs), Box::new(rhs))
+    }
+
+    fn or(lhs: Guard, rhs: Guard) -> Guard {
+        Guard::Or(Box::new(lhs), Box::new(rhs))
+    }
+
+    fn not(inner: Guard) -> Guard {
+        Guard::Not(Box::new(inner))
+    }
+
+    /// Precedence is `not` > `&&` > `||`: `a && b || c` groups as `(a && b) || c`,
+    /// and `a || b && c` as `a || (b && c)`.
+    #[test]
+    fn guard_operator_precedence_is_not_over_and_over_or() {
+        assert_eq!(
+            only_guard(r#"if file_exists "a" && file_exists "b" || file_exists "c" { break }"#),
+            or(and(fe("a"), fe("b")), fe("c")),
+        );
+        assert_eq!(
+            only_guard(r#"if file_exists "a" || file_exists "b" && file_exists "c" { break }"#),
+            or(fe("a"), and(fe("b"), fe("c"))),
+        );
+        assert_eq!(
+            only_guard(r#"if dir_exists "x" && not file_exists "y" { break }"#),
+            and(de("x"), not(fe("y"))),
+        );
+    }
+
+    /// `&&` and `||` are left-associative: `a && b && c` is `((a && b) && c)`.
+    #[test]
+    fn guard_operators_are_left_associative() {
+        assert_eq!(
+            only_guard(r#"if file_exists "a" && file_exists "b" && file_exists "c" { break }"#),
+            and(and(fe("a"), fe("b")), fe("c")),
+        );
+        assert_eq!(
+            only_guard(r#"if file_exists "a" || file_exists "b" || file_exists "c" { break }"#),
+            or(or(fe("a"), fe("b")), fe("c")),
+        );
+    }
+
+    /// Parens override precedence and leave no trace in the tree; `not` nests.
+    #[test]
+    fn guard_parens_override_precedence_and_not_nests() {
+        assert_eq!(
+            only_guard(r#"if (file_exists "a" || file_exists "b") && file_exists "c" { break }"#),
+            and(or(fe("a"), fe("b")), fe("c")),
+        );
+        assert_eq!(
+            only_guard(r#"if not (file_exists "a" && file_exists "b") { break }"#),
+            not(and(fe("a"), fe("b"))),
+        );
+        assert_eq!(
+            only_guard(r#"if not not file_exists "a" { break }"#),
+            not(not(fe("a"))),
+        );
+        // A redundant paren around a leaf is a no-op.
+        assert_eq!(only_guard(r#"if (file_exists "a") { break }"#), fe("a"),);
+    }
+
+    /// The operators need no surrounding whitespace: `x&&y` and `not(x)` parse to
+    /// the same trees as their spaced forms (ADR-0053 §4).
+    #[test]
+    fn guard_operators_parse_unspaced() {
+        assert_eq!(
+            only_guard(r#"if dir_exists "x"&&file_exists "y" { break }"#),
+            only_guard(r#"if dir_exists "x" && file_exists "y" { break }"#),
+        );
+        assert_eq!(
+            only_guard(r#"if not(file_exists "a"||file_exists "b") { break }"#),
+            not(or(fe("a"), fe("b"))),
+        );
+    }
+
+    /// A lone `&` is not an operator (ADR-0053 §4): it lexes as a bare `Word`, so
+    /// the solo guard parses and the `if` then finds a `&` where the body's `{` must
+    /// be. In guard *lead* position the same `&` is a `GuardNotCommand` bareword.
+    #[test]
+    fn a_lone_ampersand_in_a_guard_is_a_load_error() {
+        let err = load(r#"workflow w { if file_exists "p" & y { break } }"#).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnexpectedBrace { .. }),
+            "got {err:?}"
+        );
+        let err = load(r#"workflow w { if & { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand { lead, found, .. } => {
+                assert_eq!(*lead, GuardLead::Word);
+                assert_eq!(found, "&");
+            }
+            other => panic!("expected GuardNotCommand, got {other:?}"),
+        }
+    }
+
+    /// The ambiguity killer (ADR-0053 §5): inside `&&`/`||`/`not`/parens a `{` only
+    /// ever opens the if-body, so a leaf that was written with a prop bag is a hard
+    /// `GuardBagInCompound` — one row per shape the detector must catch.
+    #[test]
+    fn a_prop_bag_on_a_leaf_inside_a_compound_guard_is_rejected() {
+        for src in [
+            // bag followed by `&&`
+            r#"workflow w { if delete_dir "p" { force true } && file_exists "q" { break } }"#,
+            // bag followed by the body's `{`
+            r#"workflow w { if file_exists "q" && delete_dir "p" { force true } { break } }"#,
+            // bag under a solo `not`, followed by the body's `{`
+            r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
+            // bag followed by `)`
+            r#"workflow w { if (delete_dir "p" { force true }) { break } }"#,
+        ] {
+            let err = load(src).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::GuardBagInCompound { .. }),
+                "expected GuardBagInCompound for {src:?}, got {err:?}"
+            );
+            assert_eq!(
+                err.card_message(),
+                "no prop bag on a guard inside `&&`/`||`/`not`/parens"
+            );
+            assert_eq!(
+                err.fix_note(),
+                "give the command its bag as a single-command guard, or move it into the body"
+            );
+        }
+    }
+
+    /// Regression lock: the **solo** guard keeps its bag, and a bagless solo guard
+    /// still reads its one block as the body. Neither shape is compound, so
+    /// ADR-0053 leaves both byte-identical.
+    #[test]
+    fn a_solo_guard_still_takes_its_prop_bag() {
+        assert_eq!(
+            only_guard(r#"if delete_dir "p" { force true } { break }"#),
+            leaf(Step::DeleteDir {
+                path: "p".into(),
+                props: {
+                    let cfg = load(r#"workflow w { delete_dir "p" { force true } }"#).unwrap();
+                    match &cfg.workflows[0].steps[0] {
+                        Step::DeleteDir { props, .. } => props.clone(),
+                        other => panic!("expected delete_dir, got {other:?}"),
+                    }
+                },
+            }),
+        );
+        assert_eq!(only_guard(r#"if file_exists "p" { break }"#), fe("p"));
+    }
+
+    /// The rejected bag is consumed with the fault, so the recovering scan resyncs
+    /// past the whole `if` and reports the bag fault **once** — never a trailing
+    /// `unknown step &&` cascade on the findings card.
+    #[test]
+    fn a_rejected_compound_guard_bag_does_not_cascade_under_recovery() {
+        for src in [
+            r#"workflow w { if delete_dir "p" { force true } && file_exists "q" { break } }"#,
+            r#"workflow w { if file_exists "q" && delete_dir "p" { force true } { break } }"#,
+            r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
+            r#"workflow w { if (delete_dir "p" { force true }) { break } }"#,
+        ] {
+            let toks = crate::lexer::lex(src);
+            let (_parsed, errors, stopped) = super::parse_recovering(&toks);
+            assert!(!stopped, "a recoverable fault does not stop the scan");
+            assert_eq!(errors.len(), 1, "{src:?} collected {errors:?}");
+            assert!(
+                matches!(errors[0], ConfigError::GuardBagInCompound { .. }),
+                "{src:?} got {:?}",
+                errors[0]
+            );
+        }
+    }
+
+    /// The **bodyless** compound shape is the one place the precise error does not
+    /// fire (ADR-0053 §5, documented gap): with no second block, `{ force true }` is
+    /// read as the if-body, so the author gets `UnknownStep: force`. Pinned so the
+    /// gap cannot change silently.
+    #[test]
+    fn a_bodyless_compound_guard_bag_reports_unknown_step_not_the_bag_fault() {
+        let err = load(r#"workflow w { if file_exists "q" && delete_dir "p" { force true } }"#)
+            .unwrap_err();
+        match &err {
+            ConfigError::UnknownStep { word, .. } => assert_eq!(word, "force"),
+            other => panic!("expected UnknownStep, got {other:?}"),
+        }
+    }
+
+    /// An unclosed `(` in a guard is its own shape fault, pointing at the `(`.
+    #[test]
+    fn an_unclosed_guard_paren_is_rejected() {
+        let err =
+            load(r#"workflow w { if (file_exists "a" && file_exists "b" { break } }"#).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnclosedGuardParen { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(err.card_message(), "unclosed `(` in if guard");
+        assert_eq!(err.fix_note(), "add the matching `)`");
+    }
+
+    /// Every degenerate expression shape still lands on the one `GuardNotCommand`
+    /// surface — `parse_primary` is the single place a leaf is demanded.
+    #[test]
+    fn degenerate_compound_guards_still_fault_as_guard_not_command() {
+        for src in [
+            r#"workflow w { if file_exists "a" && { break } }"#,
+            r#"workflow w { if file_exists "a" || }"#,
+            r#"workflow w { if ( ) { break } }"#,
+            r#"workflow w { if not { break } }"#,
+        ] {
+            let err = load(src).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::GuardNotCommand { .. }),
+                "expected GuardNotCommand for {src:?}, got {err:?}"
+            );
+        }
+    }
+
+    /// The guard's node budget is the shared `MAX_NESTING_DEPTH`: one past it, a
+    /// paren nest and a `not` chain each fault as `NestingTooDeep` rather than
+    /// recursing the parser (or the tree's `Drop`) off the stack.
+    #[test]
+    fn a_pathological_guard_expression_hits_the_nesting_backstop() {
+        let nest = super::MAX_NESTING_DEPTH + 1;
+        let parens = format!(
+            r#"workflow w {{ if {}file_exists "p"{} {{ break }} }}"#,
+            "(".repeat(nest),
+            ")".repeat(nest)
+        );
+        match load(&parens).unwrap_err() {
+            ConfigError::NestingTooDeep { limit, .. } => {
+                assert_eq!(limit, super::MAX_NESTING_DEPTH)
+            }
+            other => panic!("expected NestingTooDeep, got {other:?}"),
+        }
+
+        let nots = format!(
+            r#"workflow w {{ if {}file_exists "p" {{ break }} }}"#,
+            "not ".repeat(nest)
+        );
+        match load(&nots).unwrap_err() {
+            ConfigError::NestingTooDeep { limit, .. } => {
+                assert_eq!(limit, super::MAX_NESTING_DEPTH)
+            }
+            other => panic!("expected NestingTooDeep, got {other:?}"),
+        }
     }
 
     // ---- ADR-0043 service `autostart` property ---------------------------------
@@ -4737,13 +5180,13 @@ workflow w { in_sandbox s { break } }"#,
     }
 
     /// A14: a `not` prefix glued to its command keyword (`if not file_exists …`)
-    /// still parses — `not` is recognized positionally, and gluing the surrounding
+    /// still parses — `not` is the unary operator, and gluing the surrounding
     /// braces does not change the negated guard. (The full spacing sweep runs in
-    /// the construct table; here we pin `negate`.)
+    /// the construct table; here we pin the `Guard::Not`.)
     #[test]
     fn a14_not_prefixed_guard_negates() {
         match &steps(r#"if not file_exists "p" { break }"#)[0] {
-            Step::If { negate, .. } => assert!(*negate),
+            Step::If { guard, .. } => assert!(matches!(guard, Guard::Not(_))),
             other => panic!("expected an if, got {other:?}"),
         }
     }
@@ -6157,6 +6600,29 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         ]
     }
 
+    /// An `if` guard: a `run_cmd` leaf, or a `not`/`&&`/`||` over sub-guards
+    /// (depth ≤ 3, well under the guard's node budget). Generating the compound
+    /// arms is what puts `ser_guard`'s full parenthesization under the round-trip
+    /// property: precedence and parens must survive *any* tree, not just the
+    /// hand-written cases (ADR-0053).
+    fn arb_guard() -> impl Strategy<Value = Guard> {
+        let leaf = safe_value().prop_map(|cmd| {
+            Guard::Cmd(Box::new(Step::RunCmd {
+                cmd,
+                timeout: None,
+                detached: false,
+            }))
+        });
+        leaf.prop_recursive(3, 8, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|g| Guard::Not(Box::new(g))),
+                (inner.clone(), inner.clone())
+                    .prop_map(|(a, b)| Guard::And(Box::new(a), Box::new(b))),
+                (inner.clone(), inner).prop_map(|(a, b)| Guard::Or(Box::new(a), Box::new(b))),
+            ]
+        })
+    }
+
     /// A single step, with recursive bodies bounded by `prop_recursive`
     /// (depth ≤ 4, size ≤ 32, ≤ 3 branches) — well under the parser's depth cap.
     ///
@@ -6215,16 +6681,11 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             let body = prop::collection::vec(inner, 0..4);
             prop_oneof![
                 (any::<u32>(), body.clone()).prop_map(|(times, body)| Step::Repeat { times, body }),
-                // The `if` guard is generated as a `run_cmd` command guard (no
-                // timeout): the form the round-trip proves unchanged. The other
-                // typed-command guards have dedicated unit tests.
-                (safe_value(), body.clone()).prop_map(|(cmd, body)| Step::If {
-                    guard: Box::new(Step::RunCmd {
-                        cmd,
-                        timeout: None,
-                        detached: false
-                    }),
-                    negate: false,
+                // The `if` guard is generated as a boolean expression over `run_cmd`
+                // leaves (no timeout): the form the round-trip proves unchanged. The
+                // other typed-command guards have dedicated unit tests.
+                (arb_guard(), body.clone()).prop_map(|(guard, body)| Step::If {
+                    guard,
                     body,
                     else_body: vec![],
                 }),
@@ -6272,6 +6733,41 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         for step in steps {
             ser_step(step, out);
             out.push('\n');
+        }
+    }
+
+    /// Render a guard expression, **fully parenthesizing** every non-leaf child.
+    /// Parens leave no trace in the `Guard` tree, so full parenthesization is the
+    /// one rendering that round-trips any tree regardless of precedence.
+    fn ser_guard(guard: &Guard, out: &mut String) {
+        // A `not` binds a compound operand only through parens; a leaf needs none,
+        // but wrapping it uniformly is still correct and keeps the renderer simple.
+        fn operand(guard: &Guard, out: &mut String) {
+            match guard {
+                Guard::Cmd(_) => ser_guard(guard, out),
+                _ => {
+                    out.push('(');
+                    ser_guard(guard, out);
+                    out.push(')');
+                }
+            }
+        }
+        match guard {
+            Guard::Cmd(step) => ser_step(step, out),
+            Guard::Not(inner) => {
+                out.push_str("not ");
+                operand(inner, out);
+            }
+            Guard::And(lhs, rhs) => {
+                operand(lhs, out);
+                out.push_str(" && ");
+                operand(rhs, out);
+            }
+            Guard::Or(lhs, rhs) => {
+                operand(lhs, out);
+                out.push_str(" || ");
+                operand(rhs, out);
+            }
         }
     }
 
@@ -6325,20 +6821,14 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             }
             Step::If {
                 guard,
-                negate,
                 body,
                 else_body,
             } => {
-                // Serialize the guard as a command, then the body block. A generated
-                // `run_cmd` guard renders `if run_cmd "…" { … }`, which parses back to
-                // the same guard step. `negate`/`else_body` are rendered faithfully
-                // (the generator leaves them `false`/empty, but the serializer stays
-                // honest so it round-trips any `Step::If`).
+                // Serialize the guard expression, then the body block. `else_body` is
+                // rendered faithfully (the generator leaves it empty, but the
+                // serializer stays honest so it round-trips any `Step::If`).
                 out.push_str("if ");
-                if *negate {
-                    out.push_str("not ");
-                }
-                ser_step(guard, out);
+                ser_guard(guard, out);
                 out.push_str(" {\n");
                 ser_steps(body, out);
                 out.push('}');
@@ -6427,12 +6917,10 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             // break in them is governed by whatever enclosed the construct.
             Step::If {
                 guard,
-                negate,
                 body,
                 else_body,
             } => Some(Step::If {
                 guard: guard.clone(),
-                negate: *negate,
                 body: normalize_steps(body, in_parallel_since_loop),
                 else_body: normalize_steps(else_body, in_parallel_since_loop),
             }),

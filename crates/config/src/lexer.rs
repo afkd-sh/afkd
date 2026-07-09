@@ -11,6 +11,17 @@
 //! (ADR-0022). The `\` may be followed by an optional run of horizontal
 //! whitespace before the newline (or end of input). A mid-line `\` is not a
 //! continuation and keeps its ordinary word-joining behaviour.
+//!
+//! Boolean guard expressions (ADR-0053) give the lexer its only **operator**
+//! tokens: `&&`, `||`, `(`, `)`. Two decisions keep them from disturbing bare
+//! values:
+//! - Only the two-char sequences `&&`/`||` are operators. A lone `&`/`|` is not a
+//!   token boundary and not a fault: `a&b` stays one `Word` and a standalone `&`
+//!   lexes as `Word("&")`, which the parser then rejects. The lexer keeps its
+//!   "never fails" contract.
+//! - `(`/`)` *are* single-char boundaries, so `not(x)` and `(a||b)` need no
+//!   spaces. `&&`/`||` split a bare word for the same reason (`a&&b` lexes as the
+//!   spaced form), which is what [`starts_operator`] tests for.
 
 /// A lexed token together with the 1-based source line it began on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +53,14 @@ pub enum TokKind {
     Semi,
     /// A statement-terminating newline.
     Newline,
+    /// An `&&` — boolean conjunction in an `if` guard (ADR-0053 §2).
+    AndAnd,
+    /// An `||` — boolean disjunction in an `if` guard (ADR-0053 §2).
+    OrOr,
+    /// An opening `(` — grouping in an `if` guard (ADR-0053 §2).
+    LParen,
+    /// A closing `)`.
+    RParen,
 }
 
 /// Lex `src` into a token stream.
@@ -123,6 +142,33 @@ pub fn lex(src: &str) -> Vec<Token> {
                 });
                 i += 1;
             }
+            '(' => {
+                tokens.push(Token {
+                    kind: TokKind::LParen,
+                    line,
+                });
+                i += 1;
+            }
+            ')' => {
+                tokens.push(Token {
+                    kind: TokKind::RParen,
+                    line,
+                });
+                i += 1;
+            }
+            // Only the doubled forms are operators (ADR-0053 §4); a lone `&`/`|`
+            // falls through to the bare-word arm below.
+            '&' | '|' if starts_operator(&chars, i) => {
+                tokens.push(Token {
+                    kind: if c == '&' {
+                        TokKind::AndAnd
+                    } else {
+                        TokKind::OrOr
+                    },
+                    line,
+                });
+                i += 2;
+            }
             '"' => {
                 if chars[i..].starts_with(&['"', '"', '"']) {
                     let (text, consumed, newlines) = lex_prompt(&chars[i + 3..]);
@@ -144,7 +190,10 @@ pub fn lex(src: &str) -> Vec<Token> {
             }
             _ => {
                 let start = i;
-                while i < chars.len() && !is_token_boundary(chars[i]) && !is_continuation(&chars, i)
+                while i < chars.len()
+                    && !is_token_boundary(chars[i])
+                    && !is_continuation(&chars, i)
+                    && !starts_operator(&chars, i)
                 {
                     i += 1;
                 }
@@ -172,8 +221,23 @@ pub fn lex(src: &str) -> Vec<Token> {
 /// every `char::is_whitespace()` other than `\n`): both treat the full whitespace
 /// set as a boundary, so a non-`\n` Unicode whitespace char separates tokens
 /// rather than stalling the word loop (L113).
+///
+/// The guard parens `(`/`)` are boundaries (ADR-0053 §4) so `not(x)` needs no
+/// spaces; `&`/`|` deliberately are **not**, so a bare value keeps them (only the
+/// doubled operator forms split a word — see [`starts_operator`]).
 fn is_token_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '{' | '}' | '"' | '#' | ',' | ';')
+    c.is_whitespace() || matches!(c, '{' | '}' | '"' | '#' | ',' | ';' | '(' | ')')
+}
+
+/// True when `chars[i]` begins one of the two-char guard operators `&&` / `||`
+/// (ADR-0053 §4). Read both by the main loop (to emit the token) and by the
+/// bare-word loop (to stop before it), so `a&&b` lexes exactly as `a && b` while a
+/// lone `&`/`|` glues into the word as it always has.
+fn starts_operator(chars: &[char], i: usize) -> bool {
+    matches!(
+        (chars.get(i), chars.get(i + 1)),
+        (Some('&'), Some('&')) | (Some('|'), Some('|'))
+    )
 }
 
 /// True when `chars[i]` begins a line-continuation: a `\` followed by an
@@ -563,6 +627,63 @@ mod tests {
             assert_eq!(kinds(d), vec![word(d)], "duration tokenization: {d:?}");
         }
         assert_eq!(kinds("10 s"), vec![word("10"), word("s")]);
+    }
+
+    // --- guard operators (ADR-0053 §4) -----------------------------------------
+
+    #[test]
+    fn guard_operators_lex_spaced_and_unspaced() {
+        // The four operator tokens, and the unspaced forms that must lex identically
+        // (`&&`/`||` split a bare word; `(`/`)` are boundaries).
+        assert_eq!(
+            kinds("a && b || c"),
+            vec![
+                word("a"),
+                TokKind::AndAnd,
+                word("b"),
+                TokKind::OrOr,
+                word("c"),
+            ]
+        );
+        assert_eq!(kinds("a&&b"), kinds("a && b"));
+        assert_eq!(kinds("a||b"), kinds("a || b"));
+        assert_eq!(
+            kinds("not(x)"),
+            vec![word("not"), TokKind::LParen, word("x"), TokKind::RParen]
+        );
+        assert_eq!(kinds("( a || b )"), kinds("(a||b)"));
+    }
+
+    #[test]
+    fn a_lone_ampersand_or_pipe_stays_a_bare_word() {
+        // Only the doubled forms are operators: a single `&`/`|` is neither a token
+        // nor a boundary, so it glues into the surrounding word (`a&b` is one word)
+        // and stands alone as `Word("&")` for the parser to reject. This is what
+        // keeps a leading bare `|` lexing as it did.
+        assert_eq!(kinds("a&b"), vec![word("a&b")]);
+        assert_eq!(kinds("a|b"), vec![word("a|b")]);
+        assert_eq!(kinds("&"), vec![word("&")]);
+        assert_eq!(kinds("|"), vec![word("|")]);
+        assert_eq!(kinds("| line"), vec![word("|"), word("line")]);
+    }
+
+    #[test]
+    fn operators_inside_strings_and_prompts_are_untouched() {
+        // The string scanner consumes them before the main loop sees them, so a
+        // shell `&&` in a `run_cmd` operand — or a `$(…)` in a quoted command —
+        // stays one `Str`.
+        assert_eq!(
+            kinds(r#"run_cmd "git pull && cargo build""#),
+            vec![word("run_cmd"), str_tok("git pull && cargo build")]
+        );
+        assert_eq!(
+            one_kind(r#""echo $(date) || true""#),
+            str_tok("echo $(date) || true")
+        );
+        assert_eq!(
+            one_kind("\"\"\"\na && (b || c)\n\"\"\""),
+            prompt_tok("a && (b || c)")
+        );
     }
 
     // --- semicolons (C, ADR-0007 §2.2) -----------------------------------------

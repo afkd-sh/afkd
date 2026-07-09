@@ -469,6 +469,25 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// A guard command inside a boolean expression carried a `{ … }` prop bag
+    /// (ADR-0053 §5). Within `&&`/`||`/`not`/parens a `{` only ever opens the
+    /// if-body, so a bag there would be ambiguous; it is rejected rather than
+    /// guessed at. The single-command guard form keeps its bag.
+    #[error("a guard command inside a boolean expression cannot take a `{{ … }}` prop bag (line {line})")]
+    GuardBagInCompound {
+        /// Line of the offending `{`.
+        line: usize,
+    },
+
+    /// A `(` opened in an `if` guard was never closed (ADR-0053 §2). A shape fault
+    /// in the family of [`Self::UnclosedBlock`], but scoped to the guard expression
+    /// — the statement's own braces may still balance.
+    #[error("unclosed `(` in if guard (line {line})")]
+    UnclosedGuardParen {
+        /// Line of the unmatched `(`.
+        line: usize,
+    },
+
     /// The process-global top-level `sparkline_style` directive was declared more
     /// than once (in one file or across an `include`). A hard error rather than a
     /// silent override — the style is a single global choice — mirroring
@@ -771,6 +790,8 @@ impl ConfigError {
             | ConfigError::InvalidInstances { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
             | ConfigError::GuardNotCommand { line, .. }
+            | ConfigError::GuardBagInCompound { line }
+            | ConfigError::UnclosedGuardParen { line }
             | ConfigError::DuplicateSparklineStyle {
                 second_line: line, ..
             }
@@ -920,6 +941,10 @@ impl ConfigError {
                     "if guard must start with a command".to_string()
                 }
             },
+            ConfigError::GuardBagInCompound { .. } => {
+                "no prop bag on a guard inside `&&`/`||`/`not`/parens".to_string()
+            }
+            ConfigError::UnclosedGuardParen { .. } => "unclosed `(` in if guard".to_string(),
             ConfigError::DuplicateSparklineStyle {
                 first_line,
                 second_line,
@@ -1058,6 +1083,11 @@ impl ConfigError {
                 }
                 GuardLead::Str | GuardLead::Other => "use: if run_cmd \"…\" { }".to_string(),
             },
+            ConfigError::GuardBagInCompound { .. } => {
+                "give the command its bag as a single-command guard, or move it into the body"
+                    .to_string()
+            }
+            ConfigError::UnclosedGuardParen { .. } => "add the matching `)`".to_string(),
             ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
             ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
             // The provider's own suggestion is already folded into `problem`.
@@ -1378,6 +1408,8 @@ mod tests {
                 line: 1,
                 suggestion: None,
             },
+            ConfigError::GuardBagInCompound { line: 1 },
+            ConfigError::UnclosedGuardParen { line: 1 },
             ConfigError::DuplicateSparklineStyle {
                 first_line: 1,
                 second_line: 2,
@@ -1594,6 +1626,27 @@ mod tests {
             "if guard must start with a command"
         );
         assert_eq!(guard_str.fix_note(), "use: if run_cmd \"…\" { }");
+
+        // ADR-0053's two new guard faults: a bag on a compound leaf, and an
+        // unclosed grouping paren.
+        let bag = ConfigError::GuardBagInCompound { line: 7 };
+        assert_eq!(
+            bag.to_string(),
+            "a guard command inside a boolean expression cannot take a `{ … }` prop bag (line 7)"
+        );
+        assert_eq!(
+            bag.card_message(),
+            "no prop bag on a guard inside `&&`/`||`/`not`/parens"
+        );
+        assert_eq!(
+            bag.fix_note(),
+            "give the command its bag as a single-command guard, or move it into the body"
+        );
+
+        let paren = ConfigError::UnclosedGuardParen { line: 9 };
+        assert_eq!(paren.to_string(), "unclosed `(` in if guard (line 9)");
+        assert_eq!(paren.card_message(), "unclosed `(` in if guard");
+        assert_eq!(paren.fix_note(), "add the matching `)`");
 
         // A suggestion-less unknown step leaves the fix column empty.
         let bare = ConfigError::UnknownStep {

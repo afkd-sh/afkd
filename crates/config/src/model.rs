@@ -60,6 +60,26 @@ pub struct Workflow {
     pub steps: Vec<Step>,
 }
 
+/// The condition of a [`Step::If`]: a boolean expression over command steps
+/// (ADR-0053 §2).
+///
+/// Precedence, as the grammar encodes it, is `not` > `&&` > `||`, with parens
+/// overriding; parens leave no trace in the tree. `And`/`Or` **short-circuit** at
+/// eval time, so a side-effecting leaf on the right runs only when the left leaves
+/// the outcome undecided (ADR-0053 §6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard {
+    /// A single command step evaluated for truthiness (ADR-0033 §2): `Proceed` ⇒
+    /// true, `Fault`/`Break` ⇒ false. Boxed because a [`Step::If`] holds a `Guard`.
+    Cmd(Box<Step>),
+    /// `not <guard>` — inverts its operand.
+    Not(Box<Guard>),
+    /// `<lhs> && <rhs>` — `rhs` is evaluated only when `lhs` holds.
+    And(Box<Guard>, Box<Guard>),
+    /// `<lhs> || <rhs>` — `rhs` is evaluated only when `lhs` does not hold.
+    Or(Box<Guard>, Box<Guard>),
+}
+
 /// One step in a workflow or service body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -233,25 +253,22 @@ pub enum Step {
         /// Steps run with the named policy pushed onto the confinement stack.
         body: Vec<Step>,
     },
-    /// Run the nested body only when the guarding command holds (ADR-0033 §2,
-    /// ADR-0039).
+    /// Run the nested body only when the [`Guard`] expression holds (ADR-0033 §2,
+    /// ADR-0039, ADR-0053).
     ///
-    /// The guard is a **command step** that begins with a command keyword
-    /// (ADR-0038), evaluated for truthiness: it runs, and `Proceed` ⇒ true (run
-    /// the body) while a `Fault`/`Break` ⇒ false (skip the body, no run-fault).
-    /// `negate` (from a leading `not`) flips that test; `else_body` (from a
-    /// trailing `else { … }`) is the branch run when the guard does **not** hold,
-    /// empty when there is no `else` (ADR-0039 §2).
+    /// The guard is a boolean expression over **command steps** (ADR-0038), each
+    /// evaluated for truthiness: it runs, and `Proceed` ⇒ true while a
+    /// `Fault`/`Break` ⇒ false (no run-fault). `else_body` (from a trailing
+    /// `else { … }`) is the branch run when the guard does **not** hold, empty when
+    /// there is no `else` (ADR-0039 §2).
     ///
-    /// Note: `negate` and `else_body` are newly added `Step::If`
-    /// fields (ADR-0039), following the additive-field idiom of `RunCmd { timeout }`
-    /// / `Break { line }`.
+    /// Note: `guard` changed from `Box<Step>` to `Guard` and the
+    /// `negate` flag was deleted — a leading `not` is now [`Guard::Not`]
+    /// (ADR-0053 §3).
     If {
-        /// The command evaluated as the condition.
-        guard: Box<Step>,
-        /// Whether a leading `not` inverts the guard's truthiness.
-        negate: bool,
-        /// Steps run when the guard holds (as inverted by `negate`).
+        /// The boolean expression evaluated as the condition.
+        guard: Guard,
+        /// Steps run when the guard holds.
         body: Vec<Step>,
         /// Steps run when the guard does not hold; empty when there is no `else`.
         else_body: Vec<Step>,

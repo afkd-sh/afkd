@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::model::{LifecycleTarget, Prompt, Step};
+use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::RawConfig;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -558,6 +558,26 @@ fn walk_steps(
     }
 }
 
+/// Substitute the string operands of every command leaf in a guard expression, so
+/// `@CONST` still reaches a guard's operands through `&&`/`||`/`not` (ADR-0053 §2).
+fn walk_guard(
+    guard: &mut Guard,
+    resolver: &mut dyn Resolver,
+    names: &[&str],
+    file: &Path,
+    def_line: usize,
+    errors: &mut Vec<Finding>,
+) {
+    match guard {
+        Guard::Cmd(step) => walk_step(step, resolver, names, file, def_line, errors),
+        Guard::Not(inner) => walk_guard(inner, resolver, names, file, def_line, errors),
+        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
+            walk_guard(lhs, resolver, names, file, def_line, errors);
+            walk_guard(rhs, resolver, names, file, def_line, errors);
+        }
+    }
+}
+
 /// Substitute one step's string operands, recursing into body-bearing variants.
 ///
 /// The `match` has **no wildcard** on purpose: a step variant added later cannot
@@ -632,11 +652,10 @@ fn walk_step(
         }
         Step::If {
             guard,
-            negate: _,
             body,
             else_body,
         } => {
-            walk_step(guard, resolver, names, file, def_line, errors);
+            walk_guard(guard, resolver, names, file, def_line, errors);
             walk_steps(body, resolver, names, file, def_line, errors);
             walk_steps(else_body, resolver, names, file, def_line, errors);
         }
@@ -820,6 +839,40 @@ mod tests {
             find(&o, |e| matches!(e, ConfigError::UndefinedConst { .. })).error,
             ConfigError::UndefinedConst { .. }
         ));
+    }
+
+    /// A `@CONST` reaches every command leaf of an `if` guard, through `not`, `&&`
+    /// and `||` alike — the const walk descends the `Guard` tree (ADR-0053 §2), not
+    /// just a single guard step.
+    #[test]
+    fn a_const_substitutes_into_every_leaf_of_a_compound_guard() {
+        let cfg = load(
+            "const A a.txt\nconst B b.txt\nconst C c.txt\n\
+             workflow w { if file_exists @A && not (file_exists @B || file_exists @C) { break } }",
+        )
+        .unwrap();
+        let Step::If { guard, .. } = &cfg.workflows[0].steps[0] else {
+            panic!("expected an if, got {:?}", cfg.workflows[0].steps[0]);
+        };
+        let paths = |g: &Guard| {
+            let mut out = Vec::new();
+            fn walk(g: &Guard, out: &mut Vec<String>) {
+                match g {
+                    Guard::Cmd(step) => match step.as_ref() {
+                        Step::FileExists { path } => out.push(path.clone()),
+                        other => panic!("expected file_exists, got {other:?}"),
+                    },
+                    Guard::Not(inner) => walk(inner, out),
+                    Guard::And(l, r) | Guard::Or(l, r) => {
+                        walk(l, out);
+                        walk(r, out);
+                    }
+                }
+            }
+            walk(g, &mut out);
+            out
+        };
+        assert_eq!(paths(guard), vec!["a.txt", "b.txt", "c.txt"]);
     }
 
     // --- @{NAME} interpolation ------------------------------------------------

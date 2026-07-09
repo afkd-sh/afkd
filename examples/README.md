@@ -33,7 +33,7 @@ Two kinds of example live here:
 | [`13-environment.conf`](gallery/13-environment.conf) | `env { … }` service baseline plus `in_env { … } { … }` — set environment variables and scope them to one region. |
 | [`14-parallel.conf`](gallery/14-parallel.conf) | `in_parallel { … }` with `run_cmd … { timeout … }` — run independent checks concurrently, joining fail-fast. |
 | [`15-background-service.conf`](gallery/15-background-service.conf) | `run_cmd … { detached true }` with `sleep`, `file_exists`, and `cleanup` — supervise a long-running child process. |
-| [`16-control-flow.conf`](gallery/16-control-flow.conf) | `if` / `if not` / `else` / `fail` — branch on a command's exit status and abort the sequence explicitly. |
+| [`16-control-flow.conf`](gallery/16-control-flow.conf) | `if` / `&&` / `\|\|` / `not` / `else` / `fail` — guard on a short-circuiting boolean expression and abort the sequence explicitly. |
 
 > **fragment note:** [`shared-agents.conf`](gallery/shared-agents.conf) is not a
 > numbered lesson but the include *fragment* that `12-include.conf` pulls in — it

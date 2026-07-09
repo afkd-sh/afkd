@@ -449,13 +449,11 @@ fn stamp_fail_file(steps: &mut [Step], file: &Path) {
     for step in steps {
         match step {
             Step::Fail { file: slot, .. } => *slot = Some(file.to_path_buf()),
+            // The guard is not walked: every `Guard::Cmd` is built from a
+            // `COMMAND_KEYWORDS` leaf (ADR-0038), so it can never hold a `Step::Fail`.
             Step::If {
-                guard,
-                body,
-                else_body,
-                ..
+                body, else_body, ..
             } => {
-                stamp_fail_file(std::slice::from_mut(guard.as_mut()), file);
                 stamp_fail_file(body, file);
                 stamp_fail_file(else_body, file);
             }

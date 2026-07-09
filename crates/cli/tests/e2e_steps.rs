@@ -1,7 +1,8 @@
 //! End-to-end **step-language** tests through the real binary for constructs
 //! whose dispatch was previously only pinned at the engine seam: `run_workflow`,
-//! `in_env`, the `else` branch and `not` prefix on `if`, the terminal `fail`
-//! step, and the `detached true` prop on `run_cmd`. Plus `run_agent` name
+//! `in_env`, the `else` branch and the boolean guard expressions on `if` (`&&`,
+//! `||`, `not`, parens), the terminal `fail` step, and the `detached true` prop on
+//! `run_cmd`. Plus `run_agent` name
 //! *resolution* via `validate` (load-time), which proves routing without ever
 //! invoking the real `claude` binary.
 //!
@@ -511,6 +512,69 @@ fn if_not_negates_the_guard() {
     assert!(
         !dir.path().join("converse.txt").exists(),
         "not on a true guard skipped the body the bare form would run"
+    );
+}
+
+/// Boolean expression guards (ADR-0053) through the real binary: `&&`, `||`,
+/// `not`, and parens, plus the short-circuit contract on a **side-effecting**
+/// right operand. `init` seeds `seed.txt`, and one fire exercises all three shapes:
+///
+/// - `file_exists "seed.txt" && not file_exists "absent.txt"` holds, writing
+///   `and.txt`;
+/// - `run_cmd "true" || run_cmd "echo rhs > shortcircuit.txt"` holds on its left
+///   operand, so `or.txt` is written and `shortcircuit.txt` is **never created** —
+///   the right-hand command was not spawned;
+/// - `not (file_exists "absent.txt" || file_exists "absent2.txt")` holds, writing
+///   `paren.txt`.
+///
+/// The absent `shortcircuit.txt` is the only observation that proves short-circuit
+/// rather than mere truthiness, which is why the `||` operands are commands.
+#[test]
+fn boolean_expression_guards_compose_and_short_circuit() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          init { run_cmd "echo seed > seed.txt" }
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if file_exists "seed.txt" && not file_exists "absent.txt" {
+                run_cmd "echo and > and.txt"
+              }
+              if run_cmd "true" || run_cmd "echo rhs > shortcircuit.txt" {
+                run_cmd "echo or > or.txt"
+              }
+              if not (file_exists "absent.txt" || file_exists "absent2.txt") {
+                run_cmd "echo paren > paren.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "and.txt"),
+        "and",
+        "`&&` with a `not` right operand held"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "or.txt"),
+        "or",
+        "`||` held on its left operand"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "paren.txt"),
+        "paren",
+        "`not (… || …)` held"
+    );
+    assert!(
+        !dir.path().join("shortcircuit.txt").exists(),
+        "`||` short-circuited: the side-effecting right operand was never spawned"
     );
 }
 

@@ -41,7 +41,12 @@ const REGISTERED_TRIGGER_KINDS: [&str; 7] = [
     "gitea_pr_review",
 ];
 
-const REQUIRED_CATEGORIES: [&str; 9] = [
+///
+/// These are the **semantic** rejections — a config that is well-formed as tokens
+/// and braces, yet says something the language forbids. The shape/balance faults
+/// (`UnclosedBlock`, `UnexpectedBrace`, and ADR-0053's `UnclosedGuardParen`) are
+/// deliberately absent: they are covered by grammar unit tests.
+const REQUIRED_CATEGORIES: [&str; 10] = [
     "UnknownKind",
     "UnknownSandbox",
     "RelativeSandboxPath",
@@ -51,6 +56,7 @@ const REQUIRED_CATEGORIES: [&str; 9] = [
     "InvalidSetting",
     "UnknownStep",
     "GuardNotCommand",
+    "GuardBagInCompound",
 ];
 
 // --- The in-band header ------------------------------------------------------
@@ -348,6 +354,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::ConflictingServiceKeys { .. } => "ConflictingServiceKeys",
         ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
         ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
+        ConfigError::GuardBagInCompound { .. } => "GuardBagInCompound",
+        ConfigError::UnclosedGuardParen { .. } => "UnclosedGuardParen",
         ConfigError::InvalidSetting { .. } => "InvalidSetting",
         ConfigError::DuplicateSparklineStyle { .. } => "DuplicateSparklineStyle",
         ConfigError::InvalidSparklineStyle { .. } => "InvalidSparklineStyle",

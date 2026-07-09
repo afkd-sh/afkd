@@ -641,8 +641,8 @@ sequence of steps. The complete set of step keywords:
 | `run_workflow NAME`           | call another workflow                                      |
 | `run_cmd "<cmd>"`             | run a shell command                                        |
 | `if run_cmd "<cmd>" { … }`     | run the body if the command succeeds                       |
-| `if not <guard> { … }`        | invert the guard: run the body when it *fails*             |
-| `… } else { … }`              | branch run when the preceding `if` / `if not` body is skipped |
+| `if <expr> { … }`             | guard on a boolean expression: `&&`, `\|\|`, `not`, `( … )` |
+| `… } else { … }`              | branch run when the preceding `if` body is skipped          |
 | `fail` / `fail "reason"`      | abort the sequence with an explicit fault (optional reason) |
 | `times <n> { … }`             | repeat the body `n` times                                  |
 | `break`                       | break the enclosing `times`                                |
@@ -671,10 +671,23 @@ Notes:
 - `run_cmd "<cmd>"` takes an optional same-line prop bag: `{ timeout <duration> }`
   bounds an awaited command, and `{ detached <bool> }` (see below) launches it in
   the background. The two are **mutually exclusive**.
-- A guard's leading `not` inverts its test, so `if not <guard> { … }` runs the body
-  when the guard *fails*. A trailing `else { … }` — placed directly after the body's
-  `}` — runs when that body was skipped. `fail` aborts the sequence outright, with an
-  optional `"reason"` string for the fault message.
+- An `if` guard is a **boolean expression** over command steps, combined with `&&`,
+  `||`, `not`, and `( … )`. Precedence is `not` > `&&` > `||` (parens override) and
+  `&&`/`||` are left-associative, so `dir_exists x && not file_exists y` reads as
+  `dir_exists(x) AND (NOT file_exists(y))`. A guard is one logical line; wrap a long
+  one with a trailing `\`.
+- `&&` and `||` **short-circuit**, and a guard may be a side-effecting command, so
+  that is a feature: `run_cmd A || run_cmd B` runs `B` only when `A` fails, and
+  `run_cmd A && run_cmd B` runs `B` only when `A` succeeds. A guard command that
+  fails is a *false condition*, never a run fault — that holds anywhere in the
+  expression.
+- A command inside `&&`/`||`/`not`/parens may **not** carry a `{ … }` prop bag: in
+  an expression a `{` only ever opens the `if` body. Prop bags stay legal on a
+  single-command guard (`if delete_dir "p" { force true } { … }`). To gate on a
+  bagged command's *failure*, use `else` — `if run_cmd "c" { timeout 5s } { } else { … }`.
+- A trailing `else { … }` — placed directly after the body's `}` — runs when that
+  body was skipped. `fail` aborts the sequence outright, with an optional `"reason"`
+  string for the fault message.
 - The four **per-service** lifecycle verbs take a required operand: `self` (the
   service running the step) or the name of a defined `service`. `afkd_start` takes a
   name only — a `self` start is meaningless, and rejected at load, as is an operand
@@ -707,10 +720,13 @@ run {
   if not run_cmd "git diff --quiet" {
     fail "working tree is dirty; commit or stash before releasing"
   }
-  if run_cmd "cargo test" {
-    run_cmd "./scripts/release.sh"
-  } else {
-    fail
+  # The `||` short-circuits: the network build runs only if the offline one failed.
+  if run_cmd "cargo build --offline" || run_cmd "cargo build" {
+    if run_cmd "cargo test" && not file_exists ".skip-release" {
+      run_cmd "./scripts/release.sh"
+    } else {
+      fail
+    }
   }
 }
 ```

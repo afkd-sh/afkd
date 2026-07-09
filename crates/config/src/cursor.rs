@@ -65,16 +65,13 @@ impl<'t> Cursor<'t> {
         self.pos > start
     }
 
-    /// Peek-only: whether the `{ … }` block starting at the cursor is **followed
-    /// by another `{`** (separators skipped between them). Used to disambiguate an
-    /// `if`-guard command's optional prop bag from the conditional's body block
-    /// (ADR-0033 §2): `delete_dir "p" { force true } { … }` has the bag followed by
-    /// the body, while `file_exists "p" { break }` has the body alone. Returns
-    /// `false` when the cursor is not on a `{` or the block is unterminated.
-    pub(crate) fn block_followed_by_block(&self) -> bool {
+    /// Peek-only: the kind of the first token *after* the balanced `{ … }` block
+    /// starting at the cursor (separators skipped). `None` when the cursor is not
+    /// on a `{`, the block is unterminated, or the block ends the stream.
+    fn kind_after_block(&self) -> Option<&TokKind> {
         let mut i = self.pos;
         if !matches!(self.toks.get(i).map(|t| &t.kind), Some(TokKind::LBrace)) {
-            return false;
+            return None;
         }
         let mut depth = 0usize;
         loop {
@@ -87,7 +84,7 @@ impl<'t> Cursor<'t> {
                         break;
                     }
                 }
-                None => return false,
+                None => return None,
                 _ => {}
             }
             i += 1;
@@ -98,7 +95,60 @@ impl<'t> Cursor<'t> {
         ) {
             i += 1;
         }
-        matches!(self.toks.get(i).map(|t| &t.kind), Some(TokKind::LBrace))
+        self.toks.get(i).map(|t| &t.kind)
+    }
+
+    /// Peek-only: whether the `{ … }` block starting at the cursor is **followed
+    /// by another `{`** (separators skipped between them). Used to disambiguate an
+    /// `if`-guard command's optional prop bag from the conditional's body block
+    /// (ADR-0033 §2): `delete_dir "p" { force true } { … }` has the bag followed by
+    /// the body, while `file_exists "p" { break }` has the body alone. Returns
+    /// `false` when the cursor is not on a `{` or the block is unterminated.
+    pub(crate) fn block_followed_by_block(&self) -> bool {
+        matches!(self.kind_after_block(), Some(TokKind::LBrace))
+    }
+
+    /// Peek-only: whether the `{ … }` block starting at the cursor is followed by a
+    /// guard operator (`&&`, `||`) or a closing `)`. Inside a compound guard that
+    /// is the "this block is a prop bag, not the if-body" detector (ADR-0053 §5):
+    /// `delete_dir "p" { force true } && x` and `(delete_dir "p" { force true })`
+    /// both have a bag no compound leaf may carry.
+    pub(crate) fn block_followed_by_guard_op(&self) -> bool {
+        matches!(
+            self.kind_after_block(),
+            Some(TokKind::AndAnd | TokKind::OrOr | TokKind::RParen)
+        )
+    }
+
+    /// Peek-only: whether the `if` guard starting at the cursor is a **compound**
+    /// boolean expression rather than a single command (ADR-0053 §5). True when the
+    /// guard leads with `not` or `(`, or when an `&&`/`||` appears before the
+    /// statement's terminator.
+    ///
+    /// Balanced `{ … }` blocks are skipped: the bag, the body and the `else` body
+    /// are all brace blocks, so an operator inside one belongs to a nested `if`, not
+    /// to this guard. The scan is bounded by the statement (a `Newline`, `;` or an
+    /// unmatched `}` ends it), so it cannot run away; an unbalanced `{` makes it
+    /// stop at end of input and report `false`, leaving the real brace fault to be
+    /// raised downstream.
+    pub(crate) fn guard_is_compound(&self) -> bool {
+        match self.peek().map(|t| &t.kind) {
+            Some(TokKind::LParen) => return true,
+            Some(TokKind::Word(w)) if w == "not" => return true,
+            _ => {}
+        }
+        let mut depth = 0usize;
+        for tok in &self.toks[self.pos..] {
+            match &tok.kind {
+                TokKind::LBrace => depth += 1,
+                TokKind::RBrace if depth == 0 => return false,
+                TokKind::RBrace => depth -= 1,
+                TokKind::Newline | TokKind::Semi if depth == 0 => return false,
+                TokKind::AndAnd | TokKind::OrOr if depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether the token immediately behind the cursor is a closing `}`. The
@@ -287,6 +337,10 @@ pub(crate) fn describe(kind: &TokKind) -> String {
         TokKind::Comma => ",".to_string(),
         TokKind::Semi => ";".to_string(),
         TokKind::Newline => "newline".to_string(),
+        TokKind::AndAnd => "&&".to_string(),
+        TokKind::OrOr => "||".to_string(),
+        TokKind::LParen => "(".to_string(),
+        TokKind::RParen => ")".to_string(),
     }
 }
 
@@ -474,6 +528,40 @@ mod tests {
         assert_eq!(describe(&TokKind::Comma), ",");
         assert_eq!(describe(&TokKind::Semi), ";");
         assert_eq!(describe(&TokKind::Newline), "newline");
+        assert_eq!(describe(&TokKind::AndAnd), "&&");
+        assert_eq!(describe(&TokKind::OrOr), "||");
+        assert_eq!(describe(&TokKind::LParen), "(");
+        assert_eq!(describe(&TokKind::RParen), ")");
+    }
+
+    /// `guard_is_compound` (ADR-0053 §5) decides the bag policy for a whole guard.
+    /// A solo command is not compound; a leading `not`/`(` or an `&&`/`||` before
+    /// the statement's terminator is. An operator nested inside a `{ … }` block
+    /// belongs to an inner `if`, so it leaves the outer guard solo.
+    #[test]
+    fn guard_is_compound_sees_operators_only_at_the_statement_level() {
+        // `<toks>` are the guard's tokens, positioned as `parse_guard` sees them
+        // (just past the `if`).
+        let compound = |src: &str| {
+            let toks = crate::lexer::lex(src);
+            Cursor::new(&toks).guard_is_compound()
+        };
+
+        assert!(!compound(r#"file_exists "p" { break }"#));
+        assert!(!compound(r#"delete_dir "p" { force true } { break }"#));
+        assert!(compound(r#"not file_exists "p" { break }"#));
+        assert!(compound(r#"(file_exists "p") { break }"#));
+        assert!(compound(r#"file_exists "p" && dir_exists "q" { break }"#));
+        assert!(compound(r#"file_exists "p" || dir_exists "q" { break }"#));
+
+        // An operator inside the body block is a nested `if`'s, not this guard's.
+        assert!(!compound(r#"file_exists "p" { if a && b { break } }"#));
+        // The scan stops at the statement terminator: a `&&` on the *next* line
+        // belongs to another statement.
+        assert!(!compound("file_exists \"p\" { break }\nx && y"));
+        // An unbalanced `{` makes the scan run to end of input and report solo; the
+        // brace fault is raised downstream.
+        assert!(!compound(r#"file_exists "p" { break"#));
     }
 
     /// The `ms` (millisecond) suffix the `watch` debounce needs (ADR-0016 §3
