@@ -766,7 +766,7 @@ mod tests {
             .with_service("svc");
         assert_eq!(runner.run_once(&base), Signal::Proceed);
 
-        let sent: Vec<ServiceControl> = rx.try_iter().collect();
+        let sent: Vec<ServiceControl> = rx.try_iter().map(|req| req.command).collect();
         assert!(
             matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),
             "expected one Stop(\"svc\") through the rebuilt context, got {sent:?}"

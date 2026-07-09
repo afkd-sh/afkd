@@ -370,7 +370,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UnknownService { .. } => "UnknownService",
         ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",
         ConfigError::SelfWaitNotAllowed { .. } => "SelfWaitNotAllowed",
-        ConfigError::LifecycleWaitUnsupported { .. } => "LifecycleWaitUnsupported",
+        ConfigError::TimeoutWithoutWait { .. } => "TimeoutWithoutWait",
     }
 }
 

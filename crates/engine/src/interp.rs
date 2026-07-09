@@ -23,7 +23,7 @@ use afkd_config::{Agent, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, 
 use crate::clock::Clock;
 use crate::command::{CommandRunner, CommandStatus};
 use crate::context::RunContext;
-use crate::control::ServiceControl;
+use crate::control::{LifecycleOutcome, ServiceControl};
 use crate::filesystem::FileSystem;
 use crate::log::LogStream;
 use crate::narrate;
@@ -807,11 +807,17 @@ impl<'a> Interpreter<'a> {
                 ctx.report.restart_requested();
                 Flow::proceed()
             }
-            Step::AfkdLifecycle { action, target, .. } => {
-                // ADR-0052 §5: enqueue the verb's `ServiceControl` onto the channel the
-                // supervisor's select loop drains, and return. `wait`/`timeout` cannot
-                // be `Some` past validate in this release, so the step is
-                // unconditionally fire-and-forget.
+            Step::AfkdLifecycle {
+                action,
+                target,
+                wait,
+                timeout,
+                ..
+            } => {
+                // ADR-0052 §5/§5a: enqueue the verb's `ServiceControl` onto the channel
+                // the supervisor's select loop drains. `wait false` returns at once;
+                // `wait true` blocks on the completion handle the supervisor resolves from
+                // the beats it already runs.
                 //
                 // §6's "self actions must defer" is free, and for a stronger reason
                 // than the ADR states: the supervisor is free to dispatch a queued
@@ -832,15 +838,64 @@ impl<'a> Interpreter<'a> {
                     return Flow::proceed();
                 };
                 let keyword = action.keyword();
-                // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
-                // bracket — it hands the command off and returns.
-                self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
-                ctx.control.send(match action {
-                    LifecycleAction::Start => ServiceControl::Start { name, recipe: None },
-                    LifecycleAction::Stop => ServiceControl::Stop(name),
-                    LifecycleAction::Restart => ServiceControl::Restart { name },
-                    LifecycleAction::Trigger => ServiceControl::Fire { name },
-                });
+                let command = match action {
+                    LifecycleAction::Start => ServiceControl::Start {
+                        name: name.clone(),
+                        recipe: None,
+                    },
+                    LifecycleAction::Stop => ServiceControl::Stop(name.clone()),
+                    LifecycleAction::Restart => ServiceControl::Restart { name: name.clone() },
+                    LifecycleAction::Trigger => ServiceControl::Fire { name: name.clone() },
+                };
+                // The default turns on the **target**, not the verb (§4): a `Named` other
+                // service waits, and a step naming its own service does not. `self` needs
+                // no arm of its own — its `name` *is* `ctx.service`, resolved above — which
+                // is exactly §8's "`afkd_stop foo` written inside `foo` is `afkd_stop self`".
+                //
+                // Validate rejects an *explicit* `wait true` on the executing service, so
+                // this only ever silences a default that could not be honoured: the
+                // terminal edge such a wait would observe is the join of the very thread
+                // that is waiting, so it could only ever report `Interrupted`.
+                let targets_self = ctx.service.as_deref() == Some(name.as_str());
+                if !wait.unwrap_or(!targets_self) {
+                    // One `OK` line, not a `RUN`/`OK` pair: the step has no duration to
+                    // bracket — it hands the command off and returns.
+                    self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
+                    ctx.control.send(command);
+                    return Flow::proceed();
+                }
+                // A waiting step narrates once, when it resolves — there is nothing to
+                // report until then. A detached handle has no supervisor to answer, so the
+                // command is `Undelivered` and the step proceeds (`ControlHandle`'s
+                // "inert, never fatal" contract).
+                let outcome = match ctx.control.send_awaiting(command, &ctx.stop) {
+                    Some(waiter) => waiter.wait(self.clock, &ctx.stop, *timeout),
+                    None => LifecycleOutcome::Undelivered,
+                };
+                let verdict = match outcome {
+                    LifecycleOutcome::Completed => "completed",
+                    LifecycleOutcome::NoOp => "no-op",
+                    LifecycleOutcome::Superseded => "superseded",
+                    LifecycleOutcome::Interrupted => "stopping",
+                    LifecycleOutcome::Undelivered => "not delivered",
+                    // The one outcome that fails the step (§4's bounded-wait rule, on
+                    // ADR-0033's fallible-step contract). Every other outcome proceeds:
+                    // shutdown is not a run failure, a control reaching no supervisor is
+                    // inert, and a supersede is another actor's decision.
+                    LifecycleOutcome::TimedOut => {
+                        // Only a bounded wait can time out, so `timeout` is `Some` here.
+                        let bound = timeout.map_or_else(String::new, narrate::format_duration);
+                        self.narrate(
+                            ctx,
+                            "ERR",
+                            &format!("{keyword} {name} (timed out after {bound})"),
+                        );
+                        return Flow::of(Signal::Fault(format!(
+                            "{keyword} {name}: timed out after {bound}"
+                        )));
+                    }
+                };
+                self.narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
                 Flow::proceed()
             }
             Step::InWorktree { rev, body } => {
@@ -1177,7 +1232,7 @@ mod tests {
     use crate::context::RunToken;
     use crate::sync::StopToken;
     use crate::testutil::{
-        agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
+        agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, Tick,
     };
     use crate::worker::MockWorker;
     use afkd_config::{AgentOverride, Prompt, SettingsEntry, SettingsTree, SettingsValue};
@@ -1300,16 +1355,22 @@ mod tests {
     }
 
     impl Parts {
+        /// An empty clock script: every `wait` yields `Tick::UntilStop`, which blocks
+        /// until the stop flips. Fine for the steps that never wait; the ones that do
+        /// (`sleep`, an awaited lifecycle step) script their own ticks via
+        /// [`Parts::with_ticks`].
         fn new() -> Self {
+            Self::with_ticks([])
+        }
+
+        fn with_ticks(ticks: impl IntoIterator<Item = Tick>) -> Self {
             Self {
                 worker: MockWorker::new(),
                 commands: MockCommands::new(),
                 fs: MockFs::new(),
                 worktrees: MockWorktrees::new(),
                 process: MockProcessGroups::new(),
-                // No step waits on the clock in Slice A, so an empty script is
-                // fine; it proves a FakeClock is injectable into the interpreter.
-                clock: FakeClock::new([]),
+                clock: FakeClock::new(ticks),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 sandboxes: Vec::new(),
@@ -2197,32 +2258,90 @@ mod tests {
         assert_eq!(p.commands.seen(), vec!["after"]);
     }
 
-    // --- the per-service lifecycle verbs (ADR-0052 §5/§6) ---------------------
+    // --- the per-service lifecycle verbs (ADR-0052 §5/§5a/§6) -----------------
 
-    /// One lifecycle step, fire-and-forget (`wait`/`timeout` cannot be `Some` past
-    /// validate in this release).
+    /// One lifecycle step with the `wait`/`timeout` bag omitted, so the **default**
+    /// applies: wait on a `Named` other service, fire-and-forget on the executing one.
     fn lifecycle(action: LifecycleAction, target: LifecycleTarget) -> Step {
+        lifecycle_with(action, target, None, None)
+    }
+
+    /// One lifecycle step with an explicit `wait`/`timeout` bag.
+    fn lifecycle_with(
+        action: LifecycleAction,
+        target: LifecycleTarget,
+        wait: Option<bool>,
+        timeout: Option<Duration>,
+    ) -> Step {
         Step::AfkdLifecycle {
             action,
             target,
-            wait: None,
-            timeout: None,
+            wait,
+            timeout,
             line: 0,
         }
     }
 
-    /// Run one lifecycle step against a context carrying an attached control handle
-    /// and the given `service` identity, returning the signal and every command the
-    /// supervisor would have received.
-    fn dispatched(step: Step, service: Option<&str>) -> (Signal, Vec<ServiceControl>) {
+    /// What one lifecycle step did: the signal it returned, the commands the supervisor
+    /// would have received, and the narration it emitted.
+    struct Dispatched {
+        signal: Signal,
+        sent: Vec<ServiceControl>,
+        lines: Vec<String>,
+    }
+
+    /// Run one lifecycle step against an attached handle, **draining** the control channel
+    /// on a helper thread that resolves every ack with `outcome`.
+    ///
+    /// Draining is what lets a `wait true` step — now the `Named` default — finish at all:
+    /// its request's `AckSender` would otherwise sit in the mpsc buffer, neither resolved
+    /// nor dropped, and the step would park forever. The ctx is dropped before the join so
+    /// its `ControlSender` closes the channel and the drainer exits.
+    fn dispatched_resolving(
+        step: Step,
+        service: Option<&str>,
+        outcome: LifecycleOutcome,
+    ) -> Dispatched {
         let p = Parts::new();
         let (tx, rx) = crate::control::control_channel();
-        let mut c = ctx().with_control(crate::control::ControlHandle::new(tx));
+        let drainer = std::thread::spawn(move || {
+            let mut sent = Vec::new();
+            for req in rx {
+                sent.push(req.command);
+                if let Some(ack) = req.ack {
+                    ack.resolve(outcome);
+                }
+            }
+            sent
+        });
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let narration = crate::log::CapturedOutput {
+            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            prefix: std::sync::Arc::from(&b"[svc] "[..]),
+        };
+        let mut c = ctx()
+            .with_control(crate::control::ControlHandle::new(tx))
+            .with_narration(Some(narration));
         if let Some(name) = service {
             c = c.with_service(name);
         }
         let signal = p.interp().run(&[step], &c);
-        (signal, rx.try_iter().collect())
+        drop(c);
+        let sent = drainer.join().unwrap();
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Dispatched {
+            signal,
+            sent,
+            lines,
+        }
+    }
+
+    /// [`dispatched_resolving`] projected onto the signal and the commands, with every
+    /// awaited request resolving `Completed` — the supervisor's happy path.
+    fn dispatched(step: Step, service: Option<&str>) -> (Signal, Vec<ServiceControl>) {
+        let d = dispatched_resolving(step, service, LifecycleOutcome::Completed);
+        (d.signal, d.sent)
     }
 
     /// ADR-0052 §5: each verb maps onto exactly one `ServiceControl`, enqueued onto
@@ -2310,7 +2429,9 @@ mod tests {
 
     /// On a detached handle (`run`/`load`/`doctor`) the step proceeds without a
     /// panic and the sequence continues — the byte-for-byte-unchanged headless
-    /// guarantee of §5.
+    /// guarantee of §5. Under the `Named` default the step *would* wait, but
+    /// `send_awaiting` on a detached handle yields no waiter: the command is
+    /// `Undelivered` and the step proceeds rather than parking (ADR-0052 §5a).
     #[test]
     fn a_lifecycle_step_on_a_detached_handle_proceeds() {
         let p = Parts::new();
@@ -2330,18 +2451,191 @@ mod tests {
         assert_eq!(p.commands.seen(), vec!["after"]);
     }
 
-    /// The step narrates one `OK` line naming the verb and the resolved service —
-    /// there is no duration to bracket with a `RUN`/`OK` pair.
+    /// A fire-and-forget step narrates one `OK` line naming the verb and the resolved
+    /// service — there is no duration to bracket with a `RUN`/`OK` pair.
     #[test]
     fn a_lifecycle_step_narrates_the_queued_command() {
+        let d = dispatched_resolving(
+            lifecycle_with(
+                LifecycleAction::Restart,
+                LifecycleTarget::Named("db".into()),
+                Some(false),
+                None,
+            ),
+            Some("me"),
+            LifecycleOutcome::Completed,
+        );
+        assert_eq!(d.lines.len(), 1, "{:?}", d.lines);
+        assert!(
+            d.lines[0].contains("afkd_restart db (queued)"),
+            "got {:?}",
+            d.lines
+        );
+    }
+
+    /// A waiting step prints nothing until the supervisor answers, then narrates the
+    /// verdict it heard — the §5a vocabulary, one `OK` line, still no `RUN` bracket.
+    #[test]
+    fn a_lifecycle_step_narrates_its_resolved_outcome() {
+        for (outcome, verdict) in [
+            (LifecycleOutcome::Completed, "(completed)"),
+            (LifecycleOutcome::NoOp, "(no-op)"),
+            (LifecycleOutcome::Superseded, "(superseded)"),
+        ] {
+            let d = dispatched_resolving(
+                lifecycle(LifecycleAction::Stop, LifecycleTarget::Named("db".into())),
+                Some("me"),
+                outcome,
+            );
+            assert_eq!(d.signal, Signal::Proceed, "{outcome:?}");
+            assert_eq!(d.lines.len(), 1, "{:?}", d.lines);
+            assert!(
+                d.lines[0].contains(&format!("afkd_stop db {verdict}")),
+                "{outcome:?}: got {:?}",
+                d.lines
+            );
+        }
+    }
+
+    /// A `Named` other service waits by default; the executing service — as `self` or by
+    /// its own name — does not (ADR-0052 §4/§8). The tell is whether the request carries
+    /// an ack, so the assertion reads it off the request rather than off the wall clock.
+    #[test]
+    fn the_wait_default_turns_on_whether_the_target_is_the_executing_service() {
+        let awaited = |step: Step, service: Option<&str>| {
+            let (tx, rx) = crate::control::control_channel();
+            let p = Parts::new();
+            let mut c = ctx().with_control(crate::control::ControlHandle::new(tx));
+            if let Some(name) = service {
+                c = c.with_service(name);
+            }
+            // Resolve from this thread before the step can park: the request is buffered,
+            // so `try_iter` sees it, and resolving releases the (possibly already parked)
+            // waiter. `Parts`' empty script polls the wake child, so this always lands.
+            let handle = std::thread::spawn(move || {
+                let req = rx.recv().unwrap();
+                let awaited = req.ack.is_some();
+                if let Some(ack) = req.ack {
+                    ack.resolve(LifecycleOutcome::Completed);
+                }
+                awaited
+            });
+            p.interp().run(&[step], &c);
+            handle.join().unwrap()
+        };
+
+        assert!(
+            awaited(
+                lifecycle(LifecycleAction::Stop, LifecycleTarget::Named("db".into())),
+                Some("me")
+            ),
+            "another service: the default is to wait"
+        );
+        assert!(
+            !awaited(
+                lifecycle(LifecycleAction::Stop, LifecycleTarget::SelfService),
+                Some("me")
+            ),
+            "`self`: the default is fire-and-forget"
+        );
+        assert!(
+            !awaited(
+                lifecycle(LifecycleAction::Stop, LifecycleTarget::Named("me".into())),
+                Some("me")
+            ),
+            "the service's own name is `self` spelled differently"
+        );
+    }
+
+    /// `timeout` expiry is the one outcome that fails the step: `Signal::Fault` on
+    /// ADR-0033's fallible-step contract, and an `ERR` line naming the bound.
+    ///
+    /// Driven with **no** drainer: the request (and its ack) sits unresolved in the
+    /// channel buffer, `rx` held alive here, so the bounded wait's single `clock.wait`
+    /// pops the scripted `Tick::Elapsed` with an empty cell and an unflipped stop.
+    #[test]
+    fn a_wait_that_times_out_faults_the_step() {
+        let p = Parts::with_ticks([Tick::Elapsed]);
+        let (tx, _rx) = crate::control::control_channel();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let narration = crate::log::CapturedOutput {
+            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            prefix: std::sync::Arc::from(&b"[svc] "[..]),
+        };
+        let c = ctx()
+            .with_control(crate::control::ControlHandle::new(tx))
+            .with_narration(Some(narration))
+            .with_service("me");
+        let signal = p.interp().run(
+            &[lifecycle_with(
+                LifecycleAction::Stop,
+                LifecycleTarget::Named("db".into()),
+                None,
+                Some(Duration::from_secs(30)),
+            )],
+            &c,
+        );
+        assert_eq!(
+            signal,
+            Signal::Fault("afkd_stop db: timed out after 30.00s".into())
+        );
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("afkd_stop db (timed out after 30.00s)"),
+            "got {lines:?}"
+        );
+    }
+
+    /// A shutdown during the wait is **not** a run failure — the rule `Step::Sleep`
+    /// already applies to a stop-interrupted wait. The step proceeds, narrating
+    /// `(stopping)`.
+    ///
+    /// The ctx carries an already-flipped stop, so the unbounded loop reads the empty
+    /// cell, sees the stop, and returns before it ever touches the clock.
+    #[test]
+    fn a_wait_interrupted_by_the_runs_stop_proceeds() {
+        let p = Parts::new();
+        let (tx, _rx) = crate::control::control_channel();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let narration = crate::log::CapturedOutput {
+            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            prefix: std::sync::Arc::from(&b"[svc] "[..]),
+        };
+        let stop = crate::sync::StopToken::new();
+        stop.stop();
+        let c = ctx()
+            .with_control(crate::control::ControlHandle::new(tx))
+            .with_narration(Some(narration))
+            .with_service("me")
+            .with_stop(stop);
+        let signal = p.interp().run(
+            &[lifecycle(
+                LifecycleAction::Stop,
+                LifecycleTarget::Named("db".into()),
+            )],
+            &c,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(
+            lines[0].contains("afkd_stop db (stopping)"),
+            "got {lines:?}"
+        );
+    }
+
+    /// A detached handle answers nothing, so a `wait true` step hears `Undelivered`
+    /// and proceeds — narrating the verdict rather than `(queued)`.
+    #[test]
+    fn a_detached_wait_narrates_not_delivered_and_proceeds() {
         let p = Parts::new();
         let lines = p.narrated(&[lifecycle(
-            LifecycleAction::Restart,
+            LifecycleAction::Stop,
             LifecycleTarget::Named("db".into()),
         )]);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
-            lines[0].contains("afkd_restart db (queued)"),
+            lines[0].contains("afkd_stop db (not delivered)"),
             "got {lines:?}"
         );
     }

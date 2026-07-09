@@ -689,9 +689,15 @@ A `self` action **defers** — it is queued and runs after the current body retu
 so `afkd_stop self` finishes the run (through `cleanup`) and then parks the service.
 
 Each verb takes an optional same-line bag with two props, `wait` (boolean) and
-`timeout` (duration). This release dispatches **fire-and-forget only**, so
-`wait true` and any `timeout` are load errors today; `wait false` is the accepted
-value and the omitted default.
+`timeout` (duration). `wait` defaults to `true` when the operand names *another*
+service, and to `false` for `self` (or for the step's own service named explicitly).
+A `wait true` step blocks until the supervisor confirms the action completed, so
+`afkd_stop db; afkd_start db_new` in one body observes the ordering; `wait false`
+queues the command and returns. `timeout` bounds a wait, and on expiry the step
+**fails**. A `timeout` with no wait to bound is a load error, as is `wait true` on the
+service running the step. `afkd_start`/`afkd_restart` complete when the service is
+*re-armed*, not when its `init` finished; `afkd_trigger` completes when the fire is
+*delivered*, not when the forced run ends.
 
 `afkd_quit_and_restart` is a **different step**. It takes no operand and re-execs
 the whole afkd process into the freshly-installed binary. Do not reach for
@@ -1064,7 +1070,9 @@ DSL.
 9. **Putting `source_label` on a review trigger, or `author_me` on an issue
    trigger.** Each is rejected by the other family. `on_needs_input` exists only on
    `gitea`.
-10. **`wait true` on a lifecycle verb.** Not supported yet; it is a load error.
+10. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
+    service running the step. Both are load errors. Remember `wait` already defaults
+    to `true` for another service and to `false` for `self`.
 11. **Confusing `afkd_restart` with `afkd_quit_and_restart`.** The first restarts
     one service; the second re-execs the whole daemon.
 12. **Reading a green `validate` as "it will run".** `validate` never touches the

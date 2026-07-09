@@ -1303,7 +1303,7 @@ mod tests {
         // command is asserted via `matches!` on the variant + name.
         send_control(Some(&sender), &mut model, false, None);
         assert!(
-            matches!(rx.try_recv().unwrap(), ServiceControl::Stop(name) if name == "deploy_stage")
+            matches!(rx.try_recv().unwrap().command, ServiceControl::Stop(name) if name == "deploy_stage")
         );
 
         // Now the service is stopped (badge → Paused via the engine event).
@@ -1317,7 +1317,7 @@ mod tests {
         // `s` (start) on the stopped selected service → Start(deploy_stage).
         send_control(Some(&sender), &mut model, true, None);
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Start { name, .. } if name == "deploy_stage"
         ));
     }
@@ -1393,7 +1393,7 @@ mod tests {
         );
         assert!(fire_selected(Some(&sender), &model), "a real fire redraws");
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Fire { name } if name == "deploy_stage"
         ));
     }
@@ -1418,7 +1418,7 @@ mod tests {
             "any idle service fires, whatever its kind"
         );
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Fire { name } if name == "nightly_docs"
         ));
 
@@ -1618,7 +1618,7 @@ mod tests {
         );
         assert!(live.redraw, "StartSelected is live before quitting");
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Start { name, .. } if name == "deploy_stage"
         ));
 
@@ -1786,7 +1786,7 @@ mod tests {
         assert!(d.redraw, "returning to the dashboard redraws");
         assert!(!model.is_quitting(), "abort returns the model to Running");
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::AbortShutdown
         ));
     }
@@ -1872,7 +1872,7 @@ mod tests {
         assert_eq!(d.step, Step::Continue);
         assert!(d.redraw, "a real stop transition redraws");
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Stop(name) if name == "deploy_stage"
         ));
     }
@@ -1901,7 +1901,7 @@ mod tests {
         assert_eq!(d.step, Step::Continue);
         assert!(d.redraw, "a real stop transition redraws");
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().command,
             ServiceControl::Stop(name) if name == "deploy_stage"
         ));
 
@@ -2413,12 +2413,14 @@ mod tests {
     }
 
     /// Count the `Insert`/`Start`/`Stop` commands on the receiver, by variant.
-    fn classify(rx: &std::sync::mpsc::Receiver<ServiceControl>) -> (usize, usize, usize) {
+    fn classify(
+        rx: &std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
+    ) -> (usize, usize, usize) {
         let mut inserts = 0;
         let mut starts = 0;
         let mut stops = 0;
-        for cmd in rx.try_iter() {
-            match cmd {
+        for req in rx.try_iter() {
+            match req.command {
                 ServiceControl::Insert(_) => inserts += 1,
                 ServiceControl::Start { .. } => starts += 1,
                 ServiceControl::Stop(_) => stops += 1,

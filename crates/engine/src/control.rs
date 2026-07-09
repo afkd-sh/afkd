@@ -9,7 +9,7 @@
 //!
 //! The supervisor owns the receiver; the front-end holds the sender. Like the
 //! observer's `with_reporter`, the front-end's control channel is **optional**: the
-//! supervisor takes an `Option<Receiver<ServiceControl>>`, and with `None` attached the
+//! supervisor takes an `Option<Receiver<ControlRequest>>`, and with `None` attached the
 //! headless `run` path dispatches nothing a front-end sent.
 //!
 //! A **running step** reaches the same sink through the write-side [`ControlHandle`] the
@@ -18,8 +18,21 @@
 //! The supervisor mints *that* channel itself, so a lifecycle step behaves identically
 //! under `run` and `run -i`. Outside a supervised service the handle is
 //! [detached](ControlHandle::noop) and every send is inert.
+//!
+//! A command that a step wants to **wait on** rides the same channel as a
+//! [`ControlRequest`] carrying a single-shot [`AckSender`], which the supervisor resolves
+//! from the beats it already runs (ADR-0052 §5a). The step blocks on the paired
+//! [`AckWaiter`]; the seam is *total* because [`AckSender`]'s `Drop` releases the waiter
+//! as [`LifecycleOutcome::Undelivered`], so a request that dies undispatched never hangs
+//! its service thread.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::clock::{Clock, WaitOutcome};
+use crate::schedule::MAX_WAIT;
 use crate::supervisor::SupervisedService;
+use crate::sync::StopToken;
 
 /// A command into the supervisor naming one service (ADR-0026, ADR-0028).
 ///
@@ -123,19 +136,211 @@ impl std::fmt::Debug for ServiceControl {
     }
 }
 
+/// How one dispatched [`ServiceControl`] ended, as reported back to a `wait true`
+/// lifecycle step (ADR-0052 §5a).
+///
+/// Only [`TimedOut`](Self::TimedOut) raises a `Signal::Fault`; every other outcome lets
+/// the step proceed. `Interrupted` because shutdown is not a run failure; `Undelivered`
+/// because a control reaching no supervisor is inert, never fatal; `Superseded` because
+/// the supersede is another actor's decision, not this step's error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleOutcome {
+    /// The command reached its terminal state: the service parked `Stopped` (a stop), was
+    /// re-armed (a start/restart), or the fire was delivered to its gate (a trigger).
+    Completed,
+    /// A dispatch guard made the command a no-op — the target was in a state the verb
+    /// does nothing from, or it names no runtime service.
+    NoOp,
+    /// Another command overtook this one before it reached its terminal state (a `Stop`
+    /// landing on a pending `Restart`, or a drain cancelling one).
+    Superseded,
+    /// The waiting step's own stop was flipped: the daemon is shutting down.
+    Interrupted,
+    /// The request never reached a dispatch — a detached handle, a closed channel, the
+    /// drain dropping it, or the service table being torn down at run exit.
+    Undelivered,
+    /// The step's `timeout` elapsed before the command reached its terminal state.
+    TimedOut,
+}
+
+/// The completion cell an [`AckSender`]/[`AckWaiter`] pair share.
+struct AckInner {
+    /// The resolved outcome, written exactly once (by `resolve` or by `Drop`).
+    outcome: Mutex<Option<LifecycleOutcome>>,
+    /// A child of the waiting step's `StopToken`: flipping it wakes the wait, and a
+    /// daemon shutdown cascades in through the parent and drains it (ADR-0052 §5a).
+    wake: StopToken,
+}
+
+/// The supervisor's half of one completion handle: single-shot, and **total** by `Drop`.
+///
+/// [`resolve`](Self::resolve) stores the outcome and wakes the waiter. Dropping an
+/// unresolved sender resolves [`LifecycleOutcome::Undelivered`] instead — the property
+/// that lets the drain's drop arm, a closed channel, and the service table's teardown all
+/// release their waiters rather than hang them.
+pub struct AckSender {
+    /// `None` once resolved: taking the `Option` disarms [`Drop`], so `resolve` can
+    /// consume `self` while a `Drop` impl exists (no `mem::forget`, no `unsafe`).
+    inner: Option<Arc<AckInner>>,
+}
+
+impl std::fmt::Debug for AckSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AckSender")
+            .field("armed", &self.inner.is_some())
+            .finish()
+    }
+}
+
+impl AckSender {
+    /// Resolve the request as `outcome`: store it, **then** wake the waiter. The store
+    /// precedes the flip so a waiter woken by it always finds the cell filled.
+    pub fn resolve(mut self, outcome: LifecycleOutcome) {
+        let Some(inner) = self.inner.take() else {
+            return; // unreachable: `inner` is only taken here and in `Drop`
+        };
+        fill(&inner, outcome);
+    }
+}
+
+impl Drop for AckSender {
+    /// A request that died without a dispatch releases its waiter as
+    /// [`Undelivered`](LifecycleOutcome::Undelivered) — never hangs it (ADR-0052 §5a).
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            fill(&inner, LifecycleOutcome::Undelivered);
+        }
+    }
+}
+
+/// Store `outcome` in the shared cell, **then** wake the waiter. Called once per pair —
+/// `resolve` consumes the sender and `Drop` takes the same `Option` — so it never
+/// overwrites a settled outcome. The lock is released before the flip: the woken waiter
+/// takes it to read the cell.
+fn fill(inner: &Arc<AckInner>, outcome: LifecycleOutcome) {
+    {
+        let mut cell = inner.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        *cell = Some(outcome);
+    }
+    inner.wake.stop();
+}
+
+/// The waiting step's half of one completion handle: block until the supervisor resolves
+/// the request, the step's own stop cascades in, or `timeout` elapses.
+pub struct AckWaiter {
+    inner: Arc<AckInner>,
+}
+
+impl std::fmt::Debug for AckWaiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AckWaiter").finish()
+    }
+}
+
+impl AckWaiter {
+    /// Mint a connected pair whose wake is a **child** of `stop` (the `FireGate::begin_wait`
+    /// idiom), so a daemon shutdown flips it without the supervisor knowing this wait exists.
+    pub fn pair(stop: &StopToken) -> (AckSender, AckWaiter) {
+        let inner = Arc::new(AckInner {
+            outcome: Mutex::new(None),
+            wake: stop.child(),
+        });
+        (
+            AckSender {
+                inner: Some(Arc::clone(&inner)),
+            },
+            AckWaiter { inner },
+        )
+    }
+
+    /// Block until the request resolves, `stop` is flipped, or `timeout` elapses.
+    ///
+    /// The cell is read **first** on every pass, so a resolve landing before the wait
+    /// begins can never be lost; `stop` is checked before the [`WaitOutcome`], which is
+    /// `wait_or_fire`'s own precedence.
+    ///
+    /// Bounded and unbounded are two different loops. With a `timeout` there is exactly
+    /// one `clock.wait`, and an `Elapsed` from it *is* the deadline — the step faults.
+    /// Without one the wait rides `MAX_WAIT` like the wall-clock triggers, and `Elapsed`
+    /// only means "a minute passed, look again"; it terminates because everything that
+    /// flips the wake (a `resolve`, an `AckSender` drop, a parent stop cascade) either
+    /// fills the cell or stops the token.
+    pub fn wait(
+        self,
+        clock: &dyn Clock,
+        stop: &StopToken,
+        timeout: Option<Duration>,
+    ) -> LifecycleOutcome {
+        match timeout {
+            Some(bound) => {
+                // Exactly one wait: a resolve that lands before it is not lost, because
+                // the cell is read after it, and a `wake` already flipped returns at once.
+                let waited = clock.wait(bound, &self.inner.wake);
+                if let Some(outcome) = self.settled(stop) {
+                    return outcome;
+                }
+                match waited {
+                    WaitOutcome::Elapsed => LifecycleOutcome::TimedOut,
+                    // Woken with an empty cell and no stop: nothing left to wait for that
+                    // this loop could observe, so treat it as a drain (`wait_or_fire`'s
+                    // spurious-interrupt rule).
+                    WaitOutcome::Interrupted => LifecycleOutcome::Interrupted,
+                }
+            }
+            None => loop {
+                if let Some(outcome) = self.settled(stop) {
+                    return outcome;
+                }
+                // The `WaitOutcome` is deliberately discarded: unbounded, an `Elapsed`
+                // is just the `MAX_WAIT` cap firing, not a deadline.
+                clock.wait(MAX_WAIT, &self.inner.wake);
+            },
+        }
+    }
+
+    /// The resolved outcome if the request has settled, else `Interrupted` if the step's
+    /// own stop is flipped, else `None` (keep waiting). Cell first, `stop` second.
+    fn settled(&self, stop: &StopToken) -> Option<LifecycleOutcome> {
+        let cell = *self.inner.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        cell.or_else(|| stop.is_stopped().then_some(LifecycleOutcome::Interrupted))
+    }
+}
+
+/// One command on the wire, with the optional single-shot handle the supervisor resolves
+/// it through (ADR-0052 §5a). `ack: None` is fire-and-forget — every front-end caller, and
+/// every `wait false` step.
+#[derive(Debug)]
+pub struct ControlRequest {
+    /// The command to dispatch.
+    pub command: ServiceControl,
+    /// Where to report the command's terminal state, or `None` to fire and forget.
+    pub ack: Option<AckSender>,
+}
+
 /// The sender half a front-end holds to drive per-service start/stop. A best-effort
 /// handle: a send after the supervisor has wound down is simply dropped (the front-end
 /// never back-pressures or panics on the run).
 #[derive(Clone, Debug)]
 pub struct ControlSender {
-    tx: std::sync::mpsc::Sender<ServiceControl>,
+    tx: std::sync::mpsc::Sender<ControlRequest>,
 }
 
 impl ControlSender {
-    /// Send a control command to the supervisor. Best-effort: a closed channel (the
-    /// supervisor wound down) drops the command rather than faulting.
+    /// Send a fire-and-forget control command to the supervisor. Best-effort: a closed
+    /// channel (the supervisor wound down) drops the command rather than faulting.
     pub fn send(&self, control: ServiceControl) {
-        let _ = self.tx.send(control);
+        self.send_request(ControlRequest {
+            command: control,
+            ack: None,
+        });
+    }
+
+    /// Send a request that may carry a completion handle. Best-effort in the same way —
+    /// and a closed channel hands the request back inside the discarded `Err`, whose drop
+    /// resolves any ack [`Undelivered`](LifecycleOutcome::Undelivered) rather than
+    /// stranding its waiter.
+    pub fn send_request(&self, request: ControlRequest) {
+        let _ = self.tx.send(request);
     }
 }
 
@@ -173,14 +378,34 @@ impl ControlHandle {
         }
     }
 
-    /// Enqueue `control` onto the supervisor's channel. A no-op when detached, and
-    /// best-effort when attached — the step never back-pressures or panics on the run.
-    /// The command is **deferred**, never re-entrant: the supervisor dispatches it on its
-    /// next beat, after the fire that enqueued it has returned (ADR-0052 §6).
+    /// Enqueue `control` onto the supervisor's channel and return. A no-op when detached,
+    /// and best-effort when attached — the step never back-pressures or panics on the run.
+    ///
+    /// The command is **never re-entrant**: enqueue-and-return is what keeps the dispatch
+    /// off this thread. It is not *deferred* past this fire — the select loop and the
+    /// service thread are concurrent, so the supervisor is free to dispatch it while the
+    /// fire that enqueued it is still running (ADR-0052 §6, as amended).
     pub fn send(&self, control: ServiceControl) {
         if let Some(sender) = &self.sender {
             sender.send(control);
         }
+    }
+
+    /// Enqueue `control` carrying a completion handle, returning the [`AckWaiter`] the
+    /// step blocks on (ADR-0052 §5a). `None` when **detached**: there is no supervisor to
+    /// resolve the request, so a `wait true` step proceeds without waiting — the same
+    /// "inert, never fatal" contract [`send`](Self::send) already keeps.
+    ///
+    /// `stop` is the waiting step's own token; the ack's wake is a child of it, so a
+    /// daemon shutdown drains the wait.
+    pub fn send_awaiting(&self, control: ServiceControl, stop: &StopToken) -> Option<AckWaiter> {
+        let sender = self.sender.as_ref()?;
+        let (ack, waiter) = AckWaiter::pair(stop);
+        sender.send_request(ControlRequest {
+            command: control,
+            ack: Some(ack),
+        });
+        Some(waiter)
     }
 
     /// Whether this handle reaches a supervisor — so a step can ask before building a
@@ -195,7 +420,7 @@ impl ControlHandle {
 /// [`with_control`](crate::supervisor::Supervisor::with_control) as `Some(rx)`; the
 /// supervisor mints a second, internal pair for the [`ControlHandle`] it seeds onto every
 /// run context (ADR-0052 §5). Both receivers feed the one dispatch.
-pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ServiceControl>) {
+pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlRequest>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (ControlSender { tx }, rx)
 }
@@ -204,7 +429,7 @@ pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ServiceCon
 mod tests {
     use super::*;
     use crate::context::{RunContext, RunToken};
-    use crate::testutil::{CountingRunner, FakeClock};
+    use crate::testutil::{CountingRunner, FakeClock, Tick};
     use crate::trigger::IntervalTrigger;
     use std::sync::Arc;
 
@@ -283,13 +508,26 @@ mod tests {
             name: "svc".into(),
             recipe: None,
         });
-        assert!(matches!(rx.recv().unwrap(), ServiceControl::Stop(name) if name == "svc"));
-        assert!(matches!(rx.recv().unwrap(), ServiceControl::Fire { name } if name == "svc"));
-        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
+        assert!(matches!(rx.recv().unwrap().command, ServiceControl::Stop(name) if name == "svc"));
+        assert!(
+            matches!(rx.recv().unwrap().command, ServiceControl::Fire { name } if name == "svc")
+        );
+        assert!(
+            matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
+        );
         assert!(matches!(
-            rx.recv().unwrap(),
+            rx.recv().unwrap().command,
             ServiceControl::Start { name, recipe: None } if name == "svc"
         ));
+    }
+
+    #[test]
+    fn a_plain_send_carries_no_ack() {
+        // `ControlSender::send` keeps its fire-and-forget signature: the front-end's
+        // `t`/`r`/reload/abort paths never mint a completion handle.
+        let (sender, rx) = control_channel();
+        sender.send(ServiceControl::Stop("svc".into()));
+        assert!(rx.recv().unwrap().ack.is_none());
     }
 
     #[test]
@@ -317,7 +555,9 @@ mod tests {
         let handle = ControlHandle::new(sender);
         assert!(handle.is_attached());
         handle.send(ServiceControl::Restart { name: "svc".into() });
-        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
+        assert!(
+            matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
+        );
     }
 
     #[test]
@@ -331,6 +571,170 @@ mod tests {
         assert!(
             handle.is_attached(),
             "attachment is about the sender, not the receiver"
+        );
+    }
+
+    // --- the ack seam (ADR-0052 §5a) ---
+
+    /// Wait on `waiter` against a clock scripted with `ticks`, unbounded unless `timeout`.
+    fn waited(
+        waiter: AckWaiter,
+        stop: &StopToken,
+        ticks: impl IntoIterator<Item = Tick>,
+        timeout: Option<Duration>,
+    ) -> LifecycleOutcome {
+        waiter.wait(&FakeClock::new(ticks), stop, timeout)
+    }
+
+    #[test]
+    fn resolve_before_the_wait_returns_the_outcome() {
+        // Cell-first: an outcome that lands before the wait even begins cannot be lost,
+        // so the step never parks on a request the supervisor has already answered.
+        let stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&stop);
+        ack.resolve(LifecycleOutcome::Completed);
+        assert_eq!(
+            waited(waiter, &stop, [], None),
+            LifecycleOutcome::Completed,
+            "the clock is never consulted: the cell is read first"
+        );
+    }
+
+    #[test]
+    fn a_dropped_sender_releases_the_waiter_as_undelivered() {
+        // What makes the seam total: a request that dies without a dispatch releases its
+        // waiter rather than hanging it (the drain's drop arm, the table's teardown).
+        let stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&stop);
+        drop(ack);
+        assert_eq!(
+            waited(waiter, &stop, [], None),
+            LifecycleOutcome::Undelivered
+        );
+    }
+
+    #[test]
+    fn a_parent_stop_cascades_into_the_wait_as_interrupted() {
+        // The wake is a child of the step's own stop, so a daemon shutdown drains a wait
+        // the supervisor does not know exists. Flipped from another thread, so the wait
+        // is genuinely blocked on the clock (`Tick::UntilStop` polls the wake child) when
+        // the cascade arrives.
+        let stop = StopToken::new();
+        let (_ack, waiter) = AckWaiter::pair(&stop);
+        let flipper = stop.clone();
+        let handle = std::thread::spawn(move || flipper.stop());
+        assert_eq!(
+            waited(waiter, &stop, [Tick::UntilStop], None),
+            LifecycleOutcome::Interrupted
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_bounded_wait_that_elapses_reports_timed_out() {
+        // The one outcome that faults the step: the deadline passed with the cell empty
+        // and no stop in sight.
+        let stop = StopToken::new();
+        let (_ack, waiter) = AckWaiter::pair(&stop);
+        assert_eq!(
+            waited(
+                waiter,
+                &stop,
+                [Tick::Elapsed],
+                Some(Duration::from_secs(30))
+            ),
+            LifecycleOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn a_bounded_wait_resolved_before_the_deadline_ignores_the_elapse() {
+        // The cell beats the `Elapsed`: the bounded arm reads the outcome first, so a
+        // resolve racing the deadline is never reported as a timeout.
+        let stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&stop);
+        ack.resolve(LifecycleOutcome::NoOp);
+        assert_eq!(
+            waited(
+                waiter,
+                &stop,
+                [Tick::Elapsed],
+                Some(Duration::from_secs(30))
+            ),
+            LifecycleOutcome::NoOp
+        );
+    }
+
+    /// A clock whose **first** `wait` elapses and whose second resolves the pending ack:
+    /// the deterministic driver for the unbounded arm, where an `Elapsed` is only the
+    /// `MAX_WAIT` cap firing ("look again"), never a deadline.
+    struct ResolveOnSecondWait {
+        calls: Mutex<u32>,
+        ack: Mutex<Option<AckSender>>,
+    }
+
+    impl Clock for ResolveOnSecondWait {
+        fn now(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
+
+        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            if *calls == 1 {
+                return WaitOutcome::Elapsed;
+            }
+            if let Some(ack) = self.ack.lock().unwrap().take() {
+                ack.resolve(LifecycleOutcome::Completed);
+            }
+            WaitOutcome::Interrupted
+        }
+    }
+
+    #[test]
+    fn an_unbounded_wait_treats_an_elapse_as_another_iteration() {
+        let stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&stop);
+        let clock = ResolveOnSecondWait {
+            calls: Mutex::new(0),
+            ack: Mutex::new(Some(ack)),
+        };
+        assert_eq!(
+            waiter.wait(&clock, &stop, None),
+            LifecycleOutcome::Completed,
+            "an unbounded wait must not read `Elapsed` as a timeout"
+        );
+        assert_eq!(
+            *clock.calls.lock().unwrap(),
+            2,
+            "the elapse was consumed and the loop went round again"
+        );
+    }
+
+    #[test]
+    fn send_awaiting_on_a_detached_handle_returns_none() {
+        // No supervisor to resolve the request, so a `wait true` step proceeds without
+        // waiting — the same "inert, never fatal" contract a detached `send` keeps.
+        let stop = StopToken::new();
+        assert!(ControlHandle::noop()
+            .send_awaiting(ServiceControl::Stop("svc".into()), &stop)
+            .is_none());
+    }
+
+    #[test]
+    fn a_send_after_the_receiver_drops_releases_the_ack() {
+        // The closed-channel path: `send_request` discards the `Err`, dropping the
+        // request it carries back — and with it the ack, which releases the waiter.
+        let stop = StopToken::new();
+        let (sender, rx) = control_channel();
+        let handle = ControlHandle::new(sender);
+        drop(rx);
+        let waiter = handle
+            .send_awaiting(ServiceControl::Stop("svc".into()), &stop)
+            .unwrap();
+        assert_eq!(
+            waited(waiter, &stop, [], None),
+            LifecycleOutcome::Undelivered
         );
     }
 }

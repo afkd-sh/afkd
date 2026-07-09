@@ -25,7 +25,10 @@ use afkd_config::Step;
 
 use crate::clock::Clock;
 use crate::context::RunContext;
-use crate::control::{control_channel, ControlHandle, ControlSender, ServiceControl};
+use crate::control::{
+    control_channel, AckSender, ControlHandle, ControlRequest, ControlSender, LifecycleOutcome,
+    ServiceControl,
+};
 use crate::interrupt::SignalSource;
 use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
@@ -303,14 +306,22 @@ enum ServiceState {
     /// joiner reports back via [`Event::Stopped`]. A `Start` arriving while `Stopping`
     /// is rejected (it re-arms only from a fully `Stopped` state) — the safe option,
     /// since the old thread's `cleanup` has not yet finished.
-    Stopping,
+    ///
+    /// `acks` are the waiters parked on this stop (ADR-0052 §5a), resolved `Completed` on
+    /// the terminal edge — after the thread and its `cleanup` finished. A `Vec`, not one
+    /// slot: two services can each write `afkd_stop db { wait true }`, and a second `Stop`
+    /// landing here **joins** the first rather than answering `NoOp` (its question is not
+    /// yet answered).
+    Stopping { acks: Vec<AckSender> },
     /// A control `Restart` is in flight: exactly as `Stopping` — the token is flipped and
     /// a joiner owns the join — except that the terminal [`Event::Stopped`] **re-arms**
     /// the service instead of parking it. Like `Stopping` it holds no handle (the joiner
-    /// took it), and rejects a racing `Start`/`Restart`. A `Stop` landing here cancels the
-    /// pending re-arm (last writer wins, and parking is the safe outcome); a drain landing
-    /// here downgrades it to `Stopping`, so a shutdown never spawns a fresh service thread.
-    Restarting,
+    /// took it), and rejects a racing `Start`. A `Stop` landing here cancels the pending
+    /// re-arm (last writer wins, and parking is the safe outcome) and resolves these
+    /// `acks` `Superseded`; a drain landing here downgrades it to `Stopping` the same way,
+    /// so a shutdown never spawns a fresh service thread. A second `Restart` **joins**
+    /// these `acks` (its terminal state is the same re-arm).
+    Restarting { acks: Vec<AckSender> },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
 }
@@ -344,9 +355,8 @@ pub struct Supervisor {
     /// always-present channel of its own whose [`ControlHandle`] it seeds onto every
     /// service's run context, so a lifecycle step reaches the same dispatch headless
     /// (ADR-0052 §5). Both receivers get their own forwarder thread; headless therefore
-    /// parks one extra forwarder, and — with no step writing the handle today —
-    /// dispatches nothing through it.
-    control: Option<mpsc::Receiver<ServiceControl>>,
+    /// parks one extra forwarder, through which every lifecycle step dispatches.
+    control: Option<mpsc::Receiver<ControlRequest>>,
 }
 
 /// The one event the `run` select loop blocks on: an interrupt (the shutdown
@@ -356,8 +366,10 @@ pub struct Supervisor {
 enum Event {
     /// An interrupt from the [`SignalSource`] (the shutdown machine's input).
     Interrupt,
-    /// A per-service start/stop command from the front-end (ADR-0026).
-    Control(ServiceControl),
+    /// A per-service start/stop command from the front-end (ADR-0026), or from a
+    /// lifecycle step — the latter optionally carrying the completion handle a
+    /// `wait true` blocks on (ADR-0052 §5a).
+    Control(ControlRequest),
     /// One service's off-loaded joiner thread finished joining that service's thread.
     /// Posted in two cases, both keyed by name: a control-`Stop`'s joiner (P0-A), where
     /// the loop transitions `Stopping → Stopped` and reports `service_paused(true)`
@@ -398,7 +410,7 @@ impl Supervisor {
     /// through (ADR-0026) — the write-side mirror of `with_reporter`. With `None`
     /// attached no front-end command ever reaches the dispatch; the supervisor's own
     /// internal channel (ADR-0052 §5) is unaffected either way.
-    pub fn with_control(mut self, control: Option<mpsc::Receiver<ServiceControl>>) -> Self {
+    pub fn with_control(mut self, control: Option<mpsc::Receiver<ControlRequest>>) -> Self {
         self.control = control;
         self
     }
@@ -600,8 +612,8 @@ fn build_retained(
 fn spawn_forwarders(
     tx: &mpsc::Sender<Event>,
     signals: &Arc<dyn SignalSource + Send + Sync>,
-    control: Option<mpsc::Receiver<ServiceControl>>,
-    internal: mpsc::Receiver<ServiceControl>,
+    control: Option<mpsc::Receiver<ControlRequest>>,
+    internal: mpsc::Receiver<ControlRequest>,
 ) {
     // The interrupt forwarder: each interrupt the source delivers becomes one
     // `Event::Interrupt`. Detached for the process's single run (see above).
@@ -628,19 +640,23 @@ fn spawn_forwarders(
     spawn_control_forwarder(tx, internal, "supervisor-control-internal");
 }
 
-/// Spawn one forwarder thread named `thread_name` turning every [`ServiceControl`] on
+/// Spawn one forwarder thread named `thread_name` turning every [`ControlRequest`] on
 /// `control` into one [`Event::Control`] on `tx`, and exiting when either end closes.
+///
+/// A request the closed select channel hands back is dropped, so any ack it carried
+/// resolves [`Undelivered`](LifecycleOutcome::Undelivered) rather than stranding its
+/// waiter (ADR-0052 §5a).
 fn spawn_control_forwarder(
     tx: &mpsc::Sender<Event>,
-    control: mpsc::Receiver<ServiceControl>,
+    control: mpsc::Receiver<ControlRequest>,
     thread_name: &str,
 ) {
     let control_tx = tx.clone();
     let _ = thread::Builder::new()
         .name(thread_name.to_string())
         .spawn(move || {
-            while let Ok(command) = control.recv() {
-                if control_tx.send(Event::Control(command)).is_err() {
+            while let Ok(request) = control.recv() {
+                if control_tx.send(Event::Control(request)).is_err() {
                     return;
                 }
             }
@@ -662,8 +678,8 @@ fn run_until_interrupt(
 ) -> Option<()> {
     loop {
         match rx.recv() {
-            Ok(Event::Control(command)) => {
-                dispatch_control(command, services, tx, reporter, control);
+            Ok(Event::Control(request)) => {
+                dispatch_control(request, services, tx, reporter, control);
             }
             // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
             // completed: finish the transition — parking a `Stopping` service, re-arming a
@@ -729,20 +745,19 @@ fn drain_or_force(
     // settles (the "who settles which card" job the old `remaining` map held).
     let mut draining: usize = 0;
     for service in services.values_mut() {
-        match service.state {
-            ServiceState::Running { .. } => {
-                // Take the Running state out (leaving a Stopping placeholder in the retained
-                // entry), flip this service's token, then off-load its join to a per-service
-                // joiner thread that posts `Event::Stopped(name)` when the thread (and its
+        // Take the state out, leaving a `Stopping` placeholder with **no** waiters; each
+        // arm then decides what becomes of the previous state and of the acks it held.
+        match std::mem::replace(
+            &mut service.state,
+            ServiceState::Stopping { acks: Vec::new() },
+        ) {
+            ServiceState::Running { stop, handle } => {
+                // Flip this service's token, then off-load its join to a per-service joiner
+                // thread that posts `Event::Stopped(name)` when the thread (and its
                 // cleanup) has finished. One joiner per service keeps each card's settle
                 // independent of the slowest; completion (below) stays gated on `draining`,
                 // so exit timing is unchanged. The `Service`/spec stays in the table so an
                 // abort leaves a valid Phase-1 table behind.
-                let ServiceState::Running { stop, handle } =
-                    std::mem::replace(&mut service.state, ServiceState::Stopping)
-                else {
-                    unreachable!("state matched Running above");
-                };
                 stop.stop();
                 // The token flip is the real `Running → Stopping` transition: tell the
                 // front-end so the model holds a genuine `Stopping` for this drained
@@ -764,8 +779,12 @@ fn drain_or_force(
             // take. Count it and leave it in place so the graceful drain waits for it: that
             // dispatch-time joiner already posts `Event::Stopped(name)` on this same channel,
             // so the loop below settles its card via `finish_stop` and decrements uniformly
-            // with the drained `Running` services.
-            ServiceState::Stopping => draining += 1,
+            // with the drained `Running` services. Its waiters are restored untouched and
+            // settle `Completed` at their own edge — the drain does not cancel a stop.
+            ServiceState::Stopping { acks } => {
+                service.state = ServiceState::Stopping { acks };
+                draining += 1;
+            }
             // A control-`Restart` is in flight. Count it like a `Stopping` (its
             // dispatch-time joiner posts the same terminal `Event::Stopped`) and
             // **downgrade** it, so the settle parks the service instead of re-arming:
@@ -775,13 +794,15 @@ fn drain_or_force(
             // ignores non-abort controls), so the drain meets it only here; an
             // `AbortShutdown` resuming Phase 1 leaves it `Stopping`, and it settles to
             // `Stopped` — the drain intent wins over the pending restart, consistent with
-            // "nothing re-arms" on abort.
-            ServiceState::Restarting => {
-                service.state = ServiceState::Stopping;
+            // "nothing re-arms" on abort. The downgrade **cancels** the pending re-arm, so
+            // its waiters resolve `Superseded` (ADR-0052 §5a); the placeholder standing in
+            // its place starts with none.
+            ServiceState::Restarting { acks } => {
+                resolve_acks(acks, LifecycleOutcome::Superseded);
                 draining += 1;
             }
             // Already joined via its off-loaded joiner; contributes nothing.
-            ServiceState::Stopped => {}
+            ServiceState::Stopped => service.state = ServiceState::Stopped,
         }
     }
 
@@ -827,10 +848,17 @@ fn drain_or_force(
             // The abort (`a`, ADR-0026): cancel the drain and resume Phase 1 with the
             // retained table. The still-`Stopping` services keep their in-flight joiners,
             // which `run_until_interrupt` settles via `finish_stop`; nothing re-arms.
-            Ok(Event::Control(ServiceControl::AbortShutdown)) => return DrainOutcome::Aborted,
-            // Any other control during the drain: ignored — the run is shutting down (no new
-            // starts), one shutdown mechanism only (ADR-0026).
-            Ok(Event::Control(_)) => {}
+            //
+            // Any other control during the drain is ignored — the run is shutting down (no
+            // new starts), one shutdown mechanism only (ADR-0026) — and the request is
+            // **dropped**, which resolves any ack it carried `Undelivered` (ADR-0052 §5a).
+            // That is what lets a `cleanup` body's `afkd_stop x { wait true }`, issued
+            // during the drain, proceed rather than wedge it.
+            Ok(Event::Control(request)) => {
+                if matches!(request.command, ServiceControl::AbortShutdown) {
+                    return DrainOutcome::Aborted;
+                }
+            }
             // Senders gone without a stop/interrupt message: treat as drained.
             Err(_) => return DrainOutcome::Graceful,
         }
@@ -849,6 +877,9 @@ fn drain_or_force(
 ///   the reason a step cannot just send `Stop` then `Start` (the eager `Start` would land
 ///   while `Stopping` and be dropped).
 ///
+/// Either edge then resolves the waiters parked on it `Completed` (ADR-0052 §5a) —
+/// **after** that edge's own work, so `Completed` implies the park (or the re-arm) is done.
+///
 /// Returns `true` iff it actually took one of those edges, so the drain loop decrements
 /// its `draining` counter only on a **real** settle (mirroring the old `remaining.remove`
 /// → `Some`). A `Stopped` that races a global shutdown — the entry is gone, or is already
@@ -859,18 +890,38 @@ fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
     let Some(service) = services.get_mut(name) else {
         return false;
     };
-    match service.state {
-        ServiceState::Stopping => {
-            service.state = ServiceState::Stopped;
+    match std::mem::replace(&mut service.state, ServiceState::Stopped) {
+        ServiceState::Stopping { acks } => {
             service.spec.report.service_paused(true);
+            resolve_acks(acks, LifecycleOutcome::Completed);
             true
         }
-        ServiceState::Restarting => {
+        ServiceState::Restarting { acks } => {
+            // `rearm` overwrites the `Stopped` placeholder with a fresh `Running`.
             rearm(service);
+            resolve_acks(acks, LifecycleOutcome::Completed);
             true
         }
-        // A late/racing `Stopped`: nothing to transition.
-        ServiceState::Running { .. } | ServiceState::Stopped => false,
+        // A late/racing `Stopped`: nothing to transition — restore what was there.
+        prev => {
+            service.state = prev;
+            false
+        }
+    }
+}
+
+/// Resolve one optional completion handle, if the request carried one (ADR-0052 §5a).
+fn resolve_ack(ack: Option<AckSender>, outcome: LifecycleOutcome) {
+    if let Some(ack) = ack {
+        ack.resolve(outcome);
+    }
+}
+
+/// Resolve every waiter parked on one terminal edge with the same `outcome` — the
+/// co-waiters that joined an in-flight stop/restart all observe it together.
+fn resolve_acks(acks: Vec<AckSender>, outcome: LifecycleOutcome) {
+    for ack in acks {
+        ack.resolve(outcome);
     }
 }
 
@@ -905,22 +956,21 @@ fn spawn_join_notifier(
     });
 }
 
-/// Dispatch one [`ServiceControl`] against the service table (ADR-0026), the
+/// Dispatch one [`ControlRequest`] against the service table (ADR-0026), the
 /// **control-dispatch** concern kept separate from lifecycle and shutdown.
 ///
 /// - `Stop(name)`: flip *that* service's stop (only that one — not the global
 ///   broadcast) so its in-flight fire drains and its `cleanup` runs under the flipped
 ///   token, mark it `Stopping`, and **off-load the join to a joiner thread** that sends
 ///   [`Event::Stopped`] back when the join completes (P0-A — the select loop is never
-///   blocked on `handle.join()`). A `Stop` on a `Stopping`/`Stopped`/unknown service is
-///   a no-op. A `Stop` on a `Restarting` service **cancels the pending re-arm** and parks
-///   it: last writer wins, and stopped is the safe outcome.
+///   blocked on `handle.join()`). A `Stop` on a `Stopped`/unknown service is a no-op. A
+///   `Stop` on a `Restarting` service **cancels the pending re-arm** and parks it: last
+///   writer wins, and stopped is the safe outcome.
 /// - `Restart { name }`: `Stop`'s twin (ADR-0052 §5) — flip the stop and off-load the
 ///   join identically, but mark it `Restarting`, so [`finish_stop`] re-arms on the
 ///   `Stopped` edge rather than parking. On an already-`Stopped` service there is nothing
-///   to drain, so it re-arms at once. A no-op on a `Stopping`/`Restarting`/unknown
-///   service — never race a thread whose `cleanup` has not finished, mirroring the `Start`
-///   guard.
+///   to drain, so it re-arms at once. A no-op on a `Stopping`/unknown service — never race
+///   a thread whose `cleanup` has not finished, mirroring the `Start` guard.
 /// - `Start { name, recipe }`: only from a fully `Stopped` state, re-arm on a fresh
 ///   thread with a fresh stop (which re-runs `init`, ADR-0026 decision). With
 ///   `recipe: Some(_)` the retained spec is **replaced** by the supplied recipe before
@@ -935,24 +985,48 @@ fn spawn_join_notifier(
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
+///
+/// **Every request acks** (ADR-0052 §5a). Not one dispatch *decision* above changes; each
+/// arm additionally resolves the request's completion handle — immediately for a guard
+/// no-op, a `Fire`, or a `rearm` — or **parks** it on the in-flight `Stopping`/`Restarting`
+/// state, to be resolved `Completed` by [`finish_stop`] on the terminal edge. A guard
+/// no-op therefore resolves rather than hanging, and the select loop never blocks.
+///
+/// Co-waiters **join**: a `Stop` landing on `Stopping` (or a `Restart` on `Restarting`)
+/// has not had its question answered yet, so it parks alongside the in-flight one and
+/// resolves at the same edge, rather than acking `NoOp`. This is why the states hold a
+/// `Vec`. (ADR-0052 §5a's resolution table reads `NoOp` in those two cells; it also argues
+/// for the `Vec` on the grounds that two services can each await one stop — only the join
+/// makes both true. A `Restart` on `Stopping` stays `NoOp`: that restart really is dropped.)
+///
+/// **The hazard the ADR names**, and how it is structurally avoided: the `mem::replace`
+/// placeholder is always constructed with an **empty** `acks` vec, and this request's ack
+/// is installed only *after* `prev` has been matched and drained of its own acks.
+/// Installing it into the placeholder would silently drop it on the restore arm — releasing
+/// the waiter as `Undelivered` instead of `NoOp`, a quiet bug.
 fn dispatch_control(
-    control: ServiceControl,
+    request: ControlRequest,
     services: &mut HashMap<String, Service>,
     tx: &mpsc::Sender<Event>,
     reporter: &Arc<dyn Reporter>,
     sender: &ControlSender,
 ) {
-    match control {
+    let ControlRequest { command, ack } = request;
+    match command {
         ServiceControl::Stop(name) => {
             // Idempotent: only a Running (or Restarting) entry transitions;
-            // Stopping/Stopped/unknown are no-ops. Get-first (no remove/reinsert): we
-            // replace the state in place.
+            // Stopped/unknown are no-ops, and a Stopping one is already on its way.
+            // Get-first (no remove/reinsert): we replace the state in place.
             let Some(service) = services.get_mut(&name) else {
-                return; // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                return;
             };
-            // Take the previous state out, leaving a Stopping placeholder; a state with
-            // nothing to stop is restored unchanged (the no-op).
-            match std::mem::replace(&mut service.state, ServiceState::Stopping) {
+            // Take the previous state out, leaving a Stopping placeholder with no waiters;
+            // a state with nothing to stop is restored unchanged (the no-op).
+            match std::mem::replace(
+                &mut service.state,
+                ServiceState::Stopping { acks: Vec::new() },
+            ) {
                 ServiceState::Running { stop, handle } => {
                     // Flip ONLY this service's token: the in-flight fire drains, the
                     // trigger's `drive` returns, and `cleanup` runs on the service thread
@@ -962,38 +1036,76 @@ fn dispatch_control(
                     // transitions Stopping → Stopped and emits `service_paused(true)` THEN
                     // (mirrors the global-drain joiner). `service_paused(true)` is
                     // deliberately NOT emitted here — only after the thread (and its
-                    // cleanup) has finished.
+                    // cleanup) has finished. The waiter parks until that same edge.
                     stop.stop();
                     spawn_join_notifier(format!("supervisor-stop-{name}"), handle, name, tx);
+                    service.state = ServiceState::Stopping {
+                        acks: ack.into_iter().collect(),
+                    };
+                }
+                // A stop is already in flight and this one asks the same question ("is it
+                // stopped?"), unanswered so far: join its waiters and settle together.
+                ServiceState::Stopping { mut acks } => {
+                    acks.extend(ack);
+                    service.state = ServiceState::Stopping { acks };
                 }
                 // A `Restart` is in flight: its token is already flipped and its joiner
                 // already owns the join. Leaving the `Stopping` placeholder standing (i.e.
                 // NOT restoring `Restarting`) cancels the pending re-arm — that joiner's
                 // `Event::Stopped` now finds a `Stopping` service and parks it. Last
-                // writer wins, and stopped is the safe outcome.
-                ServiceState::Restarting => {}
-                // Already Stopping or Stopped: restore and no-op.
-                prev => service.state = prev,
+                // writer wins, and stopped is the safe outcome; the restart's waiters are
+                // `Superseded`, and this stop's waiter parks on the surviving `Stopping`.
+                ServiceState::Restarting { acks } => {
+                    resolve_acks(acks, LifecycleOutcome::Superseded);
+                    service.state = ServiceState::Stopping {
+                        acks: ack.into_iter().collect(),
+                    };
+                }
+                // Already Stopped: restore and no-op.
+                prev => {
+                    service.state = prev;
+                    resolve_ack(ack, LifecycleOutcome::NoOp);
+                }
             }
         }
         ServiceControl::Restart { name } => {
             let Some(service) = services.get_mut(&name) else {
-                return; // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                return;
             };
             // The same take-and-replace idiom as `Stop`, with `Restarting` as the
             // placeholder — the only difference is what the `Stopped` edge then does.
-            match std::mem::replace(&mut service.state, ServiceState::Restarting) {
+            match std::mem::replace(
+                &mut service.state,
+                ServiceState::Restarting { acks: Vec::new() },
+            ) {
                 ServiceState::Running { stop, handle } => {
                     // Drain exactly as `Stop` does; `finish_stop` re-arms on the edge.
                     stop.stop();
                     spawn_join_notifier(format!("supervisor-restart-{name}"), handle, name, tx);
+                    service.state = ServiceState::Restarting {
+                        acks: ack.into_iter().collect(),
+                    };
+                }
+                // A restart is already in flight, and its terminal state is the very
+                // re-arm this one asks for: join its waiters.
+                ServiceState::Restarting { mut acks } => {
+                    acks.extend(ack);
+                    service.state = ServiceState::Restarting { acks };
                 }
                 // Nothing to drain — its thread is already joined — so restart *is* start
                 // (ADR-0052 §8). `rearm` overwrites the `Restarting` placeholder.
-                ServiceState::Stopped => rearm(service),
+                ServiceState::Stopped => {
+                    rearm(service);
+                    resolve_ack(ack, LifecycleOutcome::Completed);
+                }
                 // A stop is already in flight: never race a thread whose `cleanup` has not
-                // finished (the `Start` guard's reasoning). Restore and no-op.
-                prev => service.state = prev,
+                // finished (the `Start` guard's reasoning). Restore, and this restart is
+                // genuinely dropped — not deferred — so its waiter hears `NoOp`.
+                prev => {
+                    service.state = prev;
+                    resolve_ack(ack, LifecycleOutcome::NoOp);
+                }
             }
         }
         ServiceControl::Fire { name } => {
@@ -1003,19 +1115,26 @@ fn dispatch_control(
             // none, so the fire is a defensive no-op (the UI already gates `t` to a
             // running idle service).
             // The fire never touches lifecycle state — it just wakes the blocked drive.
-            if let Some(service) = services.get(&name) {
-                if matches!(service.state, ServiceState::Running { .. }) {
+            // `Completed` means **delivered** to the gate, not that the forced run
+            // finished (ADR-0052 §5a: `wait` on a trigger is a weak barrier).
+            let outcome = match services.get(&name) {
+                Some(service) if matches!(service.state, ServiceState::Running { .. }) => {
                     service.spec.trigger.fire();
+                    LifecycleOutcome::Completed
                 }
-            }
+                _ => LifecycleOutcome::NoOp,
+            };
+            resolve_ack(ack, outcome);
         }
         ServiceControl::Start { name, recipe } => {
             let Some(service) = services.get_mut(&name) else {
-                return; // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                return;
             };
             // No double-spawn / no racing an unfinished cleanup: only a fully Stopped
             // entry re-arms. Running or still-Stopping is a clean no-op.
             if !matches!(service.state, ServiceState::Stopped) {
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             }
             // ADR-0028 replaceable-spec amendment: a supplied recipe REPLACES the
@@ -1026,30 +1145,35 @@ fn dispatch_control(
             if let Some(recipe) = recipe {
                 service.spec = build_retained(*recipe, reporter, sender);
             }
+            // `Completed` means **armed** — the fresh thread is spawned and its `init` has
+            // begun — not that `init` finished (ADR-0052 §5a).
             rearm(service);
+            resolve_ack(ack, LifecycleOutcome::Completed);
         }
         ServiceControl::Insert(svc) => {
             // ADR-0028 reload "added": park a brand-new service as Stopped carrying its
             // arm-recipe; a later `Start` arms it. If the name already exists this is a
             // defensive no-op (the reconcile already routed an existing id elsewhere).
-            if services.contains_key(&svc.name) {
-                return;
+            // Only ever constructed through `ControlSender::send`, so its ack is always
+            // `None`; resolved for totality, never observed.
+            if !services.contains_key(&svc.name) {
+                let name = svc.name.clone();
+                let spec = build_retained(*svc, reporter, sender);
+                services.insert(
+                    name,
+                    Service {
+                        spec,
+                        state: ServiceState::Stopped,
+                    },
+                );
             }
-            let name = svc.name.clone();
-            let spec = build_retained(*svc, reporter, sender);
-            services.insert(
-                name,
-                Service {
-                    spec,
-                    state: ServiceState::Stopped,
-                },
-            );
+            resolve_ack(ack, LifecycleOutcome::NoOp);
         }
         // Abort only bites inside a drain (`drain_or_force`'s own arm). Reaching Phase 1
         // means either no drain is in flight or an abort already resumed us — a no-op
         // either way, kept explicit so the match is total and a late abort landing after
-        // resume is defensively inert.
-        ServiceControl::AbortShutdown => {}
+        // resume is defensively inert. Like `Insert`, it never carries an ack.
+        ServiceControl::AbortShutdown => resolve_ack(ack, LifecycleOutcome::NoOp),
     }
 }
 
@@ -1945,6 +2069,16 @@ mod tests {
             }
         }
 
+        /// A clock whose [`Tick::Park`] blocks on `switch` rather than forever, so a
+        /// **step body** (not just a trigger) can be held at a releasable barrier and
+        /// let go at teardown. Mirrors [`FakeClock::parkable`].
+        fn parkable(ticks: Vec<Tick>, switch: StdArc<crate::testutil::ParkSwitch>) -> Self {
+            Self {
+                inner: FakeClock::parkable(ticks, switch),
+                outcomes: StdArc::new(Mutex::new(Vec::new())),
+            }
+        }
+
         fn outcomes(&self) -> StdArc<Mutex<Vec<WaitOutcome>>> {
             StdArc::clone(&self.outcomes)
         }
@@ -1988,9 +2122,17 @@ mod tests {
 
     impl InterpRunner {
         fn new(clock: RecordingClock) -> Self {
+            Self::with_fs(clock, StdArc::new(MockFs::new()))
+        }
+
+        /// A runner over a **shared** filesystem. Each service gets its own
+        /// `InterpRunner`, so only one shared `MockFs` makes `deleted()` a single
+        /// ordered marker log across services — which is how a cross-service *ordering*
+        /// claim becomes observable.
+        fn with_fs(clock: RecordingClock, fs: StdArc<MockFs>) -> Self {
             Self {
                 commands: MockCommands::new(),
-                fs: StdArc::new(MockFs::new()),
+                fs,
                 worker: MockWorker::new(),
                 worktrees: MockWorktrees::new(),
                 process: MockProcessGroups::new(),
@@ -4743,5 +4885,619 @@ mod tests {
             ["init", "fire", "cleanup"],
         );
         assert_seeded(&seen, "added");
+    }
+
+    // ---- ADR-0052 §5a: the completion (ack) seam ----------------------------
+    //
+    // These drive the **real** select loop: a `ControlRequest` carrying an `AckSender`
+    // rides the front-end channel, and the test thread blocks on the paired `AckWaiter`
+    // exactly as a `wait true` step's service thread would. The resolution table is thus
+    // read off the supervisor, not off a re-implementation of it.
+
+    use crate::control::{AckWaiter, ControlRequest, LifecycleOutcome};
+
+    /// A [`Clock`] that really waits on the token. It gives an ack test a **failure
+    /// bound**, not a semantic: a resolve flips the ack's wake child and returns at once,
+    /// so the deadline is never reached on a passing run. A bug that leaves an ack
+    /// unresolved fails the assertion after [`ACK_DEADLINE`] rather than hanging the suite.
+    struct BoundedClock;
+
+    impl Clock for BoundedClock {
+        fn now(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
+
+        fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+            stop.wait_timeout(dur)
+        }
+    }
+
+    const ACK_DEADLINE: Duration = Duration::from_secs(5);
+
+    /// Enqueue an awaited `command` and hand back its waiter **without** blocking — for
+    /// the tests that must land a second control while the first is still in flight.
+    fn pending(sender: &ControlSender, command: ServiceControl, stop: &StopToken) -> AckWaiter {
+        let (ack, waiter) = AckWaiter::pair(stop);
+        sender.send_request(ControlRequest {
+            command,
+            ack: Some(ack),
+        });
+        waiter
+    }
+
+    /// Block on a pending waiter, bounded so a lost ack fails rather than hangs.
+    fn settle(waiter: AckWaiter, stop: &StopToken) -> LifecycleOutcome {
+        waiter.wait(&BoundedClock, stop, Some(ACK_DEADLINE))
+    }
+
+    /// Send `command` with a completion handle attached and block on the answer — what
+    /// `ControlHandle::send_awaiting` + `AckWaiter::wait` do inside a `wait true` step.
+    fn awaited(
+        sender: &ControlSender,
+        command: ServiceControl,
+        stop: &StopToken,
+    ) -> LifecycleOutcome {
+        settle(pending(sender, command, stop), stop)
+    }
+
+    /// Spawn a supervisor over `services` with a control channel and the private
+    /// [`StoppingRecorder`], returning the sender, its event log, the interrupt gate, and
+    /// the run handle.
+    #[allow(clippy::type_complexity)]
+    fn spawn_run(
+        services: Vec<SupervisedService>,
+    ) -> (
+        ControlSender,
+        Arc<Mutex<Vec<String>>>,
+        Arc<GatedSignals>,
+        thread::JoinHandle<Shutdown>,
+    ) {
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(services)
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, &MockProcessGroups::new(), &|_| {}));
+        (sender, events, signals, run)
+    }
+
+    #[test]
+    fn a_guard_no_op_resolves_immediately() {
+        // Obligation 1: every dispatch guard *acks*. A `Stop` on an unknown name and a
+        // `Stop` on an already-stopped service both resolve `NoOp` — they do not hang the
+        // step, and they are not `Undelivered` (which is what dropping the ack into the
+        // `mem::replace` placeholder would quietly produce).
+        let stop = StopToken::new();
+        let (sender, events, signals, run) = spawn_run(vec![service("svc", vec![Tick::UntilStop])]);
+        wait_for(&events, "armed:svc");
+
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("ghost".into()), &stop),
+            LifecycleOutcome::NoOp,
+            "an unknown name resolves at once — `instances N` makes this reachable",
+        );
+        // Park it, then ask again: the second `Stop` finds `Stopped`.
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::NoOp,
+        );
+        assert_eq!(
+            awaited(&sender, ServiceControl::Fire { name: "svc".into() }, &stop),
+            LifecycleOutcome::NoOp,
+            "a stopped service has no live drive to fire",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn stop_on_a_running_target_resolves_after_cleanup_and_the_join() {
+        // Obligation 2: `Completed` means the thread joined — its `cleanup` ran — and the
+        // service is parked. Read off the logs *after* the wait returns: had the ack
+        // resolved before `finish_stop`'s work, neither would be there yet.
+        let stop = StopToken::new();
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let (sender, events, signals, run) = spawn_run(vec![svc]);
+        wait_for(&events, "armed:svc");
+
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["init".to_string(), "cleanup".to_string()],
+            "the cleanup had already run when the waiter was released",
+        );
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .contains(&"paused:svc:true".to_string()),
+            "the park had already been reported when the waiter was released",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn restart_on_a_running_target_resolves_after_the_rearm_and_never_pauses() {
+        // Obligation 3: a `Restart`'s `Completed` rides the re-arm, and the transition
+        // stream carries no `paused:true` — a front-end sees no stop flicker. `Completed`
+        // is *armed*, not "`init` finished" (§5a), so arm 2's `armed:svc` may still be in
+        // flight here; the claim is about `paused`.
+        let stop = StopToken::new();
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let svc = recording_service(
+            "svc",
+            runner,
+            vec![Tick::UntilStop, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let (sender, events, signals, run) = spawn_run(vec![svc]);
+        wait_for(&events, "armed:svc");
+
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Restart { name: "svc".into() },
+                &stop
+            ),
+            LifecycleOutcome::Completed,
+        );
+        let seen = lifecycle_of(&events, "svc");
+        assert!(
+            seen.contains(&"paused:svc:false".to_string()),
+            "the re-arm had already un-paused when the waiter was released: {seen:?}",
+        );
+        assert!(
+            !seen.contains(&"paused:svc:true".to_string()),
+            "a restart never parks: {seen:?}",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "init".to_string(),
+                "cleanup".to_string(),
+            ],
+            "both arms ran their full bracket",
+        );
+    }
+
+    #[test]
+    fn a_stop_landing_on_restarting_supersedes_the_restart_waiter() {
+        // Obligation 4: the `Stop` cancels the pending re-arm, so the restart's waiter
+        // hears `Superseded` — while the stop's own waiter still rides the edge to
+        // `Completed`. The fire is gated open, so the restart is provably still
+        // `Restarting` (its join pending) when the stop lands; `barrier` pins the FIFO.
+        let stop = StopToken::new();
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) =
+            spawn_run(vec![gated_service("svc", runner), probe_service()]);
+        wait_flag(&entered);
+
+        let restart = pending(
+            &sender,
+            ServiceControl::Restart { name: "svc".into() },
+            &stop,
+        );
+        let stopping = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+        barrier(&sender, &events);
+
+        // Let the fire finish so the join — and the terminal edge — can complete.
+        set_flag(&gate);
+        assert_eq!(
+            settle(restart, &stop),
+            LifecycleOutcome::Superseded,
+            "the stop cancelled the pending re-arm",
+        );
+        assert_eq!(
+            settle(stopping, &stop),
+            LifecycleOutcome::Completed,
+            "the stop itself still rides the `Stopped` edge",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_second_stop_while_stopping_joins_the_first_waiter() {
+        // The `Vec<AckSender>` is not dead: two services can each await one stop. The
+        // second `Stop` finds `Stopping` — its question ("is `svc` stopped?") still
+        // unanswered — so it parks alongside the first, and both resolve `Completed` on
+        // the one `Stopped` edge rather than the second hearing `NoOp`.
+        let stop = StopToken::new();
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) =
+            spawn_run(vec![gated_service("svc", runner), probe_service()]);
+        wait_flag(&entered);
+
+        let first = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+        let second = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+        barrier(&sender, &events);
+        set_flag(&gate);
+
+        assert_eq!(settle(first, &stop), LifecycleOutcome::Completed);
+        assert_eq!(
+            settle(second, &stop),
+            LifecycleOutcome::Completed,
+            "the co-waiter joined the in-flight stop rather than acking `NoOp`",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_control_dropped_by_the_drain_resolves_undelivered() {
+        // Obligation 5: the drain's ignore-other-controls arm **drops** the request, whose
+        // `AckSender::drop` releases the waiter as `Undelivered` rather than hanging it.
+        // This is why a `cleanup` body issuing `afkd_stop x { wait true }` during a drain
+        // proceeds instead of wedging it.
+        let stop = StopToken::new();
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) = spawn_run(vec![gated_service("svc", runner)]);
+        wait_flag(&entered);
+
+        // Enter the drain — the gated fire keeps it from completing — then send a control
+        // the drain will ignore.
+        signals.release();
+        wait_for(&events, "stopping:svc");
+        let ignored = pending(
+            &sender,
+            ServiceControl::Start {
+                name: "svc".into(),
+                recipe: None,
+            },
+            &stop,
+        );
+        assert_eq!(settle(ignored, &stop), LifecycleOutcome::Undelivered);
+
+        set_flag(&gate);
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn the_drain_downgrade_supersedes_a_pending_restarts_waiter() {
+        // `drain_or_force`'s `Restarting → Stopping` downgrade cancels the pending re-arm
+        // (a shutdown must never spawn a fresh service thread), so that restart's waiter
+        // hears `Superseded` — not `Completed`, which would claim a re-arm that never was.
+        let stop = StopToken::new();
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let (sender, events, signals, run) =
+            spawn_run(vec![gated_service("svc", runner), probe_service()]);
+        wait_flag(&entered);
+
+        let restart = pending(
+            &sender,
+            ServiceControl::Restart { name: "svc".into() },
+            &stop,
+        );
+        barrier(&sender, &events);
+
+        // The drain meets `svc` in `Restarting` and downgrades it.
+        signals.release();
+        assert_eq!(settle(restart, &stop), LifecycleOutcome::Superseded);
+
+        set_flag(&gate);
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    // ---- ADR-0052 §5a: what the wait buys, end to end ------------------------
+    //
+    // These drive a **real interpreter** (`InterpRunner`) against the supervisor-stamped
+    // context, so an `afkd_stop` in a service's `init` is genuinely dispatched, waited on,
+    // and resolved through the select loop. Every service's runner shares one `MockFs`, so
+    // `fs.deleted()` is a single ordered marker log across services.
+
+    /// A `delete_file <name> { force true }` — an ordered marker in the shared `MockFs`
+    /// deletion log (`MockFs::delete` records the attempt whether or not the path exists,
+    /// and `force` keeps a missing path from faulting the body).
+    fn marker(name: &str) -> Step {
+        Step::DeleteFile {
+            path: name.to_string(),
+            props: afkd_config::SettingsTree::from_entries(vec![afkd_config::SettingsEntry {
+                key: "force".into(),
+                line: 0,
+                value: Some(afkd_config::SettingsValue::Scalar("true".into())),
+                block: None,
+            }]),
+        }
+    }
+
+    /// One lifecycle step naming `target`, with `wait` left to the default when `None`.
+    fn lifecycle(action: afkd_config::LifecycleAction, target: &str, wait: Option<bool>) -> Step {
+        Step::AfkdLifecycle {
+            action,
+            target: afkd_config::LifecycleTarget::Named(target.to_string()),
+            wait,
+            timeout: None,
+            line: 0,
+        }
+    }
+
+    /// The marker names recorded so far, in order.
+    fn markers(fs: &StdArc<MockFs>) -> Vec<String> {
+        fs.deleted()
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    /// Spin until `needle` has been recorded, up to a generous deadline — the marker-log
+    /// sibling of [`wait_for`]. A regression that makes a non-waiting step block fails the
+    /// deadline rather than hanging the suite.
+    fn wait_for_marker(fs: &StdArc<MockFs>, needle: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if markers(fs).iter().any(|m| m == needle) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for marker {needle:?}; saw {:?}",
+                markers(fs)
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The index of `needle` in the ordered marker log.
+    fn marker_at(fs: &StdArc<MockFs>, needle: &str) -> usize {
+        let seen = markers(fs);
+        seen.iter()
+            .position(|m| m == needle)
+            .unwrap_or_else(|| panic!("marker {needle:?} never recorded; saw {seen:?}"))
+    }
+
+    #[test]
+    fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
+        // The card's ordering criterion, and §4's motivating sequence: `afkd_stop db;
+        // afkd_start db2` in one body. The stop's `wait true` (the `Named` default) is
+        // what makes `db`'s cleanup happen-before `db2`'s init — the chain being
+        //   db.cleanup → finish_stop's resolve → driver's step 2 → Start dispatch → db2.init.
+        //
+        // `db`'s cleanup parks on a test-owned switch, which turns the ordering from a
+        // race into a **fact**: while the switch is closed, `db`'s terminal edge cannot be
+        // reached, so a driver that has moved on to step 2 could only have done so without
+        // waiting — and `db2-init` would already be recorded.
+        let switch = crate::testutil::ParkSwitch::new();
+        let fs = StdArc::new(MockFs::new());
+        let driver = interp_service(
+            "driver",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            vec![
+                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
+                lifecycle(afkd_config::LifecycleAction::Start, "db2", None),
+            ],
+            Vec::new(),
+        );
+        let db = interp_service(
+            "db",
+            InterpRunner::with_fs(
+                RecordingClock::parkable(vec![Tick::Park], StdArc::clone(&switch)),
+                StdArc::clone(&fs),
+            ),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            vec![
+                marker("db-cleanup-entered"),
+                Step::Sleep {
+                    dur: Duration::from_secs(3600),
+                },
+                marker("db-cleanup"),
+            ],
+        );
+        let mut db2 = interp_service(
+            "db2",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            vec![marker("db2-init")],
+            Vec::new(),
+        );
+        // Parked at boot, so only the driver's `afkd_start` can run its `init`.
+        db2.autostart = false;
+
+        let (sender, _events, signals, run) = spawn_run(vec![driver, db, db2]);
+        wait_for_marker(&fs, "db-cleanup-entered");
+        assert!(
+            !markers(&fs).contains(&"db2-init".to_string()),
+            "the driver is still parked on the stop: it cannot have dispatched the start",
+        );
+
+        switch.cancel();
+        wait_for_marker(&fs, "db2-init");
+        assert!(
+            marker_at(&fs, "db-cleanup") < marker_at(&fs, "db2-init"),
+            "the waiting stop ordered the target's cleanup before the next step: {:?}",
+            markers(&fs),
+        );
+
+        drop(sender);
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn without_the_wait_the_step_returns_before_the_target_stops() {
+        // The negative control, as a **liveness** claim rather than a race: `db`'s cleanup
+        // is parked on a test-owned switch nothing has released, so its terminal edge
+        // provably cannot have been reached. A `wait false` step still reaches its next
+        // step; a regression that makes it block fails the deadline instead of hanging.
+        let switch = crate::testutil::ParkSwitch::new();
+        let fs = StdArc::new(MockFs::new());
+        let driver = interp_service(
+            "driver",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            vec![
+                lifecycle(afkd_config::LifecycleAction::Stop, "db", Some(false)),
+                marker("driver-after"),
+            ],
+            Vec::new(),
+        );
+        let db = interp_service(
+            "db",
+            InterpRunner::with_fs(
+                RecordingClock::parkable(vec![Tick::Park], StdArc::clone(&switch)),
+                StdArc::clone(&fs),
+            ),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            vec![
+                // Blocks on the switch, not on the stop: the terminal edge is held open.
+                Step::Sleep {
+                    dur: Duration::from_secs(3600),
+                },
+                marker("db-cleanup"),
+            ],
+        );
+
+        let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
+        wait_for_marker(&fs, "driver-after");
+        assert!(
+            !markers(&fs).contains(&"db-cleanup".to_string()),
+            "the step returned while the target's terminal edge was still parked: {:?}",
+            markers(&fs),
+        );
+
+        // Release the parked cleanup so the drain can settle and no thread leaks.
+        drop(sender);
+        signals.release();
+        switch.cancel();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert!(markers(&fs).contains(&"db-cleanup".to_string()));
+    }
+
+    #[test]
+    fn a_default_wait_on_another_service_never_deadlocks_the_service_thread() {
+        // The card's "no service-thread deadlock on the default" criterion: a bare,
+        // block-less `afkd_stop <other>` waits (the `Named` default), resolves, and the
+        // driver reaches its next step — the whole run then drains gracefully. The twin
+        // case, a step naming its **own** service, defaults to no wait and returns at once.
+        let fs = StdArc::new(MockFs::new());
+        let driver = interp_service(
+            "driver",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            vec![
+                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
+                // `driver` naming itself: the default resolves to `wait false`, so this
+                // enqueues its own stop and returns rather than waiting on its own join.
+                lifecycle(afkd_config::LifecycleAction::Stop, "driver", None),
+                marker("driver-after"),
+            ],
+            Vec::new(),
+        );
+        let db = interp_service(
+            "db",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            vec![marker("db-cleanup")],
+        );
+
+        let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
+        wait_for_marker(&fs, "driver-after");
+        assert!(
+            marker_at(&fs, "db-cleanup") < marker_at(&fs, "driver-after"),
+            "the waited stop resolved before the driver moved on: {:?}",
+            markers(&fs),
+        );
+
+        drop(sender);
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_global_stop_releases_a_parked_waiter_and_the_step_proceeds() {
+        // Obligation 6, half 2, at the level it matters: the ack's wake is a child of the
+        // waiting step's own `ctx.stop`, so the drain's token flip cascades in, the wait
+        // resolves `Interrupted`, and the step **proceeds** — shutdown is not a run
+        // failure. `db`'s cleanup is parked, so nothing but the cascade can release the
+        // driver's wait.
+        let switch = crate::testutil::ParkSwitch::new();
+        let fs = StdArc::new(MockFs::new());
+        let driver = interp_service(
+            "driver",
+            InterpRunner::with_fs(RecordingClock::new(Vec::new()), StdArc::clone(&fs)),
+            vec![Tick::UntilStop],
+            vec![
+                lifecycle(afkd_config::LifecycleAction::Stop, "db", None),
+                marker("driver-after"),
+            ],
+            Vec::new(),
+        );
+        let db = interp_service(
+            "db",
+            InterpRunner::with_fs(
+                RecordingClock::parkable(vec![Tick::Park], StdArc::clone(&switch)),
+                StdArc::clone(&fs),
+            ),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            vec![
+                // Recorded before the park, so the test can observe that `db`'s cleanup
+                // has begun — i.e. the driver's `Stop` was dispatched and drained `db`.
+                marker("db-cleanup-entered"),
+                Step::Sleep {
+                    dur: Duration::from_secs(3600),
+                },
+                marker("db-cleanup"),
+            ],
+        );
+
+        let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
+        // `db`'s cleanup is parked, so its thread cannot join and the driver's wait cannot
+        // resolve `Completed` — and has not: the driver is parked before its next step.
+        wait_for_marker(&fs, "db-cleanup-entered");
+        assert!(!markers(&fs).contains(&"driver-after".to_string()));
+
+        // The global drain flips the driver's stop, which cascades into the ack's wake.
+        drop(sender);
+        signals.release();
+        wait_for_marker(&fs, "driver-after");
+
+        switch.cancel();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
     }
 }

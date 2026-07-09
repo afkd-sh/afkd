@@ -676,11 +676,13 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A `self`-targeted lifecycle verb asked to `wait true` (ADR-0052 §4/§8). A
-    /// `self` action **defers**: it cannot even begin until the run that enqueued it
-    /// has returned, so there is nothing this run could coherently wait on — waiting
-    /// would deadlock. Rejected loudly at load, never silently flipped to `false`.
-    #[error("`{step} self` cannot `wait`: the action runs after this body returns (line {line})")]
+    /// A lifecycle verb targeting the **executing service** asked to `wait true`
+    /// (ADR-0052 §4/§8) — written as `self`, or by the service's own name inside its own
+    /// body. The wait is **vacuous**: the terminal edge it would observe is the join of
+    /// the very thread that is waiting, so it can only ever resolve as interrupted, never
+    /// as completed. A barrier that cannot observe what it brackets is a lie in the
+    /// config; rejected loudly at load, never silently flipped to `false`.
+    #[error("`{step} self` cannot `wait`: it would wait on the body it runs in (line {line})")]
     SelfWaitNotAllowed {
         /// The verb keyword the `wait true` was written on.
         step: &'static str,
@@ -688,22 +690,15 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A lifecycle verb asked for a blocking `wait` or a `timeout` bounding one, and
-    /// this release dispatches **fire-and-forget only** (ADR-0052 §4, staged behind a
-    /// later change). Accepting the prop and ignoring it would let the config surface
-    /// lie — `afkd_stop db; afkd_start db_new` would race with no diagnostic — so the
-    /// half the dispatch cannot honour faults at load. `timeout` falls under the same
-    /// rule: with no wait to bound, it is dead config, exactly as `run_cmd`'s
-    /// `detached` + `timeout` pair is ([`Self::MutuallyExclusiveProps`]).
-    ///
-    /// **Temporary.** The card implementing ADR-0052 §4's blocking wait deletes this
-    /// variant.
-    #[error("`{step}` does not support `{prop}` yet: only fire-and-forget (line {line})")]
-    LifecycleWaitUnsupported {
-        /// The verb keyword the unsupported prop was written on.
+    /// A lifecycle verb carried a `timeout` with no wait for it to bound (ADR-0052 §8):
+    /// either an explicit `wait false`, or a target that is the executing service, whose
+    /// `wait` defaults `false`. Dead config, exactly as `run_cmd`'s `detached` + `timeout`
+    /// pair is ([`Self::MutuallyExclusiveProps`]) — accepting it would let the config
+    /// surface promise a bound nothing applies.
+    #[error("`{step}` cannot `timeout` without a wait to bound (line {line})")]
+    TimeoutWithoutWait {
+        /// The verb keyword the orphaned `timeout` was written on.
         step: &'static str,
-        /// The unsupported prop (`wait` or `timeout`).
-        prop: &'static str,
         /// Line of the offending prop's step.
         line: usize,
     },
@@ -810,7 +805,7 @@ impl ConfigError {
             | ConfigError::UnknownService { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
             | ConfigError::SelfWaitNotAllowed { line, .. }
-            | ConfigError::LifecycleWaitUnsupported { line, .. } => Some(*line),
+            | ConfigError::TimeoutWithoutWait { line, .. } => Some(*line),
         }
     }
 
@@ -984,8 +979,8 @@ impl ConfigError {
             ConfigError::SelfWaitNotAllowed { step, .. } => {
                 format!("`{step} self` cannot wait on itself")
             }
-            ConfigError::LifecycleWaitUnsupported { step, prop, .. } => {
-                format!("{step}: `{prop}` is not supported yet")
+            ConfigError::TimeoutWithoutWait { step, .. } => {
+                format!("{step}: `timeout` has no wait to bound")
             }
         }
     }
@@ -1124,10 +1119,10 @@ impl ConfigError {
                 "drop the step, or name another service".to_string()
             }
             ConfigError::SelfWaitNotAllowed { .. } => {
-                "drop `wait`; a `self` action runs after this body".to_string()
+                "drop `wait`; the wait could only ever observe its own body".to_string()
             }
-            ConfigError::LifecycleWaitUnsupported { prop, .. } => {
-                format!("drop `{prop}`; the step fires and forgets")
+            ConfigError::TimeoutWithoutWait { .. } => {
+                "drop `timeout`, or wait on another service".to_string()
             }
         }
     }
@@ -1471,9 +1466,8 @@ mod tests {
                 step: "afkd_stop",
                 line: 1,
             },
-            ConfigError::LifecycleWaitUnsupported {
+            ConfigError::TimeoutWithoutWait {
                 step: "afkd_stop",
-                prop: "wait",
                 line: 1,
             },
         ];
@@ -1711,21 +1705,20 @@ mod tests {
         );
         assert_eq!(
             self_wait.fix_note(),
-            "drop `wait`; a `self` action runs after this body"
+            "drop `wait`; the wait could only ever observe its own body"
         );
 
-        let no_wait_yet = ConfigError::LifecycleWaitUnsupported {
+        let orphan_timeout = ConfigError::TimeoutWithoutWait {
             step: "afkd_restart",
-            prop: "timeout",
             line: 3,
         };
         assert_eq!(
-            no_wait_yet.card_message(),
-            "afkd_restart: `timeout` is not supported yet"
+            orphan_timeout.card_message(),
+            "afkd_restart: `timeout` has no wait to bound"
         );
         assert_eq!(
-            no_wait_yet.fix_note(),
-            "drop `timeout`; the step fires and forgets"
+            orphan_timeout.fix_note(),
+            "drop `timeout`, or wait on another service"
         );
     }
 

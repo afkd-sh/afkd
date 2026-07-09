@@ -733,9 +733,19 @@ Notes:
   returned, so `afkd_stop self` finishes the run (through `cleanup`) and then parks
   the service. A parked service stays parked across a reload, until an `afkd_start`.
 - Each verb takes an optional same-line `{ wait <bool>; timeout <duration> }` bag.
-  This release dispatches **fire-and-forget only**: the step queues its command and
-  returns, so `wait true` and any `timeout` are load errors for now, and `wait false`
-  is the accepted value.
+  `wait` defaults to **`true`** when the operand names *another* service, and to
+  **`false`** for `self` (or for the step's own service, named explicitly). A
+  `wait true` step blocks until the supervisor confirms the action completed — the
+  service reached `Stopped` for a stop, was re-armed for a start/restart — so
+  `afkd_stop db; afkd_start db_new` in one body observes the ordering. `wait false`
+  queues the command and returns.
+- `timeout` bounds a wait; on expiry the step **fails**, exactly as a `run_cmd` timeout
+  does. A `timeout` with no wait to bound is a load error, as is a `wait true` on the
+  service running the step (that wait could only ever observe its own body). A wait
+  never blocks the daemon — only the waiting service's own thread parks, and a
+  shutdown releases it. Note that `afkd_start`/`afkd_restart` complete when the service
+  is **re-armed**, not when its `init` has finished, and `afkd_trigger` completes when
+  the fire is *delivered*, not when the forced run ends.
 
 ```conf
 run {

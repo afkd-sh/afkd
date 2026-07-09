@@ -109,9 +109,11 @@ pub struct RunContext {
     /// the per-fire/per-body context — on **both** the headless and interactive paths,
     /// because the supervisor mints that channel itself.
     ///
-    /// This is **prerequisite plumbing**: it is reachable but no current step writes it,
-    /// so behavior is unchanged. A command a step does enqueue is dispatched on the
-    /// supervisor's next beat, after this fire returns (ADR-0052 §6) — never re-entrantly.
+    /// The per-service lifecycle verbs (`afkd_stop`, `afkd_start`, …) write it. A command
+    /// a step enqueues is **never re-entrant** — enqueue-and-return keeps the dispatch off
+    /// this thread — but it is not deferred past this fire either: the select loop and the
+    /// service thread are concurrent (ADR-0052 §6, as amended). A `wait true` step blocks
+    /// on the completion handle [`ControlHandle::send_awaiting`] hands back.
     pub control: ControlHandle,
     /// The **name of the service this run belongs to** (ADR-0052 §6), so a step can name
     /// its own service — the `self` operand of the per-service lifecycle verbs — when it
@@ -476,7 +478,9 @@ mod tests {
         c.control.send(ServiceControl::Restart {
             name: c.service.clone().unwrap(),
         });
-        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
+        assert!(
+            matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
+        );
     }
 
     #[test]

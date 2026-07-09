@@ -447,3 +447,110 @@ fn afkd_restart_stops_and_rearms_the_named_service() {
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 }
+
+/// ADR-0052 §4/§5a: a `wait true` step (the default when the operand names *another*
+/// service) blocks until the supervisor confirms the target reached its terminal state.
+/// So `afkd_stop db` followed by another step **orders** `db`'s `cleanup` before that
+/// step — the whole point of the wait, and the thing fire-and-forget cannot promise.
+///
+/// The proof is a shared, append-only log: `db`'s `cleanup` writes `db-cleanup` and takes
+/// a beat doing it; the driver writes `driver-after` on its very next step. With the wait
+/// honoured, `db-cleanup` is always first. Without it the driver's next step would race
+/// (and beat) the target's teardown.
+#[test]
+fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
+    let dir = dir_with_config(
+        r#"
+        service db {
+          trigger none
+          run { run_cmd "true" }
+          cleanup { run_cmd "sleep 0.5; echo db-cleanup >> order.log" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_stop db
+              run_cmd "echo driver-after >> order.log"
+            }
+          }
+        }
+        "#,
+    );
+
+    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let ordered = wait_for(&dir.path().join("order.log"), Duration::from_secs(10)) && {
+        // Both lines land; the wait decides which is first.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
+            if body.lines().count() >= 2 {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    master.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(ordered, "order.log never gathered both lines");
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(
+        lines,
+        ["db-cleanup", "driver-after"],
+        "the waiting stop ordered the target's cleanup before the driver's next step",
+    );
+}
+
+/// ADR-0052 §4: `timeout` bounds the wait, and on expiry the step **fails** — the same
+/// fallible-step contract ADR-0033 gives `run_cmd`. The target's `cleanup` outlives the
+/// bound, so the driver's step faults; the fire ends there (`never.marker` is not
+/// written) and the daemon stays up and drains cleanly.
+#[test]
+fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
+    let dir = dir_with_config(
+        r#"
+        service db {
+          trigger none
+          run { run_cmd "true" }
+          cleanup { run_cmd "sleep 3; touch db-done.marker" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f driven.marker" {
+              run_cmd "touch driven.marker"
+              afkd_stop db { timeout 300ms }
+              run_cmd "touch never.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    // The target's slow cleanup finishes long after the driver's bound elapsed.
+    let done = wait_for(&dir.path().join("db-done.marker"), Duration::from_secs(15));
+
+    master.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(15));
+    assert!(done, "the target's cleanup never finished");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a faulted step downs the fire, not the daemon"
+    );
+    assert!(
+        !dir.path().join("never.marker").exists(),
+        "the timed-out step faulted, so the rest of the body was skipped",
+    );
+}
