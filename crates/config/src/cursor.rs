@@ -102,7 +102,7 @@ impl<'t> Cursor<'t> {
     /// by another `{`** (separators skipped between them). Used to disambiguate an
     /// `if`-guard command's optional prop bag from the conditional's body block
     /// (ADR-0033 §2): `delete_dir "p" { force true } { … }` has the bag followed by
-    /// the body, while `file_exists "p" { break }` has the body alone. Returns
+    /// the body, while `is_file "p" { break }` has the body alone. Returns
     /// `false` when the cursor is not on a `{` or the block is unterminated.
     pub(crate) fn block_followed_by_block(&self) -> bool {
         matches!(self.kind_after_block(), Some(TokKind::LBrace))
@@ -547,21 +547,21 @@ mod tests {
             Cursor::new(&toks).guard_is_compound()
         };
 
-        assert!(!compound(r#"file_exists "p" { break }"#));
+        assert!(!compound(r#"is_file "p" { break }"#));
         assert!(!compound(r#"delete_dir "p" { force true } { break }"#));
-        assert!(compound(r#"not file_exists "p" { break }"#));
-        assert!(compound(r#"(file_exists "p") { break }"#));
-        assert!(compound(r#"file_exists "p" && dir_exists "q" { break }"#));
-        assert!(compound(r#"file_exists "p" || dir_exists "q" { break }"#));
+        assert!(compound(r#"not is_file "p" { break }"#));
+        assert!(compound(r#"(is_file "p") { break }"#));
+        assert!(compound(r#"is_file "p" && is_dir "q" { break }"#));
+        assert!(compound(r#"is_file "p" || is_dir "q" { break }"#));
 
         // An operator inside the body block is a nested `if`'s, not this guard's.
-        assert!(!compound(r#"file_exists "p" { if a && b { break } }"#));
+        assert!(!compound(r#"is_file "p" { if a && b { break } }"#));
         // The scan stops at the statement terminator: a `&&` on the *next* line
         // belongs to another statement.
-        assert!(!compound("file_exists \"p\" { break }\nx && y"));
+        assert!(!compound("is_file \"p\" { break }\nx && y"));
         // An unbalanced `{` makes the scan run to end of input and report solo; the
         // brace fault is raised downstream.
-        assert!(!compound(r#"file_exists "p" { break"#));
+        assert!(!compound(r#"is_file "p" { break"#));
     }
 
     /// The `ms` (millisecond) suffix the `watch` debounce needs (ADR-0016 §3

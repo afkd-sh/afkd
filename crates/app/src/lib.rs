@@ -1972,8 +1972,8 @@ mod tests {
     /// descend every nested body (`repeat`/`if`/`in_worktree`/`in_env`/
     /// `in_parallel`/`in_sandbox`) and follow each `run_workflow` target once
     /// (guarded by `seen_workflows`, so a workflow cycle terminates), tallying
-    /// every action leaf — `run_agent`/`run_workflow`/`run_cmd`/`file_exists`/
-    /// `dir_exists`/`delete_file`/`delete_dir`/`create_dir`/`sleep`/`break`. Mirrors
+    /// every action leaf — `run_agent`/`run_workflow`/`run_cmd`/`path_exists`/
+    /// `is_file`/`is_dir`/`delete_file`/`delete_dir`/`create_dir`/`sleep`/`break`. Mirrors
     /// [`collect_reachable_refs`]' shape; the contract test asserts this is `> 0`
     /// for every shipped service, making "non-empty reachable step set" an
     /// explicit, structural guarantee rather than an incidental one. The
@@ -1989,8 +1989,9 @@ mod tests {
             match step {
                 Step::RunAgent { .. }
                 | Step::RunCmd { .. }
-                | Step::FileExists { .. }
-                | Step::DirExists { .. }
+                | Step::PathExists { .. }
+                | Step::IsFile { .. }
+                | Step::IsDir { .. }
                 | Step::DeleteFile { .. }
                 | Step::DeleteDir { .. }
                 | Step::CreateDir { .. }

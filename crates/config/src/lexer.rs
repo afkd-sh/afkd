@@ -599,13 +599,10 @@ mod tests {
         // string, and the grammar sees `run_cmd "x"`.
         assert_eq!(kinds(r#"run_cmd"x""#), vec![word("run_cmd"), str_tok("x")]);
         assert_eq!(
-            kinds(r#"file_exists"p""#),
-            vec![word("file_exists"), str_tok("p")]
+            kinds(r#"path_exists"p""#),
+            vec![word("path_exists"), str_tok("p")]
         );
-        assert_eq!(
-            kinds(r#"dir_exists"p""#),
-            vec![word("dir_exists"), str_tok("p")]
-        );
+        assert_eq!(kinds(r#"is_dir"p""#), vec![word("is_dir"), str_tok("p")]);
     }
 
     #[test]

@@ -105,8 +105,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "create_dir",
             "delete_dir",
             "delete_file",
-            "file_exists",
-            "dir_exists",
+            "path_exists",
+            "is_file",
+            "is_dir",
             "if",
             "else",
             "not",
@@ -127,8 +128,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     ),
     // `crates/config/src/grammar.rs` `RUN_CMD_KEYS` / `LIFECYCLE_KEYS` and the
     // boolean prop-bag key sets of the filesystem verbs (`DELETE_FILE_KEYS`,
-    // `DELETE_DIR_KEYS`, `CREATE_DIR_KEYS`). `file_exists`/`dir_exists` declare no
-    // props.
+    // `DELETE_DIR_KEYS`, `CREATE_DIR_KEYS`). The `path_exists`/`is_file`/`is_dir`
+    // predicates declare no props (`PREDICATE_KEYS`).
     (
         "grammar.rs: step prop bags",
         &[

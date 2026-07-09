@@ -869,7 +869,7 @@ mod tests {
         let spaced = concat!(
             r#"sandbox s { network none } "#,
             r#"agent a { worker k { model opus } } "#,
-            r#"workflow w { times 2 { if file_exists "p" { in_sandbox s { run_cmd "x" } } else { break } } } "#,
+            r#"workflow w { times 2 { if is_file "p" { in_sandbox s { run_cmd "x" } } else { break } } } "#,
             r#"service svc { trigger interval { every 1h } on_trigger { run_agent a { prompt "go" } } }"#,
         );
         assert_eq!(load(spaced).unwrap(), load(&glue_braces(spaced)).unwrap());

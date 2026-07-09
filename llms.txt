@@ -583,8 +583,9 @@ of steps.
 | `create_dir <path>`            | create a directory                                    |
 | `delete_dir <path>`            | remove a directory                                    |
 | `delete_file <path>`           | delete a file                                         |
-| `file_exists <path>`           | predicate: the path is a regular file                 |
-| `dir_exists <path>`            | predicate: the path is a directory                    |
+| `path_exists <path>`           | predicate: the path exists (file or directory)        |
+| `is_file <path>`               | predicate: the path is a regular file                 |
+| `is_dir <path>`                | predicate: the path is a directory                    |
 | `if <guard> { … }`             | run the body when the guard holds                     |
 | `else { … }`                   | run when the preceding `if` body was skipped          |
 | `times <n> { … }`              | repeat the body `n` times                             |
@@ -624,13 +625,14 @@ detached command's teardown is **yours**: see §7.
 | `create_dir`  | `create_parents` (boolean)  | plain `mkdir`; `create_parents true` is `mkdir -p` |
 | `delete_dir`  | `recurse`, `force` (boolean)| plain `rmdir`; `recurse true` removes a tree |
 | `delete_file` | `force` (boolean)           | absent file faults unless `force true`       |
-| `file_exists` | none                        | predicate only                               |
-| `dir_exists`  | none                        | predicate only                               |
+| `path_exists` | none                        | predicate only                               |
+| `is_file`     | none                        | predicate only                               |
+| `is_dir`      | none                        | predicate only                               |
 
 ### Guards and control flow
 
 An `if` guard is a **boolean expression** over the command steps — `run_cmd`,
-`file_exists`, `dir_exists`, `delete_file`, `delete_dir`, `create_dir` — combined
+`path_exists`, `is_file`, `is_dir`, `delete_file`, `delete_dir`, `create_dir` — combined
 with `&&`, `||`, `not`, and parentheses. A guard command that fails is a *false
 condition*, never a run fault. `&&` and `||` short-circuit, which is a feature when
 the guard has side effects.
@@ -656,7 +658,7 @@ service release {
       fail "working tree is dirty; commit or stash first"
     }
     if run_cmd "cargo build --offline" || run_cmd "cargo build" {
-      if run_cmd "cargo test" && not file_exists ".skip-release" {
+      if run_cmd "cargo test" && not is_file ".skip-release" {
         run_cmd "./scripts/release.sh"
       } else {
         fail "not releasable"
@@ -758,7 +760,7 @@ service dev_server {
   }
   trigger interval { every 5m }
   run {
-    if file_exists ".server.pid" {
+    if is_file ".server.pid" {
       run_cmd "curl -fsS http://localhost:8080/health"
     }
   }
@@ -1004,9 +1006,9 @@ workflow card {
         Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       """
     }
-    if file_exists "$AFKD_SCRATCH_DIR/review.ok" { break }
+    if is_file "$AFKD_SCRATCH_DIR/review.ok" { break }
   }
-  if not file_exists "$AFKD_SCRATCH_DIR/review.ok" {
+  if not is_file "$AFKD_SCRATCH_DIR/review.ok" {
     fail "the critic never signed off"
   }
   run_cmd "git commit -am 'automated change'"

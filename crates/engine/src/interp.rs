@@ -14,7 +14,7 @@
 //! even a hung one, is bounded without the provider owning the deadline itself.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -141,14 +141,15 @@ impl Flow {
 /// <step>` line). Names the **top-level** workflow step that returned the fault
 /// signal — the simplest faithful reading of "the step that produced the fault" —
 /// not the deepest nested leaf. The label is the bare step **kind** (e.g.
-/// `file_exists`), matching the card reference (`failed at file_exists`).
+/// `is_file`), matching the card reference (`failed at is_file`).
 fn step_label(step: &Step) -> &'static str {
     match step {
         Step::RunAgent { .. } => "run_agent",
         Step::RunWorkflow { .. } => "run_workflow",
         Step::RunCmd { .. } => "run_cmd",
-        Step::FileExists { .. } => "file_exists",
-        Step::DirExists { .. } => "dir_exists",
+        Step::PathExists { .. } => "path_exists",
+        Step::IsFile { .. } => "is_file",
+        Step::IsDir { .. } => "is_dir",
         Step::DeleteFile { .. } => "delete_file",
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
@@ -174,8 +175,9 @@ fn step_label(step: &Step) -> &'static str {
 fn guard_display(step: &Step) -> String {
     match step {
         Step::RunCmd { cmd, .. } => cmd.clone(),
-        Step::FileExists { path } => format!("file_exists {path}"),
-        Step::DirExists { path } => format!("dir_exists {path}"),
+        Step::PathExists { path } => format!("path_exists {path}"),
+        Step::IsFile { path } => format!("is_file {path}"),
+        Step::IsDir { path } => format!("is_dir {path}"),
         Step::DeleteFile { path, .. } => format!("delete_file {path}"),
         Step::DeleteDir { path, .. } => format!("delete_dir {path}"),
         Step::CreateDir { path, .. } => format!("create_dir {path}"),
@@ -630,47 +632,30 @@ impl<'a> Interpreter<'a> {
                     Flow::of(Signal::Fault(format!("command failed: {cmd}")))
                 }
             }
-            Step::FileExists { path } => {
-                let resolved = ctx.resolve_path(path);
-                self.narrate(ctx, "RUN", &format!("file_exists {path}"));
-                let start = self.clock.now();
-                let exists = self.fs.is_file(&resolved);
-                let dur = self.clock.now().saturating_duration_since(start);
-                if exists {
-                    self.narrate(
-                        ctx,
-                        "OK",
-                        &format!("file_exists {path} ({})", narrate::format_duration(dur)),
-                    );
-                    Flow::proceed()
-                } else {
-                    // Not a regular file (missing, or a directory) still FAULTS; the
-                    // `[ERR]` tag reflects the step's own outcome, independent of the
-                    // fault.
-                    self.narrate(ctx, "ERR", &format!("file_exists {path} (not found)"));
-                    Flow::of(Signal::Fault(format!("file not found: {path}")))
-                }
-            }
-            Step::DirExists { path } => {
-                let resolved = ctx.resolve_path(path);
-                self.narrate(ctx, "RUN", &format!("dir_exists {path}"));
-                let start = self.clock.now();
-                let exists = self.fs.is_dir(&resolved);
-                let dur = self.clock.now().saturating_duration_since(start);
-                if exists {
-                    self.narrate(
-                        ctx,
-                        "OK",
-                        &format!("dir_exists {path} ({})", narrate::format_duration(dur)),
-                    );
-                    Flow::proceed()
-                } else {
-                    // Not a directory (missing, or a regular file) FAULTS; the `[ERR]`
-                    // tag reflects the step's own outcome, independent of the fault.
-                    self.narrate(ctx, "ERR", &format!("dir_exists {path} (not found)"));
-                    Flow::of(Signal::Fault(format!("directory not found: {path}")))
-                }
-            }
+            Step::PathExists { path } => self.predicate_flow(
+                ctx,
+                "path_exists",
+                path,
+                "not found",
+                format!("path not found: {path}"),
+                |fs, p| fs.exists(p),
+            ),
+            Step::IsFile { path } => self.predicate_flow(
+                ctx,
+                "is_file",
+                path,
+                "not a file",
+                format!("not a file: {path}"),
+                |fs, p| fs.is_file(p),
+            ),
+            Step::IsDir { path } => self.predicate_flow(
+                ctx,
+                "is_dir",
+                path,
+                "not a directory",
+                format!("not a directory: {path}"),
+                |fs, p| fs.is_dir(p),
+            ),
             Step::DeleteFile { path, props } => {
                 // A fallible operation (ADR-0033 §6): bare it faults when the target
                 // is absent, is not a file, or removal fails. `{ force true }` makes
@@ -1144,6 +1129,42 @@ impl<'a> Interpreter<'a> {
                 cost,
             }
         })
+    }
+
+    /// Run one filesystem predicate step (`path_exists`/`is_file`/`is_dir`): narrate
+    /// `[RUN]`, `probe` the resolved path, then narrate the timed `[OK]` or the
+    /// `[ERR] … ({miss})` and fault with `fault`.
+    ///
+    /// A false probe FAULTS; the `[ERR]` tag reflects the step's own outcome,
+    /// independent of the fault. The wording names what the predicate *wanted*, not
+    /// what it found, because one [`FileSystem`] call cannot tell an absent path
+    /// from a wrong-kind one: `is_file` on a directory *and* on nothing at all both
+    /// read `not a file`. `path_exists` is the step that says `not found`.
+    fn predicate_flow(
+        &self,
+        ctx: &RunContext,
+        keyword: &str,
+        path: &str,
+        miss: &str,
+        fault: String,
+        probe: impl FnOnce(&dyn FileSystem, &Path) -> bool,
+    ) -> Flow {
+        let resolved = ctx.resolve_path(path);
+        self.narrate(ctx, "RUN", &format!("{keyword} {path}"));
+        let start = self.clock.now();
+        let holds = probe(self.fs, &resolved);
+        let dur = self.clock.now().saturating_duration_since(start);
+        if holds {
+            self.narrate(
+                ctx,
+                "OK",
+                &format!("{keyword} {path} ({})", narrate::format_duration(dur)),
+            );
+            Flow::proceed()
+        } else {
+            self.narrate(ctx, "ERR", &format!("{keyword} {path} ({miss})"));
+            Flow::of(Signal::Fault(fault))
+        }
     }
 
     /// Run a `run_cmd` command line, optionally bounded by a per-command deadline
@@ -1933,29 +1954,53 @@ mod tests {
         assert!(p.commands.seen().is_empty());
     }
 
-    // ---- file_exists / delete_file -----------------------------------------
+    // ---- path_exists / is_file / is_dir / delete_file ------------------------
+
+    /// The predicate triad's reason to exist: `path_exists` is kind-blind, so it
+    /// proceeds on a regular file *and* on a directory, and faults only when
+    /// nothing is there. Neither half of the old `file_exists`/`dir_exists` pair
+    /// could express this — each welded existence onto one kind.
+    #[test]
+    fn path_exists_proceeds_for_a_file_or_a_dir_and_faults_when_absent() {
+        let p = Parts::new();
+        p.fs.touch("/work/here.txt");
+        p.fs.mkdir("/work/adir");
+        for path in ["here.txt", "adir"] {
+            assert_eq!(
+                p.run(&[Step::PathExists { path: path.into() }]),
+                Signal::Proceed,
+                "path_exists {path}"
+            );
+        }
+        assert!(matches!(
+            p.run(&[Step::PathExists {
+                path: "gone".into()
+            }]),
+            Signal::Fault(_)
+        ));
+    }
 
     #[test]
-    fn file_exists_present_proceeds_absent_or_dir_faults() {
+    fn is_file_present_proceeds_absent_or_dir_faults() {
         let p = Parts::new();
         p.fs.touch("/work/here.txt");
         assert_eq!(
-            p.run(&[Step::FileExists {
+            p.run(&[Step::IsFile {
                 path: "here.txt".into()
             }]),
             Signal::Proceed
         );
         assert!(matches!(
-            p.run(&[Step::FileExists {
+            p.run(&[Step::IsFile {
                 path: "gone.txt".into()
             }]),
             Signal::Fault(_)
         ));
-        // The file-only flip: a directory is not a regular file, so `file_exists`
+        // The file-only flip: a directory is not a regular file, so `is_file`
         // now faults on it (regression lock for the `exists` → `is_file` swap).
         p.fs.mkdir("/work/adir");
         assert!(matches!(
-            p.run(&[Step::FileExists {
+            p.run(&[Step::IsFile {
                 path: "adir".into()
             }]),
             Signal::Fault(_)
@@ -1963,26 +2008,26 @@ mod tests {
     }
 
     #[test]
-    fn dir_exists_present_proceeds_absent_or_file_faults() {
+    fn is_dir_present_proceeds_absent_or_file_faults() {
         let p = Parts::new();
         p.fs.mkdir("/work/adir");
         assert_eq!(
-            p.run(&[Step::DirExists {
+            p.run(&[Step::IsDir {
                 path: "adir".into()
             }]),
             Signal::Proceed
         );
         // Missing path faults.
         assert!(matches!(
-            p.run(&[Step::DirExists {
+            p.run(&[Step::IsDir {
                 path: "gone".into()
             }]),
             Signal::Fault(_)
         ));
-        // A regular file is not a directory, so `dir_exists` faults on it.
+        // A regular file is not a directory, so `is_dir` faults on it.
         p.fs.touch("/work/here.txt");
         assert!(matches!(
-            p.run(&[Step::DirExists {
+            p.run(&[Step::IsDir {
                 path: "here.txt".into()
             }]),
             Signal::Fault(_)
@@ -2670,7 +2715,7 @@ mod tests {
         p.fs.touch("/wt/run1/marker");
         let signal = p.run(&[Step::InWorktree {
             rev: "origin/main".into(),
-            body: vec![Step::FileExists {
+            body: vec![Step::IsFile {
                 path: "marker".into(),
             }],
         }]);
@@ -2898,11 +2943,11 @@ mod tests {
         assert_eq!(p.commands.seen(), vec!["test -f x"]); // body never ran
     }
 
-    /// A typed `if file_exists "p"` guard runs the body when `p` is present
+    /// A typed `if is_file "p"` guard runs the body when `p` is present
     /// and **skips it with no run-fault** when absent — the guard's own fault is
     /// read as a false condition, not propagated.
     #[test]
-    fn if_file_exists_guard_runs_when_present_skips_when_absent() {
+    fn if_is_file_guard_runs_when_present_skips_when_absent() {
         // Present ⇒ body runs.
         let p = Parts::new();
         p.fs.touch("/work/p");
@@ -2912,7 +2957,7 @@ mod tests {
             detached: false,
         }];
         let signal = p.run(&[Step::If {
-            guard: leaf(Step::FileExists { path: "p".into() }),
+            guard: leaf(Step::IsFile { path: "p".into() }),
             body: body.clone(),
             else_body: vec![],
         }]);
@@ -2922,7 +2967,7 @@ mod tests {
         // Absent ⇒ body skipped, run still proceeds (no fault leaks out).
         let p = Parts::new();
         let signal = p.run(&[Step::If {
-            guard: leaf(Step::FileExists {
+            guard: leaf(Step::IsFile {
                 path: "gone".into(),
             }),
             body,
@@ -2932,10 +2977,10 @@ mod tests {
         assert!(p.commands.seen().is_empty(), "body must not run");
     }
 
-    /// An `if dir_exists "p"` guard runs the body when `p` is a directory and
-    /// renders the `dir_exists <path>` decision label (exercises `guard_display`).
+    /// An `if is_dir "p"` guard runs the body when `p` is a directory and
+    /// renders the `is_dir <path>` decision label (exercises `guard_display`).
     #[test]
-    fn if_dir_exists_guard_runs_when_dir_and_narrates_the_label() {
+    fn if_is_dir_guard_runs_when_dir_and_narrates_the_label() {
         let p = Parts::new();
         p.fs.mkdir("/work/p");
         let body = vec![Step::RunCmd {
@@ -2944,12 +2989,32 @@ mod tests {
             detached: false,
         }];
         let lines = p.narrated(&[Step::If {
-            guard: leaf(Step::DirExists { path: "p".into() }),
+            guard: leaf(Step::IsDir { path: "p".into() }),
             body,
             else_body: vec![],
         }]);
         let joined = lines.join("\n");
-        assert!(joined.contains("[if] dir_exists p -> true"), "{joined}");
+        assert!(joined.contains("[if] is_dir p -> true"), "{joined}");
+        assert_eq!(p.commands.seen(), vec!["ran"]);
+    }
+
+    /// A `path_exists` guard is truthy for either kind and renders its own
+    /// `path_exists <path>` decision label (the third `guard_display` arm).
+    #[test]
+    fn if_path_exists_guard_is_true_for_a_dir_and_narrates_the_label() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/p");
+        let lines = p.narrated(&[Step::If {
+            guard: leaf(Step::PathExists { path: "p".into() }),
+            body: vec![Step::RunCmd {
+                cmd: "ran".into(),
+                timeout: None,
+                detached: false,
+            }],
+            else_body: vec![],
+        }]);
+        let joined = lines.join("\n");
+        assert!(joined.contains("[if] path_exists p -> true"), "{joined}");
         assert_eq!(p.commands.seen(), vec!["ran"]);
     }
 
@@ -2973,14 +3038,14 @@ mod tests {
         }
     }
 
-    /// B1: `if not file_exists "p"` runs the body when `p` is **absent** (the guard
+    /// B1: `if not is_file "p"` runs the body when `p` is **absent** (the guard
     /// faults ⇒ false ⇒ negated ⇒ true) and skips it when present.
     #[test]
-    fn if_not_file_exists_runs_body_when_absent_skips_when_present() {
+    fn if_not_is_file_runs_body_when_absent_skips_when_present() {
         // Absent ⇒ body runs.
         let p = Parts::new();
         let signal = p.run(&[if_not(
-            Step::FileExists { path: "p".into() },
+            Step::IsFile { path: "p".into() },
             vec![cmd("ran")],
             vec![],
         )]);
@@ -2991,7 +3056,7 @@ mod tests {
         let p = Parts::new();
         p.fs.touch("/work/p");
         let signal = p.run(&[if_not(
-            Step::FileExists { path: "p".into() },
+            Step::IsFile { path: "p".into() },
             vec![cmd("ran")],
             vec![],
         )]);
@@ -3561,7 +3626,7 @@ mod tests {
 
     #[test]
     fn in_parallel_first_fault_cancels_the_siblings() {
-        // One branch faults deterministically (`file_exists` on an absent file);
+        // One branch faults deterministically (`is_file` on an absent file);
         // a sibling is parked in an interruptible `sleep` whose FakeClock tick
         // blocks UNTIL the (child) stop flips. The block must take the fault AND
         // cooperatively cancel the sibling — flipping the scoped child stop, which
@@ -3580,7 +3645,7 @@ mod tests {
         let signal = p.run(&[Step::InParallel {
             body: vec![
                 // Faults at once: file not found.
-                Step::FileExists {
+                Step::IsFile {
                     path: "absent".into(),
                 },
                 // Parks in an interruptible wait until cancelled.
@@ -3932,7 +3997,7 @@ mod tests {
         // One scripted Elapsed for the sleep's wait; the guard run_cmd defaults to ok.
         p.clock = FakeClock::new([crate::testutil::Tick::Elapsed]);
         let lines = p.narrated(&[
-            Step::FileExists {
+            Step::IsFile {
                 path: "ready".into(),
             },
             if_cmd("test -f ready", Vec::new()),
@@ -3947,8 +4012,8 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "[svc] [RUN] file_exists ready".to_string(),
-                "[svc] [OK] file_exists ready (0ms)".to_string(),
+                "[svc] [RUN] is_file ready".to_string(),
+                "[svc] [OK] is_file ready (0ms)".to_string(),
                 "[svc] [if] test -f ready -> true".to_string(),
                 "[svc] [RUN] sleep 1.00s".to_string(),
                 "[svc] [OK] sleep 1.00s (0ms)".to_string(),
@@ -3959,9 +4024,9 @@ mod tests {
     }
 
     /// A failure-path sequence — a false `if`-guard then a faulting
-    /// `file_exists` — emits the decision and the `[ERR]` outcome in order; the
+    /// `is_file` — emits the decision and the `[ERR]` outcome in order; the
     /// false guard's `[ERR]` tag (its own `run_cmd`, from the runner) does not make
-    /// the run fault, while the absent `file_exists` does.
+    /// the run fault, while the absent `is_file` does.
     #[test]
     fn narration_failure_path_sequence() {
         let p = Parts::new();
@@ -3975,7 +4040,7 @@ mod tests {
                     detached: false,
                 }],
             ),
-            Step::FileExists {
+            Step::IsFile {
                 path: "absent".into(),
             },
         ]);
@@ -3983,8 +4048,8 @@ mod tests {
             lines,
             vec![
                 "[svc] [if] test -f gone -> false (skipped)".to_string(),
-                "[svc] [RUN] file_exists absent".to_string(),
-                "[svc] [ERR] file_exists absent (not found)".to_string(),
+                "[svc] [RUN] is_file absent".to_string(),
+                "[svc] [ERR] is_file absent (not a file)".to_string(),
             ],
         );
     }
@@ -4066,7 +4131,7 @@ mod tests {
         p.workflows.push(Workflow {
             name: "build".into(),
             line: 1,
-            steps: vec![Step::FileExists {
+            steps: vec![Step::IsFile {
                 path: "absent".into(),
             }],
         });
@@ -4078,7 +4143,7 @@ mod tests {
             "{lines:?}"
         );
         assert!(
-            lines.contains(&"[svc] [wf] run_workflow build: failed at file_exists".to_string()),
+            lines.contains(&"[svc] [wf] run_workflow build: failed at is_file".to_string()),
             "{lines:?}"
         );
         assert!(
@@ -4315,7 +4380,7 @@ mod tests {
         ));
         let lines = p.narrated(&[Step::InSandbox {
             name: "b".into(),
-            body: vec![Step::FileExists {
+            body: vec![Step::IsFile {
                 path: "here".into(),
             }],
         }]);
@@ -4329,49 +4394,71 @@ mod tests {
         }
     }
 
-    /// `file_exists` renders `(<dur>)` present / `(not found)` absent.
+    /// `path_exists` renders `(<dur>)` present / `(not found)` absent.
     #[test]
-    fn file_exists_present_ok_dur_absent_err_not_found() {
+    fn path_exists_present_ok_dur_absent_err_not_found() {
         let p = Parts::new();
         p.fs.touch("/work/here");
         let present = p
-            .narrated(&[Step::FileExists {
+            .narrated(&[Step::PathExists {
                 path: "here".into(),
             }])
             .join("\n");
-        assert!(present.contains("[OK] file_exists here (0ms)"), "{present}");
+        assert!(present.contains("[OK] path_exists here (0ms)"), "{present}");
         let absent = p
-            .narrated(&[Step::FileExists {
+            .narrated(&[Step::PathExists {
                 path: "gone".into(),
             }])
             .join("\n");
         assert!(
-            absent.contains("[ERR] file_exists gone (not found)"),
+            absent.contains("[ERR] path_exists gone (not found)"),
             "{absent}"
         );
     }
 
-    /// `dir_exists` renders `(<dur>)` for a directory / `(not found)` for a
-    /// missing path or a regular file (mirrors `file_exists`).
+    /// `is_file` renders `(<dur>)` present / `(not a file)` otherwise. The
+    /// miss label names the *predicate*, not the cause: one `FileSystem` probe
+    /// cannot tell an absent path from a directory, so both read `not a file`.
     #[test]
-    fn dir_exists_present_ok_dur_absent_err_not_found() {
+    fn is_file_present_ok_dur_otherwise_err_not_a_file() {
         let p = Parts::new();
+        p.fs.touch("/work/here");
         p.fs.mkdir("/work/adir");
         let present = p
-            .narrated(&[Step::DirExists {
+            .narrated(&[Step::IsFile {
+                path: "here".into(),
+            }])
+            .join("\n");
+        assert!(present.contains("[OK] is_file here (0ms)"), "{present}");
+        for path in ["gone", "adir"] {
+            let miss = p.narrated(&[Step::IsFile { path: path.into() }]).join("\n");
+            assert!(
+                miss.contains(&format!("[ERR] is_file {path} (not a file)")),
+                "{miss}"
+            );
+        }
+    }
+
+    /// `is_dir` renders `(<dur>)` for a directory / `(not a directory)` for a
+    /// missing path or a regular file (mirrors `is_file`).
+    #[test]
+    fn is_dir_present_ok_dur_otherwise_err_not_a_directory() {
+        let p = Parts::new();
+        p.fs.mkdir("/work/adir");
+        p.fs.touch("/work/afile");
+        let present = p
+            .narrated(&[Step::IsDir {
                 path: "adir".into(),
             }])
             .join("\n");
-        assert!(present.contains("[OK] dir_exists adir (0ms)"), "{present}");
-        let absent = p
-            .narrated(&[Step::DirExists {
-                path: "gone".into(),
-            }])
-            .join("\n");
-        assert!(
-            absent.contains("[ERR] dir_exists gone (not found)"),
-            "{absent}"
-        );
+        assert!(present.contains("[OK] is_dir adir (0ms)"), "{present}");
+        for path in ["gone", "afile"] {
+            let miss = p.narrated(&[Step::IsDir { path: path.into() }]).join("\n");
+            assert!(
+                miss.contains(&format!("[ERR] is_dir {path} (not a directory)")),
+                "{miss}"
+            );
+        }
     }
 
     /// After the flip, `delete_file` narrates `[OK] (deleted, <dur>)`
@@ -4420,7 +4507,7 @@ mod tests {
         p.fs.touch("/wt/run1/marker");
         let lines = p.narrated(&[Step::InWorktree {
             rev: "main".into(),
-            body: vec![Step::FileExists {
+            body: vec![Step::IsFile {
                 path: "marker".into(),
             }],
         }]);

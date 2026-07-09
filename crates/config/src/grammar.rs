@@ -76,8 +76,9 @@ const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
     "run_cmd",
-    "file_exists",
-    "dir_exists",
+    "path_exists",
+    "is_file",
+    "is_dir",
     "delete_file",
     "delete_dir",
     "create_dir",
@@ -102,12 +103,35 @@ const STEP_KEYWORDS: &[&str] = &[
 /// any other leading token is a load-time fault.
 pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "run_cmd",
-    "file_exists",
-    "dir_exists",
+    "path_exists",
+    "is_file",
+    "is_dir",
     "delete_file",
     "delete_dir",
     "create_dir",
 ];
+
+/// Step keywords removed by a **rename**, paired with their replacement. Every
+/// rename here is further apart than [`crate::suggest`]'s distance bound
+/// (`file_exists` → `is_file` is eight edits), so without this table the old
+/// spelling would fault with an empty fix column.
+///
+/// `worktree` → `in_worktree` (ADR-0015 §3) is deliberately **absent**: it
+/// landed long enough ago that no config still carries it, and an unbounded
+/// table would grow without end.
+const RENAMED_STEPS: &[(&str, &str)] = &[("file_exists", "is_file"), ("dir_exists", "is_dir")];
+
+/// The "did you mean …?" candidate for an unrecognized step `word`, from either
+/// the [`RENAMED_STEPS`] migration table or — failing that — the nearest
+/// `candidates` entry within [`crate::suggest`]'s typo bound. Renames win: an
+/// exact migration hint beats a coincidental near-match.
+fn step_suggestion(word: &str, candidates: &[&str]) -> Option<String> {
+    RENAMED_STEPS
+        .iter()
+        .find(|(old, _)| *old == word)
+        .map(|(_, new)| (*new).to_string())
+        .or_else(|| crate::suggest::nearest(word, candidates))
+}
 
 /// Where a command step is being parsed, which is what decides whether a
 /// following `{` is its prop bag (ADR-0053 §5). Chosen once per guard by
@@ -177,12 +201,10 @@ const LIFECYCLE_KEYS: &[&str] = &["wait", "timeout"];
 /// The boolean props each fallible command step declares (ADR-0033 §2). An
 /// undeclared key is recorded as an [`UnknownProperty`] (with a did-you-mean
 /// hint) and rejected by [`crate::validate`]; a declared key's value is validated
-/// as a boolean at parse time. `file_exists` declares none — an empty bag is a
-/// no-op and any key in it is undeclared.
-const FILE_EXISTS_KEYS: &[&str] = &[];
-/// `dir_exists` declares none, exactly like `file_exists` — an empty bag is a
-/// no-op and any key in it is undeclared.
-const DIR_EXISTS_KEYS: &[&str] = &[];
+/// as a boolean at parse time. The three filesystem predicates (`path_exists`/
+/// `is_file`/`is_dir`) declare none — an empty bag is a no-op and any key in it
+/// is undeclared.
+const PREDICATE_KEYS: &[&str] = &[];
 const DELETE_FILE_KEYS: &[&str] = &["force"];
 const DELETE_DIR_KEYS: &[&str] = &["recurse", "force"];
 const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
@@ -1554,7 +1576,7 @@ impl<'t> Productions<'t> {
             "run_workflow" => Ok(Step::RunWorkflow {
                 name: read_value(&mut self.cur),
             }),
-            "run_cmd" | "file_exists" | "dir_exists" | "delete_file" | "delete_dir"
+            "run_cmd" | "path_exists" | "is_file" | "is_dir" | "delete_file" | "delete_dir"
             | "create_dir" => {
                 // The fallible command steps (ADR-0033 §2): an operand then an
                 // optional same-line prop bag. Shared with the `if`-guard form via
@@ -1562,7 +1584,7 @@ impl<'t> Productions<'t> {
                 // ambiguous (a same-line `{` is always the bag).
                 //
                 // DECIDE D54: the operand is read by `read_value`, which accepts an
-                // empty-string literal — `run_cmd ""` / `file_exists ""` parse to a
+                // empty-string literal — `run_cmd ""` / `is_file ""` parse to a
                 // step with an empty command/path. An empty operand is a legal (if
                 // useless) value, not a parse fault; the runtime, not the grammar,
                 // decides what an empty command means.
@@ -1747,7 +1769,7 @@ impl<'t> Productions<'t> {
                 })
             }
             _ => Err(ConfigError::UnknownStep {
-                suggestion: crate::suggest::nearest(&w, STEP_KEYWORDS),
+                suggestion: step_suggestion(&w, STEP_KEYWORDS),
                 word: w,
                 line,
                 owner: owner.to_string(),
@@ -2188,11 +2210,12 @@ impl<'t> Productions<'t> {
         }
         // Not a command keyword. Classify the leading-token shape so the wording
         // layer can diagnose the specific fault: a bareword that isn't a guard
-        // command steers toward the nearest guard command (a "did you mean …?");
-        // the removed bare-string form and a degenerate guard carry no candidate.
+        // command steers toward the nearest guard command (a "did you mean …?", or
+        // its replacement when the word is a renamed keyword); the removed
+        // bare-string form and a degenerate guard carry no candidate.
         let (lead, found, suggestion) = match self.cur.peek().map(|t| t.kind.clone()) {
             Some(TokKind::Word(w)) => {
-                let suggestion = crate::suggest::nearest(&w, COMMAND_KEYWORDS);
+                let suggestion = step_suggestion(&w, COMMAND_KEYWORDS);
                 (GuardLead::Word, describe(&TokKind::Word(w)), suggestion)
             }
             Some(TokKind::Str(s)) => (GuardLead::Str, describe(&TokKind::Str(s)), None),
@@ -2226,7 +2249,7 @@ impl<'t> Productions<'t> {
     ///
     /// `run_cmd` keeps its typed `timeout` bag ([`Self::parse_run_cmd_props`]); the
     /// filesystem verbs read a boolean prop bag ([`Self::parse_bool_props`]) against
-    /// their declared key set. `file_exists` declares no props, so its bag is
+    /// their declared key set. The predicates declare no props, so their bag is
     /// parsed-and-validated (any key rejected, an empty bag a no-op) but nothing is
     /// stored on the variant.
     fn parse_command_like(
@@ -2250,17 +2273,23 @@ impl<'t> Productions<'t> {
                     detached: props.detached,
                 })
             }
-            "file_exists" => {
+            "path_exists" => {
                 let path = read_value(&mut self.cur);
                 // No declared props: parse-and-reject the bag, store nothing.
-                self.command_bag(pos, "file_exists", FILE_EXISTS_KEYS, line)?;
-                Ok(Step::FileExists { path })
+                self.command_bag(pos, "path_exists", PREDICATE_KEYS, line)?;
+                Ok(Step::PathExists { path })
             }
-            "dir_exists" => {
+            "is_file" => {
                 let path = read_value(&mut self.cur);
                 // No declared props: parse-and-reject the bag, store nothing.
-                self.command_bag(pos, "dir_exists", DIR_EXISTS_KEYS, line)?;
-                Ok(Step::DirExists { path })
+                self.command_bag(pos, "is_file", PREDICATE_KEYS, line)?;
+                Ok(Step::IsFile { path })
+            }
+            "is_dir" => {
+                let path = read_value(&mut self.cur);
+                // No declared props: parse-and-reject the bag, store nothing.
+                self.command_bag(pos, "is_dir", PREDICATE_KEYS, line)?;
+                Ok(Step::IsDir { path })
             }
             "delete_file" => {
                 let path = read_value(&mut self.cur);
@@ -2290,7 +2319,7 @@ impl<'t> Productions<'t> {
     /// In a **solo guard** the conditional's own `{ body }` is also a same-line
     /// block, so the bag is consumed only when a *second* block follows it (the
     /// body): `if delete_dir "p" { force true } { … }` ⇒ bag + body, while
-    /// `if file_exists "p" { break }` ⇒ body only.
+    /// `if is_file "p" { break }` ⇒ body only.
     ///
     /// Inside a **compound guard** no leaf may take a bag, so the one-block
     /// lookahead is repurposed as a detector: a block followed by another block,
@@ -2841,17 +2870,17 @@ mod tests {
     // ---- ADR-0033: command-step prop bags, the new verbs, `if`-as-command ----
 
     /// A guard must begin with a command keyword (ADR-0038). A typed
-    /// command (`file_exists`) parses as such; the removed bare-string form
+    /// command (`is_file`) parses as such; the removed bare-string form
     /// (`if "test -f p"`) is a load-time `GuardNotCommand` fault (`lead: Str`)
     /// that still renders the `run_cmd` migration fix.
     #[test]
     fn if_guard_requires_a_command_keyword() {
-        match only_step(r#"workflow w { if file_exists "p" { break } }"#) {
+        match only_step(r#"workflow w { if is_file "p" { break } }"#) {
             Step::If { guard, body, .. } => {
-                assert_eq!(guard, leaf(Step::FileExists { path: "p".into() }));
+                assert_eq!(guard, leaf(Step::IsFile { path: "p".into() }));
                 assert!(matches!(body.as_slice(), [Step::Break { .. }]));
             }
-            other => panic!("expected if with a file_exists guard, got {other:?}"),
+            other => panic!("expected if with an is_file guard, got {other:?}"),
         }
         let err = load(r#"workflow w { if "test -f p" { break } }"#).unwrap_err();
         match &err {
@@ -2868,14 +2897,14 @@ mod tests {
         assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
     }
 
-    /// A `not`-negated bareword guard: `if not path_exists "…/.git"`. `not` is
-    /// consumed as negation, so the fault names the bareword `path_exists`
-    /// (`lead: Word`), not `not`. `path_exists` is over the typo bound (min edit
-    /// distance 4) from every guard command, so no did-you-mean fires; the fix
+    /// A `not`-negated bareword guard: `if not frobnicate "…/.git"`. `not` is
+    /// consumed as negation, so the fault names the bareword `frobnicate`
+    /// (`lead: Word`), not `not`. `frobnicate` is over the typo bound from every
+    /// guard command and is no renamed keyword, so no did-you-mean fires; the fix
     /// lists the guard commands instead of the misleading `run_cmd` nudge.
     #[test]
     fn if_guard_bareword_names_the_bareword_not_run_cmd() {
-        let err = load(r#"workflow w { if not path_exists "/x/.git" { break } }"#).unwrap_err();
+        let err = load(r#"workflow w { if not frobnicate "/x/.git" { break } }"#).unwrap_err();
         match &err {
             ConfigError::GuardNotCommand {
                 lead,
@@ -2884,37 +2913,39 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*lead, GuardLead::Word);
-                assert_eq!(found, "path_exists");
+                assert_eq!(found, "frobnicate");
                 assert_eq!(*suggestion, None);
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
-        assert_eq!(err.card_message(), "`path_exists` is not a guard command");
+        assert_eq!(err.card_message(), "`frobnicate` is not a guard command");
         assert_eq!(
             err.fix_note(),
-            "guard commands: run_cmd, file_exists, dir_exists, delete_file, delete_dir, create_dir"
+            "guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
+             create_dir"
         );
     }
 
     /// A bareword guard within a typo of a real guard command still earns a
-    /// "did you mean …?" ahead of the valid-command list (`file_exist` →
-    /// `file_exists`, one edit) — the honest suggestion still fires within bound.
+    /// "did you mean …?" ahead of the valid-command list (`is_fil` → `is_file`,
+    /// one edit; two to `is_dir`, so the pick is unambiguous) — the honest
+    /// suggestion still fires within bound.
     #[test]
     fn if_guard_bareword_typo_suggests_the_nearest_guard_command() {
-        let err = load(r#"workflow w { if file_exist "p" { break } }"#).unwrap_err();
+        let err = load(r#"workflow w { if is_fil "p" { break } }"#).unwrap_err();
         match &err {
             ConfigError::GuardNotCommand {
                 lead, suggestion, ..
             } => {
                 assert_eq!(*lead, GuardLead::Word);
-                assert_eq!(suggestion.as_deref(), Some("file_exists"));
+                assert_eq!(suggestion.as_deref(), Some("is_file"));
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
         assert_eq!(
             err.fix_note(),
-            "did you mean `file_exists`? guard commands: run_cmd, file_exists, \
-             dir_exists, delete_file, delete_dir, create_dir"
+            "did you mean `is_file`? guard commands: run_cmd, path_exists, is_file, \
+             is_dir, delete_file, delete_dir, create_dir"
         );
     }
 
@@ -2971,7 +3002,7 @@ mod tests {
     }
 
     /// A guard command with **no** bag must not swallow the body as its bag —
-    /// `if file_exists "p" { break }` reads `{ break }` as the body, not a (empty)
+    /// `if is_file "p" { break }` reads `{ break }` as the body, not a (empty)
     /// prop bag, leaving the guard prop-free.
     #[test]
     fn if_guard_command_without_a_bag_keeps_the_block_as_the_body() {
@@ -2999,7 +3030,7 @@ mod tests {
     /// `not` is a real unary operator now, not an `if`-only `negate` flag).
     #[test]
     fn if_not_parses_to_a_not_over_a_command_guard() {
-        match only_step(r#"workflow w { if not file_exists "p" { break } }"#) {
+        match only_step(r#"workflow w { if not is_file "p" { break } }"#) {
             Step::If {
                 guard,
                 body,
@@ -3007,7 +3038,7 @@ mod tests {
             } => {
                 assert_eq!(
                     guard,
-                    Guard::Not(Box::new(leaf(Step::FileExists { path: "p".into() })))
+                    Guard::Not(Box::new(leaf(Step::IsFile { path: "p".into() })))
                 );
                 assert!(matches!(body.as_slice(), [Step::Break { .. }]));
                 assert!(else_body.is_empty(), "no else ⇒ empty else_body");
@@ -3098,7 +3129,7 @@ mod tests {
     #[test]
     fn bare_not_and_leading_else_are_unknown_step() {
         assert!(matches!(
-            load(r#"workflow w { not file_exists "p" { break } }"#).unwrap_err(),
+            load(r#"workflow w { not is_file "p" { break } }"#).unwrap_err(),
             ConfigError::UnknownStep { .. }
         ));
         assert!(matches!(
@@ -3135,26 +3166,29 @@ mod tests {
         }
     }
 
-    /// An empty bag is a no-op equivalent to omitting it (`file_exists "p" {}`
-    /// equals bare `file_exists "p"`).
+    /// An empty bag is a no-op equivalent to omitting it (`is_file "p" {}`
+    /// equals bare `is_file "p"`). Together with
+    /// [`undeclared_command_prop_is_a_load_error`] this is `is_file`'s half of the
+    /// predicate triad's `PREDICATE_KEYS` proof; `path_exists`/`is_dir` have their
+    /// own `*_empty_bag_is_a_no_op_and_props_are_undeclared`.
     #[test]
     fn empty_prop_bag_equals_no_bag() {
         assert_eq!(
-            only_step(r#"workflow w { file_exists "p" {} }"#),
-            only_step(r#"workflow w { file_exists "p" }"#),
+            only_step(r#"workflow w { is_file "p" {} }"#),
+            only_step(r#"workflow w { is_file "p" }"#),
         );
         assert_eq!(
-            only_step(r#"workflow w { file_exists "p" {} }"#),
-            Step::FileExists { path: "p".into() },
+            only_step(r#"workflow w { is_file "p" {} }"#),
+            Step::IsFile { path: "p".into() },
         );
     }
 
-    /// An undeclared prop is a config-load error. `file_exists` declares no
+    /// An undeclared prop is a config-load error. `is_file` declares no
     /// props, so any key is undeclared; a near-typo of a declared key carries the
     /// did-you-mean hint, the context naming the command.
     #[test]
     fn undeclared_command_prop_is_a_load_error() {
-        match load(r#"workflow w { file_exists "p" { force true } }"#).unwrap_err() {
+        match load(r#"workflow w { is_file "p" { force true } }"#).unwrap_err() {
             ConfigError::UnknownProperty {
                 key,
                 context,
@@ -3162,7 +3196,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(key, "force");
-                assert_eq!(context, "file_exists");
+                assert_eq!(context, "is_file");
                 assert_eq!(suggestion, None);
             }
             other => panic!("expected unknown-property, got {other:?}"),
@@ -3182,40 +3216,40 @@ mod tests {
         }
     }
 
-    /// `dir_exists` parses as a step and as an `if`/`if not` guard, exactly
-    /// like `file_exists` (its directory-predicate twin).
+    /// `path_exists` parses as a step and as an `if`/`if not` guard — the
+    /// existence half of the predicate triad.
     #[test]
-    fn dir_exists_parses_as_step_and_guard() {
+    fn path_exists_parses_as_step_and_guard() {
         assert_eq!(
-            only_step(r#"workflow w { dir_exists "p" }"#),
-            Step::DirExists { path: "p".into() },
+            only_step(r#"workflow w { path_exists "p" }"#),
+            Step::PathExists { path: "p".into() },
         );
-        match only_step(r#"workflow w { if dir_exists "p" { break } }"#) {
+        match only_step(r#"workflow w { if path_exists "p" { break } }"#) {
             Step::If { guard, .. } => {
-                assert_eq!(guard, leaf(Step::DirExists { path: "p".into() }));
+                assert_eq!(guard, leaf(Step::PathExists { path: "p".into() }));
             }
-            other => panic!("expected if with a dir_exists guard, got {other:?}"),
+            other => panic!("expected if with a path_exists guard, got {other:?}"),
         }
-        match only_step(r#"workflow w { if not dir_exists "p" { break } }"#) {
+        match only_step(r#"workflow w { if not path_exists "p" { break } }"#) {
             Step::If { guard, .. } => {
                 assert_eq!(
                     guard,
-                    Guard::Not(Box::new(leaf(Step::DirExists { path: "p".into() })))
+                    Guard::Not(Box::new(leaf(Step::PathExists { path: "p".into() })))
                 );
             }
-            other => panic!("expected a negated dir_exists if, got {other:?}"),
+            other => panic!("expected a negated path_exists if, got {other:?}"),
         }
     }
 
-    /// `dir_exists` declares no props, so an empty bag is a no-op and any key
-    /// in it is an undeclared-property load error (proving `DIR_EXISTS_KEYS` wired).
+    /// `path_exists` declares no props, so an empty bag is a no-op and any key in
+    /// it is an undeclared-property load error (proving `PREDICATE_KEYS` wired).
     #[test]
-    fn dir_exists_empty_bag_is_a_no_op_and_props_are_undeclared() {
+    fn path_exists_empty_bag_is_a_no_op_and_props_are_undeclared() {
         assert_eq!(
-            only_step(r#"workflow w { dir_exists "p" {} }"#),
-            Step::DirExists { path: "p".into() },
+            only_step(r#"workflow w { path_exists "p" {} }"#),
+            Step::PathExists { path: "p".into() },
         );
-        match load(r#"workflow w { dir_exists "p" { force true } }"#).unwrap_err() {
+        match load(r#"workflow w { path_exists "p" { force true } }"#).unwrap_err() {
             ConfigError::UnknownProperty {
                 key,
                 context,
@@ -3223,23 +3257,141 @@ mod tests {
                 ..
             } => {
                 assert_eq!(key, "force");
-                assert_eq!(context, "dir_exists");
+                assert_eq!(context, "path_exists");
                 assert_eq!(suggestion, None);
             }
             other => panic!("expected unknown-property, got {other:?}"),
         }
     }
 
-    /// A near-typo of `dir_exists` earns its "did you mean …?" hint (one-edit
-    /// distance, within the suggest bound).
+    /// `is_file` parses as a step and as an `if`/`if not` guard — the regular-file
+    /// half of the triad's type predicates.
     #[test]
-    fn dir_exists_typo_suggests_dir_exists() {
-        match load("workflow w {\n  dir_exsits foo\n}\n").unwrap_err() {
+    fn is_file_parses_as_step_and_guard() {
+        assert_eq!(
+            only_step(r#"workflow w { is_file "p" }"#),
+            Step::IsFile { path: "p".into() },
+        );
+        match only_step(r#"workflow w { if is_file "p" { break } }"#) {
+            Step::If { guard, .. } => {
+                assert_eq!(guard, leaf(Step::IsFile { path: "p".into() }));
+            }
+            other => panic!("expected if with an is_file guard, got {other:?}"),
+        }
+        match only_step(r#"workflow w { if not is_file "p" { break } }"#) {
+            Step::If { guard, .. } => {
+                assert_eq!(
+                    guard,
+                    Guard::Not(Box::new(leaf(Step::IsFile { path: "p".into() })))
+                );
+            }
+            other => panic!("expected a negated is_file if, got {other:?}"),
+        }
+    }
+
+    /// `is_dir` parses as a step and as an `if`/`if not` guard, exactly
+    /// like `is_file` (its directory-predicate twin).
+    #[test]
+    fn is_dir_parses_as_step_and_guard() {
+        assert_eq!(
+            only_step(r#"workflow w { is_dir "p" }"#),
+            Step::IsDir { path: "p".into() },
+        );
+        match only_step(r#"workflow w { if is_dir "p" { break } }"#) {
+            Step::If { guard, .. } => {
+                assert_eq!(guard, leaf(Step::IsDir { path: "p".into() }));
+            }
+            other => panic!("expected if with an is_dir guard, got {other:?}"),
+        }
+        match only_step(r#"workflow w { if not is_dir "p" { break } }"#) {
+            Step::If { guard, .. } => {
+                assert_eq!(
+                    guard,
+                    Guard::Not(Box::new(leaf(Step::IsDir { path: "p".into() })))
+                );
+            }
+            other => panic!("expected a negated is_dir if, got {other:?}"),
+        }
+    }
+
+    /// `is_dir` declares no props, so an empty bag is a no-op and any key
+    /// in it is an undeclared-property load error (proving `PREDICATE_KEYS` wired).
+    #[test]
+    fn is_dir_empty_bag_is_a_no_op_and_props_are_undeclared() {
+        assert_eq!(
+            only_step(r#"workflow w { is_dir "p" {} }"#),
+            Step::IsDir { path: "p".into() },
+        );
+        match load(r#"workflow w { is_dir "p" { force true } }"#).unwrap_err() {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "force");
+                assert_eq!(context, "is_dir");
+                assert_eq!(suggestion, None);
+            }
+            other => panic!("expected unknown-property, got {other:?}"),
+        }
+    }
+
+    /// A near-typo of `is_dir` earns its "did you mean …?" hint (`is_dirr` is
+    /// one edit from `is_dir`, three from `is_file`, so the pick is unambiguous).
+    #[test]
+    fn is_dir_typo_suggests_is_dir() {
+        match load("workflow w {\n  is_dirr foo\n}\n").unwrap_err() {
             ConfigError::UnknownStep { suggestion, .. } => {
-                assert_eq!(suggestion.as_deref(), Some("dir_exists"));
+                assert_eq!(suggestion.as_deref(), Some("is_dir"));
             }
             other => panic!("expected unknown-step, got {other:?}"),
         }
+    }
+
+    /// D1/D2: the removed spellings are a **hard break** — they no longer parse —
+    /// but `RENAMED_STEPS` steers each one to its replacement, so the fault carries
+    /// an exact migration hint rather than an empty fix column (both renames are far
+    /// outside `suggest::nearest`'s edit bound).
+    #[test]
+    fn removed_predicates_fault_as_unknown_steps_hinting_the_replacement() {
+        for (old, new) in [("file_exists", "is_file"), ("dir_exists", "is_dir")] {
+            match load(&format!(r#"workflow w {{ {old} "p" }}"#)).unwrap_err() {
+                ConfigError::UnknownStep {
+                    word, suggestion, ..
+                } => {
+                    assert_eq!(word, old);
+                    assert_eq!(suggestion.as_deref(), Some(new));
+                }
+                other => panic!("expected unknown-step for {old}, got {other:?}"),
+            }
+        }
+    }
+
+    /// D2: the hint reaches the *guard* diagnostic too — a removed predicate in
+    /// guard position is a `GuardNotCommand` whose fix names the replacement ahead
+    /// of the guard-command list.
+    #[test]
+    fn removed_predicate_in_guard_position_hints_the_replacement() {
+        let err = load(r#"workflow w { if file_exists "p" { break } }"#).unwrap_err();
+        match &err {
+            ConfigError::GuardNotCommand {
+                lead,
+                found,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(*lead, GuardLead::Word);
+                assert_eq!(found, "file_exists");
+                assert_eq!(suggestion.as_deref(), Some("is_file"));
+            }
+            other => panic!("expected GuardNotCommand, got {other:?}"),
+        }
+        assert_eq!(
+            err.fix_note(),
+            "did you mean `is_file`? guard commands: run_cmd, path_exists, is_file, \
+             is_dir, delete_file, delete_dir, create_dir"
+        );
     }
 
     /// A non-boolean prop value is a hard `InvalidStepProp` naming the bad
@@ -3317,7 +3469,7 @@ mod tests {
               run_agent planner { prompt """do it""" }
               run_workflow other
               run_cmd "echo hi"
-              file_exists plan.md
+              is_file plan.md
               delete_file scratch.txt
               in_worktree origin/main {
                 if run_cmd "test -f x" { break }
@@ -3349,7 +3501,7 @@ mod tests {
         );
         assert_eq!(
             steps[3],
-            Step::FileExists {
+            Step::IsFile {
                 path: "plan.md".into()
             }
         );
@@ -3388,8 +3540,7 @@ mod tests {
     #[test]
     fn worktree_keyword_now_faults_as_an_unknown_step() {
         // ADR-0015 §3 renamed `worktree` to `in_worktree`: the old keyword is no
-        // longer a step, so it faults as unknown. (No "did you mean …?" hint: the
-        // rename adds the `in_` prefix — three edits — past the near-typo bound.)
+        // longer a step, so it faults as unknown.
         let err = load("workflow w {\n  worktree origin/main { }\n}\n").unwrap_err();
         match err {
             ConfigError::UnknownStep { word, .. } => assert_eq!(word, "worktree"),
@@ -3878,14 +4029,19 @@ mod tests {
         }
     }
 
-    /// A `file_exists <p>` guard leaf.
-    fn fe(path: &str) -> Guard {
-        leaf(Step::FileExists { path: path.into() })
+    /// A `path_exists <p>` guard leaf.
+    fn pe(path: &str) -> Guard {
+        leaf(Step::PathExists { path: path.into() })
     }
 
-    /// A `dir_exists <p>` guard leaf.
-    fn de(path: &str) -> Guard {
-        leaf(Step::DirExists { path: path.into() })
+    /// An `is_file <p>` guard leaf.
+    fn isf(path: &str) -> Guard {
+        leaf(Step::IsFile { path: path.into() })
+    }
+
+    /// An `is_dir <p>` guard leaf.
+    fn isd(path: &str) -> Guard {
+        leaf(Step::IsDir { path: path.into() })
     }
 
     fn and(lhs: Guard, rhs: Guard) -> Guard {
@@ -3905,16 +4061,21 @@ mod tests {
     #[test]
     fn guard_operator_precedence_is_not_over_and_over_or() {
         assert_eq!(
-            only_guard(r#"if file_exists "a" && file_exists "b" || file_exists "c" { break }"#),
-            or(and(fe("a"), fe("b")), fe("c")),
+            only_guard(r#"if is_file "a" && is_file "b" || is_file "c" { break }"#),
+            or(and(isf("a"), isf("b")), isf("c")),
         );
         assert_eq!(
-            only_guard(r#"if file_exists "a" || file_exists "b" && file_exists "c" { break }"#),
-            or(fe("a"), and(fe("b"), fe("c"))),
+            only_guard(r#"if is_file "a" || is_file "b" && is_file "c" { break }"#),
+            or(isf("a"), and(isf("b"), isf("c"))),
         );
         assert_eq!(
-            only_guard(r#"if dir_exists "x" && not file_exists "y" { break }"#),
-            and(de("x"), not(fe("y"))),
+            only_guard(r#"if is_dir "x" && not is_file "y" { break }"#),
+            and(isd("x"), not(isf("y"))),
+        );
+        // The triad composes over the algebra: "exists, but is not a directory".
+        assert_eq!(
+            only_guard(r#"if path_exists "p" && not is_dir "p" { break }"#),
+            and(pe("p"), not(isd("p"))),
         );
     }
 
@@ -3922,12 +4083,12 @@ mod tests {
     #[test]
     fn guard_operators_are_left_associative() {
         assert_eq!(
-            only_guard(r#"if file_exists "a" && file_exists "b" && file_exists "c" { break }"#),
-            and(and(fe("a"), fe("b")), fe("c")),
+            only_guard(r#"if is_file "a" && is_file "b" && is_file "c" { break }"#),
+            and(and(isf("a"), isf("b")), isf("c")),
         );
         assert_eq!(
-            only_guard(r#"if file_exists "a" || file_exists "b" || file_exists "c" { break }"#),
-            or(or(fe("a"), fe("b")), fe("c")),
+            only_guard(r#"if is_file "a" || is_file "b" || is_file "c" { break }"#),
+            or(or(isf("a"), isf("b")), isf("c")),
         );
     }
 
@@ -3935,19 +4096,19 @@ mod tests {
     #[test]
     fn guard_parens_override_precedence_and_not_nests() {
         assert_eq!(
-            only_guard(r#"if (file_exists "a" || file_exists "b") && file_exists "c" { break }"#),
-            and(or(fe("a"), fe("b")), fe("c")),
+            only_guard(r#"if (is_file "a" || is_file "b") && is_file "c" { break }"#),
+            and(or(isf("a"), isf("b")), isf("c")),
         );
         assert_eq!(
-            only_guard(r#"if not (file_exists "a" && file_exists "b") { break }"#),
-            not(and(fe("a"), fe("b"))),
+            only_guard(r#"if not (is_file "a" && is_file "b") { break }"#),
+            not(and(isf("a"), isf("b"))),
         );
         assert_eq!(
-            only_guard(r#"if not not file_exists "a" { break }"#),
-            not(not(fe("a"))),
+            only_guard(r#"if not not is_file "a" { break }"#),
+            not(not(isf("a"))),
         );
         // A redundant paren around a leaf is a no-op.
-        assert_eq!(only_guard(r#"if (file_exists "a") { break }"#), fe("a"),);
+        assert_eq!(only_guard(r#"if (is_file "a") { break }"#), isf("a"),);
     }
 
     /// The operators need no surrounding whitespace: `x&&y` and `not(x)` parse to
@@ -3955,12 +4116,12 @@ mod tests {
     #[test]
     fn guard_operators_parse_unspaced() {
         assert_eq!(
-            only_guard(r#"if dir_exists "x"&&file_exists "y" { break }"#),
-            only_guard(r#"if dir_exists "x" && file_exists "y" { break }"#),
+            only_guard(r#"if is_dir "x"&&is_file "y" { break }"#),
+            only_guard(r#"if is_dir "x" && is_file "y" { break }"#),
         );
         assert_eq!(
-            only_guard(r#"if not(file_exists "a"||file_exists "b") { break }"#),
-            not(or(fe("a"), fe("b"))),
+            only_guard(r#"if not(is_file "a"||is_file "b") { break }"#),
+            not(or(isf("a"), isf("b"))),
         );
     }
 
@@ -3969,7 +4130,7 @@ mod tests {
     /// be. In guard *lead* position the same `&` is a `GuardNotCommand` bareword.
     #[test]
     fn a_lone_ampersand_in_a_guard_is_a_load_error() {
-        let err = load(r#"workflow w { if file_exists "p" & y { break } }"#).unwrap_err();
+        let err = load(r#"workflow w { if is_file "p" & y { break } }"#).unwrap_err();
         assert!(
             matches!(err, ConfigError::UnexpectedBrace { .. }),
             "got {err:?}"
@@ -3991,9 +4152,9 @@ mod tests {
     fn a_prop_bag_on_a_leaf_inside_a_compound_guard_is_rejected() {
         for src in [
             // bag followed by `&&`
-            r#"workflow w { if delete_dir "p" { force true } && file_exists "q" { break } }"#,
+            r#"workflow w { if delete_dir "p" { force true } && is_file "q" { break } }"#,
             // bag followed by the body's `{`
-            r#"workflow w { if file_exists "q" && delete_dir "p" { force true } { break } }"#,
+            r#"workflow w { if is_file "q" && delete_dir "p" { force true } { break } }"#,
             // bag under a solo `not`, followed by the body's `{`
             r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
             // bag followed by `)`
@@ -4033,7 +4194,7 @@ mod tests {
                 },
             }),
         );
-        assert_eq!(only_guard(r#"if file_exists "p" { break }"#), fe("p"));
+        assert_eq!(only_guard(r#"if is_file "p" { break }"#), isf("p"));
     }
 
     /// The rejected bag is consumed with the fault, so the recovering scan resyncs
@@ -4042,8 +4203,8 @@ mod tests {
     #[test]
     fn a_rejected_compound_guard_bag_does_not_cascade_under_recovery() {
         for src in [
-            r#"workflow w { if delete_dir "p" { force true } && file_exists "q" { break } }"#,
-            r#"workflow w { if file_exists "q" && delete_dir "p" { force true } { break } }"#,
+            r#"workflow w { if delete_dir "p" { force true } && is_file "q" { break } }"#,
+            r#"workflow w { if is_file "q" && delete_dir "p" { force true } { break } }"#,
             r#"workflow w { if not run_cmd "c" { timeout 5s } { break } }"#,
             r#"workflow w { if (delete_dir "p" { force true }) { break } }"#,
         ] {
@@ -4065,8 +4226,8 @@ mod tests {
     /// gap cannot change silently.
     #[test]
     fn a_bodyless_compound_guard_bag_reports_unknown_step_not_the_bag_fault() {
-        let err = load(r#"workflow w { if file_exists "q" && delete_dir "p" { force true } }"#)
-            .unwrap_err();
+        let err =
+            load(r#"workflow w { if is_file "q" && delete_dir "p" { force true } }"#).unwrap_err();
         match &err {
             ConfigError::UnknownStep { word, .. } => assert_eq!(word, "force"),
             other => panic!("expected UnknownStep, got {other:?}"),
@@ -4076,8 +4237,7 @@ mod tests {
     /// An unclosed `(` in a guard is its own shape fault, pointing at the `(`.
     #[test]
     fn an_unclosed_guard_paren_is_rejected() {
-        let err =
-            load(r#"workflow w { if (file_exists "a" && file_exists "b" { break } }"#).unwrap_err();
+        let err = load(r#"workflow w { if (is_file "a" && is_file "b" { break } }"#).unwrap_err();
         assert!(
             matches!(err, ConfigError::UnclosedGuardParen { .. }),
             "got {err:?}"
@@ -4091,8 +4251,8 @@ mod tests {
     #[test]
     fn degenerate_compound_guards_still_fault_as_guard_not_command() {
         for src in [
-            r#"workflow w { if file_exists "a" && { break } }"#,
-            r#"workflow w { if file_exists "a" || }"#,
+            r#"workflow w { if is_file "a" && { break } }"#,
+            r#"workflow w { if is_file "a" || }"#,
             r#"workflow w { if ( ) { break } }"#,
             r#"workflow w { if not { break } }"#,
         ] {
@@ -4111,7 +4271,7 @@ mod tests {
     fn a_pathological_guard_expression_hits_the_nesting_backstop() {
         let nest = super::MAX_NESTING_DEPTH + 1;
         let parens = format!(
-            r#"workflow w {{ if {}file_exists "p"{} {{ break }} }}"#,
+            r#"workflow w {{ if {}is_file "p"{} {{ break }} }}"#,
             "(".repeat(nest),
             ")".repeat(nest)
         );
@@ -4123,7 +4283,7 @@ mod tests {
         }
 
         let nots = format!(
-            r#"workflow w {{ if {}file_exists "p" {{ break }} }}"#,
+            r#"workflow w {{ if {}is_file "p" {{ break }} }}"#,
             "not ".repeat(nest)
         );
         match load(&nots).unwrap_err() {
@@ -5072,8 +5232,8 @@ mod tests {
     fn brace_spacing_is_invariant_across_every_block_construct() {
         let constructs = [
             // bare-guard block
-            r#"workflow w { if file_exists "p" { break } }"#,
-            r#"workflow w { if not file_exists "p" { break } }"#,
+            r#"workflow w { if is_file "p" { break } }"#,
+            r#"workflow w { if not is_file "p" { break } }"#,
             r#"workflow w { in_parallel { run_cmd "x" } }"#,
             r#"workflow w { break }"#,
             r#"sandbox s { network none }"#,
@@ -5113,7 +5273,7 @@ workflow w { in_sandbox s { break } }"#,
             }
             other => panic!("expected a repeat, got {other:?}"),
         }
-        match &steps("if file_exists \"p\"\n{\nbreak\n}")[0] {
+        match &steps("if is_file \"p\"\n{\nbreak\n}")[0] {
             Step::If { body, .. } => assert!(matches!(body[..], [Step::Break { .. }])),
             other => panic!("expected an if, got {other:?}"),
         }
@@ -5147,11 +5307,11 @@ workflow w { in_sandbox s { break } }"#,
     /// step. Pins the observed same-line rule.
     #[test]
     fn a13_else_chains_only_on_the_same_line_as_the_closing_brace() {
-        let with_else = steps(r#"if file_exists "p" { break } else { fail }"#);
+        let with_else = steps(r#"if is_file "p" { break } else { fail }"#);
         for glued in [
-            r#"if file_exists "p" { break } else {break}"#,
-            r#"if file_exists "p" { break } else{ break }"#,
-            r#"if file_exists "p" { break }else{break}"#,
+            r#"if is_file "p" { break } else {break}"#,
+            r#"if is_file "p" { break } else{ break }"#,
+            r#"if is_file "p" { break }else{break}"#,
         ] {
             // The else branch is present (non-empty) in every same-line form.
             match &steps(glued)[0] {
@@ -5162,7 +5322,7 @@ workflow w { in_sandbox s { break } }"#,
         // Sanity: the baseline has an else branch too.
         assert!(matches!(&with_else[0], Step::If { else_body, .. } if else_body.len() == 1));
         // A newline before `else` breaks the chain: `else` is read as a next step.
-        match load("workflow w {\nif file_exists \"p\" { break }\nelse { break }\n}").unwrap_err() {
+        match load("workflow w {\nif is_file \"p\" { break }\nelse { break }\n}").unwrap_err() {
             ConfigError::UnknownStep { word, .. } => assert_eq!(word, "else"),
             other => panic!("expected unknown-step `else`, got {other:?}"),
         }
@@ -5179,13 +5339,13 @@ workflow w { in_sandbox s { break } }"#,
         assert!(matches!(body[1], Step::RunCmd { .. }));
     }
 
-    /// A14: a `not` prefix glued to its command keyword (`if not file_exists …`)
+    /// A14: a `not` prefix glued to its command keyword (`if not is_file …`)
     /// still parses — `not` is the unary operator, and gluing the surrounding
     /// braces does not change the negated guard. (The full spacing sweep runs in
     /// the construct table; here we pin the `Guard::Not`.)
     #[test]
     fn a14_not_prefixed_guard_negates() {
-        match &steps(r#"if not file_exists "p" { break }"#)[0] {
+        match &steps(r#"if not is_file "p" { break }"#)[0] {
             Step::If { guard, .. } => assert!(matches!(guard, Guard::Not(_))),
             other => panic!("expected an if, got {other:?}"),
         }
@@ -5199,7 +5359,7 @@ workflow w { in_sandbox s { break } }"#,
     fn empty_blocks_are_accepted_across_constructs() {
         // Step bodies: the workflow's single step carries an empty body.
         let empty_body = [
-            (r#"if file_exists "p" { }"#, "if"),
+            (r#"if is_file "p" { }"#, "if"),
             (r#"times 3 { }"#, "times"),
             (r#"in_parallel { }"#, "in_parallel"),
             (r#"in_worktree r { }"#, "in_worktree"),
@@ -5240,9 +5400,9 @@ workflow w { in_sandbox s { break } }"#,
     #[test]
     fn if_else_accepts_empty_branches_in_any_combination() {
         let cases = [
-            (r#"if file_exists "p" { } else { }"#, 0, 0),
-            (r#"if file_exists "p" { break } else { }"#, 1, 0),
-            (r#"if file_exists "p" { } else { break }"#, 0, 1),
+            (r#"if is_file "p" { } else { }"#, 0, 0),
+            (r#"if is_file "p" { break } else { }"#, 1, 0),
+            (r#"if is_file "p" { } else { break }"#, 0, 1),
         ];
         for (body, want_body, want_else) in cases {
             match &steps(body)[0] {
@@ -5335,8 +5495,8 @@ workflow w { in_sandbox s { break } }"#,
         assert_eq!(steps(r#"delete_file "p" { }"#), steps(r#"delete_file "p""#));
         assert_eq!(steps(r#"create_dir "p" { }"#), steps(r#"create_dir "p""#));
         assert_eq!(steps(r#"run_cmd "x" { }"#), steps(r#"run_cmd "x""#));
-        // file_exists stores no props, so bag/no-bag are the same step.
-        assert_eq!(steps(r#"file_exists "p" { }"#), steps(r#"file_exists "p""#));
+        // is_file stores no props, so bag/no-bag are the same step.
+        assert_eq!(steps(r#"is_file "p" { }"#), steps(r#"is_file "p""#));
     }
 
     /// B34/B35: a block containing only comments/blank lines, or only `;` (empty
@@ -5371,8 +5531,8 @@ workflow w { in_sandbox s { break } }"#,
         }
         // C37: a block then a `;`-separated step.
         assert_eq!(
-            steps(r#"if file_exists "p" { break }; run_cmd "x""#),
-            steps("if file_exists \"p\" { break }\nrun_cmd \"x\""),
+            steps(r#"if is_file "p" { break }; run_cmd "x""#),
+            steps("if is_file \"p\" { break }\nrun_cmd \"x\""),
         );
         // C43: `;` immediately after `{` and before `}` inside a block is skipped.
         assert_eq!(steps("times 1 {; break ;}"), steps("times 1 { break }"));
@@ -5558,7 +5718,7 @@ workflow w { in_sandbox s { break } }"#,
     #[test]
     fn d45_keyword_glued_to_string_parses_as_the_command() {
         assert_eq!(steps(r#"run_cmd"x""#), steps(r#"run_cmd "x""#));
-        assert_eq!(steps(r#"file_exists"p""#), steps(r#"file_exists "p""#));
+        assert_eq!(steps(r#"is_file"p""#), steps(r#"is_file "p""#));
     }
 
     /// D50/D51: a keyword glued to a **bare word** (`sleep10s`, `times3`) is a single
@@ -5591,7 +5751,7 @@ workflow w { in_sandbox s { break } }"#,
         }
     }
 
-    /// D54 (DECIDE): an empty-string operand is allowed — `run_cmd ""` / `file_exists
+    /// D54 (DECIDE): an empty-string operand is allowed — `run_cmd ""` / `is_file
     /// ""` parse to a step with an empty command/path (a legal, if useless, value).
     #[test]
     fn d54_empty_string_operand_is_allowed() {
@@ -5604,8 +5764,8 @@ workflow w { in_sandbox s { break } }"#,
             }]
         );
         assert_eq!(
-            steps(r#"file_exists """#),
-            vec![Step::FileExists {
+            steps(r#"is_file """#),
+            vec![Step::IsFile {
                 path: String::new()
             }]
         );
@@ -6126,13 +6286,13 @@ workflow w { in_sandbox s { break } }"#,
     fn m_deep_nests_are_spacing_invariant() {
         assert_spacing_invariant(
             r#"sandbox s { }
-workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#,
+workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         );
         assert_spacing_invariant(
             r#"workflow w { in_worktree r { times 3 { if run_cmd "c" { break } } } }"#,
         );
         assert_spacing_invariant(
-            r#"workflow w { if not file_exists "p" { run_cmd "a" } else { run_cmd "b" } }"#,
+            r#"workflow w { if not is_file "p" { run_cmd "a" } else { run_cmd "b" } }"#,
         );
     }
 
@@ -6140,9 +6300,8 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
     /// the else body holds a single `If` step.
     #[test]
     fn m120_else_if_via_a_nested_if() {
-        match &steps(
-            r#"if file_exists "a" { break } else { if file_exists "b" { break } else { fail } }"#,
-        )[0]
+        match &steps(r#"if is_file "a" { break } else { if is_file "b" { break } else { fail } }"#)
+            [0]
         {
             Step::If { else_body, .. } => {
                 assert_eq!(else_body.len(), 1);
@@ -6203,7 +6362,7 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             }),
             // N125: `not` with no guard — `not` is only positional after `if`, so a
             // bare `not` step is an unknown step.
-            (r#"workflow w { not file_exists "p" }"#, |e| {
+            (r#"workflow w { not is_file "p" }"#, |e| {
                 matches!(e, ConfigError::UnknownStep { .. })
             }),
             // N128: a garbage token where a step is expected (a bare string).
@@ -6642,8 +6801,9 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
                 detached: false
             }),
             safe_value().prop_map(|name| Step::RunWorkflow { name }),
-            safe_value().prop_map(|path| Step::FileExists { path }),
-            safe_value().prop_map(|path| Step::DirExists { path }),
+            safe_value().prop_map(|path| Step::PathExists { path }),
+            safe_value().prop_map(|path| Step::IsFile { path }),
+            safe_value().prop_map(|path| Step::IsDir { path }),
             // The fallible filesystem verbs are generated **without** a prop bag
             // (empty `props`): the no-bag form is the one this round-trip proves
             // unchanged, exactly as `run_cmd` is generated with `timeout: None`.
@@ -6775,8 +6935,9 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         match step {
             Step::RunCmd { cmd, .. } => out.push_str(&format!("run_cmd \"{}\"", esc(cmd))),
             Step::RunWorkflow { name } => out.push_str(&format!("run_workflow \"{}\"", esc(name))),
-            Step::FileExists { path } => out.push_str(&format!("file_exists \"{}\"", esc(path))),
-            Step::DirExists { path } => out.push_str(&format!("dir_exists \"{}\"", esc(path))),
+            Step::PathExists { path } => out.push_str(&format!("path_exists \"{}\"", esc(path))),
+            Step::IsFile { path } => out.push_str(&format!("is_file \"{}\"", esc(path))),
+            Step::IsDir { path } => out.push_str(&format!("is_dir \"{}\"", esc(path))),
             // The verbs are generated with an empty `props`, so serialize the bare
             // operand form (no prop bag).
             Step::DeleteFile { path, .. } => {

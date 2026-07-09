@@ -25,7 +25,7 @@ use thiserror::Error;
 /// Which leading-token shape a failed `if` guard hit, so the wording layer can
 /// diagnose the specific fault without re-sniffing the `found` string:
 /// - [`GuardLead::Word`] — a bareword that looks like a command but isn't a
-///   guard command (e.g. `path_exists`). The fix lists the guard commands, and a
+///   guard command (e.g. `frobnicate`). The fix lists the guard commands, and a
 ///   "did you mean …?" when one is within a plausible edit distance.
 /// - [`GuardLead::Str`] — the removed bare-string form (`if "test -f p"`). The
 ///   fix is the `run_cmd` migration.
@@ -458,7 +458,7 @@ pub enum ConfigError {
     GuardNotCommand {
         /// Which leading-token shape the guard hit, selecting the diagnostic.
         lead: GuardLead,
-        /// The offending leading token, as labelled by `describe` (e.g. `path_exists`
+        /// The offending leading token, as labelled by `describe` (e.g. `frobnicate`
         /// for a bareword, `"cmd"` for a bare string, or `end of input`).
         found: String,
         /// Line of the offending guard.
@@ -1592,20 +1592,21 @@ mod tests {
         );
 
         // A bareword guard names the bareword and lists the guard commands, not
-        // the misleading `run_cmd` nudge (a non-command bareword like `path_exists`).
+        // the misleading `run_cmd` nudge (a non-command bareword like `frobnicate`).
         let guard_word = ConfigError::GuardNotCommand {
             lead: GuardLead::Word,
-            found: "path_exists".into(),
+            found: "frobnicate".into(),
             line: 32,
             suggestion: None,
         };
         assert_eq!(
             guard_word.card_message(),
-            "`path_exists` is not a guard command"
+            "`frobnicate` is not a guard command"
         );
         assert_eq!(
             guard_word.fix_note(),
-            "guard commands: run_cmd, file_exists, dir_exists, delete_file, delete_dir, create_dir"
+            "guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
+             create_dir"
         );
 
         // The removed bare-string form keeps the migration message + fix.

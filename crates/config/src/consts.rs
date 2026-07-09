@@ -617,8 +617,9 @@ fn walk_step(
             timeout: _,
             detached: _,
         } => subst_scalar(cmd, resolver, names, &at(def_line), errors),
-        Step::FileExists { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
-        Step::DirExists { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
+        Step::PathExists { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
+        Step::IsFile { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
+        Step::IsDir { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
         Step::DeleteFile { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
             walk_settings(props, resolver, names, file, errors);
@@ -848,7 +849,7 @@ mod tests {
     fn a_const_substitutes_into_every_leaf_of_a_compound_guard() {
         let cfg = load(
             "const A a.txt\nconst B b.txt\nconst C c.txt\n\
-             workflow w { if file_exists @A && not (file_exists @B || file_exists @C) { break } }",
+             workflow w { if is_file @A && not (is_file @B || is_file @C) { break } }",
         )
         .unwrap();
         let Step::If { guard, .. } = &cfg.workflows[0].steps[0] else {
@@ -859,8 +860,8 @@ mod tests {
             fn walk(g: &Guard, out: &mut Vec<String>) {
                 match g {
                     Guard::Cmd(step) => match step.as_ref() {
-                        Step::FileExists { path } => out.push(path.clone()),
-                        other => panic!("expected file_exists, got {other:?}"),
+                        Step::IsFile { path } => out.push(path.clone()),
+                        other => panic!("expected is_file, got {other:?}"),
                     },
                     Guard::Not(inner) => walk(inner, out),
                     Guard::And(l, r) | Guard::Or(l, r) => {

@@ -849,7 +849,7 @@ mod tests {
         // The interpreter's tagged step narration rides the per-service channel
         // stamped by `with_narration`, so it covers EVERY trigger — driven here over
         // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
-        // watch path that rebuilds a fresh context). A real `file_exists` step lands
+        // watch path that rebuilds a fresh context). A real `is_file` step lands
         // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
         // so the same lines flow to the console — the parity proof.
         for scratch in [
@@ -866,7 +866,7 @@ mod tests {
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: vec![Step::FileExists {
+                    on_trigger: vec![Step::IsFile {
                         path: "marker".into(),
                     }],
                     workflows: Vec::new(),
@@ -883,11 +883,11 @@ mod tests {
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
             assert!(
-                lines.iter().any(|l| l.contains("[RUN] file_exists marker")),
+                lines.iter().any(|l| l.contains("[RUN] is_file marker")),
                 "interpreter start line reached the sink: {lines:?}",
             );
             assert!(
-                lines.iter().any(|l| l.contains("[OK] file_exists marker")),
+                lines.iter().any(|l| l.contains("[OK] is_file marker")),
                 "interpreter result line reached the sink: {lines:?}",
             );
         }

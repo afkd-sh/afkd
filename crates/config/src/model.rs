@@ -113,14 +113,19 @@ pub enum Step {
         /// at load time. Follows the additive-field idiom of `timeout`.
         detached: bool,
     },
-    /// Succeed iff the named path is a regular file.
-    FileExists {
+    /// Succeed iff the named path exists, whatever kind it is.
+    PathExists {
         /// Path tested for existence.
         path: String,
     },
-    /// Succeed iff the named path is a directory.
-    DirExists {
-        /// Path tested for existence.
+    /// Succeed iff the named path exists **and** is a regular file.
+    IsFile {
+        /// Path tested.
+        path: String,
+    },
+    /// Succeed iff the named path exists **and** is a directory.
+    IsDir {
+        /// Path tested.
         path: String,
     },
     /// Delete the named file (ADR-0033 §6). A command step: bare it faults when

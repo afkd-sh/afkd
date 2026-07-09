@@ -272,12 +272,12 @@ fn run_cmd_timeout_cuts_short_a_wedged_command() {
     );
 }
 
-/// An `if file_exists "p" { … }` guard whose path **is present** runs its body:
+/// An `if is_file "p" { … }` guard whose path **is present** runs its body:
 /// `init` seeds `present.txt`, so the guarded branch writes `out.txt`. Proves the
-/// `file_exists` command step acts as a satisfied guard through the whole binary
+/// `is_file` command step acts as a satisfied guard through the whole binary
 /// (the engine seam pins the pure gate; this proves it against a real filesystem).
 #[test]
-fn if_file_exists_true_branch_runs_when_the_path_is_present() {
+fn if_is_file_true_branch_runs_when_the_path_is_present() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -285,7 +285,7 @@ fn if_file_exists_true_branch_runs_when_the_path_is_present() {
           trigger interval { every 100ms }
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              if file_exists "present.txt" {
+              if is_file "present.txt" {
                 run_cmd "echo yes > out.txt"
               }
               run_cmd "touch done.marker"
@@ -301,22 +301,22 @@ fn if_file_exists_true_branch_runs_when_the_path_is_present() {
     assert_eq!(
         read_trimmed(dir.path(), "out.txt"),
         "yes",
-        "the file_exists guard held, so its body ran"
+        "the is_file guard held, so its body ran"
     );
 }
 
-/// An `if file_exists "p" { … }` guard whose path is **absent** skips its body:
+/// An `if is_file "p" { … }` guard whose path is **absent** skips its body:
 /// nothing seeds `absent.txt`, so `out.txt` is never written, while the fire still
 /// proceeds past the guard to touch the marker.
 #[test]
-fn if_file_exists_false_branch_skips_when_the_path_is_absent() {
+fn if_is_file_false_branch_skips_when_the_path_is_absent() {
     let dir = dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              if file_exists "absent.txt" {
+              if is_file "absent.txt" {
                 run_cmd "echo should_not_run > out.txt"
               }
               run_cmd "touch done.marker"
@@ -331,7 +331,59 @@ fn if_file_exists_false_branch_skips_when_the_path_is_absent() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !dir.path().join("out.txt").exists(),
-        "the file_exists guard failed, so its body was skipped"
+        "the is_file guard failed, so its body was skipped"
+    );
+}
+
+/// The predicate triad splits **existence** from **type**, against a real
+/// filesystem: `init` seeds a regular file and a directory, then one fire proves
+///
+/// - `path_exists` is kind-blind — it holds for both `afile` and `adir`;
+/// - `path_exists "adir" && not is_file "adir"` holds, the exists-but-not-a-file
+///   reading the old `file_exists`/`dir_exists` pair could not express;
+/// - `is_dir "adir"` holds, so the type predicate agrees with the kind on disk.
+#[test]
+fn path_exists_holds_for_a_directory_where_is_file_does_not() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          init { run_cmd "mkdir -p adir && echo seed > afile" }
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              if path_exists "afile" && path_exists "adir" {
+                run_cmd "echo both > both.txt"
+              }
+              if path_exists "adir" && not is_file "adir" {
+                run_cmd "echo split > split.txt"
+              }
+              if is_dir "adir" {
+                run_cmd "echo dir > isdir.txt"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "both.txt"),
+        "both",
+        "path_exists is kind-blind: it holds for a regular file and a directory"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "split.txt"),
+        "split",
+        "a directory exists but is not a file — the case the old pair could not state"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "isdir.txt"),
+        "dir",
+        "is_dir holds for the directory"
     );
 }
 
@@ -433,7 +485,7 @@ fn run_agent_referencing_an_undefined_agent_is_deferred_to_runtime_not_load() {
 }
 
 /// `if … { A } else { B }` with a **false** guard runs the `else` branch and not
-/// the `then` branch (ADR-0039). The guard is `file_exists "absent.txt"` on a path
+/// the `then` branch (ADR-0039). The guard is `is_file "absent.txt"` on a path
 /// nothing seeds, which collapses to a clean false, so the interpreter descends
 /// `else_body`. Asserting `else.txt` is present **and** `then.txt` is absent pins
 /// exactly-one-branch: the false guard took the else, never the then.
@@ -445,7 +497,7 @@ fn if_else_runs_the_else_branch_when_the_guard_is_false() {
           trigger interval { every 100ms }
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              if file_exists "absent.txt" {
+              if is_file "absent.txt" {
                 run_cmd "echo then > then.txt"
               } else {
                 run_cmd "echo else > else.txt"
@@ -474,9 +526,9 @@ fn if_else_runs_the_else_branch_when_the_guard_is_false() {
 /// `if not <guard> { … }` flips the guard's collapsed truthiness (ADR-0039), so
 /// the body runs exactly when the guard did **not** cleanly succeed. `init` seeds
 /// `present.txt`; two negated conditionals then pin both directions in one fire:
-/// `not file_exists "absent.txt"` is a clean-false guard, so its negation is true
-/// and `negated.txt` is written; `not file_exists "present.txt"` is a true guard,
-/// so its negation is false and `converse.txt` is skipped. The blessed `file_exists`
+/// `not is_file "absent.txt"` is a clean-false guard, so its negation is true
+/// and `negated.txt` is written; `not is_file "present.txt"` is a true guard,
+/// so its negation is false and `converse.txt` is skipped. The blessed `is_file`
 /// predicate is used (not `if not run_cmd`) to sidestep the clean-false/error
 /// collapse ADR-0039 flags.
 #[test]
@@ -488,10 +540,10 @@ fn if_not_negates_the_guard() {
           trigger interval { every 100ms }
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              if not file_exists "absent.txt" {
+              if not is_file "absent.txt" {
                 run_cmd "echo ran > negated.txt"
               }
-              if not file_exists "present.txt" {
+              if not is_file "present.txt" {
                 run_cmd "echo no > converse.txt"
               }
               run_cmd "touch done.marker"
@@ -519,12 +571,12 @@ fn if_not_negates_the_guard() {
 /// `not`, and parens, plus the short-circuit contract on a **side-effecting**
 /// right operand. `init` seeds `seed.txt`, and one fire exercises all three shapes:
 ///
-/// - `file_exists "seed.txt" && not file_exists "absent.txt"` holds, writing
+/// - `is_file "seed.txt" && not is_file "absent.txt"` holds, writing
 ///   `and.txt`;
 /// - `run_cmd "true" || run_cmd "echo rhs > shortcircuit.txt"` holds on its left
 ///   operand, so `or.txt` is written and `shortcircuit.txt` is **never created** —
 ///   the right-hand command was not spawned;
-/// - `not (file_exists "absent.txt" || file_exists "absent2.txt")` holds, writing
+/// - `not (is_file "absent.txt" || is_file "absent2.txt")` holds, writing
 ///   `paren.txt`.
 ///
 /// The absent `shortcircuit.txt` is the only observation that proves short-circuit
@@ -538,13 +590,13 @@ fn boolean_expression_guards_compose_and_short_circuit() {
           trigger interval { every 100ms }
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              if file_exists "seed.txt" && not file_exists "absent.txt" {
+              if is_file "seed.txt" && not is_file "absent.txt" {
                 run_cmd "echo and > and.txt"
               }
               if run_cmd "true" || run_cmd "echo rhs > shortcircuit.txt" {
                 run_cmd "echo or > or.txt"
               }
-              if not (file_exists "absent.txt" || file_exists "absent2.txt") {
+              if not (is_file "absent.txt" || is_file "absent2.txt") {
                 run_cmd "echo paren > paren.txt"
               }
               run_cmd "touch done.marker"

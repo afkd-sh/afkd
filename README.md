@@ -240,7 +240,7 @@ service dev_server {
   }
   trigger interval { every 5m }
   run {
-    if file_exists ".server.pid" {
+    if is_file ".server.pid" {
       run_cmd "curl -fsS http://localhost:8080/health"
     }
   }

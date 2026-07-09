@@ -683,8 +683,9 @@ sequence of steps. The complete set of step keywords:
 | `times <n> { … }`             | repeat the body `n` times                                  |
 | `break`                       | break the enclosing `times`                                |
 | `sleep <duration>`            | wait                                                       |
-| `file_exists <path>`          | predicate: succeeds if the path is a regular file          |
-| `dir_exists <path>`           | predicate: succeeds if the path is a directory             |
+| `path_exists <path>`          | predicate: succeeds if the path exists (file or directory) |
+| `is_file <path>`              | predicate: succeeds if the path is a regular file          |
+| `is_dir <path>`               | predicate: succeeds if the path is a directory             |
 | `delete_file <path>`          | delete a file; faults if absent unless `{ force true }`    |
 | `delete_dir <path>`           | remove a dir (`rmdir`); `{ recurse true }` / `{ force true }` |
 | `create_dir <path>`           | create a dir (`mkdir`); `{ create_parents true }` for `mkdir -p` |
@@ -709,8 +710,8 @@ Notes:
   the background. The two are **mutually exclusive**.
 - An `if` guard is a **boolean expression** over command steps, combined with `&&`,
   `||`, `not`, and `( … )`. Precedence is `not` > `&&` > `||` (parens override) and
-  `&&`/`||` are left-associative, so `dir_exists x && not file_exists y` reads as
-  `dir_exists(x) AND (NOT file_exists(y))`. A guard is one logical line; wrap a long
+  `&&`/`||` are left-associative, so `is_dir x && not is_file y` reads as
+  `is_dir(x) AND (NOT is_file(y))`. A guard is one logical line; wrap a long
   one with a trailing `\`.
 - `&&` and `||` **short-circuit**, and a guard may be a side-effecting command, so
   that is a feature: `run_cmd A || run_cmd B` runs `B` only when `A` fails, and
@@ -768,7 +769,7 @@ run {
   }
   # The `||` short-circuits: the network build runs only if the offline one failed.
   if run_cmd "cargo build --offline" || run_cmd "cargo build" {
-    if run_cmd "cargo test" && not file_exists ".skip-release" {
+    if run_cmd "cargo test" && not is_file ".skip-release" {
       run_cmd "./scripts/release.sh"
     } else {
       fail

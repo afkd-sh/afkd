@@ -1,6 +1,6 @@
 //! End-to-end **service-lifecycle** tests: a realistic, multi-construct service
 //! config driven through the real `afkd` binary, proving `init` / `on_trigger` /
-//! `cleanup` fire in order and that the per-fire body's `file_exists`,
+//! `cleanup` fire in order and that the per-fire body's `is_file`,
 //! `delete_file`, `if`, `times`, and `run_cmd` steps compose into a plausible
 //! real flow with observable disk side effects.
 //!
@@ -26,11 +26,11 @@ use std::time::Duration;
 
 use common::*;
 
-/// A single realistic service exercising `init`, `file_exists`, `if`, `times`,
+/// A single realistic service exercising `init`, `is_file`, `if`, `times`,
 /// `run_cmd`, `delete_file`, and `cleanup` in one plausible config flow:
 ///
 /// - `init` seeds `seed.txt` once, before the trigger arms.
-/// - the guarded `on_trigger` proves the seed exists (`file_exists`), folds it
+/// - the guarded `on_trigger` proves the seed exists (`is_file`), folds it
 ///   into `log.txt`, appends two ticks (`times 2`), removes the seed
 ///   (`delete_file`), and drops the completion marker.
 /// - `cleanup` writes `cleanup.txt` once on graceful stop.
@@ -45,7 +45,7 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
 
           on_trigger {
             if run_cmd "test ! -f done.marker" {
-              file_exists "seed.txt"
+              is_file "seed.txt"
               run_cmd "cat seed.txt >> log.txt"
               times 2 { run_cmd "echo tick >> log.txt" }
               delete_file "seed.txt"
@@ -68,7 +68,7 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
         "delete_file removed the init-seeded file"
     );
 
-    // The log proves order: the seeded line first (so `file_exists` passed and the
+    // The log proves order: the seeded line first (so `is_file` passed and the
     // seed was readable), then exactly two ticks from `times 2`.
     let log = read_trimmed(dir.path(), "log.txt");
     let lines: Vec<&str> = log.lines().collect();
