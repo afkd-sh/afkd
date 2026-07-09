@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, and handle attachments. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; or attach an artifact back onto the card. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *)
+description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *)
 requires-executables: [python3]
 ---
 
@@ -28,6 +28,35 @@ rejects it and exits non-zero.
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
 Pass `--card ID` to post to a different card (overrides `$TRELLO_CARD_ID`).
+
+## File a new card
+
+When you discover follow-up work while running this card, **file it instead of
+doing it**: a new card keeps you on the task you were given. Get the target list's
+id from `list_lists.py` (see "Navigate the board"), then, **substituting your real
+title** for the placeholder — the helper rejects it and exits non-zero:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/create_card.py" "<LIST-ID>" "<REPLACE WITH YOUR CARD TITLE>"`
+
+Optional flags:
+
+- `--desc "text"` — the card's description.
+- `--desc-file PATH` — read the description from a file instead. Use this for a
+  real, multi-line card body; write it into `$AFKD_SCRATCH_DIR` first. It is
+  mutually exclusive with `--desc`.
+- `--pos top|bottom` — where in the list the card lands (default `bottom`: a filed
+  follow-up joins the end of a list, it does not jump the queue).
+
+On success it prints the created card's short url. The list id is **required** —
+there is no default, because a list is not tied to this run the way the active card
+is.
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a list id can
+address **any** list on **any** board the token reaches. Sharper still: creating a
+card into the list the afkd trello trigger picks from (`pick_from`) **enqueues
+autonomous work for afkd itself**. File follow-ups into `Backlog`, where a human
+promotes them. The helper never learns `pick_from` and cannot enforce this — you are
+the guardrail.
 
 ## Checklists
 

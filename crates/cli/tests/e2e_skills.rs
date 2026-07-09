@@ -2233,6 +2233,323 @@ fn trello_post_comment_honours_card_override() {
     );
 }
 
+/// `create_card.py` POSTs the card's fields as a **JSON body**, with only the creds
+/// in the query string — the shape that keeps a multi-kilobyte `desc` off the
+/// request line (Trello's edge 414s a query that long). Asserted by each field in
+/// the captured body, an *exact* query string ("and nothing else"), the created
+/// card's short url on stdout, and the token appearing in neither stream.
+#[test]
+fn trello_create_card_posts_a_json_body_with_query_creds() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post(
+            "/1/cards",
+            r#"{"id":"c1","name":"Title","shortUrl":"https://trello.com/c/ab12"}"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+        ],
+        &["L1", "Title", "--desc", "Body"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    for field in [
+        r#""idList": "L1""#,
+        r#""name": "Title""#,
+        r#""desc": "Body""#,
+        // `--pos` was not passed: the default rides the body too.
+        r#""pos": "bottom""#,
+    ] {
+        assert!(
+            forge.saw_body("POST", "/1/cards", field),
+            "{field} travels in the JSON body; captured=\n{:?}",
+            forge.captured()
+        );
+    }
+    let captured = forge.captured();
+    let [create] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    assert_eq!(
+        create.target, "/1/cards?key=k&token=supersecret",
+        "the query carries the creds and nothing else"
+    );
+    assert!(
+        stdout_of(&out).contains("https://trello.com/c/ab12"),
+        "the created card's short url is reported; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// A ~10 KB `--desc-file` body posts successfully and arrives INTACT — the
+/// regression lock on the HTTP 414. The 414 itself lives in Trello's edge and the
+/// loopback would serve a 10 KB query string happily, so what is locked is the
+/// shape that avoids it: the description in the body (asserted on a marker at its
+/// *tail*, so a truncated transfer fails) and provably not on the request line.
+#[test]
+fn trello_create_card_large_desc_file_rides_the_body() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post(
+            "/1/cards",
+            r#"{"id":"c1","shortUrl":"https://trello.com/c/ab12"}"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for the desc file");
+    let body_file = scratch.path().join("body.md");
+    std::fs::write(
+        &body_file,
+        format!("{}END-OF-DESC-MARKER", "x".repeat(10_000)),
+    )
+    .expect("write the desc fixture");
+
+    let out = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+        ],
+        &[
+            "L1",
+            "Big",
+            "--desc-file",
+            body_file.to_str().expect("utf-8 desc path"),
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("POST", "/1/cards", "END-OF-DESC-MARKER"),
+        "the description's tail arrived, so the whole body did"
+    );
+    let captured = forge.captured();
+    let [create] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    assert!(
+        !create.target.contains("desc") && create.target.len() < 128,
+        "the description stays off the request line; target={}",
+        create.target
+    );
+}
+
+/// Both positionals are required, with no env default: a bare run and a run with
+/// only the list id each fail on argparse before any network — mirroring
+/// `trello_list_cards_requires_a_list_id_and_reads_it`.
+#[test]
+fn trello_create_card_requires_a_list_id_and_a_title() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().post("/1/cards", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+    ];
+
+    let bare = run_skill("trello/create_card.py", bin.path(), &env, &[]);
+    assert_ne!(
+        bare.status.code(),
+        Some(0),
+        "the list id and title are required, with no env default"
+    );
+
+    let titleless = run_skill("trello/create_card.py", bin.path(), &env, &["L1"]);
+    assert_ne!(
+        titleless.status.code(),
+        Some(0),
+        "a list id alone is not enough: the title is required too"
+    );
+
+    assert!(
+        forge.captured().is_empty(),
+        "neither run issued a request; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// The description's two sources are mutually exclusive, and an unreadable
+/// `--desc-file` fails cleanly: both guards precede the network.
+#[test]
+fn trello_create_card_rejects_conflicting_or_unreadable_desc_sources() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().post("/1/cards", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+    ];
+
+    let both = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &env,
+        &["L1", "Title", "--desc", "x", "--desc-file", "/tmp/body.md"],
+    );
+    assert_ne!(
+        both.status.code(),
+        Some(0),
+        "a description cannot come from two sources at once"
+    );
+
+    let unreadable = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &env,
+        &["L1", "Title", "--desc-file", "/nonexistent/dir/body.md"],
+    );
+    assert_ne!(
+        unreadable.status.code(),
+        Some(0),
+        "an unreadable --desc-file fails the run"
+    );
+
+    assert!(
+        forge.captured().is_empty(),
+        "both guards fire before any card is created; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// A non-2xx from the board exits non-zero, prints no success line, and never
+/// echoes the token (mirrors `trello_check_item_non_2xx_fails`).
+#[test]
+fn trello_create_card_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("POST", "/1/cards", 400, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+        ],
+        &["L1", "Title"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 400 must fail the create");
+    assert!(
+        !stdout_of(&out).contains("created card"),
+        "no success line on a failed create; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// The SKILL.md placeholder title is refused with exit 2 and no request, the way
+/// `post_comment.py` refuses its placeholder. The string below is copied from
+/// SKILL.md, so a doc/code drift fails here.
+#[test]
+fn trello_create_card_refuses_the_placeholder_title() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().post("/1/cards", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+        ],
+        &["L1", "<REPLACE WITH YOUR CARD TITLE>"],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "the placeholder title is refused; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        forge.captured().is_empty(),
+        "the placeholder never reaches the board; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// `--pos top` is honoured and rides the body — the override of the `bottom`
+/// default asserted by `trello_create_card_posts_a_json_body_with_query_creds`.
+#[test]
+fn trello_create_card_pos_top_rides_the_body() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post(
+            "/1/cards",
+            r#"{"id":"c1","shortUrl":"https://trello.com/c/ab12"}"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/create_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+        ],
+        &["L1", "Urgent", "--pos", "top"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("POST", "/1/cards", r#""pos": "top""#),
+        "the --pos override travels in the JSON body; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
 /// `list_checklists.py` GETs the card's checklists and prints each grouped — one
 /// line per item carrying the checkItemId and its `[x]`/`[ ]` state — asserted by
 /// both item ids and their states on stdout and the read request the loopback saw.
