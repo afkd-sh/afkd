@@ -10,21 +10,43 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use afkd_engine::log::RunFileTee;
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 
-use crate::client::{GiteaClient, GiteaError, Issue, Repo};
+use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::settings::{GiteaConfig, LifecycleAction};
 
 /// The in-progress label the claim adds (and `on_fail` removes by id). A fixed
 /// internal name, like Trello's `[afkd-claim]` marker (ADR-0031).
 pub const CLAIMED_LABEL: &str = "afkd/claimed";
 
+/// The label the trigger adds when a run **parks** an issue awaiting human input
+/// (the clarification gate), and removes again on the next claim. A fixed
+/// internal name, sibling of [`CLAIMED_LABEL`]: the trigger manages it itself so
+/// the awaiting state stays authoritative regardless of any user
+/// `on_needs_input` actions.
+pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
+
 /// The Markdown brief written at the scratch directory's root (becomes the agent's
 /// prompt via a `prompt file` step referencing it by its literal path).
 pub const TASK_FILE: &str = "task.md";
+
+/// Service-root-relative marker path an agent writes (via the `gitea` skill's
+/// `ask` action) to request the run be parked pending human input. The workflow
+/// gates on it to stop the run at the ask — `if file_exists ".afkd/needs-input"
+/// { fail … }` — and the trigger then reads it (relative to the service root) to
+/// **park** the issue rather than fail it (labels `afkd/awaiting-reply`,
+/// unassigns), re-claiming once a human replies. Lives under afkd's gitignored
+/// `.afkd/` run namespace, so it is never committed.
+///
+/// This requires the pipeline to run **in-repo** (no `in_worktree`): the agent,
+/// the workflow gate, and the trigger must all see the one file at the service
+/// root. Under a worktree the agent's copy is torn down and invisible to the
+/// trigger, so the gate would not work.
+pub const NEEDS_INPUT_PATH: &str = ".afkd/needs-input";
 
 /// The scratch sub-location holding the bare issue number (issue trigger), so the
 /// bundled skills can find which issue a run belongs to.
@@ -207,6 +229,42 @@ pub fn claim_issue(
     }
 }
 
+/// Park issue/PR `index` awaiting human input: add [`AWAITING_LABEL`], remove
+/// [`CLAIMED_LABEL`] (by id — never the all-clearing bare path), and clear
+/// assignees. This releases the issue to a human **without closing it**, the
+/// mirror image of [`claim_issue`]. Best-effort in order: the first error is
+/// returned for the caller to log.
+pub fn park_issue(client: &dyn GiteaClient, repo: &Repo, index: u64) -> Result<(), GiteaError> {
+    client.add_label(repo, index, AWAITING_LABEL)?;
+    if let Some(id) = client.label_id(repo, CLAIMED_LABEL)? {
+        client.remove_label(repo, index, &id)?;
+    }
+    client.patch_assignees(repo, index, &[])?;
+    Ok(())
+}
+
+/// The watermark: the newest `updated_at` among the bot's **own** comments, or
+/// `None` when the bot has said nothing yet (every human comment then counts as
+/// new). The comment-only analogue of the PR trigger's `pr_watermark`.
+pub fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTime> {
+    comments
+        .iter()
+        .filter(|c| c.user.login == me)
+        .map(|c| c.updated_at)
+        .max()
+}
+
+/// Whether `comments` carry a human comment newer than the bot's last word — the
+/// signal that a parked issue's question has been answered and it may be
+/// re-claimed. Mirrors the PR trigger's `pr_has_new_feedback` over issue comments
+/// only (no reviews).
+pub fn has_new_human_comment(comments: &[IssueComment], me: &str) -> bool {
+    let watermark = comment_watermark(comments, me);
+    comments
+        .iter()
+        .any(|c| c.user.login != me && watermark.is_none_or(|w| c.updated_at > w))
+}
+
 #[cfg(test)]
 mod tests {
     //! No network: these drive the in-memory `MockClient`.
@@ -351,5 +409,59 @@ mod tests {
                 .any(|a| matches!(a, crate::client::Action::State { .. })),
             "actions after the first failure are not applied"
         );
+    }
+
+    #[test]
+    fn park_adds_awaiting_removes_claimed_and_unassigns() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready", "afkd/claimed"]);
+        c.patch_assignees(&repo(), 7, &["me".into()]).unwrap();
+
+        park_issue(&c, &repo(), 7).unwrap();
+
+        assert!(c.has_label(7, AWAITING_LABEL));
+        assert!(!c.has_label(7, CLAIMED_LABEL));
+        assert!(c.has_label(7, "afkd/ready"), "the source label is kept");
+        assert!(c.assignees_of(7).is_empty());
+    }
+
+    fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
+        IssueComment {
+            id,
+            body: format!("comment {id}"),
+            user: User {
+                login: author.to_string(),
+            },
+            updated_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+        }
+    }
+
+    #[test]
+    fn watermark_is_the_newest_of_the_bots_own_comments() {
+        let comments = [comment(1, "human", 100), comment(2, "me", 200)];
+        assert_eq!(
+            comment_watermark(&comments, "me"),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(200))
+        );
+        // With nothing said by the bot, there is no watermark.
+        assert_eq!(comment_watermark(&[comment(1, "human", 100)], "me"), None);
+    }
+
+    #[test]
+    fn new_human_comment_only_when_one_postdates_the_bots_last_word() {
+        // Human spoke after the bot's question → answered, re-claimable.
+        assert!(has_new_human_comment(
+            &[comment(1, "me", 100), comment(2, "human", 200)],
+            "me"
+        ));
+        // The bot replied last; nothing newer arrived → still waiting.
+        assert!(!has_new_human_comment(
+            &[comment(1, "human", 100), comment(2, "me", 200)],
+            "me"
+        ));
+        // Bot never spoke but a human has → counts as new (first round).
+        assert!(has_new_human_comment(&[comment(1, "human", 100)], "me"));
+        // Silence is not an answer.
+        assert!(!has_new_human_comment(&[comment(1, "me", 100)], "me"));
     }
 }

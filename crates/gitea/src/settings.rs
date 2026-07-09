@@ -62,6 +62,10 @@ pub struct GiteaConfig {
     pub on_done: Vec<LifecycleAction>,
     /// Actions performed when a unit's work fails.
     pub on_fail: Vec<LifecycleAction>,
+    /// Actions performed when a unit **parks awaiting human input** (the
+    /// clarification gate; issue trigger only). The trigger manages the
+    /// `afkd/awaiting-reply` label itself; these are optional extras.
+    pub on_needs_input: Vec<LifecycleAction>,
 }
 
 /// Redact `token` so a `{:?}` of a [`GiteaConfig`] can never spill it into a log
@@ -81,6 +85,7 @@ impl std::fmt::Debug for GiteaConfig {
             .field("on_pick", &self.on_pick)
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
+            .field("on_needs_input", &self.on_needs_input)
             .finish()
     }
 }
@@ -97,6 +102,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "on_pick",
     "on_done",
     "on_fail",
+    "on_needs_input",
 ];
 
 /// The PR-review trigger's full key set: the shared keys plus `author_me` (and,
@@ -132,6 +138,7 @@ pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsErro
         .opt_scalar("source_label")
         .unwrap_or_default()
         .to_string();
+    cfg.on_needs_input = parse_actions(settings.block("on_needs_input"))?;
     Ok(cfg)
 }
 
@@ -166,6 +173,8 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         on_pick: parse_actions(settings.block("on_pick"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
+        // Issue-only; `issue_config` fills it. The PR allow-list rejects the key.
+        on_needs_input: Vec::new(),
     };
     // The forge `token` is required in the config (it flows config → child env with no
     // process-env fallback — an omitted token authenticates as `""`). Checked LAST, so
@@ -382,6 +391,33 @@ mod tests {
             ]
         );
         assert_eq!(cfg.on_done, vec![LifecycleAction::Close]);
+    }
+
+    #[test]
+    fn on_needs_input_parses_for_issues_and_is_rejected_for_prs() {
+        let cfg = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
+            block(
+                "on_needs_input",
+                vec![scalar("label_add", "afkd/awaiting-reply"), flag("unassign")],
+            ),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_needs_input,
+            vec![
+                LifecycleAction::LabelAdd("afkd/awaiting-reply".into()),
+                LifecycleAction::Unassign,
+            ]
+        );
+        // `on_needs_input` is issue-only: the PR allow-list rejects it.
+        let err = pr_review_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            block("on_needs_input", vec![flag("unassign")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "on_needs_input");
     }
 
     #[test]
