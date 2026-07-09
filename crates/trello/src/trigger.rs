@@ -103,6 +103,9 @@ pub struct TrelloTrigger {
     board_id: String,
     /// Source list new work is claimed from.
     pick_from: String,
+    /// The intake gate: when set, only cards this member is already on are eligible
+    /// to be claimed, and the first eligible card is taken rather than the head one.
+    require_member: Option<MemberRef>,
     poll_interval: Duration,
     settle: Duration,
     claim_lifetime: Duration,
@@ -160,6 +163,7 @@ impl TrelloTrigger {
             board,
             board_id: cfg.board_id.clone(),
             pick_from: cfg.pick_from.clone(),
+            require_member: cfg.require_member.clone(),
             poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
@@ -240,6 +244,13 @@ impl TrelloTrigger {
 
     /// Claim the next source card via the comment lock: post a claim, settle,
     /// re-read, and win only as the single earliest still-live claim.
+    ///
+    /// Which card is "next" depends on the intake gate. Unset, it is the head of
+    /// the source list, and nothing is resolved. Set, the configured member is
+    /// resolved once (not once per card) and the *first eligible* card is taken —
+    /// scanning rather than testing only the head, so one ineligible card at the
+    /// top of the list cannot block every card under it. The gate runs strictly
+    /// before the claim comment is posted, so a skipped card is never commented on.
     fn try_claim_next(
         &self,
         clock: &dyn Clock,
@@ -247,7 +258,14 @@ impl TrelloTrigger {
     ) -> Result<Option<Unit>, BoardError> {
         let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
         let cards = self.board.list_cards(&list_id)?;
-        let Some(card) = cards.into_iter().next() else {
+        let picked = match &self.require_member {
+            None => cards.into_iter().next(),
+            Some(who) => {
+                let member_id = self.board.resolve_member(&self.board_id, who)?;
+                cards.into_iter().find(|c| c.members.contains(&member_id))
+            }
+        };
+        let Some(card) = picked else {
             return Ok(None);
         };
 
@@ -895,7 +913,7 @@ fn brief_text(card: &Card, comments: &[Comment]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::{Action, MockBoard};
+    use crate::board::{Action, MockBoard, SELF_ID};
     use crate::settings::ListPosition;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -1023,6 +1041,7 @@ mod tests {
             api_key: "k".into(),
             token: "t".into(),
             pick_from: "Up for Grabs".into(),
+            require_member: None,
             max_attempts,
             poll_interval: Duration::from_secs(10),
             on_pick,
@@ -1066,6 +1085,7 @@ mod tests {
             title: "Fix".into(),
             description: "  ".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         assert_eq!(task_text(&titled), "Fix");
         let full = Card {
@@ -1073,6 +1093,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         assert_eq!(task_text(&full), "Fix\n\ndo x");
     }
@@ -1335,6 +1356,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         // With no comments the brief is exactly the task text — no section.
         assert_eq!(brief_text(&card, &[]), task_text(&card));
@@ -1398,6 +1420,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let comments = [
             comment("h1", "also handle empty input", 100),
@@ -1428,6 +1451,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let comments = [
             comment("h1", "old note", 100),
@@ -1462,6 +1486,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -1497,6 +1522,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let comments = [
             comment("claim1", &claim_text("me"), 100),
@@ -1559,6 +1585,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let brief = brief_text(&card, &comments);
         assert!(
@@ -1609,6 +1636,113 @@ mod tests {
             .actions()
             .iter()
             .any(|a| matches!(a, Action::Move { list, .. } if list == "In Progress")));
+    }
+
+    // --- The `require_member` intake gate ---
+
+    /// The base config with the intake gate set to `who`.
+    fn gated_cfg(who: MemberRef) -> BoardConfig {
+        BoardConfig {
+            require_member: Some(who),
+            ..cfg(1, vec![], vec![], vec![])
+        }
+    }
+
+    /// A source list whose head card carries no member and whose second card is
+    /// `SELF_ID`'s — the head-of-line-blocking shape the gate has to scan past.
+    fn seed_two_cards_second_is_ours(board: &MockBoard) {
+        seed_source_card(board, "card1");
+        board.add_card("Up for Grabs", "card2", "Second", "Body");
+        board.seed_card_member("card2", SELF_ID);
+    }
+
+    #[test]
+    fn require_member_skips_ineligible_head_and_claims_the_next() {
+        // Selection is *first eligible*, not *head*: the unassigned head card is
+        // scanned past rather than blocking the list forever.
+        let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
+        seed_two_cards_second_is_ours(&h.board);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card2");
+        // The gate runs strictly before the claim is posted, so the skipped card
+        // never receives — and so never has to have deleted — a claim comment.
+        assert!(h.board.comments_on("card1").is_empty());
+    }
+
+    #[test]
+    fn require_member_with_no_eligible_card_claims_nothing() {
+        // Nothing eligible is nothing to do this poll, not a board error.
+        let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.add_card("Up for Grabs", "card2", "Second", "Body");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let claimed = h
+            .trigger
+            .try_claim_next(&clock, &StopToken::new())
+            .expect("an empty eligible set is not an error");
+        assert!(claimed.is_none());
+        assert!(h.board.comments_on("card1").is_empty());
+        assert!(h.board.comments_on("card2").is_empty());
+    }
+
+    #[test]
+    fn without_require_member_the_head_card_is_claimed_and_no_member_resolved() {
+        // The default path is byte-for-byte what it was: the head card, and zero
+        // added board traffic — nothing is resolved, even though a later card would
+        // have been eligible had a gate been configured.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_two_cards_second_is_ours(&h.board);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert_eq!(h.board.resolve_count(), 0);
+    }
+
+    #[test]
+    fn require_member_resolves_once_per_poll() {
+        // The trigger-side half of the memo claim (the memo itself lives in
+        // `TrelloClient`, and is proven there): the resolve is hoisted out of the
+        // scan. The head card is ineligible, so resolving per *card* would have cost
+        // six calls across these three polls rather than three.
+        let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
+        seed_two_cards_second_is_ours(&h.board);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed; 3]);
+        let stop = StopToken::new();
+
+        for _ in 0..3 {
+            let _ = h.trigger.poll(&clock, &stop);
+        }
+        assert_eq!(h.board.resolve_count(), 3);
+    }
+
+    #[test]
+    fn require_member_unknown_username_is_logged_and_claims_nothing() {
+        // A resolution failure cannot be caught earlier (`board_config` is pure and
+        // `validate` is static), so it surfaces at poll time as an ordinary board
+        // error: logged once per poll through `log_board`, no card claimed, and the
+        // poll loop still running.
+        let h = DiagHarness::new(gated_cfg(MemberRef::Username("ghost".into())), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed; 2]);
+        let stop = StopToken::new();
+
+        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&clock, &stop).is_none());
+
+        assert_eq!(
+            stderr_lines(&h),
+            ["afkd: trello resolve member: no member named 'ghost'"; 2]
+        );
+        assert!(h.board.comments_on("card1").is_empty());
     }
 
     #[test]
@@ -1729,6 +1863,7 @@ mod tests {
                 title: "T".into(),
                 description: "B".into(),
                 checklists: Vec::new(),
+                members: Vec::new(),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -1937,6 +2072,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let signal = h
             .trigger
@@ -2007,6 +2143,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
@@ -2031,6 +2168,7 @@ mod tests {
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
         let comments = [comment("h1", "also handle empty input", 100)];
         h.trigger
@@ -2206,6 +2344,7 @@ mod tests {
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h.trigger.apply_actions(
@@ -2238,6 +2377,7 @@ mod tests {
             title: "Ship it".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h
@@ -2260,6 +2400,7 @@ mod tests {
             title: "Old card".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h.trigger.apply_actions(&[LifecycleAction::Archive], &card));
@@ -2282,6 +2423,7 @@ mod tests {
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h.trigger.apply_actions(&[add_label("Problem")], &card));
@@ -2304,6 +2446,7 @@ mod tests {
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h
@@ -2328,6 +2471,7 @@ mod tests {
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(h
@@ -2357,6 +2501,7 @@ mod tests {
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(!h
@@ -2391,6 +2536,7 @@ mod tests {
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         assert!(!h.trigger.apply_actions(&[move_to("In Progress")], &card));
@@ -2441,6 +2587,7 @@ mod tests {
                 title: "Ship it".into(),
                 description: "B".into(),
                 checklists: Vec::new(),
+                members: Vec::new(),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -2600,6 +2747,7 @@ mod tests {
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),
+            members: Vec::new(),
         };
 
         h.trigger

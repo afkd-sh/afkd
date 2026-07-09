@@ -31,6 +31,9 @@ pub struct Card {
     /// when the card carries none; the trigger folds them into the brief so the
     /// agent sees each item and its checkItem id.
     pub checklists: Vec<Checklist>,
+    /// The ids of the members on the card, in board order. Read by the
+    /// `require_member` intake gate and by nothing else.
+    pub members: Vec<String>,
 }
 
 /// One checklist on a card: a named group of check items.
@@ -181,6 +184,15 @@ pub trait BoardClient: Send + Sync {
         card_id: &str,
         member: &MemberRef,
     ) -> Result<(), BoardError>;
+
+    /// Resolve `member` to a member id: [`SelfMember`](MemberRef::SelfMember) to
+    /// the member the client's credentials authenticate as,
+    /// [`Username`](MemberRef::Username) against `board_id`'s membership. An
+    /// unknown username is a [`BoardError::MemberNotFound`].
+    ///
+    /// A read, safe to call once per poll — which is what the `require_member`
+    /// intake gate does.
+    fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError>;
 }
 
 /// Sharing a board behind an [`Arc`](std::sync::Arc) keeps it a `BoardClient`,
@@ -226,10 +238,13 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     ) -> Result<(), BoardError> {
         (**self).add_member(board_id, card_id, member)
     }
+    fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError> {
+        (**self).resolve_member(board_id, member)
+    }
 }
 
 #[cfg(test)]
-pub use mock::{Action, MockBoard};
+pub use mock::{Action, MockBoard, SELF_ID};
 
 #[cfg(test)]
 mod mock {
@@ -253,10 +268,15 @@ mod mock {
         title: String,
         description: String,
         checklists: Vec<Checklist>,
+        members: Vec<String>,
         comments: Vec<Comment>,
         complete: bool,
         archived: bool,
     }
+
+    /// The member id [`MemberRef::SelfMember`] resolves to on a mock board, so the
+    /// common case needs no seeding. Matches the author of a posted comment.
+    pub const SELF_ID: &str = "mock-self";
 
     /// What a recorded board mutation was.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +327,8 @@ mod mock {
         lists: Mutex<Vec<List>>,
         cards: Mutex<HashMap<String, CardState>>,
         actions: Mutex<Vec<Action>>,
+        /// The board's membership, username → member id, as `resolve_member` reads it.
+        members: Mutex<HashMap<String, String>>,
         /// A stage name that should fail with a transport error, if any.
         fail_stage: Mutex<Option<&'static str>>,
         /// A stage name that should panic (not error), if any — used to drive the
@@ -314,6 +336,9 @@ mod mock {
         panic_stage: Mutex<Option<&'static str>>,
         /// Monotonic counter giving each posted comment a unique id + time.
         next_post: AtomicU64,
+        /// How many times `resolve_member` has been called, so a test can pin the
+        /// intake gate's board traffic ("once per poll", and none when unset).
+        resolves: AtomicU64,
     }
 
     impl MockBoard {
@@ -370,6 +395,27 @@ mod mock {
                         })
                         .collect(),
                 });
+        }
+
+        /// Seed a member id onto a card, as the board reports it in `idMembers` —
+        /// what the `require_member` intake gate filters on.
+        pub fn seed_card_member(&self, card: &str, member_id: &str) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .members
+                .push(member_id.to_string());
+        }
+
+        /// Seed a member of the *board* (not of a card), so a
+        /// [`MemberRef::Username`] resolves to `id`.
+        pub fn seed_board_member(&self, username: &str, id: &str) {
+            lock(&self.members).insert(username.to_string(), id.to_string());
+        }
+
+        /// How many times `resolve_member` has been called on this board.
+        pub fn resolve_count(&self) -> u64 {
+            self.resolves.load(Ordering::SeqCst)
         }
 
         /// Seed a pre-existing comment on a card, posted `secs` seconds after the
@@ -466,6 +512,7 @@ mod mock {
                         title: c.title.clone(),
                         description: c.description.clone(),
                         checklists: c.checklists.clone(),
+                        members: c.members.clone(),
                     })
                 })
                 .collect())
@@ -485,7 +532,7 @@ mod mock {
             let comment = Comment {
                 id: format!("c{secs}"),
                 text: text.to_string(),
-                author: "mock-self".into(),
+                author: SELF_ID.into(),
                 posted_at: UNIX_EPOCH + Duration::from_secs(secs),
             };
             lock(&self.cards)
@@ -578,6 +625,25 @@ mod mock {
             });
             Ok(())
         }
+
+        fn resolve_member(
+            &self,
+            _board_id: &str,
+            member: &MemberRef,
+        ) -> Result<String, BoardError> {
+            self.guard("resolve member")?;
+            self.resolves.fetch_add(1, Ordering::SeqCst);
+            match member {
+                MemberRef::SelfMember => Ok(SELF_ID.to_string()),
+                MemberRef::Username(username) => lock(&self.members)
+                    .get(username)
+                    .cloned()
+                    .ok_or_else(|| BoardError::MemberNotFound {
+                        stage: "resolve member",
+                        name: username.clone(),
+                    }),
+            }
+        }
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -652,6 +718,49 @@ mod mock {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn seed_card_member_surfaces_in_list_cards() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_card("src", "c2", "two", "");
+        board.seed_card_member("c1", SELF_ID);
+        board.seed_card_member("c1", "m9");
+        let cards = board.list_cards("src").unwrap();
+        assert_eq!(
+            cards[0].members,
+            vec![SELF_ID.to_string(), "m9".to_string()]
+        );
+        // A card nobody is on carries no members, not a missing field.
+        assert!(cards[1].members.is_empty());
+    }
+
+    #[test]
+    fn mock_resolve_member_maps_self_and_usernames() {
+        let board = MockBoard::new();
+        board.seed_board_member("marisa", "m1");
+        assert_eq!(
+            board.resolve_member("BID", &MemberRef::SelfMember).unwrap(),
+            SELF_ID
+        );
+        assert_eq!(
+            board
+                .resolve_member("BID", &MemberRef::Username("marisa".into()))
+                .unwrap(),
+            "m1"
+        );
+        let err = board
+            .resolve_member("BID", &MemberRef::Username("ghost".into()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BoardError::MemberNotFound { stage: "resolve member", name } if name == "ghost"),
+            "got {err:?}"
+        );
+        // Every call is counted, faults included — the counter is what pins the
+        // intake gate's board traffic.
+        assert_eq!(board.resolve_count(), 3);
     }
 
     #[test]
@@ -774,6 +883,7 @@ mod mock {
             "complete card",
             "add label",
             "add member",
+            "resolve member",
         ] {
             let board = MockBoard::new();
             board.add_list("src");
@@ -789,6 +899,7 @@ mod mock {
                 "complete card" => board.complete_card("c1").err(),
                 "add label" => board.add_label("b", "c1", "x").err(),
                 "add member" => board.add_member("b", "c1", &MemberRef::SelfMember).err(),
+                "resolve member" => board.resolve_member("b", &MemberRef::SelfMember).err(),
                 _ => unreachable!(),
             };
             assert_eq!(err.expect("stage fails").stage(), stage);
@@ -855,6 +966,10 @@ mod board_error_tests {
         assert_eq!(board.resolve_list("b", "src").unwrap(), "src");
         assert_eq!(board.list_cards("src").unwrap().len(), 1);
         assert!(board.card_comments("c1").unwrap().is_empty());
+        assert_eq!(
+            board.resolve_member("b", &MemberRef::SelfMember).unwrap(),
+            SELF_ID
+        );
 
         // Mutating paths delegate (post/delete/move/archive/complete).
         let posted = board.post_comment("c1", "hi").unwrap();
@@ -868,6 +983,7 @@ mod board_error_tests {
             .unwrap();
 
         // The Arc handle and the inner board are the same state.
+        assert_eq!(board.resolve_count(), 1);
         assert!(board
             .actions()
             .iter()

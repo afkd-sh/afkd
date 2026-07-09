@@ -25,7 +25,7 @@ pub enum ListPosition {
     Bottom,
 }
 
-/// Who an `add_member` action names.
+/// Who an `add_member` action, or a `require_member` intake gate, names.
 ///
 /// Follows ADR-0052 §3's `LifecycleTarget` precedent: the reserved operand `self`
 /// selects the member the trigger's credentials authenticate as, whether written
@@ -92,6 +92,11 @@ pub struct BoardConfig {
     pub token: String,
     /// Named list new tasks are drawn from (empty when not given).
     pub pick_from: String,
+    /// The intake gate: when set, only cards this member is already on are
+    /// claimed, and the trigger takes the *first eligible* card rather than the
+    /// head of `pick_from`. Unset (the default) claims the head card and resolves
+    /// nothing.
+    pub require_member: Option<MemberRef>,
     /// How many attempts are made per task; defaults to one.
     pub max_attempts: u32,
     /// How often the board is polled; defaults to ten seconds.
@@ -117,6 +122,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("api_key", &redact(&self.api_key))
             .field("token", &redact(&self.token))
             .field("pick_from", &self.pick_from)
+            .field("require_member", &self.require_member)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
             .field("on_pick", &self.on_pick)
@@ -134,6 +140,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "api_key",
     "token",
     "pick_from",
+    "require_member",
     "max_attempts",
     "poll_interval",
     "on_pick",
@@ -171,6 +178,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .opt_scalar("pick_from")
             .unwrap_or_default()
             .to_string(),
+        require_member: parse_require_member(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
         on_pick: parse_actions(settings.block("on_pick"))?,
@@ -280,22 +288,40 @@ fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsErr
 
 /// Parse an `add_member` entry into a [`LifecycleAction::AddMember`].
 ///
-/// The entry's own scalar value names the member: the reserved operand `self`
-/// (matched case-sensitively — Trello usernames are lowercase) or a Trello
-/// username. A non-scalar/missing value is a fault, mirroring `parse_add_label`.
+/// The entry's own scalar value names the member. A non-scalar/missing value is a
+/// fault, mirroring `parse_add_label`.
 fn parse_add_member(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
     match &entry.value {
-        Some(SettingsValue::Scalar(who)) if who == "self" => {
-            Ok(LifecycleAction::AddMember(MemberRef::SelfMember))
-        }
-        Some(SettingsValue::Scalar(who)) => {
-            Ok(LifecycleAction::AddMember(MemberRef::Username(who.clone())))
-        }
+        Some(SettingsValue::Scalar(who)) => Ok(LifecycleAction::AddMember(member_ref(who))),
         _ => Err(SettingsError {
             key: "add_member".to_string(),
             line: entry.line,
             problem: "`add_member` expects a member name".to_string(),
         }),
+    }
+}
+
+/// Parse the optional `require_member` intake gate: the same `self`-or-username
+/// rule as `add_member`, read off the trigger block itself rather than a lifecycle
+/// entry. An absent key is `None` (today's head-card behaviour); a present but
+/// valueless one (`require_member`, or `require_member { … }`) faults on the key
+/// with its own source line, rather than reading as absent.
+fn parse_require_member(settings: &SettingsTree) -> Result<Option<MemberRef>, SettingsError> {
+    if !settings.has("require_member") {
+        return Ok(None);
+    }
+    Ok(Some(member_ref(settings.scalar("require_member")?)))
+}
+
+/// The one `self`-or-username rule both `add_member` and `require_member` read
+/// operands by: the reserved operand `self` (matched case-sensitively — Trello
+/// usernames are lowercase) selects the authed member, any other scalar names a
+/// board member by username. Per the [`MemberRef`] docs, a member whose username
+/// is literally `self` is therefore untargetable.
+fn member_ref(who: &str) -> MemberRef {
+    match who {
+        "self" => MemberRef::SelfMember,
+        username => MemberRef::Username(username.to_string()),
     }
 }
 
@@ -479,6 +505,40 @@ mod tests {
         assert_eq!(err.key, "add_member");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("member"), "{}", err.problem);
+    }
+
+    #[test]
+    fn require_member_parses_self_and_a_username() {
+        // The intake gate reads the same `self`-or-username operand as `add_member`,
+        // off the trigger block itself. An absent key leaves the gate unset — today's
+        // head-card behaviour, and no member is ever resolved.
+        let gated = |who: &str| {
+            board_config(&SettingsTree::from_entries(
+                [creds(), vec![scalar("require_member", who)]].concat(),
+            ))
+            .expect("valid")
+            .require_member
+        };
+        assert_eq!(gated("self"), Some(MemberRef::SelfMember));
+        assert_eq!(gated("marisa"), Some(MemberRef::Username("marisa".into())));
+
+        let ungated = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert_eq!(ungated.require_member, None);
+    }
+
+    #[test]
+    fn require_member_without_a_name_faults() {
+        // A valueless `require_member` names no member. It must fault on its own key
+        // and line rather than read as an absent gate (which would silently claim the
+        // head card — the opposite of what the operator asked for). A block carries no
+        // member name either, and faults the same way.
+        for entry in [flag("require_member"), block("require_member", vec![])] {
+            let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .unwrap_err();
+            assert_eq!(err.key, "require_member");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("single value"), "{}", err.problem);
+        }
     }
 
     #[test]

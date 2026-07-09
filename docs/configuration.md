@@ -334,6 +334,7 @@ the provider layer.
 | `token`         | `"<token>"`          | Trello token                           |
 | `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
+| `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`                          |
 | `on_pick`       | `{ <actions> }`      | card-lifecycle actions when work starts |
@@ -354,6 +355,12 @@ The actions inside an `on_pick` / `on_done` / `on_fail` block are:
 `pick_from`; a service works **one card at a time, to completion**, and
 `max_attempts` bounds the retries per card. The lifecycle blocks move, complete,
 or archive the card as work starts, finishes, or fails.
+
+**Intake.** By default the poll claims the card at the head of `pick_from`. With
+`require_member` set, it claims the **first eligible** card instead — the first
+one the named member is already on — so an unassigned card at the top of the list
+does not block the ones under it. The gate is evaluated at claim time only, and it
+is not the claim lock.
 
 ```conf
 trigger trello {

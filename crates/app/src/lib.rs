@@ -2656,6 +2656,39 @@ mod tests {
     }
 
     #[test]
+    fn trello_require_member_reads_bare_and_quoted_self() {
+        // As with `add_member`, the intake gate's `self` operand is spelled bare or
+        // quoted and parses to the same `SelfMember` — the settings tree carries no
+        // quoting. Proven through the REAL grammar for the same reason: a hand-built
+        // `SettingsTree` could not tell the two spellings apart.
+        use afkd_trello::MemberRef;
+        let gate = |operand: &str| {
+            let cfg = load_src(&format!(
+                r#"
+                service board {{
+                  trigger trello {{
+                    board "https://trello.com/b/X/y"
+                    api_key "k"
+                    token "t"
+                    require_member {operand}
+                  }}
+                  on_trigger {{ run_cmd "a" }}
+                }}
+                "#
+            ));
+            afkd_trello::board_config(&cfg.services[0].trigger.settings)
+                .expect("valid")
+                .require_member
+        };
+        assert_eq!(gate("self"), Some(MemberRef::SelfMember));
+        assert_eq!(gate("\"self\""), Some(MemberRef::SelfMember));
+        assert_eq!(
+            gate("\"marisa\""),
+            Some(MemberRef::Username("marisa".into()))
+        );
+    }
+
+    #[test]
     fn build_services_drives_both_interval_and_trello() {
         let cfg = load_src(
             r#"

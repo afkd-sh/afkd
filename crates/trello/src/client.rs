@@ -122,11 +122,29 @@ impl TrelloClient {
         Ok(self.me.get_or_init(|| id).clone())
     }
 
+    /// Resolve `member` to a member id, tagging any fault with `stage`.
+    ///
+    /// The single resolution path: [`BoardClient::add_member`] and
+    /// [`BoardClient::resolve_member`] are its only callers, so the `self` memo is
+    /// shared between them while each keeps its own stage label — a swallowed poll
+    /// error still says whether the lifecycle action or the intake gate failed.
+    fn resolve(
+        &self,
+        stage: &'static str,
+        board_id: &str,
+        member: &MemberRef,
+    ) -> Result<String, BoardError> {
+        match member {
+            MemberRef::SelfMember => self.me(stage),
+            MemberRef::Username(username) => self.member_by_username(stage, board_id, username),
+        }
+    }
+
     /// The id of the board member with `username`, or [`BoardError::MemberNotFound`].
     ///
     /// Deliberately **not** memoized: a board's membership is live state that can
     /// change under a long-lived client.
-    fn resolve_member(
+    fn member_by_username(
         &self,
         stage: &'static str,
         board_id: &str,
@@ -387,11 +405,12 @@ impl BoardClient for TrelloClient {
         let stage = "add member";
         // Resolve the operand to a member id first, so an unknown username faults
         // before anything is posted to the card.
-        let member_id = match member {
-            MemberRef::SelfMember => self.me(stage)?,
-            MemberRef::Username(username) => self.resolve_member(stage, board_id, username)?,
-        };
+        let member_id = self.resolve(stage, board_id, member)?;
         self.attach_member(stage, card_id, &member_id)
+    }
+
+    fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError> {
+        self.resolve("resolve member", board_id, member)
     }
 }
 
@@ -501,9 +520,26 @@ pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardEr
                     .unwrap_or("")
                     .to_string(),
                 checklists: parse_checklists(c),
+                members: parse_members_field(c),
             })
         })
         .collect())
+}
+
+/// Parse a card object's `idMembers` array into member ids. Arrives for free in
+/// Trello's default card fields (the `list_cards` fetch passes no `fields=`), so
+/// the intake gate costs no extra request. An absent or non-array field yields an
+/// empty vec and a non-string element is skipped — never a panic.
+pub fn parse_members_field(card: &Value) -> Vec<String> {
+    card.get("idMembers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Parse a card object's nested `checklists` array (from the
@@ -1612,6 +1648,106 @@ mod tests {
         assert_eq!(cards[1].description, "");
         // A card with no `checklists` key parses to an empty vec, not a panic.
         assert!(cards[0].checklists.is_empty());
+    }
+
+    #[test]
+    fn parse_cards_lifts_id_members() {
+        // `idMembers` becomes `Card.members`, in board order — the field the intake
+        // gate filters on. An absent key, and a field that is not an array at all,
+        // both read as "nobody is on this card" rather than panicking.
+        let body = r#"[{"id":"c1","name":"Two","idMembers":["m1","m2"]},
+                       {"id":"c2","name":"None"},
+                       {"id":"c3","name":"Junk","idMembers":"nope"},
+                       {"id":"c4","name":"Mixed","idMembers":["m3",7]}]"#;
+        let cards = parse_cards("list cards", body).unwrap();
+        assert_eq!(cards[0].members, vec!["m1".to_string(), "m2".to_string()]);
+        assert!(cards[1].members.is_empty());
+        assert!(cards[2].members.is_empty());
+        // A non-string element is skipped, not coerced.
+        assert_eq!(cards[3].members, vec!["m3".to_string()]);
+    }
+
+    #[test]
+    fn list_cards_sends_no_fields_param() {
+        // The regression lock behind the intake gate costing nothing: `list_cards`
+        // passes no `fields=`, so Trello returns its DEFAULT card fields — which
+        // include `idMembers`. Narrowing the fetch with a `fields=` param for some
+        // future need would silently drop `idMembers` and make `require_member`
+        // match no card at all, so the two params it does send are pinned too.
+        let stub = Stub::serve(ok_json("[]"));
+        let client = stub.client("k", "t");
+        client.list_cards("L9").unwrap();
+
+        let req = stub.captured();
+        assert!(
+            !req.query().iter().any(|(k, _)| k == "fields"),
+            "list_cards must not narrow the card fields: {:?}",
+            req.query()
+        );
+        assert!(req.has_query("checklists", "all"));
+        assert!(req.has_query("checkItems", "all"));
+    }
+
+    #[test]
+    fn resolve_member_self_is_memoized() {
+        // The intake gate resolves `self` once per poll; the memo makes every poll
+        // after the first cost nothing. One `/members/me` response is queued, so a
+        // second GET would hang the second resolve rather than quietly pass.
+        let stub = Stub::serve_seq(vec![ok_json_close(r#"{"id":"me1"}"#)]);
+        let client = stub.client("k", "t");
+
+        assert_eq!(
+            client
+                .resolve_member("BID", &MemberRef::SelfMember)
+                .unwrap(),
+            "me1"
+        );
+        assert_eq!(
+            client
+                .resolve_member("BID", &MemberRef::SelfMember)
+                .unwrap(),
+            "me1"
+        );
+
+        let reqs = stub.captured_seq(1);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/members/me");
+    }
+
+    #[test]
+    fn resolve_member_by_username_is_not_memoized() {
+        // Board membership is live state, so the username form re-reads it every
+        // time — two resolves, two `GET /boards/BID/members`.
+        let members = r#"[{"id":"m1","username":"marisa"}]"#;
+        let stub = Stub::serve_seq(vec![ok_json_close(members), ok_json_close(members)]);
+        let client = stub.client("k", "t");
+
+        let marisa = MemberRef::Username("marisa".into());
+        assert_eq!(client.resolve_member("BID", &marisa).unwrap(), "m1");
+        assert_eq!(client.resolve_member("BID", &marisa).unwrap(), "m1");
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[0].path(), "/boards/BID/members");
+        assert_eq!(reqs[1].path(), "/boards/BID/members");
+    }
+
+    #[test]
+    fn resolve_member_unknown_username_is_tagged_with_the_gate_stage() {
+        // The gate and the lifecycle action share one resolution path but keep their
+        // own stage labels, so a swallowed poll error says which one failed. The
+        // `add member` half is pinned by
+        // `add_member_unknown_username_is_member_not_found_and_posts_nothing`.
+        let stub = Stub::serve_seq(vec![ok_json_close("[]")]);
+        let client = stub.client("k", "t");
+
+        let err = client
+            .resolve_member("BID", &MemberRef::Username("ghost".into()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BoardError::MemberNotFound { stage: "resolve member", name } if name == "ghost"),
+            "got {err:?}"
+        );
+        let _ = stub.captured_seq(1);
     }
 
     #[test]
