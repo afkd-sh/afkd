@@ -2422,9 +2422,11 @@ mod tests {
                 ServiceControl::Insert(_) => inserts += 1,
                 ServiceControl::Start { .. } => starts += 1,
                 ServiceControl::Stop(_) => stops += 1,
-                // A reload issues no fire/abort; ignore either if one ever rides the same
-                // receiver.
-                ServiceControl::Fire { .. } | ServiceControl::AbortShutdown => {}
+                // A reload issues no fire/restart/abort; ignore any of them if one ever
+                // rides the same receiver.
+                ServiceControl::Fire { .. }
+                | ServiceControl::Restart { .. }
+                | ServiceControl::AbortShutdown => {}
             }
         }
         (inserts, starts, stops)

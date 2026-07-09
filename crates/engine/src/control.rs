@@ -8,10 +8,16 @@
 //! no TTY, no `std::process`, and no render vocabulary, exactly like the observer.
 //!
 //! The supervisor owns the receiver; the front-end holds the sender. Like the
-//! observer's `with_reporter`, the control channel is **optional**: the supervisor
-//! takes an `Option<Receiver<ServiceControl>>`, and with `None` attached it blocks only
-//! on the interrupt and behaves byte-for-byte as before (the headless `run` path is
-//! unchanged).
+//! observer's `with_reporter`, the front-end's control channel is **optional**: the
+//! supervisor takes an `Option<Receiver<ServiceControl>>`, and with `None` attached the
+//! headless `run` path dispatches nothing a front-end sent.
+//!
+//! A **running step** reaches the same sink through the write-side [`ControlHandle`] the
+//! supervisor seeds onto every [`RunContext`](crate::context::RunContext) — the exact
+//! mirror of the read-only [`ReportHandle`](crate::report::ReportHandle) (ADR-0052 §5).
+//! The supervisor mints *that* channel itself, so a lifecycle step behaves identically
+//! under `run` and `run -i`. Outside a supervised service the handle is
+//! [detached](ControlHandle::noop) and every send is inert.
 
 use crate::supervisor::SupervisedService;
 
@@ -32,6 +38,14 @@ use crate::supervisor::SupervisedService;
 /// - [`Stop`](ServiceControl::Stop) — flip *that* service's stop so its in-flight
 ///   fire drains, run its `cleanup`, then park the service. A no-op if it is
 ///   already stopped.
+/// - [`Restart`](ServiceControl::Restart) — stop the named service and re-arm it **on
+///   the `Stopped` edge** (ADR-0052 §5): the supervisor flips the stop exactly as
+///   `Stop` does and, when the joiner reports the thread (and its `cleanup`) finished,
+///   re-arms instead of parking. On an already-stopped target there is nothing to drain,
+///   so it simply starts it. A no-op on a `Stopping`/`Restarting`/unknown service. The
+///   edge lives **inside** the supervisor precisely so a headless lifecycle step gets a
+///   restart the interactive front-end's `pending_restart` tracker cannot provide, and so
+///   a naive `Stop`-then-`Start` cannot race the `Start` guard.
 /// - [`Fire`](ServiceControl::Fire) — deliver an **operator fire signal** to the named
 ///   service's trigger (the `[t]` key, which forces one run of any idle service): route
 ///   it to the running service's retained `Trigger` via
@@ -46,8 +60,9 @@ use crate::supervisor::SupervisedService;
 ///   cancel an in-flight graceful drain and return the supervisor to Phase 1 (running)
 ///   instead of exiting. Rides this same control channel, so no new inbox is invented; it
 ///   is the only control the drain loop does **not** ignore. A no-op outside a drain
-///   (Phase 1 dispatches it to nothing), and structurally unreachable headless (no channel
-///   is attached), so the byte-for-byte headless `run` path is preserved.
+///   (Phase 1 dispatches it to nothing). Headless it is unreachable because no front-end
+///   channel is attached and no step writes the seeded [`ControlHandle`], so the
+///   byte-for-byte headless `run` path is preserved.
 ///
 /// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
 /// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A
@@ -64,6 +79,13 @@ pub enum ServiceControl {
     },
     /// Stop (drain → cleanup → park) the named service — only if it is running.
     Stop(String),
+    /// Stop the named service and re-arm it on the `Stopped` edge (ADR-0052 §5); on an
+    /// already-stopped service, start it. A no-op while a stop is already in flight
+    /// (`Stopping`/`Restarting`) or on an unknown name.
+    Restart {
+        /// The service to stop-then-re-arm.
+        name: String,
+    },
     /// Deliver an operator fire signal to the named service's trigger, forcing one run
     /// whatever its kind — only if it is currently running. A no-op otherwise (nothing
     /// to fire).
@@ -91,6 +113,9 @@ impl std::fmt::Debug for ServiceControl {
                 .field("recipe", &recipe.as_ref().map(|_| "<recipe>"))
                 .finish(),
             ServiceControl::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
+            ServiceControl::Restart { name } => {
+                f.debug_struct("Restart").field("name", name).finish()
+            }
             ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
             ServiceControl::AbortShutdown => f.write_str("AbortShutdown"),
@@ -101,7 +126,7 @@ impl std::fmt::Debug for ServiceControl {
 /// The sender half a front-end holds to drive per-service start/stop. A best-effort
 /// handle: a send after the supervisor has wound down is simply dropped (the front-end
 /// never back-pressures or panics on the run).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ControlSender {
     tx: std::sync::mpsc::Sender<ServiceControl>,
 }
@@ -114,9 +139,62 @@ impl ControlSender {
     }
 }
 
-/// Build a connected control pair: the [`ControlSender`] the front-end holds and the
-/// receiver the supervisor owns (passed to
-/// [`with_control`](crate::supervisor::Supervisor::with_control) as `Some(rx)`).
+/// The **write-side** handle a running step reaches the supervisor through (ADR-0052 §5)
+/// — the exact mirror of the read-only [`ReportHandle`](crate::report::ReportHandle),
+/// carried on [`RunContext`](crate::context::RunContext) beside it.
+///
+/// A Null Object over an optional [`ControlSender`]: **detached** ([`noop`](Self::noop))
+/// is the context default, so every `run`/`load`/`doctor` path that never meets a
+/// supervisor sends into the void and behaves byte-for-byte as before. The supervisor's
+/// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the attached handle onto
+/// the per-fire/per-body context, so `init`, `on_trigger`, and `cleanup` alike can enqueue
+/// a [`ServiceControl`] — headless included.
+///
+/// Sends stay best-effort at every layer: a handle outliving the supervisor (its receiver
+/// dropped) is inert, never fatal.
+#[derive(Clone, Debug)]
+pub struct ControlHandle {
+    /// `None` is the detached Null Object; `Some` is the supervisor's own sender.
+    sender: Option<ControlSender>,
+}
+
+impl ControlHandle {
+    /// A **detached** handle: [`send`](Self::send) is inert. The
+    /// [`RunContext`](crate::context::RunContext) default, so a step outside a supervised
+    /// service never has to handle an absent handle.
+    pub fn noop() -> Self {
+        Self { sender: None }
+    }
+
+    /// An **attached** handle writing onto the supervisor's own control channel.
+    pub fn new(sender: ControlSender) -> Self {
+        Self {
+            sender: Some(sender),
+        }
+    }
+
+    /// Enqueue `control` onto the supervisor's channel. A no-op when detached, and
+    /// best-effort when attached — the step never back-pressures or panics on the run.
+    /// The command is **deferred**, never re-entrant: the supervisor dispatches it on its
+    /// next beat, after the fire that enqueued it has returned (ADR-0052 §6).
+    pub fn send(&self, control: ServiceControl) {
+        if let Some(sender) = &self.sender {
+            sender.send(control);
+        }
+    }
+
+    /// Whether this handle reaches a supervisor — so a step can ask before building a
+    /// command it has nowhere to send.
+    pub fn is_attached(&self) -> bool {
+        self.sender.is_some()
+    }
+}
+
+/// Build a connected control pair: the [`ControlSender`] a producer holds and the
+/// receiver the supervisor owns. A front-end passes its receiver to
+/// [`with_control`](crate::supervisor::Supervisor::with_control) as `Some(rx)`; the
+/// supervisor mints a second, internal pair for the [`ControlHandle`] it seeds onto every
+/// run context (ADR-0052 §5). Both receivers feed the one dispatch.
 pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ServiceControl>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (ControlSender { tx }, rx)
@@ -158,6 +236,9 @@ mod tests {
         let fire = format!("{:?}", ServiceControl::Fire { name: "web".into() });
         assert_eq!(fire, r#"Fire { name: "web" }"#);
 
+        let restart = format!("{:?}", ServiceControl::Restart { name: "web".into() });
+        assert_eq!(restart, r#"Restart { name: "web" }"#);
+
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);
 
@@ -197,12 +278,14 @@ mod tests {
         let (sender, rx) = control_channel();
         sender.send(ServiceControl::Stop("svc".into()));
         sender.send(ServiceControl::Fire { name: "svc".into() });
+        sender.send(ServiceControl::Restart { name: "svc".into() });
         sender.send(ServiceControl::Start {
             name: "svc".into(),
             recipe: None,
         });
         assert!(matches!(rx.recv().unwrap(), ServiceControl::Stop(name) if name == "svc"));
         assert!(matches!(rx.recv().unwrap(), ServiceControl::Fire { name } if name == "svc"));
+        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
         assert!(matches!(
             rx.recv().unwrap(),
             ServiceControl::Start { name, recipe: None } if name == "svc"
@@ -215,5 +298,39 @@ mod tests {
         drop(rx);
         // No panic, no fault — the front-end never back-pressures the run.
         sender.send(ServiceControl::Stop("svc".into()));
+    }
+
+    #[test]
+    fn a_detached_handle_reports_it_and_swallows_every_send() {
+        // The `RunContext` default (ADR-0052 §5): a step outside a supervised service
+        // holds a handle it can always call, which reaches nothing.
+        let handle = ControlHandle::noop();
+        assert!(!handle.is_attached());
+        handle.send(ServiceControl::Restart { name: "svc".into() });
+    }
+
+    #[test]
+    fn an_attached_handle_delivers_onto_the_supervisors_channel() {
+        // The write-side seam end-to-end: what a step enqueues is exactly what the
+        // supervisor's `dispatch_control` reads off the receiver.
+        let (sender, rx) = control_channel();
+        let handle = ControlHandle::new(sender);
+        assert!(handle.is_attached());
+        handle.send(ServiceControl::Restart { name: "svc".into() });
+        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
+    }
+
+    #[test]
+    fn an_attached_handle_outliving_the_supervisor_is_inert_not_fatal() {
+        // A handle on a context still alive after the run wound down: best-effort at
+        // every layer, so the send is dropped rather than faulting the step.
+        let (sender, rx) = control_channel();
+        let handle = ControlHandle::new(sender);
+        drop(rx);
+        handle.send(ServiceControl::Stop("svc".into()));
+        assert!(
+            handle.is_attached(),
+            "attachment is about the sender, not the receiver"
+        );
     }
 }

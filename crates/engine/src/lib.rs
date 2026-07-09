@@ -32,8 +32,15 @@
 //! - [`runname`] — the run-name grammar (leaf, ADR-0050 §5): the single builder
 //!   both run-minting seam families call so keyless, manual, and unit-driven names
 //!   never drift. Pure over a [`logclock::StampTime`] + an `exists` predicate.
+//! - [`control`] — the [`control::ServiceControl`] command seam and the
+//!   [`control::ControlHandle`] carried in the context (ADR-0026, ADR-0052 §5): the
+//!   write-side mirror of [`report`], defaulting to a detached
+//!   [`control::ControlHandle::noop`]. Not a leaf only because its reload commands
+//!   carry a [`supervisor::SupervisedService`] recipe by pointer; it names no OS or
+//!   vendor concept and calls nothing.
 //! - [`context`] — the [`context::RunContext`] threaded through a run, plus
-//!   literal path resolution (leaf; carries a [`report::ReportHandle`]).
+//!   literal path resolution (leaf; carries a [`report::ReportHandle`] out and a
+//!   [`control::ControlHandle`] in — both opaque, both defaulting to no-ops).
 //! - [`sandbox`] — the confinement **carriage** seam (ADR-0011 §6/§7): the opaque
 //!   [`sandbox::SandboxStack`] of [`sandbox::SandboxPolicy`] attachments carried
 //!   to the spawn chokepoint but never interpreted here, plus the OS-free

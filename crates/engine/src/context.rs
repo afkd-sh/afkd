@@ -1,14 +1,25 @@
 //! The run context threaded through a workflow, plus path resolution.
 //!
-//! These are pure value transforms with no seam dependency: this is a leaf
-//! module the seam traits sit above (ADR-0005 decision 8). Prompt *reading*
-//! (which needs the [`crate::filesystem::FileSystem`] seam) lives with the
-//! interpreter, not here, so this module never depends upward on the seams.
+//! These are pure value transforms: this is a leaf module the seam traits sit
+//! above (ADR-0005 decision 8). Prompt *reading* (which needs the
+//! [`crate::filesystem::FileSystem`] seam) lives with the interpreter, not here,
+//! so this module performs no I/O and depends on no effectful seam.
+//!
+//! It does **carry** the two fire-and-forget seam handles a step reaches the
+//! supervisor through — [`ReportHandle`] out (ADR-0024) and [`ControlHandle`] in
+//! (ADR-0052 §5) — both opaque Null Objects here. The control handle makes
+//! [`crate::control`] a `use`-dependency of this module, and because a
+//! [`crate::control::ServiceControl`] recipe names a
+//! [`SupervisedService`](crate::supervisor::SupervisedService), the *module* graph
+//! closes a cycle back through [`crate::supervisor`]. That is a type cycle behind
+//! pointer indirection, not a layering one: nothing here calls up, and the
+//! conceptual arrow still points into this module.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::control::ControlHandle;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
@@ -90,6 +101,25 @@ pub struct RunContext {
     /// interpreter reads it to emit per-step breadcrumbs. With the no-op default no
     /// event is observed, so behavior is unchanged.
     pub report: ReportHandle,
+    /// The run's **write-side** control handle (ADR-0052 §5), the exact mirror of
+    /// `report`: where the observer carries events *out* of the run, this carries
+    /// per-service commands *in* to the supervisor. Defaults to a detached
+    /// [`ControlHandle::noop`]; the supervisor's
+    /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real handle onto
+    /// the per-fire/per-body context — on **both** the headless and interactive paths,
+    /// because the supervisor mints that channel itself.
+    ///
+    /// This is **prerequisite plumbing**: it is reachable but no current step writes it,
+    /// so behavior is unchanged. A command a step does enqueue is dispatched on the
+    /// supervisor's next beat, after this fire returns (ADR-0052 §6) — never re-entrantly.
+    pub control: ControlHandle,
+    /// The **name of the service this run belongs to** (ADR-0052 §6), so a step can name
+    /// its own service — the `self` operand of the per-service lifecycle verbs — when it
+    /// writes to [`control`](Self::control). Stamped by the same
+    /// [`ReportingRunner`](crate::supervisor::ReportingRunner); `None` outside a
+    /// supervised service (a bare `run_workflow`, `load`, `doctor`), where there is no
+    /// `self` to resolve.
+    pub service: Option<String>,
     /// The run's log sink (ADR-0027), beside `report` as another leaf seam carried in
     /// the context. Defaults to the console [`stdio_sink`](crate::log::stdio_sink) (so a
     /// context built without one prints diagnostics to stderr byte-for-byte, exactly as
@@ -134,6 +164,8 @@ impl std::fmt::Debug for RunContext {
             .field("backing_store", &self.backing_store)
             .field("stop", &self.stop)
             .field("report", &self.report)
+            .field("control", &self.control)
+            .field("service", &self.service)
             .field("log", &"<log-sink>")
             .field("captured_output", &"<captured-output>")
             .field("narration", &"<narration>")
@@ -157,6 +189,8 @@ impl RunContext {
             backing_store: BackingStore::default(),
             stop: StopToken::new(),
             report: ReportHandle::noop(),
+            control: ControlHandle::noop(),
+            service: None,
             log: stdio_sink(),
             captured_output: None,
             narration: None,
@@ -202,6 +236,25 @@ impl RunContext {
     /// leaves the stop a fresh token.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
+        self
+    }
+
+    /// A copy of this context carrying `control` as the run's write-side control handle
+    /// (ADR-0052 §5) — the mirror of [`with_report`](Self::with_report). The supervisor's
+    /// reporting decorator stamps its own attached handle here onto the per-fire/per-body
+    /// context so a lifecycle step can enqueue a per-service command. Left detached (a
+    /// no-op) unless stamped, exactly as `with_report` leaves the report a no-op.
+    pub fn with_control(mut self, control: ControlHandle) -> Self {
+        self.control = control;
+        self
+    }
+
+    /// A copy of this context carrying `service` as the name of the service this run
+    /// belongs to (ADR-0052 §6), so a step can resolve `self`. Stamped beside
+    /// [`with_control`](Self::with_control) by the same decorator; left `None` outside a
+    /// supervised service.
+    pub fn with_service(mut self, service: impl Into<String>) -> Self {
+        self.service = Some(service.into());
         self
     }
 
@@ -387,6 +440,43 @@ mod tests {
             .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
         c.report.fire_started();
         assert_eq!(*rec.0.lock().unwrap(), vec!["svc".to_string()]);
+    }
+
+    #[test]
+    fn new_context_carries_a_detached_control_and_no_service() {
+        // The write-side mirror of `new_context_carries_a_noop_report`: the default
+        // handle is reachable and inert, there is no `self` to resolve outside a
+        // supervised service, and the hand `Debug` prints both fields.
+        let c = ctx();
+        assert!(!c.control.is_attached());
+        assert!(c.service.is_none());
+        // A no-op: does not panic, reaches no supervisor.
+        c.control
+            .send(crate::control::ServiceControl::Stop("svc".into()));
+        let shown = format!("{c:?}");
+        assert!(shown.contains("control"), "{shown}");
+        assert!(shown.contains("service"), "{shown}");
+    }
+
+    #[test]
+    fn with_control_and_with_service_survive_the_other_builders() {
+        // A stamped control handle + identity propagate through the `..self.clone()`
+        // builders exactly as `report` does — so a step deep inside an `in_sandbox` body
+        // still reaches the supervisor and still knows which service it is.
+        use crate::control::{control_channel, ControlHandle, ServiceControl};
+        let (sender, rx) = control_channel();
+        let c = ctx()
+            .with_control(ControlHandle::new(sender))
+            .with_service("svc")
+            .with_stop(StopToken::new())
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+
+        assert_eq!(c.service.as_deref(), Some("svc"));
+        assert!(c.control.is_attached());
+        c.control.send(ServiceControl::Restart {
+            name: c.service.clone().unwrap(),
+        });
+        assert!(matches!(rx.recv().unwrap(), ServiceControl::Restart { name } if name == "svc"));
     }
 
     #[test]
