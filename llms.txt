@@ -1,0 +1,1075 @@
+# afkd — writing a config
+
+This file is a **self-contained** manual for afkd's configuration language. It
+deliberately departs from the [llms.txt convention](https://llmstxt.org/), which
+asks for a short index of links: an agent reading this from a checkout, or from a
+sandbox with no network, cannot follow links. Everything needed to write a working
+`.conf` from scratch is below, in prose and complete examples. Depth links are at
+the end.
+
+Every fenced `conf` block in this file is a **complete config that passes
+`afkd validate`**. Copy one and edit it. Blocks fenced as `text` are grammar
+sketches or shell transcripts, not configs.
+
+---
+
+## 1. What afkd is
+
+afkd is a Linux supervisor for a set of named **services**. Each service has
+exactly one **trigger** (a clock, a filesystem watch, a work-tracker poll, or
+nothing at all) and a body of **steps** that run when the trigger fires. A step may
+be a shell command, or a coding agent — afkd launches the agent, bounds it with a
+deadline, and can confine everything it does inside an OS sandbox. One config file
+declares the triggers, the steps, the agents, and the sandboxes; afkd does the
+scheduling, serialization, logging, and teardown.
+
+---
+
+## 2. Running afkd
+
+```text
+afkd -i [PATH]         supervise the config in a live terminal dashboard
+afkd validate [PATH]   parse + type-check the config offline, then exit
+afkd doctor [PATH]     validate, then probe whether this host can run it
+afkd --version
+afkd --help
+```
+
+**Running requires `-i`.** There is no headless mode: a bare `afkd` prints a usage
+hint and exits 2 without reading any config.
+
+When `PATH` is omitted, afkd reads `~/.afkd/afkd.conf` — resolved under
+`$AFKD_HOME` when that is set, else `$HOME`. The run path creates and seeds that
+file on first use; `validate` and `doctor` do not.
+
+**Exit codes.** `0` success · `1` config or runtime failure · `2` usage error ·
+`3` host not ready (`doctor` only) · `130` forced shutdown.
+
+### `validate` is static; `doctor` probes the host
+
+`validate` reads the config text and nothing else. It never stats a `work_dir`,
+never opens a `prompt_file`, never looks for the `claude` binary or for
+Bubblewrap. A green `validate` means *this config is well-formed and internally
+consistent*, **not** *this config will run here*.
+
+`doctor` runs the same load, then probes the host on two axes: every executable a
+construct declares (the agent runtime, a skill's tools) must resolve on `PATH` and
+run, and every sandbox policy must be enforceable by the platform backend. It
+exits 3 when a probe fails or is indeterminate.
+
+Neither command checks that a `work_dir` or a `prompt_file` actually exists — that
+surfaces at run time. So the examples below can name `/srv/...` directories that
+exist nowhere and still validate cleanly.
+
+### `include`
+
+`include "other.conf"` splices another file in. The target resolves **relative to
+the file doing the including**, not to the working directory. Includes are merged
+into one config before validation, so a name defined in an included file collides
+with one defined in the root file.
+
+```text
+/srv/conf/afkd.conf            contains: include "agents/shared.conf"
+/srv/conf/agents/shared.conf   ← the target resolves here, beside the includer
+```
+
+### Reload
+
+Config is read once at startup. In the dashboard, `ctrl-r` re-reads and re-validates
+the whole tree and swaps the config-of-record; it never touches a running service.
+A service adopts the new definition when it is next restarted (`r`). A service whose
+definition drifted is flagged stale; one deleted from the config is flagged an
+orphan. `s` starts a stopped service, `x` stops it, and `t` force-fires any started,
+idle service — including one whose trigger is `none`.
+
+---
+
+## 3. The DSL
+
+A config is a flat list of statements. A statement is `key value…` or
+`key { block }`, and a block holds more statements.
+
+```text
+statement := WORD value* block?
+value     := WORD | "string" | """heredoc"""
+```
+
+**Separators.** A statement ends at a newline, at a `;`, or at a closing `}`.
+A `}` is itself a terminator, so `trigger none { } run { … }` on one line is legal —
+but `work_dir "/srv/app" trigger interval { … }` on one line is not: the first
+statement ended with a value, so it needs a `;` or a newline before the next key.
+
+**Bare words and strings.** A value may be a bare word (`opus`, `1h`, `true`,
+`mon`) or a double-quoted string (`"/srv/app"`, `"Up for Grabs"`). Strings honour
+`\"`, `\\`, `\n`, `\t`. Definition **names are bare words** — `service my_job` is
+fine, `service "my job"` is not parseable.
+
+**Lists are space-separated.** `read_only "/usr" "/etc/ssl"` is a two-element list.
+A comma is not a separator and is rejected.
+
+**Line continuation.** A `\` at the end of a physical line joins it to the next.
+
+**Comments.** `#` to end of line.
+
+**Durations.** An integer plus a unit: `ms`, `s`, `m`, `h`. So `500ms`, `30s`,
+`15m`, `1h`. There is no day unit.
+
+**Booleans.** `yes` `true` `1` `on` are true; `no` `false` `0` `off` are false.
+They are case-sensitive bare words, so `True` and `"true"` are not booleans where a
+bare boolean is expected.
+
+**Heredocs.** `"""…"""` spans lines and strips the common indentation. Used for
+agent prompts, which routinely contain quotes and backticks.
+
+```conf
+service greet {
+  trigger interval { every 1h }   # a duration
+  run {
+    run_cmd "echo one" ; run_cmd "echo two"   # `;` separates on one line
+    run_cmd "echo continued \
+             onto a second line"
+  }
+}
+```
+
+### Constants — `const`, `@NAME`, `@{NAME}`
+
+Values are otherwise literal, but the DSL does have one substitution mechanism.
+A top-level `const NAME value…` names a value; there are three reference forms:
+
+- **`@NAME`** at a value position splices the const's atoms, type preserved. A
+  scalar splices one atom; a list splices its atoms flat, so lists compose and
+  never nest. A reference fires only on a whole atom: `git@github.com` and
+  `@NAME/x` are literal words.
+- **`@{NAME}`** interpolates a **scalar** const's text inside a string. Every
+  string is scanned — there is no opt-in marker.
+- **`@@{`** escapes a literal `@{`, for the rare string that needs those two
+  characters (a git revision like `@@{upstream}`).
+
+Consts are global and order-independent across every included file, immutable (a
+duplicate name is an error), and resolved statically — an undefined name or a
+reference cycle is a load-time error, never a runtime surprise.
+
+```conf
+const REPO  "/srv/widgets"
+const TRUST "/usr" "/etc/ssl"
+
+sandbox repo_only {
+  network    none
+  read_write @REPO
+  read_only  @TRUST "/etc/resolv.conf"
+}
+
+service build {
+  work_dir @REPO
+  trigger interval { every 2h }
+  run { in_sandbox repo_only { run_cmd "cargo build --manifest-path @{REPO}/Cargo.toml" } }
+}
+```
+
+### Environment variables are **not** expanded by the DSL
+
+`$HOME` in a config value is the five characters `$HOME`. afkd performs no
+environment substitution. What *does* expand `$HOME` is the shell that
+`run_cmd` hands its command to — so `run_cmd "echo $HOME"` prints your home
+directory, while `work_dir "$HOME/repo"` is a literal, and wrong. Use `const` for
+config-side reuse, and let the shell do shell things.
+
+---
+
+## 4. Top-level blocks
+
+| Top-level                 | Purpose                                                |
+|---------------------------|--------------------------------------------------------|
+| `service NAME { … }`      | a supervised unit: one trigger, lifecycle step bodies   |
+| `agent NAME { … }`        | a named, pre-tuned coding agent that steps invoke       |
+| `workflow NAME { … }`     | a reusable, named sequence of steps                     |
+| `sandbox NAME { … }`      | a named OS confinement policy                           |
+| `include "file"`          | splice another config file (relative to the includer)   |
+| `const NAME value…`       | name a value once, reference it with `@NAME`            |
+| `sparkline_style <style>` | process-wide: the dashboard sparkline glyphs            |
+
+`sparkline_style` is the **only** process-wide setting. It takes one bare word:
+`block` (the default, a Block Elements ramp), `braille` (higher resolution, needs
+good font coverage), or `ascii` (the fallback). Declaring it twice, anywhere in the
+include tree, is an error.
+
+### `service`
+
+| Key          | Type                | Required | Default                       |
+|--------------|---------------------|----------|-------------------------------|
+| `trigger`    | `<kind> { … }`      | **yes**  | —                             |
+| `run`        | `{ <steps> }`       | **yes**  | —                             |
+| `work_dir`   | absolute path       | no       | afkd's working directory      |
+| `init`       | `{ <steps> }`       | no       | empty                         |
+| `cleanup`    | `{ <steps> }`       | no       | empty                         |
+| `env`        | `{ <bindings> }`    | no       | empty                         |
+| `autostart`  | boolean             | no       | `true`                        |
+| `sandbox`    | a `sandbox` name    | no       | unconfined                    |
+| `instances`  | integer `1`–`10`    | no       | `1`                           |
+
+A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
+one service is a duplicate fault.
+
+**`work_dir` must be absolute if you write it at all.** Omitting the key inherits
+afkd's own working directory; writing a relative one — including `work_dir "."` —
+is a load error, because a relative path has no well-defined anchor.
+
+`autostart false` boots the service `Stopped`: it exists, its trigger is un-armed,
+and it waits for the `s` key.
+
+`instances N` materializes N independent copies named `name (1)` … `name (N)`, each
+with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
+
+`sandbox NAME` on a service is sugar: each of `init`, `run`, and `cleanup` is
+wrapped in an outermost `in_sandbox NAME`. It introduces no new confinement
+mechanism — see §8.
+
+> **Deprecated spellings.** `work_dir` was once `root`, and `run` was once
+> `on_trigger`. Both old names still load, with a warning; writing a key and its
+> alias in one service is a hard error. `steps` was removed outright and now faults
+> as an unknown key. Do not use any of the three.
+
+### `agent`
+
+| Key       | Type              | Required | Default |
+|-----------|-------------------|----------|---------|
+| `worker`  | `<kind> { … }`    | **yes**  | —       |
+| `timeout` | duration          | no       | `1h`    |
+
+The only worker kind is `claude`. See §9.
+
+### `sandbox`
+
+| Key          | Type                   | Required | Default                     |
+|--------------|------------------------|----------|-----------------------------|
+| `network`    | `none`/`loopback`/`host` | no     | `none`                      |
+| `read_only`  | absolute paths         | no       | nothing bound read-only     |
+| `read_write` | absolute paths         | no       | nothing bound read-write    |
+
+A sandbox that declares none of the three is rejected as empty. See §8.
+
+### `workflow`
+
+A `workflow NAME { … }` body is just a step sequence (§6), invoked by
+`run_workflow NAME`.
+
+### `env` bindings
+
+An `env { … }` block, and the `in_env` step, take bindings of one shape:
+`NAME "value"`. The name must match `[A-Za-z_][A-Za-z0-9_]*`; binding one name
+twice in a block is an error. Values are literal (§3).
+
+---
+
+## 5. Triggers
+
+Exactly one per service. Thirteen kinds are registered; naming any other is a
+config error with a "did you mean …?" hint.
+
+Core: `interval`, `daily`, `hourly`, `monthly`, `watch`, `none`.
+Work-source: `trello`, `gitea`, `gitea_pr_review`, `github`, `github_pr_review`,
+`gitlab`, `gitlab_mr_review`.
+
+Runs never overlap. A trigger that fires while the previous run is still going does
+not start a second one.
+
+### `interval`
+
+| Key     | Type     | Required | Default |
+|---------|----------|----------|---------|
+| `every` | duration | no       | `1s`    |
+
+`every` is the **gap between runs**, not a rate: the next wait starts when the
+previous run ends. The **first fire is after one full period** — to do something at
+startup, use `init`.
+
+`interval` is the one trigger with no key whitelist: an unrecognized key inside its
+block is silently ignored rather than rejected. Check your spelling of `every`.
+
+```conf
+service heartbeat {
+  trigger interval { every 30m }
+  run { run_cmd "echo still alive" }
+}
+```
+
+### `none`
+
+No keys; the block may be omitted or empty. A `none` service arms and sits idle
+forever — it fires only on demand, from the operator's `t` key in the dashboard or
+from another service's `afkd_trigger` step. This is how you say "run only when I
+ask".
+
+```conf
+service deploy {
+  trigger none
+  run { run_cmd "./deploy.sh" }
+}
+```
+
+### `daily`
+
+| Key        | Type                            | Required | Default       |
+|------------|---------------------------------|----------|---------------|
+| `at`       | one or more `"HH:MM"`           | **yes**  | —             |
+| `days`     | `mon` `tue` `wed` `thu` `fri` `sat` `sun` | no | every day |
+| `timezone` | IANA zone name                  | no       | system-local  |
+
+### `hourly`
+
+| Key        | Type                       | Required | Default      |
+|------------|----------------------------|----------|--------------|
+| `at`       | one or more `":MM"`        | **yes**  | —            |
+| `between`  | `"HH:MM" "HH:MM"` window, half-open | no | all day |
+| `days`     | weekday words              | no       | every day    |
+| `timezone` | IANA zone name             | no       | system-local |
+
+### `monthly`
+
+| Key        | Type                                 | Required | Default      |
+|------------|--------------------------------------|----------|--------------|
+| `day`      | one or more of `1`–`31` and/or `last` | **yes** | —            |
+| `at`       | one or more `"HH:MM"`                | **yes**  | —            |
+| `timezone` | IANA zone name                       | no       | system-local |
+
+A numeric `day` above 28 warns at load and simply does not fire in months without
+that day — no clamp, no shift. Use `last` for "the last day of every month".
+
+The three wall-clock kinds are **edge-triggered with no catch-up**: a target the
+host slept through is skipped, never replayed.
+
+```conf
+service reports {
+  work_dir "/srv/reports"
+
+  trigger daily {
+    at       "09:00" "17:30"
+    days     mon tue wed thu fri
+    timezone "Europe/Amsterdam"
+  }
+  run { run_cmd "./digest.sh" }
+}
+
+service sweep {
+  trigger hourly {
+    at      ":15"
+    between "09:00" "17:00"
+    days    mon tue wed thu fri
+  }
+  run { run_cmd "./sweep.sh" }
+}
+
+service reconcile {
+  trigger monthly {
+    day      1 15 last
+    at       "18:00"
+    timezone "UTC"
+  }
+  run { run_cmd "./reconcile.sh" }
+}
+```
+
+### `watch`
+
+| Key        | Type                        | Required | Default             |
+|------------|-----------------------------|----------|---------------------|
+| `paths`    | one or more paths           | **yes**  | —                   |
+| `events`   | `create` `modify` `delete`  | no       | all three           |
+| `glob`     | one or more globs           | no       | everything, any depth |
+| `ignore`   | one or more globs           | no       | nothing excluded    |
+| `debounce` | duration                    | no       | `500ms`             |
+
+`paths` are relative to the service's working directory. Depth is the glob's job
+(`*.md` is top-level, `**/*.md` is any depth) — there is **no** `recursive` key. A
+burst of changes collapses into one fire once the tree has been quiet for
+`debounce`.
+
+```conf
+service rebuild_docs {
+  work_dir "/srv/repo"
+  trigger watch {
+    paths    "docs" "README.md"
+    events   create modify
+    glob     "**/*.md"
+    ignore   "**/target/**" "*.tmp"
+    debounce 500ms
+  }
+  run { run_cmd "make docs" }
+}
+```
+
+### `trello`
+
+Polls a board list, claims one card at a time, and moves the card as work starts,
+finishes, or fails.
+
+| Key              | Type                     | Required | Default                |
+|------------------|--------------------------|----------|------------------------|
+| `board`          | board URL                | no       | empty                  |
+| `api_key`        | Trello API key           | no       | empty                  |
+| `token`          | Trello token             | no       | empty                  |
+| `base_url`       | API base                 | no       | the public Trello API  |
+| `pick_from`      | list name                | no       | empty                  |
+| `require_member` | `self` or a username     | no       | unset                  |
+| `max_attempts`   | integer                  | no       | `1`                    |
+| `poll_interval`  | duration                 | no       | `10s`                  |
+| `on_claim`       | `{ <actions> }`          | no       | none                   |
+| `on_done`        | `{ <actions> }`          | no       | none                   |
+| `on_fail`        | `{ <actions> }`          | no       | none                   |
+
+The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
+
+| Action                                | Effect                                        |
+|---------------------------------------|-----------------------------------------------|
+| `move_to "<list>" { at top }`          | move the card; `at` is `top` (default) or `bottom` |
+| `mark_complete`                       | mark the card complete                        |
+| `archive`                             | archive the card                              |
+| `add_label "<name>"`                  | add a label by name, creating it if absent    |
+| `add_member "<name>"`                 | add a member; `self` names the authenticated member |
+
+`move_to` carries the destination list as its own value and the position in a
+nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both legal.
+
+Without `require_member`, the poll claims the card at the head of `pick_from`. With
+it, the poll claims the **first eligible** card — the first one that member is
+already on — so an unassigned card at the top does not block the rest. `self` means
+the member the credentials authenticate as.
+
+```conf
+service board {
+  work_dir "/srv/widgets"
+  trigger trello {
+    board          "https://trello.com/b/REPLACE_ME/roadmap"
+    api_key        "REPLACE_ME"
+    token          "REPLACE_ME"
+    pick_from      "Up for Grabs"
+    require_member self
+    max_attempts   2
+    poll_interval  30s
+
+    on_claim { move_to "In Progress" { at top }; add_member self }
+    on_done  { move_to "Review" { at top }; mark_complete }
+    on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
+  }
+  run { run_cmd "./work-the-card.sh" }
+}
+```
+
+### The forge triggers: `gitea`, `github`, `gitlab` (+ their review kinds)
+
+Six triggers poll a git forge. Each claims one issue (or one pull/merge request) at
+a time and reflects progress back through assignee, labels, and state. They share
+`token`, `max_attempts` (default `1`), `poll_interval` (default `30s`), and the
+three `on_claim` / `on_done` / `on_fail` blocks — but **the three vendors do not
+share a key vocabulary**, and issue triggers differ from review triggers. Get these
+three axes right:
+
+**Which keys name the target:**
+
+| Trigger family | Target keys                                                  |
+|----------------|--------------------------------------------------------------|
+| `gitea`        | `base_url`, plus **exactly one** of `repo` (`"owner/name"`) or `org` |
+| `github`       | `host` (optional; empty or `github.com` ⇒ the cloud API, any other host ⇒ Enterprise), plus a required `repo` |
+| `gitlab`       | `base_url` (optional; empty ⇒ `https://gitlab.com`), plus a required `project` (numeric id or `"group/name"`) |
+
+Note `github` uses `host`, not `base_url`; `gitlab` uses `project`, not `repo`; and
+only `gitea` has `org`.
+
+**Issue kinds versus review kinds:**
+
+| Key            | `gitea` / `github` / `gitlab` | `gitea_pr_review` / `github_pr_review` / `gitlab_mr_review` |
+|----------------|-------------------------------|-------------------------------------------------------------|
+| `source_label` | optional label gate           | **rejected** — not a key here                               |
+| `author_me`    | **rejected** — not a key here | optional flag: only the bot's own PRs/MRs                   |
+
+`on_needs_input` is a fourth lifecycle block that **only `gitea` has**. It is
+rejected by every other trigger, including `gitea_pr_review`.
+
+**Forge lifecycle actions are not trello's.** All six forge triggers take the same
+five, and they share no spelling with the trello set:
+
+| Action                  | Effect                                    |
+|-------------------------|-------------------------------------------|
+| `assign_me`             | assign the issue/PR to the bot            |
+| `unassign`              | clear the bot from the assignees          |
+| `label_add "<name>"`    | add a label by name                       |
+| `label_remove "<name>"` | remove a label by name                    |
+| `close`                 | close the issue                           |
+
+An issue is up for grabs when it is assigned to the bot the `token` authenticates
+as, or when it carries the optional `source_label`; either signal suffices.
+
+```conf
+service gitea_issues {
+  work_dir "/srv/widgets"
+  trigger gitea {
+    base_url     "https://gitea.example.com"
+    repo         "acme/widgets"
+    token        "REPLACE_ME"
+    source_label "afkd/ready"
+
+    on_claim       { assign_me; label_add "afkd/working" }
+    on_done        { label_remove "afkd/working"; close }
+    on_fail        { label_remove "afkd/working"; unassign }
+    on_needs_input { label_add "afkd/question" }
+  }
+  run { run_cmd "./fix-the-issue.sh" }
+}
+
+service github_issues {
+  work_dir "/srv/widgets"
+  trigger github {
+    host  "github.com"
+    repo  "acme/widgets"
+    token "REPLACE_ME"
+
+    on_claim { assign_me }
+    on_done  { close }
+  }
+  run { run_cmd "./fix-the-issue.sh" }
+}
+
+service gitlab_issues {
+  work_dir "/srv/widgets"
+  trigger gitlab {
+    base_url "https://gitlab.example.com"
+    project  "group/widgets"
+    token    "REPLACE_ME"
+
+    on_claim { assign_me; label_add "afkd::working" }
+    on_done  { label_remove "afkd::working"; close }
+  }
+  run { run_cmd "./fix-the-issue.sh" }
+}
+
+service review_my_prs {
+  work_dir "/srv/widgets"
+  trigger github_pr_review {
+    host      "github.com"
+    repo      "acme/widgets"
+    token     "REPLACE_ME"
+    author_me
+
+    on_done { unassign }
+  }
+  run { run_cmd "./address-review.sh" }
+}
+```
+
+A review trigger re-fires when a human leaves feedback newer than the bot's last
+word, which is what makes an automated review loop terminate.
+
+---
+
+## 6. Actions (steps)
+
+The body of a `workflow`, or of an `init` / `run` / `cleanup` block, is a sequence
+of steps.
+
+| Step                           | Does                                                  |
+|--------------------------------|-------------------------------------------------------|
+| `run_cmd "<cmd>"`              | run a shell command; non-zero exit faults the run     |
+| `run_agent NAME { … }`         | invoke a named agent, with optional call-site overrides |
+| `run_workflow NAME`            | call another workflow                                 |
+| `create_dir <path>`            | create a directory                                    |
+| `delete_dir <path>`            | remove a directory                                    |
+| `delete_file <path>`           | delete a file                                         |
+| `file_exists <path>`           | predicate: the path is a regular file                 |
+| `dir_exists <path>`            | predicate: the path is a directory                    |
+| `if <guard> { … }`             | run the body when the guard holds                     |
+| `else { … }`                   | run when the preceding `if` body was skipped          |
+| `times <n> { … }`              | repeat the body `n` times                             |
+| `break`                        | leave the enclosing `times`                           |
+| `fail "<reason>"`              | abort the sequence with an explicit fault             |
+| `sleep <duration>`             | wait                                                  |
+| `in_worktree <rev> { … }`      | run the body in a throwaway git worktree cut from `<rev>` |
+| `in_sandbox NAME { … }`        | confine the body under a named sandbox                |
+| `in_parallel { … }`            | run each direct child concurrently, joining fail-fast |
+| `in_env { <bindings> } { … }`  | scope environment bindings around a body              |
+| `afkd_start <name>`            | re-arm a stopped service                              |
+| `afkd_stop <self\|name>`       | drain, clean up, and park a service                   |
+| `afkd_restart <self\|name>`    | stop one service and re-arm it                        |
+| `afkd_trigger <self\|name>`    | force one run of a service, as `t` does               |
+| `afkd_quit_and_restart`        | re-exec **afkd itself** into the freshly-installed binary |
+
+### `run_cmd`
+
+The command string is handed to a shell, so shell syntax — pipes, `$VAR`, `&&` — is
+the shell's, expanded at run time, not the DSL's. An optional same-line prop bag
+carries two props:
+
+| Prop       | Type     | Meaning                                          |
+|------------|----------|--------------------------------------------------|
+| `timeout`  | duration | bound an awaited command                         |
+| `detached` | boolean  | launch in the background and return immediately  |
+
+`detached true` cannot be combined with `timeout` — a detached step never waits, so
+the deadline could never fire, and the pair is a load error. (`detached false`
+coexists with `timeout` fine; it is indistinguishable from omitting the prop.) A
+detached command's teardown is **yours**: see §7.
+
+### Filesystem verbs
+
+| Step          | Props                       | Notes                                        |
+|---------------|-----------------------------|----------------------------------------------|
+| `create_dir`  | `create_parents` (boolean)  | plain `mkdir`; `create_parents true` is `mkdir -p` |
+| `delete_dir`  | `recurse`, `force` (boolean)| plain `rmdir`; `recurse true` removes a tree |
+| `delete_file` | `force` (boolean)           | absent file faults unless `force true`       |
+| `file_exists` | none                        | predicate only                               |
+| `dir_exists`  | none                        | predicate only                               |
+
+### Guards and control flow
+
+An `if` guard is a **boolean expression** over the command steps — `run_cmd`,
+`file_exists`, `dir_exists`, `delete_file`, `delete_dir`, `create_dir` — combined
+with `&&`, `||`, `not`, and parentheses. A guard command that fails is a *false
+condition*, never a run fault. `&&` and `||` short-circuit, which is a feature when
+the guard has side effects.
+
+Precedence is `not` > `&&` > `||`, parens override, and `&&`/`||` are
+left-associative. A guard is one logical line; wrap a long one with a trailing `\`.
+
+A command **inside** `&&`/`||`/`not`/parens may not carry a prop bag — there, a `{`
+only ever opens the `if` body. A prop bag is still legal on a lone guard:
+`if delete_dir "p" { force true } { … }`. To branch on a bagged command's
+*failure*, you therefore cannot write `if not run_cmd "c" { timeout 5s } { … }`;
+use an empty body and an `else` instead:
+`if run_cmd "c" { timeout 5s } { } else { … }`.
+
+A trailing `else { … }` must follow the `if` body's `}` directly.
+
+```conf
+service release {
+  work_dir "/srv/repo"
+  trigger none
+  run {
+    if not run_cmd "git diff --quiet" {
+      fail "working tree is dirty; commit or stash first"
+    }
+    if run_cmd "cargo build --offline" || run_cmd "cargo build" {
+      if run_cmd "cargo test" && not file_exists ".skip-release" {
+        run_cmd "./scripts/release.sh"
+      } else {
+        fail "not releasable"
+      }
+    }
+    times 3 {
+      if run_cmd "./flaky.sh" { break } else { sleep 5s }
+    }
+  }
+}
+```
+
+### Scoping steps
+
+`in_sandbox NAME` **references** a top-level `sandbox`; an inline policy here is
+rejected. `in_worktree` takes a revision directly (`in_worktree origin/main`) and
+tears the worktree down afterwards — there is no `from` keyword. `in_parallel` runs
+each direct child of its body as a concurrent branch and joins fail-fast. `in_env`
+takes two blocks: the bindings, then the body.
+
+`sleep` waits for a duration. `fail` aborts the sequence outright, with an optional
+reason string for the fault message.
+
+### Lifecycle verbs — and the one that is not one
+
+The four **per-service** verbs `afkd_start`, `afkd_stop`, `afkd_restart`, and
+`afkd_trigger` take a required operand: `self`, or the name of a defined `service`.
+`afkd_start self` is meaningless and rejected, as is an operand naming no service.
+A `self` action **defers** — it is queued and runs after the current body returns,
+so `afkd_stop self` finishes the run (through `cleanup`) and then parks the service.
+
+Each verb takes an optional same-line bag with two props, `wait` (boolean) and
+`timeout` (duration). This release dispatches **fire-and-forget only**, so
+`wait true` and any `timeout` are load errors today; `wait false` is the accepted
+value and the omitted default.
+
+`afkd_quit_and_restart` is a **different step**. It takes no operand and re-execs
+the whole afkd process into the freshly-installed binary. Do not reach for
+`afkd_restart` expecting that.
+
+```conf
+service watchdog {
+  trigger interval { every 10m }
+  run {
+    if not run_cmd "curl -fsS http://localhost:8080/health" {
+      afkd_restart web
+    }
+  }
+}
+
+service web {
+  work_dir "/srv/web"
+  trigger interval { every 1h }
+  run { run_cmd "echo serving" }
+}
+
+service self_update {
+  work_dir "/srv/afkd"
+  trigger monthly { day last; at "03:00" }
+  run {
+    if run_cmd "cargo install --path crates/cli" { afkd_quit_and_restart }
+  }
+}
+```
+
+---
+
+## 7. Lifecycle
+
+A service has three step bodies:
+
+- **`init`** runs once, when the service starts (at boot, or on `s`, or on a
+  restart).
+- **`run`** runs on every trigger fire.
+- **`cleanup`** runs once, when the service stops.
+
+**`cleanup` always runs** — after a clean stop, after a faulted `run`, and even
+after a faulted `init`. A faulted `init` skips the drive loop entirely: `run` never
+fires, and `cleanup` is still called. Write `cleanup` so it tolerates a world where
+`init` never finished.
+
+**A blocking foreground `run_cmd` wedges the graceful drain.** afkd waits for the
+current step before shutting down, so a command that never returns holds the whole
+process. Long-running processes therefore belong in `init` as a `detached` command,
+with an explicit kill in `cleanup`:
+
+```conf
+service dev_server {
+  work_dir "/srv/app"
+  init {
+    run_cmd "echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080" { detached true }
+    sleep 2s
+  }
+  trigger interval { every 5m }
+  run {
+    if file_exists ".server.pid" {
+      run_cmd "curl -fsS http://localhost:8080/health"
+    }
+  }
+  cleanup {
+    run_cmd "kill -- -$(cat .server.pid)"
+    delete_file ".server.pid" { force true }
+  }
+}
+```
+
+`$$` is the `sh -c` leader's pid and afkd puts every child in its own process
+group, so that pid *is* the group id; `exec` replaces the shell in place, keeping
+it. `kill -- -<pgid>` — a negative pid — reaps the whole group. A detached step
+narrates that it launched, never that it finished.
+
+---
+
+## 8. Sandboxing
+
+A `sandbox` names an OS confinement policy; on Linux the backend is Bubblewrap
+(`bwrap`). It is applied by wrapping a region in `in_sandbox NAME`, or by putting
+`sandbox NAME` on a service (which wraps each of its three bodies).
+
+- `network` is `none` (the fail-closed default), `loopback`, or `host`.
+- `read_only` and `read_write` bind paths into the box. **Paths must be absolute**;
+  a relative one is a load error.
+- Policies compose by a **meet**: nesting or attaching more only ever tightens the
+  ceiling. An inner scope can never widen an outer one.
+- A service's `sandbox` carries down through `run_workflow` into `run_agent`, so an
+  agent called from a confined service is confined.
+
+**The trap:** a sandboxed command runs with the service's `work_dir` as its working
+directory, and the backend binds only **absolute** paths. A service that omits
+`work_dir` inherits afkd's own working directory, which is not bound into the box —
+so the command lands somewhere that does not exist and quietly does nothing. Under
+a sandbox, always set an absolute `work_dir` and bind it `read_write`.
+
+```conf
+sandbox repo_only {
+  network    loopback
+  read_write "/srv/widgets"
+  read_only  "/usr" "/etc/ssl" "/etc/resolv.conf"
+}
+
+agent fixer {
+  worker claude { model opus; effort high }
+}
+
+service fix_flaky {
+  work_dir "/srv/widgets"
+  sandbox  repo_only
+  trigger interval { every 2h }
+  run {
+    times 3 {
+      run_agent fixer { prompt """Make `cargo test` pass. Keep changes minimal.""" }
+      if run_cmd "cargo test" { break }
+    }
+  }
+}
+```
+
+---
+
+## 9. Agents
+
+An `agent` is a named, pre-tuned worker with a deadline. `run_agent NAME` invokes
+it. The only worker kind is `claude`.
+
+| `worker claude` key | Value                                                            |
+|---------------------|------------------------------------------------------------------|
+| `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`; an unknown one warns but is forwarded |
+| `effort`            | one of `low`, `medium`, `high`, `xhigh`, `max`                    |
+| `permission_mode`   | one of `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan` |
+| `tools`             | the tool universe the agent loads at all                          |
+| `allowed_tools`     | permission rules that enable a tool                               |
+| `disallowed_tools`  | permission rules that block a tool                                |
+| `skills`            | space-separated reusable capabilities, e.g. `code/review gitea`   |
+
+`effort` and `permission_mode` are closed enums and reject an unknown value.
+`model` is not: an unrecognized model earns a warning and is forwarded verbatim, so
+a brand-new model works before afkd learns its name.
+
+`skills` is written **inside** the `worker` block but is not a vendor setting — the
+grammar lifts it into a typed field of the agent. It is the one key there that is
+afkd's rather than the worker's.
+
+`tools` / `allowed_tools` / `disallowed_tools` carry Claude permission rules such
+as `"Bash(git *)"`. afkd forwards them verbatim and never parses the rule grammar;
+a deny rule wins over an allow rule. **They scope what a tool may do; they are not
+the security boundary.** They are enforced by the Claude runtime on itself, and
+afkd only sets the flags — so never present an allowlist as a guarantee.
+
+OS confinement is the boundary, and it is independent of all of this: a step inside
+`in_sandbox` is confined by the kernel whatever its `permission_mode` says, so
+`permission_mode bypassPermissions` relaxes Claude's own prompting and widens
+nothing about the sandbox. Tool permissions shape an agent's intent; a sandbox
+bounds its reach.
+
+### Prompts and call-site overrides
+
+An agent's prompt comes from the call site, not the definition. `run_agent NAME { … }`
+accepts four override keys:
+
+| Override      | Effect                                                 |
+|---------------|--------------------------------------------------------|
+| `prompt`      | an inline prompt string (usually a `"""` heredoc)      |
+| `prompt_file` | a prompt read from a file at run time                  |
+| `timeout`     | replace the agent's deadline for this call             |
+| `worker { … }`| a **kindless** bag of worker-setting overrides          |
+
+Worker settings deep-merge onto the definition; `skills` and `timeout` **replace**.
+Naming a worker kind at a call site (`worker claude { … }` inside `run_agent`) is a
+hard error — the kind is the agent's type. `prompt` and `prompt_file` write the
+same slot, so the last one wins.
+
+```conf
+agent reviewer {
+  timeout 15m
+  worker claude {
+    model            opus
+    effort           high
+    skills           code/review
+    disallowed_tools "Bash(git push *)" "Bash(git commit *)"
+  }
+}
+
+service nightly_review {
+  work_dir "/srv/repo"
+  trigger daily { at "02:00" }
+  run {
+    run_agent reviewer {
+      prompt """
+        Review everything that landed today.
+        Flag anything that looks unsafe.
+      """
+      timeout 30m
+      worker { effort max }
+    }
+  }
+}
+```
+
+---
+
+## 10. Worked examples
+
+### The smallest possible service
+
+```conf
+service hello {
+  trigger interval { every 1h }
+  run { run_cmd "echo hello" }
+}
+```
+
+### A periodic command with a deadline
+
+```conf
+service backup {
+  work_dir "/srv/data"
+  env { BACKUP_DEST "/srv/backups" }
+  trigger daily {
+    at       "03:30"
+    timezone "Europe/Amsterdam"
+  }
+  run {
+    create_dir "/srv/backups/daily" { create_parents true }
+    # A bagged command cannot sit under `not`, so gate on the `else` branch.
+    if run_cmd "./backup.sh" { timeout 30m } { } else {
+      fail "backup did not finish in time"
+    }
+    delete_file "/srv/data/.lock" { force true }
+  }
+}
+```
+
+### A long-running keep-alive process
+
+```conf
+service vite {
+  work_dir "/srv/app"
+  autostart false
+
+  init {
+    run_cmd "echo $$ > .vite.pid; exec vite --port 5173" { detached true }
+    sleep 2s
+  }
+
+  trigger interval { every 5m }
+  run {
+    if not run_cmd "curl -fsS http://localhost:5173/" {
+      fail "vite stopped answering"
+    }
+  }
+
+  cleanup {
+    run_cmd "kill -- -$(cat .vite.pid)"
+    delete_file ".vite.pid" { force true }
+  }
+}
+```
+
+### A Trello-driven, critique-gated agent pipeline in a sandbox
+
+```conf
+const REPO "/srv/widgets"
+
+sandbox repo_only {
+  network    loopback
+  read_write @REPO
+  read_only  "/usr" "/etc/ssl" "/etc/resolv.conf"
+}
+
+agent builder {
+  timeout 45m
+  worker claude {
+    model  opus
+    effort high
+    skills trello
+  }
+}
+
+agent critic {
+  timeout 20m
+  worker claude {
+    model            opus
+    effort           max
+    disallowed_tools Edit Write "Bash(git push *)"
+  }
+}
+
+workflow card {
+  times 3 {
+    run_agent builder {
+      prompt """
+        Implement the task in $AFKD_SCRATCH_DIR/task.md.
+        Build and test as you go.
+      """
+    }
+    run_agent critic {
+      prompt """
+        Review the working tree against the task.
+        Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
+      """
+    }
+    if file_exists "$AFKD_SCRATCH_DIR/review.ok" { break }
+  }
+  if not file_exists "$AFKD_SCRATCH_DIR/review.ok" {
+    fail "the critic never signed off"
+  }
+  run_cmd "git commit -am 'automated change'"
+}
+
+service roadmap {
+  work_dir @REPO
+  sandbox  repo_only
+
+  trigger trello {
+    board          "https://trello.com/b/REPLACE_ME/roadmap"
+    api_key        "REPLACE_ME"
+    token          "REPLACE_ME"
+    pick_from      "Up for Grabs"
+    require_member self
+    max_attempts   2
+    poll_interval  30s
+
+    on_claim { move_to "In Progress" { at top }; add_member self }
+    on_done  { move_to "Review" { at top } }
+    on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
+  }
+
+  run { run_workflow card }
+}
+```
+
+Note the `$AFKD_SCRATCH_DIR` references above sit inside a shell command or a
+prompt, where they are expanded by the shell or read by the agent — never by the
+DSL.
+
+---
+
+## 11. Common mistakes
+
+1. **Expecting the DSL to expand `$VAR`.** It does not. `work_dir "$HOME/repo"` is
+   a literal path with a dollar sign in it. Use `const` and `@{NAME}`, or let the
+   shell inside `run_cmd` expand it.
+2. **A relative `work_dir`.** If you write the key, the value must be absolute;
+   even `work_dir "."` is a load error. Omit it or give an absolute path.
+3. **Blocking in `run`.** A foreground command that never returns wedges the
+   graceful drain. Long-running processes go in `init` with `detached true`, and
+   get killed in `cleanup`.
+4. **Forgetting a service needs both a `trigger` and a `run`.** Either one missing
+   is a load error.
+5. **Quoting a name.** Definition names are bare words: `service my_job`, never
+   `service "my job"`.
+6. **Commas.** Lists are space-separated; a comma is a parse error.
+7. **Two statements on one line without a `;`.** In a `service` or `agent` body
+   that is a clean "two statements share a line" error. Inside a **settings block**
+   — a `trigger`, `worker`, or `sandbox` body — it is worse, because there the
+   value reader is greedy to end of line and no separator error is raised:
+   `repo "a/b" token "x"` reads as a three-element `repo` list, and `token` is
+   never set. You get a baffling downstream complaint about the *second* key, or,
+   in a block with no key whitelist like `interval`, nothing at all. Put every
+   setting on its own line, or separate them with `;`.
+8. **Mixing the forge and trello action vocabularies.** Forges use `label_add` and
+   `label_remove`; trello uses `add_label` and `add_member`. There is no
+   `remove_label` anywhere. `add_labels`, `remove_labels`, and `assignee_ids` are
+   GitLab REST field names, not config keys.
+9. **Putting `source_label` on a review trigger, or `author_me` on an issue
+   trigger.** Each is rejected by the other family. `on_needs_input` exists only on
+   `gitea`.
+10. **`wait true` on a lifecycle verb.** Not supported yet; it is a load error.
+11. **Confusing `afkd_restart` with `afkd_quit_and_restart`.** The first restarts
+    one service; the second re-execs the whole daemon.
+12. **Reading a green `validate` as "it will run".** `validate` never touches the
+    filesystem. Run `doctor` to learn whether the agent runtime and the sandbox
+    backend are actually available; a missing `work_dir` neither command catches.
+13. **A relative `work_dir` under a sandbox** — see §8. The sandbox binds absolute
+    paths only, so the command silently runs nowhere.
+
+---
+
+## 12. Further reading
+
+- `docs/configuration.md` — the same vocabulary with more rationale and prose.
+- `examples/gallery/` — twenty focused, single-feature configs, one per construct.
+- `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
+- `docs/adr/` — the design decisions behind every construct.

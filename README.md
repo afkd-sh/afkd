@@ -276,6 +276,8 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
   (`interval`, `daily`, `hourly`), filesystem (`watch`), and work-source
   (`trello`, `gitea`, `gitlab`, `github`) — agent/worker fields, workflow steps,
   sandboxes, environment, and skills.
+- **[`llms.txt`](llms.txt)** — the whole DSL and CLI surface as one self-contained
+  file, written so an LLM can author a valid config without reading anything else.
 - **[`examples/gallery/`](examples/gallery/)** — 16 focused, single-feature
   configs (`01`–`16`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
