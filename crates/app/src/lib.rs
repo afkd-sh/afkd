@@ -1267,30 +1267,37 @@ fn build_service(
     //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator,
     //    byte-for-byte as before (the date + `[service]` label are unchanged). This
     //    branch is constructed by `validate`/`doctor` and dropped without emitting.
-    // `stamp_clock` is therefore consumed only on the `None`-sink branch.
     let interactive = sink_for.is_some();
-    // The per-run file-log tee (ADR-0050 §4), minted only on the headless service path.
-    // It sits BELOW the `StampingSink` (`StampingSink(clock, RunFileTee(StdioSink))`), so
-    // each run's `<name>.log` receives already-stamped lines; its handle is threaded to
-    // both dir-mint families to install/clear the file per fire. The interactive path
-    // (its `ChannelLogSink` feeds the TUI ring, ADR-0024) and the `validate`/`doctor`
-    // build get no tee — the file log is headless/service-path only (§4).
+    // The per-run file-log tee (ADR-0050 §4, as amended) rides the **run** path — which,
+    // since ADR-0024 removed headless streaming, is the interactive path and nothing
+    // else. The tee IS the service sink: it fans each line raw to the TUI's
+    // `ChannelLogSink` (which stamps its own structured `StampTime`, so a shared outer
+    // `StampingSink` would double-stamp the ring) and a stamped copy to the current
+    // run's `<name>.log`. Its handle is threaded to both dir-mint families, which
+    // install/clear the file per fire. Only the hermetic `validate`/`doctor` build —
+    // constructed and dropped, never firing — runs tee-less, so it never touches the
+    // filesystem.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
     ) = match sink_for {
-        Some(make) => (make(&service.name), None),
-        None => {
+        Some(make) => {
             let tee = Arc::new(afkd_engine::log::RunFileTee::new(
-                SupervisedService::stdio_sink(),
+                Arc::clone(stamp_clock),
+                make(&service.name),
             ));
-            let sink: Arc<dyn afkd_engine::log::LogSink> =
-                Arc::new(afkd_engine::log::StampingSink::new(
-                    Arc::clone(stamp_clock),
-                    Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
-                ));
-            (sink, Some(tee))
+            (
+                Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
+                Some(tee),
+            )
         }
+        None => (
+            Arc::new(afkd_engine::log::StampingSink::new(
+                Arc::clone(stamp_clock),
+                SupervisedService::stdio_sink(),
+            )),
+            None,
+        ),
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
@@ -1311,8 +1318,8 @@ fn build_service(
         report,
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
         // their per-run dir names and open their `<name>.log` with (ADR-0050): the same
-        // shared clock the sink stamps with, and the headless tee (`None` interactive/
-        // `validate`/`doctor`).
+        // shared clock the sink stamps with, and the run path's tee (`None` only on the
+        // `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
     };
@@ -1488,8 +1495,8 @@ fn build_service(
         .with_narration(Some(narration))
         // The keyless run-name clock + file-log tee (ADR-0050): the same shared clock
         // the sink stamps with (so a run's dir name and its log stamps read one
-        // instant), and the headless tee the `PerRunSubdir` path installs each fire's
-        // `<name>.log` into (`None` interactive/`validate`/`doctor`).
+        // instant), and the run path's tee the `PerRunSubdir` arm installs each fire's
+        // `<name>.log` into (`None` only on the `validate`/`doctor` build).
         .with_naming_clock(Arc::clone(stamp_clock))
         .with_run_log(run_log);
 

@@ -551,9 +551,9 @@ fn sanitize(id: &str) -> String {
 /// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
 /// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
 /// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
-/// attempt end even on a fault. A no-op when no tee is wired (interactive/`validate`/
-/// `doctor`) or the file cannot be created (best-effort — a run is never faulted by a
-/// missing transcript).
+/// attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
+/// build, which never fires) or the file cannot be created (best-effort — a run is never
+/// faulted by a missing transcript).
 struct RunFileLog<'a>(Option<&'a RunFileTee>);
 
 impl<'a> RunFileLog<'a> {
@@ -2118,7 +2118,10 @@ mod tests {
         let scratch_root = tmp.path().join("scratch");
         std::fs::create_dir_all(&scratch_root).unwrap();
         let board = Arc::new(MockBoard::new());
-        let tee = Arc::new(RunFileTee::new(afkd_engine::log::stdio_sink()));
+        let tee = Arc::new(RunFileTee::new(
+            Arc::new(afkd_engine::logclock::EpochLogClock),
+            afkd_engine::log::stdio_sink(),
+        ));
         let clock = FixedClock(afkd_engine::logclock::StampTime {
             year: 2026,
             month: 7,

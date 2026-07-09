@@ -146,9 +146,9 @@ pub struct ServiceRunner {
     /// root's clock.
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee (ADR-0050 §3/§4) the keyless path installs its
-    /// per-run `<name>.log` into for the duration of each fire. `None` on the
-    /// interactive/`validate`/`doctor` paths (no file log); `Some` on the headless
-    /// service path, injected by the wiring via [`Self::with_run_log`].
+    /// per-run `<name>.log` into for the duration of each fire. `Some` on the run path,
+    /// injected by the wiring via [`Self::with_run_log`]; `None` on the
+    /// `validate`/`doctor` build (no file log) and in the many tests that omit it.
     run_log: Option<Arc<RunFileTee>>,
 }
 
@@ -287,9 +287,8 @@ impl ServiceRunner {
     }
 
     /// Set the per-service file-log tee (ADR-0050 §3/§4) the keyless path installs each
-    /// fire's `<name>.log` into. The headless service wiring passes the same tee that
-    /// sits below the service's `StampingSink`; left `None` (no file log) on the
-    /// interactive and `validate`/`doctor` paths.
+    /// fire's `<name>.log` into. The run wiring passes the same tee that **is** the
+    /// service's sink; left `None` (no file log) on the `validate`/`doctor` build.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
@@ -373,7 +372,7 @@ impl ServiceRunner {
     /// the per-service tee for the fire's extent (ADR-0050 §3/§4), returning a guard
     /// that clears the tee on drop. Only the keyless `PerRunSubdir` path opens here (the
     /// vendor `CallerPrepared` triggers own the open/close at their own dir-mint seam);
-    /// `None` when no tee is wired (interactive/`validate`/`doctor`) or the log cannot be
+    /// `None` when no tee is wired (the `validate`/`doctor` build) or the log cannot be
     /// created (best-effort — a run is never faulted by a missing transcript). The log is
     /// a **sibling** of the scratch dir (`<base scratch>/<name>.log`), never nested
     /// inside it, so the agent workspace stays clean.
@@ -1026,14 +1025,12 @@ mod tests {
     fn a_run_log_sibling_is_written_next_to_the_scratch_dir_not_nested() {
         // §3/§4: with a `RunFileTee` wired, a keyless fire opens `<name>.log` as a
         // SIBLING of the scratch dir (never inside it) and tees the run's narration +
-        // `run_cmd` output into it, carrying the same per-service stamping.
-        use afkd_engine::log::{stdio_sink, RunFileTee, StampingSink};
+        // `run_cmd` output into it, stamped by the tee's own file branch. The tee IS the
+        // service sink, exactly as the run wiring mints it.
+        use afkd_engine::log::{stdio_sink, RunFileTee};
         let dir = TempDir::new().unwrap();
-        let tee = Arc::new(RunFileTee::new(stdio_sink()));
-        let sink: Arc<dyn afkd_engine::log::LogSink> = Arc::new(StampingSink::new(
-            fixed_clock(),
-            Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
-        ));
+        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
+        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
         let runner = ServiceRunner::new(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -1070,7 +1067,7 @@ mod tests {
             body.contains("run_cmd: true"),
             "the run's `run_cmd` narration was teed to the file: {body:?}"
         );
-        // The file rides the per-service stamping (tee sits below `StampingSink`).
+        // The file rides the tee's own stamping half.
         assert!(
             body.contains("260626 17:42:09"),
             "file lines carry the stamp"

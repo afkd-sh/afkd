@@ -520,6 +520,28 @@ pub fn run_observing_pty(dir: &Path, args: &[&str], sentinel: &str) -> Output {
     out
 }
 
+/// The per-run `.log` files a service left under `<root>/.afkd/runs/<service>/`
+/// (ADR-0050 §3): the sibling transcript beside each run's scratch dir. Empty when the
+/// service never ran a body — or, before the tee reached the interactive path, always.
+///
+/// Sorted by path only so panic output is stable: that order is **not** chronological
+/// (a same-second collision appends a `-<millis>` suffix, which sorts ahead of the bare
+/// `.log`), and a service's `init`/`cleanup` bodies mint run dirs of their own. Assert
+/// **existentially** over the returned logs, never by index or count.
+pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
+    let runs = root.join(".afkd").join("runs").join(service);
+    let Ok(entries) = std::fs::read_dir(&runs) else {
+        return Vec::new();
+    };
+    let mut logs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    logs.sort();
+    logs
+}
+
 /// Read a produced artifact (relative to `dir`), trimmed of trailing newline.
 pub fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))

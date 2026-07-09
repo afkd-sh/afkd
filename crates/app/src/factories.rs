@@ -117,8 +117,8 @@ pub(crate) struct ServiceCtx {
     /// tz library).
     pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
     /// The per-run file-log tee (ADR-0050 §4) a vendor `CallerPrepared` trigger installs
-    /// each fire's `<name>.log` into. `Some` on the headless service path, `None`
-    /// interactive/`validate`/`doctor`.
+    /// each fire's `<name>.log` into. `Some` on the run path, `None` on the
+    /// `validate`/`doctor` build (which never fires).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
 }
 

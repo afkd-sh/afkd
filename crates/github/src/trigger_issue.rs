@@ -75,7 +75,7 @@ pub struct GithubIssueTrigger {
     /// via [`with_naming_clock`](Self::with_naming_clock).
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `<name>.log` is installed into
-    /// (ADR-0050 §4). `None` until the headless wiring injects it via
+    /// (ADR-0050 §4). `None` until the run wiring injects it via
     /// [`with_run_log`](Self::with_run_log).
     run_log: Option<Arc<RunFileTee>>,
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
@@ -135,8 +135,8 @@ impl GithubIssueTrigger {
     }
 
     /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
-    /// (ADR-0050 §4). The headless wiring passes the tee sitting below the service sink;
-    /// left `None` (no file log) interactive/`validate`/`doctor`.
+    /// (ADR-0050 §4). The run wiring passes the tee that IS the service sink; left `None`
+    /// (no file log) on the `validate`/`doctor` build.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
@@ -837,6 +837,7 @@ mod tests {
         std::fs::create_dir_all(&scratch_root).unwrap();
         let client = Arc::new(MockClient::new("me"));
         let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+            Arc::new(afkd_engine::logclock::EpochLogClock),
             afkd_engine::log::stdio_sink(),
         ));
         let clock = FixedClock(afkd_engine::logclock::StampTime {

@@ -371,3 +371,21 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
         "doctor names the fault: {combined}"
     );
 }
+
+#[test]
+fn validate_is_static_and_creates_no_run_artifacts() {
+    // ADR-0050 §4 (as amended): the per-run file-log tee rides the run path only. The
+    // `validate` build constructs each service's trigger to read its warnings and drops
+    // it without ever firing, so it stays `run_log: None` — and, more broadly, static:
+    // a successful `validate` over a real service must leave no `.afkd/runs` behind.
+    let dir = dir_with_config(
+        "service worker { trigger interval { every 1s } run { run_cmd \"true\" } }\n",
+    );
+    let (_, _, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "the config is valid");
+    assert!(
+        !dir.path().join(".afkd").join("runs").exists(),
+        "`validate` touched the filesystem — it must be config-only"
+    );
+    assert!(run_logs(dir.path(), "worker").is_empty());
+}

@@ -21,6 +21,7 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -1069,4 +1070,87 @@ fn in_parallel_branches_are_env_scopes() {
         "b",
         "branch b saw its own binding K=w"
     );
+}
+
+/// Whether `line` opens with a well-formed 19-byte civil stamp (`yymmdd hh:mm:ss.sss`)
+/// followed by a space — the shape `StampTime::format` renders. Checked bytewise: the
+/// `cli` dev-deps carry no regex.
+fn starts_with_civil_stamp(line: &str) -> bool {
+    let b = line.as_bytes();
+    if b.len() < 20 || b[19] != b' ' {
+        return false;
+    }
+    // `yymmdd hh:mm:ss.sss` — digits everywhere except the fixed separators.
+    b.iter().take(19).enumerate().all(|(i, &c)| match i {
+        6 => c == b' ',
+        9 | 12 => c == b':',
+        15 => c == b'.',
+        _ => c.is_ascii_digit(),
+    })
+}
+
+/// T-H — **the per-run file log is reachable on the real run path** (ADR-0050 §4, as
+/// amended). A keyless `interval` fire writes its transcript to the `<token>.log`
+/// sibling under `<work_dir>/.afkd/runs/<service>/`, stamped, containing the child's
+/// stdout. This is the assertion the seam-level tests could not make: they wired
+/// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
+/// only on the headless path ADR-0024 had already removed). Existential on purpose —
+/// a later interval fire may be mid-write, so we never assert a count.
+#[test]
+fn a_real_run_writes_a_stamped_per_run_file_log() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo hello-from-the-run"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    // `work_dir` defaults to `.` and the child's cwd is `dir`, so the run's artifacts
+    // land at `<dir>/.afkd/runs/worker/`.
+    let logs = run_logs(dir.path(), "worker");
+    assert!(
+        !logs.is_empty(),
+        "a real run left no `.log` under `.afkd/runs/worker/`"
+    );
+
+    // Some fire's transcript holds the child's stdout: the tee reached the run path.
+    let transcripts: Vec<(&PathBuf, String)> = logs
+        .iter()
+        .map(|p| (p, std::fs::read_to_string(p).expect("read run log")))
+        .collect();
+    let (log, body) = transcripts
+        .iter()
+        .find(|(_, body)| body.contains("hello-from-the-run"))
+        .unwrap_or_else(|| panic!("no run log captured the child's stdout: {transcripts:?}"));
+
+    // The narration rides the same file, and every line wears the civil stamp the tee's
+    // file branch renders (the TUI ring keeps the raw bytes — that split is unit-tested).
+    assert!(
+        body.contains("run_cmd: echo hello-from-the-run"),
+        "the run's narration was teed to the file: {body:?}"
+    );
+    for line in body.lines() {
+        assert!(
+            starts_with_civil_stamp(line),
+            "every file line carries a `yymmdd hh:mm:ss.sss` stamp: {line:?}"
+        );
+    }
+
+    // §3: the `.log` is a SIBLING of the run's scratch dir, never nested inside it.
+    let scratch = log.with_extension("");
+    assert!(
+        scratch.is_dir(),
+        "the run's scratch dir sits beside its log"
+    );
+    assert!(!scratch.join(log.file_name().unwrap()).exists());
 }

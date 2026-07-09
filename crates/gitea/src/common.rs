@@ -116,9 +116,9 @@ pub fn unit_run_name(
 /// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
 /// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
 /// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
-/// attempt end even on a fault. A no-op when no tee is wired (interactive/`validate`/
-/// `doctor`) or the file cannot be created (best-effort — a run is never faulted by a
-/// missing transcript).
+/// attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
+/// build, which never fires) or the file cannot be created (best-effort — a run is never
+/// faulted by a missing transcript).
 pub struct RunFileLog<'a>(Option<&'a RunFileTee>);
 
 impl<'a> RunFileLog<'a> {

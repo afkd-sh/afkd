@@ -687,6 +687,7 @@ mod tests {
         std::fs::create_dir_all(&scratch_root).unwrap();
         let client = Arc::new(MockClient::new(1, "me"));
         let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+            Arc::new(afkd_engine::logclock::EpochLogClock),
             afkd_engine::log::stdio_sink(),
         ));
         let clock = FixedClock(afkd_engine::logclock::StampTime {

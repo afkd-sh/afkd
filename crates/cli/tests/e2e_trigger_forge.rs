@@ -23,7 +23,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::loopback::Loopback;
@@ -146,6 +146,44 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
         forge.saw_body("PATCH", "/issues/1", "bot"),
         "the eligible issue was claimed by assigning the bot"
     );
+}
+
+/// The **vendor** half of ADR-0050 §4 (as amended): a `CallerPrepared` trigger's
+/// per-attempt `RunFileLog` finds a tee on the real run path too, so a claimed issue's
+/// attempt leaves a stamped `<name>.log` sibling under `<root>/.afkd/runs/worker/`.
+/// The keyless `PerRunSubdir` family is covered by `e2e_run`; both consumer families
+/// short-circuited on `run_log: None` before the tee was minted interactively, so both
+/// need an end-to-end witness. This service roots at an **absolute** `root`, the other
+/// spelling of the log's anchor.
+#[test]
+fn gitea_run_writes_a_per_attempt_file_log() {
+    let forge = forge_with(ELIGIBLE);
+    let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let logs = run_logs(dir.path(), "worker");
+    assert!(
+        !logs.is_empty(),
+        "the claimed attempt left no `.log` under `.afkd/runs/worker/`"
+    );
+    // Existential, never positional: the service's `init`/`cleanup` bodies each mint a
+    // run dir + `.log` of their own (empty here), a later poll may be mid-attempt, and
+    // the collision-suffixed names do not sort chronologically.
+    let transcripts: Vec<(&PathBuf, String)> = logs
+        .iter()
+        .map(|p| (p, std::fs::read_to_string(p).expect("read run log")))
+        .collect();
+    let (log, _) = transcripts
+        .iter()
+        .find(|(_, body)| body.contains("run_cmd: echo fired > out.txt"))
+        .unwrap_or_else(|| panic!("no attempt log holds the run's narration: {transcripts:?}"));
+
+    // §3/§5: the `.log` is a sibling of the grammar-named attempt dir, never nested.
+    let scratch = log.with_extension("");
+    assert!(scratch.is_dir(), "the attempt's scratch dir sits beside it");
+    assert!(!scratch.join(log.file_name().expect("name")).exists());
 }
 
 /// Move-on-start: the `on_claim { label_add }` claim reflection posts the claimed
