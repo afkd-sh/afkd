@@ -152,7 +152,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
-        Step::AfkdRestart { .. } => "afkd_restart",
+        Step::AfkdQuitAndRestart { .. } => "afkd_quit_and_restart",
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
         Step::If { .. } => "if",
@@ -732,7 +732,7 @@ impl<'a> Interpreter<'a> {
                 }
             }
             Step::Break { .. } => Flow::of(Signal::Break),
-            Step::AfkdRestart { .. } => {
+            Step::AfkdQuitAndRestart { .. } => {
                 // Raise daemon-wide restart intent and return immediately
                 // (ADR-0049 §4). The step must NOT drain-and-exec inline: its own
                 // service is a member of the drain set, so blocking on the drain
@@ -2065,8 +2065,8 @@ mod tests {
     }
 
     #[test]
-    fn afkd_restart_raises_intent_and_proceeds_without_blocking() {
-        // ADR-0049 §4: `afkd_restart` breadcrumbs restart intent (via the
+    fn afkd_quit_and_restart_raises_intent_and_proceeds_without_blocking() {
+        // ADR-0049 §4: `afkd_quit_and_restart` breadcrumbs restart intent (via the
         // observer) and returns `Proceed` immediately — it must NOT block on a
         // drain (its own service is in the drain set), so the sequence continues.
         use crate::report::ReportHandle;
@@ -2078,7 +2078,7 @@ mod tests {
         let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
         let signal = p.interp().run(
             &[
-                Step::AfkdRestart { line: 0 },
+                Step::AfkdQuitAndRestart { line: 0 },
                 Step::RunCmd {
                     cmd: "after".into(),
                     timeout: None,

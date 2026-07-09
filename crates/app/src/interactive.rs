@@ -321,10 +321,10 @@ fn drive_shell(
                 )),
                 _ => None,
             };
-            // The `afkd_restart` step raised restart intent (ADR-0049 §4): fold it, then
-            // raise the FIRST interrupt onto the SAME `inbox`/StopToken path `q` uses, so
+            // The `afkd_quit_and_restart` step raised restart intent (ADR-0049 §4): fold it,
+            // then raise the FIRST interrupt onto the SAME `inbox`/StopToken path `q` uses, so
             // the drain plays out identically and yields `Outcome::Restart` after. The
-            // `!is_quitting()` guard is the idempotency latch: a duplicate `afkd_restart`
+            // `!is_quitting()` guard is the idempotency latch: a duplicate restart step
             // (e.g. a watch fire that slips debounce) arrives while already quitting, so it
             // never raises the SECOND (force-kill) interrupt. `apply` (via
             // `begin_restarting`) flips the model, so the edge is read BEFORE the fold.

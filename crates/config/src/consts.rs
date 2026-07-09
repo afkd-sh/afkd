@@ -611,7 +611,7 @@ fn walk_step(
             subst_scalar(path, resolver, names, &at(def_line), errors);
             walk_settings(props, resolver, names, file, errors);
         }
-        Step::Break { .. } | Step::AfkdRestart { .. } | Step::Sleep { .. } => {}
+        Step::Break { .. } | Step::AfkdQuitAndRestart { .. } | Step::Sleep { .. } => {}
         Step::InWorktree { rev, body } => {
             subst_scalar(rev, resolver, names, &at(def_line), errors);
             walk_steps(body, resolver, names, file, def_line, errors);

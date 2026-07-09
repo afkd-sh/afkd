@@ -88,7 +88,7 @@ pub trait Reporter: Send + Sync {
     /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
     fn service_crashed(&self, service: &str, reason: &str);
 
-    /// The `afkd_restart` step ran and raised **daemon-wide** restart intent
+    /// The `afkd_quit_and_restart` step ran and raised **daemon-wide** restart intent
     /// (ADR-0049 §4): the interactive front-end folds this onto the same
     /// interrupt/`StopToken` drain `q` uses and re-execs into the freshly-installed
     /// binary after the drain. `service` is the service whose body ran the step,

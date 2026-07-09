@@ -79,7 +79,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
     "break",
-    "afkd_restart",
+    "afkd_quit_and_restart",
     "in_worktree",
     "in_sandbox",
     "if",
@@ -1530,11 +1530,12 @@ impl<'t> Productions<'t> {
             // a `break` escaping an enclosing `in_parallel` is rejected later
             // (`validate::reject_break_escaping_parallel`), never here.
             "break" => Ok(Step::Break { line }),
-            // `afkd_restart` parses to `Step::AfkdRestart` wherever it appears —
-            // a nullary keyword step like `break`, with no operand and no block
-            // (ADR-0049 §3). Any "only meaningful under a live supervisor"
-            // judgement is a validate/runtime concern, not a grammar one.
-            "afkd_restart" => Ok(Step::AfkdRestart { line }),
+            // `afkd_quit_and_restart` parses to `Step::AfkdQuitAndRestart` wherever
+            // it appears — a nullary keyword step like `break`, with no operand and
+            // no block (ADR-0049 §3, renamed by ADR-0052 §2). Any "only meaningful
+            // under a live supervisor" judgement is a validate/runtime concern, not
+            // a grammar one.
+            "afkd_quit_and_restart" => Ok(Step::AfkdQuitAndRestart { line }),
             "in_worktree" => {
                 // `in_worktree <rev> { steps }` (ADR-0015 §3): an execution-context
                 // wrapper. The `<rev>` is the revision the copy is cut from, read as
@@ -5619,25 +5620,65 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
         assert!(matches!(steps("break")[0], Step::Break { .. }));
     }
 
-    /// ADR-0049 §3: `afkd_restart` is a nullary keyword step like `break` — it
-    /// parses to `Step::AfkdRestart` on its own, and mid-body between two steps
-    /// it needs no separator (it is value-less, so no missing-separator fault).
+    /// ADR-0049 §3 (renamed by ADR-0052 §2): `afkd_quit_and_restart` is a nullary
+    /// keyword step like `break` — it parses to `Step::AfkdQuitAndRestart` on its
+    /// own, and mid-body between two steps it needs no separator (it is value-less,
+    /// so no missing-separator fault).
     #[test]
-    fn afkd_restart_parses_as_a_nullary_step() {
-        assert!(matches!(steps("afkd_restart")[0], Step::AfkdRestart { .. }));
+    fn afkd_quit_and_restart_parses_as_a_nullary_step() {
+        assert!(matches!(
+            steps("afkd_quit_and_restart")[0],
+            Step::AfkdQuitAndRestart { .. }
+        ));
 
-        let body = steps("run_cmd \"echo hi\"\nafkd_restart\nbreak");
+        let body = steps("run_cmd \"echo hi\"\nafkd_quit_and_restart\nbreak");
         assert!(
             matches!(
                 body.as_slice(),
                 [
                     Step::RunCmd { .. },
-                    Step::AfkdRestart { .. },
+                    Step::AfkdQuitAndRestart { .. },
                     Step::Break { .. }
                 ]
             ),
-            "afkd_restart parses cleanly between two steps: {body:?}"
+            "afkd_quit_and_restart parses cleanly between two steps: {body:?}"
         );
+    }
+
+    /// The keyword string is not compiler-checked: `ser_step` and the `parse_step`
+    /// arm are independent literals. `AfkdQuitAndRestart` is excluded from
+    /// `arb_step` (its parser-filled `line` would not survive the `line: 0`
+    /// round-trip), so the `wellformed_configs_roundtrip` proptest never pins them
+    /// against each other — this test does.
+    #[test]
+    fn afkd_quit_and_restart_round_trips_through_the_serializer() {
+        let mut out = String::new();
+        ser_step(&Step::AfkdQuitAndRestart { line: 0 }, &mut out);
+        assert_eq!(out, "afkd_quit_and_restart");
+
+        assert!(matches!(steps(&out)[0], Step::AfkdQuitAndRestart { .. }));
+    }
+
+    /// ADR-0052 §2 renamed `afkd_restart` to `afkd_quit_and_restart` as a **hard
+    /// break**, not a silent alias: the old keyword is no longer a step, so it
+    /// faults as unknown. (No "did you mean …?" hint: the rename is nine edits,
+    /// far past `suggest::nearest`'s distance-2 near-typo bound.)
+    ///
+    /// The per-service-verbs card re-adds `afkd_restart` as a verb taking
+    /// `self | <name>`; when it does, this test is **replaced** by a
+    /// missing-operand + did-you-mean test, not deleted.
+    #[test]
+    fn afkd_restart_keyword_now_faults_as_an_unknown_step() {
+        let err = load("workflow w {\n  afkd_restart\n}\n").unwrap_err();
+        match err {
+            ConfigError::UnknownStep {
+                word, suggestion, ..
+            } => {
+                assert_eq!(word, "afkd_restart");
+                assert_eq!(suggestion, None, "nine edits: past the near-typo bound");
+            }
+            other => panic!("expected unknown-step, got {other:?}"),
+        }
     }
 
     /// N127: `fail` with and without a reason, and the D1 rule that a reason is a
@@ -5834,11 +5875,11 @@ workflow w { times 3 { if file_exists "p" { in_sandbox s { run_cmd "x" } } } }"#
             Step::DeleteDir { path, .. } => out.push_str(&format!("delete_dir \"{}\"", esc(path))),
             Step::CreateDir { path, .. } => out.push_str(&format!("create_dir \"{}\"", esc(path))),
             Step::Break { .. } => out.push_str("break"),
-            // Like `Step::Fail`, `afkd_restart` is excluded from `arb_step` (its
-            // parser-filled `line` would not survive the `line: 0` round-trip),
-            // so this arm is present for exhaustiveness only; the `afkd_restart`
-            // surface is covered by the dedicated parse test.
-            Step::AfkdRestart { .. } => out.push_str("afkd_restart"),
+            // Like `Step::Fail`, `afkd_quit_and_restart` is excluded from `arb_step`
+            // (its parser-filled `line` would not survive the `line: 0` round-trip),
+            // so the proptest never reaches this arm; it is pinned instead by the
+            // dedicated `afkd_quit_and_restart_round_trips_through_the_serializer`.
+            Step::AfkdQuitAndRestart { .. } => out.push_str("afkd_quit_and_restart"),
             Step::Sleep { dur } => out.push_str(&format!("sleep {}s", dur.as_secs())),
             Step::RunAgent { name, over } => {
                 out.push_str(&format!("run_agent {name} {{\n"));

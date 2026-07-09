@@ -46,7 +46,7 @@ fn main() -> ExitCode {
             Outcome::Failure
         }
     };
-    // ADR-0049 §6: the `afkd_restart` step drained the supervisor and asked to re-exec
+    // ADR-0049 §6: the `afkd_quit_and_restart` step drained the supervisor and asked to re-exec
     // into the freshly-installed binary on the same TTY. The terminal is already restored
     // (`run_interactive`'s `Shell` RAII guard dropped on return), so `execve` the install
     // path with the stashed argv: same PID/fds/controlling-TTY, so the new image comes up

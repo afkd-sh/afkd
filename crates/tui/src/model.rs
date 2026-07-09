@@ -894,7 +894,7 @@ pub struct DashboardModel {
     pub ring_capacity: usize,
     /// Whether the current [`Quitting`](RunState::Quitting) drain is a **restart**
     /// (ADR-0049 §5), set by [`begin_restarting`](Self::begin_restarting) when the
-    /// `afkd_restart` step fires. The drain is byte-identical to `q`; this flag only
+    /// `afkd_quit_and_restart` step fires. The drain is byte-identical to `q`; this flag only
     /// re-labels the header/footer (`Restarting…` in place of `Quitting…`) and adds the
     /// `(stays on current version)` abort hint. Cleared by
     /// [`abort_quitting`](Self::abort_quitting) (the `a` escape hatch). Read post-drain by
@@ -981,7 +981,7 @@ impl DashboardModel {
         self.restarting
     }
 
-    /// Enter a **restart-flavored** quitting mode (`afkd_restart`, ADR-0049 §5): set the
+    /// Enter a **restart-flavored** quitting mode (`afkd_quit_and_restart`, ADR-0049 §5): set the
     /// restart flag, then run the exact [`begin_quitting`](Self::begin_quitting)
     /// transition. The drain is byte-identical to `q`; the flag only re-labels the
     /// surface and, post-drain, steers `run_interactive` to [`Outcome::Restart`].
@@ -1556,7 +1556,7 @@ impl DashboardModel {
                 }
             }
             ServiceEvent::RestartRequested { .. } => {
-                // The `afkd_restart` step raised daemon-wide restart intent (ADR-0049 §4):
+                // The `afkd_quit_and_restart` step raised daemon-wide restart intent (ADR-0049 §4):
                 // fold the dashboard into a restart-flavored `Quitting`. The app raises the
                 // drain interrupt on the same path `q` uses, so the drain plays out
                 // identically; the flag only re-labels the surface and steers the post-drain

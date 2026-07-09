@@ -117,13 +117,13 @@ pub enum ServiceEvent {
         /// The service being drained to stopping.
         service: String,
     },
-    /// [`Reporter::restart_requested`]: the `afkd_restart` step raised daemon-wide
-    /// restart intent (ADR-0049 §4). Folds the dashboard into a restart-flavored
-    /// `Quitting`; the app also raises the drain interrupt on the same path `q`
-    /// uses, so the drain then plays out exactly as a quit.
+    /// [`Reporter::restart_requested`]: the `afkd_quit_and_restart` step raised
+    /// daemon-wide restart intent (ADR-0049 §4). Folds the dashboard into a
+    /// restart-flavored `Quitting`; the app also raises the drain interrupt on the
+    /// same path `q` uses, so the drain then plays out exactly as a quit.
     RestartRequested {
-        /// The service whose body ran `afkd_restart` (carried for the bound-name
-        /// idiom; the intent is process-wide).
+        /// The service whose body ran `afkd_quit_and_restart` (carried for the
+        /// bound-name idiom; the intent is process-wide).
         service: String,
     },
     // --- optimistic transitional group (ADR-0026): app-synthesized, never

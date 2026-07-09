@@ -75,7 +75,7 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
 }
 
 /// The freshly-installed afkd binary's path, `$HOME/.local/bin/afkd` (ADR-0049 §6.1)
-/// — the target the `afkd_restart` re-exec `execve`s into.
+/// — the target the `afkd_quit_and_restart` re-exec `execve`s into.
 ///
 /// This mirrors `xtask::install_dir` **verbatim**: it reads `$HOME` **directly**, not
 /// the `$AFKD_HOME` > `$HOME` [`home_dir`] anchor, so the re-exec targets the exact

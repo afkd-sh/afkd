@@ -938,7 +938,7 @@ pub(crate) fn reconcile(
 /// Map an engine [`Shutdown`] to the binary's [`Outcome`]. Kept separate so the
 /// exit-intent policy is unit-testable without spawning processes or signals.
 ///
-/// When `restart` is `Some` — the `afkd_restart` step raised restart intent during
+/// When `restart` is `Some` — the `afkd_quit_and_restart` step raised restart intent during
 /// the drain (ADR-0049 §6) — the result is [`Outcome::Restart`] **regardless of
 /// Graceful/Forced**: a force-killed wedged service still restarts (ADR-0049 §8.1),
 /// so the restart intent wins over the force distinction. When `restart` is `None`,
@@ -1729,7 +1729,7 @@ pub enum Outcome {
     NotReady,
     /// A second keyboard interrupt forced an immediate quit during run mode.
     Interrupted,
-    /// The `afkd_restart` step drained the supervisor and asked to re-exec into the
+    /// The `afkd_quit_and_restart` step drained the supervisor and asked to re-exec into the
     /// freshly-installed binary on the same TTY (ADR-0049 §6). `main` intercepts this
     /// arm and `execve`s `exe` with the stashed `argv` before `exit_code` is ever
     /// consulted; it never maps to a real exit.
@@ -1989,9 +1989,10 @@ mod tests {
                 | Step::CreateDir { .. }
                 | Step::Sleep { .. }
                 | Step::Break { .. }
-                // `afkd_restart` is a terminal action leaf: `afkd_selfrestart`'s body is
-                // this step alone, and it must count as a non-empty action set (ADR-0049).
-                | Step::AfkdRestart { .. }
+                // `afkd_quit_and_restart` is a terminal action leaf: `afkd_selfrestart`'s
+                // body is this step alone, and it must count as a non-empty action set
+                // (ADR-0049).
+                | Step::AfkdQuitAndRestart { .. }
                 // `fail` is a terminal action leaf: a service whose only reachable
                 // step is a `fail` still has a non-empty action set (ADR-0039).
                 | Step::Fail { .. } => count += 1,
@@ -2567,7 +2568,7 @@ mod tests {
 
     #[test]
     fn restart_intent_wins_over_the_force_distinction() {
-        // ADR-0049 §6/§8.1: when the `afkd_restart` step raised restart intent, the
+        // ADR-0049 §6/§8.1: when the `afkd_quit_and_restart` step raised restart intent, the
         // outcome is `Restart` regardless of Graceful/Forced — a force-killed wedged
         // service still restarts. The exe/argv ride through untouched.
         let exe = PathBuf::from("/home/tester/.local/bin/afkd");

@@ -286,22 +286,23 @@ fn interactive_trigger_key_fires_a_none_service_once() {
 }
 
 /// The end-to-end **self-restart** proof (ADR-0049): a `none` service whose body is the
-/// new `afkd_restart` step, fired with `t`, drains the supervisor on the same path `q`
-/// uses and re-execs `main` into the freshly-installed binary at `$HOME/.local/bin/afkd`.
+/// `afkd_quit_and_restart` step (ADR-0052 §2), fired with `t`, drains the supervisor on the
+/// same path `q` uses and re-execs `main` into the freshly-installed binary at
+/// `$HOME/.local/bin/afkd`.
 /// Here that install path holds a stub that drops a marker and exits 0, so the marker's
 /// appearance is the definitive proof the whole chain ran end-to-end: the step's
 /// `restart_requested` breadcrumb → the drive-loop `RestartRequested` fold →
 /// `inbox.raise()` drain → `Outcome::Restart` → the `execve` seam in `main` (which cannot
 /// be asserted in-process — it replaces the image, so this PTY test is how it is observed).
 #[test]
-fn interactive_afkd_restart_re_execs_the_installed_binary() {
+fn interactive_afkd_quit_and_restart_re_execs_the_installed_binary() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = dir_with_config(
         r#"
         service self_restart {
           trigger none
-          run { afkd_restart }
+          run { afkd_quit_and_restart }
         }
         "#,
     );
@@ -333,12 +334,13 @@ fn interactive_afkd_restart_re_execs_the_installed_binary() {
     );
     assert!(!marker.exists(), "restarted before `t` was pressed");
 
-    // `t` fires `afkd_restart`: the drain runs and `main` re-execs the install-path stub,
-    // which drops the marker and exits 0.
+    // `t` fires `afkd_quit_and_restart`: the drain runs and `main` re-execs the install-path
+    // stub, which drops the marker and exits 0.
     tui.send(b"t");
     assert!(
         wait_for(&marker, RENDER_BUDGET),
-        "`afkd_restart` never re-execed the installed binary (marker absent); last screen:\n{}",
+        "`afkd_quit_and_restart` never re-execed the installed binary (marker absent); \
+         last screen:\n{}",
         tui.screen()
     );
 

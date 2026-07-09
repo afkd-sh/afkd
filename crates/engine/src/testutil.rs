@@ -986,7 +986,7 @@ impl Reporter for RecordingReporter {
         lock(&self.events).push(format!("crashed:{service}:{reason}"));
     }
     fn restart_requested(&self, service: &str) {
-        // Fires only on the `afkd_restart` step, never on a drain, so recording
+        // Fires only on the `afkd_quit_and_restart` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
         lock(&self.events).push(format!("restart_requested:{service}"));
     }
