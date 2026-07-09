@@ -147,6 +147,12 @@ const MONTHLY_KIND: &str = "monthly";
 /// `afkd-system`; this name is the engine-native `watch`.
 const WATCH_KIND: &str = "watch";
 
+/// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that fires when an
+/// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
+/// registered next to [`INTERVAL_KIND`]. The HTTP *server* lives only in `afkd-system`
+/// (over `tiny_http`); this name is the engine-native `webhook`.
+const WEBHOOK_KIND: &str = "webhook";
+
 /// The built-in `none` trigger's kind: a service with **no native trigger source** that
 /// fires **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. Shared with the `interactive` sibling, which
@@ -397,6 +403,9 @@ fn build_service_trigger(
         // file-log tee (ADR-0050).
         naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
         run_log: None,
+        // Hermetic: a `webhook` trigger here uses a detached source and never binds a
+        // socket (ADR-0055) — the same never-fire posture as `run_log: None`.
+        webhook_bind: false,
     };
     let built = factory(&service.trigger.settings, &ctx, process_groups)?;
     Ok(built.warnings)
@@ -1322,6 +1331,10 @@ fn build_service(
         // `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
+        // A `webhook` trigger binds its shared server only on the actual run path
+        // (`interactive` = `sink_for.is_some()`); the hermetic `validate`/`doctor` build
+        // reaches here with `sink_for: None` and must not bind (ADR-0055).
+        webhook_bind: interactive,
     };
     // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/

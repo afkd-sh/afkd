@@ -44,6 +44,12 @@ const WATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
 /// schedule and no settings; an empty block is valid and any key inside is rejected.
 const NONE_KEYS: &[&str] = &[];
 
+/// The settings keys a `webhook` trigger recognizes (ADR-0055): the secret `id` (the
+/// capability-URL path segment that both routes and authenticates the request) and the
+/// optional `listen` address the shared server binds. There is **no `token`/`secret`
+/// key** — the `id` *is* the secret; afkd generates nothing.
+const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
+
 /// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
 const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
@@ -278,6 +284,82 @@ pub fn watch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsErro
 /// candidate to suggest, so the rejection carries no "did you mean?" hint.
 pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
     settings.reject_unknown(NONE_KEYS)
+}
+
+/// A validated `webhook` trigger configuration (ADR-0055): a service fires when an
+/// authenticated inbound request for its `id` arrives.
+///
+/// The `id` is the **secret** (a capability URL): a request to the path carrying it
+/// fires the trigger, and it is compared constant-time by the system adapter. `listen`
+/// is the opaque `host:port` the shared server binds (config names no socket library —
+/// the default `127.0.0.1:8787` is applied by the adapter, not here). `id_line`/`listen_line`
+/// are carried so the app factory (which knows the service name) can attribute the
+/// weak-id warning and a bad-`listen` fault to a usable `path:line`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookConfig {
+    /// The capability-URL secret that routes and authenticates the request. Required,
+    /// non-empty.
+    pub id: String,
+    /// Source line of the `id` setting, for the weak-id warning's `location()`.
+    pub id_line: usize,
+    /// The opaque `host:port` the shared server binds (`None` ⇒ the adapter's default).
+    pub listen: Option<String>,
+    /// Source line of the `listen` setting (or the block line when absent), for a
+    /// bad-address fault's `location()`.
+    pub listen_line: usize,
+}
+
+impl WebhookConfig {
+    /// The floor below which an `id` is nudged as weak (ADR-0055). A capability URL's
+    /// only defense is the id's unguessability, so a short id is effectively an
+    /// unauthenticated trigger. 32 characters of random alphanumerics is ~190 bits —
+    /// comfortably infeasible to enumerate. Kept here beside the grammar so the app
+    /// factory that builds the warning does not re-encode the threshold (mirroring
+    /// [`WatchConfig::DEFAULT_DEBOUNCE`]).
+    pub const MIN_STRONG_ID_LEN: usize = 32;
+
+    /// Whether the configured `id` is short enough to nudge as weak (`< 32` chars).
+    /// Counts Unicode scalar values, not bytes, so a multi-byte id is judged by its
+    /// visible length.
+    pub fn is_weak_id(&self) -> bool {
+        self.id.chars().count() < Self::MIN_STRONG_ID_LEN
+    }
+}
+
+/// Validate a `webhook` trigger's settings into a [`WebhookConfig`], or report the first
+/// bad setting (ADR-0055). `id` is a **required** scalar and must be non-empty (an empty
+/// id would be an open door that any request fires); `listen` is an optional opaque
+/// `host:port` scalar the adapter parses. A short-but-non-empty id is **not** a fault —
+/// it still works — it earns the app factory's weak-id warning. **Hermetic**: no socket
+/// is touched (the bind and its default live in the system adapter).
+pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
+    settings.reject_unknown(WEBHOOK_KEYS)?;
+    let id = settings
+        .scalar("id")
+        .map_err(|_| {
+            bad(
+                "id",
+                settings.block_line(),
+                "setting `id` is required (the capability-URL secret that routes and \
+                 authenticates the request)"
+                    .to_string(),
+            )
+        })?
+        .to_string();
+    if id.is_empty() {
+        return Err(bad(
+            "id",
+            setting_line(settings, "id"),
+            "setting `id` must not be empty (an empty id is an open door any request fires)"
+                .to_string(),
+        ));
+    }
+    Ok(WebhookConfig {
+        id,
+        id_line: setting_line(settings, "id"),
+        listen: settings.opt_scalar("listen").map(str::to_string),
+        listen_line: setting_line(settings, "listen"),
+    })
 }
 
 /// Parse the optional `events` flag-list into [`EventKindToken`]s (absent ⇒ empty,
@@ -1370,6 +1452,79 @@ mod tests {
             "no candidate to suggest: {}",
             err.problem
         );
+    }
+
+    // --- webhook -----------------------------------------------------------
+
+    #[test]
+    fn webhook_reads_id_and_listen() {
+        let cfg = webhook_config(&tree(vec![
+            scalar("id", "s3cret-long-random-capability-url-value"),
+            scalar("listen", "127.0.0.1:9000"),
+        ]))
+        .expect("valid webhook");
+        assert_eq!(cfg.id, "s3cret-long-random-capability-url-value");
+        assert_eq!(cfg.listen.as_deref(), Some("127.0.0.1:9000"));
+    }
+
+    #[test]
+    fn webhook_defaults_listen_to_none() {
+        // Only `id` given: `listen` defaults to None (the adapter applies its default).
+        let cfg = webhook_config(&tree(vec![scalar(
+            "id",
+            "another-long-random-capability-url-string",
+        )]))
+        .expect("valid");
+        assert!(cfg.listen.is_none());
+    }
+
+    #[test]
+    fn webhook_requires_id() {
+        // An absent `id` faults at the block line (a webhook with no secret cannot fire).
+        let err = webhook_config(&tree(vec![scalar("listen", "127.0.0.1:8787")])).unwrap_err();
+        assert_eq!(err.key, "id");
+        assert!(err.problem.contains("required"), "{}", err.problem);
+    }
+
+    #[test]
+    fn webhook_rejects_an_empty_id() {
+        // An empty `id` is an open door any request fires: a fault, not a default.
+        let err = webhook_config(&tree(vec![scalar("id", "")])).unwrap_err();
+        assert_eq!(err.key, "id");
+        assert!(err.problem.contains("must not be empty"), "{}", err.problem);
+    }
+
+    #[test]
+    fn webhook_rejects_an_unknown_key() {
+        let err = webhook_config(&tree(vec![
+            scalar("id", "a-sufficiently-long-random-capability-url"),
+            scalar("idd", "x"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "idd");
+        assert!(err.problem.contains("did you mean `id`"), "{}", err.problem);
+    }
+
+    #[test]
+    fn webhook_flags_a_short_id_and_accepts_a_long_one() {
+        // A short (but non-empty) id still validates — it is not a fault — but reports
+        // `is_weak_id`. A 32+-char id is strong.
+        let weak = webhook_config(&tree(vec![scalar("id", "short-id")])).expect("valid");
+        assert!(weak.is_weak_id(), "an 8-char id is weak");
+        let strong = webhook_config(&tree(vec![scalar(
+            "id",
+            "0123456789abcdef0123456789abcdef", // 32 chars
+        )]))
+        .expect("valid");
+        assert!(!strong.is_weak_id(), "a 32-char id is strong");
+    }
+
+    #[test]
+    fn webhook_carries_the_id_line() {
+        // The `id` line is carried for the weak-id warning's location (the test helpers
+        // stamp line 5).
+        let cfg = webhook_config(&tree(vec![scalar("id", "short")])).expect("valid");
+        assert_eq!(cfg.id_line, 5);
     }
 
     #[test]

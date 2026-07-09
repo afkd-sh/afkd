@@ -318,6 +318,46 @@ trigger watch {
 }
 ```
 
+### `webhook`
+
+Fires when an **authenticated inbound HTTP request** arrives — the way to trigger a
+service from the outside on demand, exactly as `interval` fires on a timer. It is a
+**doorbell**: a valid request fires the service's `on_trigger` body and the request
+body is **ignored entirely**, so no external data ever reaches the agent.
+
+| Key      | Value              | Notes                                                     |
+|----------|--------------------|-----------------------------------------------------------|
+| `id`     | `"<secret>"`       | required, non-empty; **the secret** (see below)           |
+| `listen` | `"<host>:<port>"`  | address to bind; default `127.0.0.1:8787`                 |
+
+**Authentication — the `id` *is* the secret.** afkd generates nothing. A request to
+`POST /hook/<id>` (a `GET` works too) whose `<id>` matches the configured `id` fires
+the trigger; the id is compared in constant time and any non-match is a uniform `404`
+with no side effect. Security therefore rests entirely on the id being a long,
+unguessable, random string — a **capability URL**. An id shorter than 32 characters
+earns a `validate` warning, because a weak id is an unauthenticated trigger anyone who
+guesses the path can fire. Choose something like `openssl rand -hex 32`.
+
+**Exposure & TLS.** afkd binds **loopback only** (`127.0.0.1`) and speaks plain HTTP —
+put a reverse proxy (nginx/caddy) in front to terminate TLS and expose it publicly, so
+the secret path never crosses the network in cleartext. Configure the proxy **not to
+log** the request path for the hook location (e.g. nginx `access_log off;`), since the
+id travels in the URL. afkd itself logs no id.
+
+Services that share a `listen` address share one bound port (routed by `id`); naming
+different addresses gives each its own server.
+
+```conf
+service deploy {
+  trigger webhook {
+    id     "b7c1…64-random-hex-chars…9f2a"   # openssl rand -hex 32
+    listen "127.0.0.1:8787"
+  }
+  on_trigger { run_cmd "./deploy.sh" }
+}
+# fire it:  curl -X POST https://your-proxy.example/hook/b7c1…9f2a
+```
+
 ### `none`
 
 A service with **no native trigger source** — it never fires on a schedule or a

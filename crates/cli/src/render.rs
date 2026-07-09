@@ -447,6 +447,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     for line in monthly_overshoot_lines(warnings) {
         write_severity_line(out, &line)?;
     }
+    for line in weak_webhook_id_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
     if let Some(caveat) = deprecation_caveat(warnings) {
         write_severity_line(out, &caveat)?;
     }
@@ -613,6 +616,19 @@ pub(crate) fn monthly_overshoot_lines(warnings: &[ConfigWarning]) -> Vec<String>
                     | ConfigWarning::MonthlyOrdinalOvershoot { .. }
             )
         })
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each weak-webhook-id warning ([`ConfigWarning::WeakWebhookId`], ADR-0055) as a
+/// standalone `  ⚠ <message>` line (its own [`Display`] owns the wording, incl. the
+/// `→ use a random id of at least 32 characters` tail), for the warnings-only `✓` path.
+/// Empty for a config with no weak webhook id, so a config that raises none is
+/// byte-for-byte unchanged. Mirrors [`monthly_overshoot_lines`].
+pub(crate) fn weak_webhook_id_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::WeakWebhookId { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
