@@ -388,16 +388,11 @@ mod tests {
         text.lines().next().unwrap_or("").to_string()
     }
 
-    /// Poll a source for a bounded number of windows for a `Fired`, returning whether it
-    /// fired. Mirrors `fswatch::drain_for_create`.
+    /// Wait for the next delivery, returning whether it fired. `next_delivery` blocks
+    /// (internally polling `stop` every `STOP_POLL`) until a terminal outcome — a `Fired`
+    /// (the awaited request) or an `Interrupted` (stop/disconnect) — so one call suffices.
     fn drain_for_fire(source: &dyn WebhookSource, stop: &StopToken) -> bool {
-        for _ in 0..40 {
-            match source.next_delivery(stop) {
-                DeliveryOutcome::Fired => return true,
-                DeliveryOutcome::Interrupted => return false,
-            }
-        }
-        false
+        matches!(source.next_delivery(stop), DeliveryOutcome::Fired)
     }
 
     #[test]
@@ -460,17 +455,13 @@ mod tests {
         let (registry, addr, _sources) = bound(&["some-long-secret"]);
         let stop = StopToken::new();
         // Arm the server by driving one source in the background.
-        let (armer, source) = {
+        let armer = {
             let s = registry.register("armer-id-long-secret");
             let stop = stop.clone();
-            (
-                std::thread::spawn(move || {
-                    let _ = s.next_delivery(&stop);
-                }),
-                (),
-            )
+            std::thread::spawn(move || {
+                let _ = s.next_delivery(&stop);
+            })
         };
-        let _ = source;
         std::thread::sleep(Duration::from_millis(80));
         // A Content-Length beyond the cap is rejected before the id is matched.
         let status = raw_request(
