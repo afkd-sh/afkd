@@ -68,6 +68,20 @@ def current_branch():
     return head
 
 
+def commits_over_base(base):
+    """How many commits HEAD is ahead of `origin/<base>`, or None if that cannot be
+    determined (the base ref is not present locally). Used to refuse an empty PR."""
+    result = subprocess.run(
+        ["git", "rev-list", "--count", f"origin/{base}..HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    out = result.stdout.strip()
+    return int(out) if out.isdigit() else None
+
+
 def push_url(base, repo, token):
     """The token-authenticated push URL for `repo`. The token rides the URL; it is
     never echoed, and the scheme is taken from `base` (http vs https)."""
@@ -111,6 +125,23 @@ def main():
         sys.exit(2)
     title = args.title
 
+    # Reject a placeholder title. The agent must compose a real title for the change;
+    # the SKILL.md example is a fill-in, and copying it verbatim (or passing a generic
+    # stand-in / an un-replaced `‹…›` guillemet form) yields a uselessly-titled PR.
+    # Match case-insensitively on the stripped title so trivial variants are caught.
+    normalized = title.strip().casefold()
+    placeholder = (
+        normalized in {"your pr title", "pr title", "title", "your title", "<title>"}
+        or (normalized.startswith("‹") and normalized.endswith("›"))
+    )
+    if placeholder:
+        print(
+            f"open_pr.py: {title!r} is a placeholder, not a real PR title — pass a "
+            "concise summary of the actual change",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     # --- Credentials + repo: required, from the inherited environment. Name what
     #     is missing so the config author knows which var to wire (ADR-0023). ---
     token = os.environ.get("GITEA_TOKEN")
@@ -141,6 +172,18 @@ def main():
         )
         sys.exit(1)
     pr_base = os.environ.get("GITEA_PR_BASE") or "main"
+
+    # Refuse an empty PR: if HEAD carries no commits over the base, opening a PR only
+    # creates a 0-commit, un-mergeable placeholder — the symptom of commits landing on
+    # a branch that is not HEAD. Only refuse when we can positively determine 0; an
+    # unresolvable base ref returns None and is left to the API to judge.
+    if commits_over_base(pr_base) == 0:
+        print(
+            f"open_pr.py: HEAD has no commits over origin/{pr_base} — refusing to open "
+            "an empty pull request (commit the change on this branch first)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # --- Push the branch over HTTP(S) with token auth. The token rides the push
     #     URL; --quiet keeps it off the normal output, and the URL is not echoed,

@@ -74,15 +74,23 @@ rejected by the server and surfaces as a non-zero exit.
 ## Open a pull request
 
 Once you have committed your changes on a branch, run the bundled helper, passing
-the PR title as its single argument:
+the PR title as its single argument. **Compose a real, specific title for the
+change you made** — the `‹…›` below is a fill-in you MUST replace, not a value to
+copy. A concise imperative summary of the diff works best (e.g.
+`"Make admin users table its own scroll container"`):
 
-!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/open_pr.py" "your PR title"`
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/open_pr.py" "‹one-line summary of your change›"`
 
 It pushes the current branch to the origin remote (token-authenticated) and opens
 a pull request against the base branch, embedding a `Closes #N` line in the body
 when the originating issue number is known, so merging the PR auto-closes it. On
 success it prints the new PR's number and URL (`opened pull request #N … : <url>`) —
 use them to reference the PR (its `#N` or URL) in a follow-up comment on the issue.
+
+It **refuses** two mistakes rather than opening a broken PR: a placeholder title
+(`your PR title`, `title`, an un-replaced `‹…›`, …) exits non-zero asking for a real
+one, and a branch with **no commits over the base** exits non-zero — open a PR only
+after you have actually committed the change.
 
 ## Required environment
 
