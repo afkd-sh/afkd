@@ -36,7 +36,9 @@
 
 use std::collections::HashSet;
 
-use afkd_config::{semantically_eq, Config, ConfigLoader, MemoryLoader};
+use afkd_config::{
+    semantically_eq, variant_name, AgentOverride, Config, ConfigLoader, MemoryLoader, Step,
+};
 
 use super::{effective_def, reconcile, ConfigOfRecord, Reconcile};
 
@@ -340,6 +342,116 @@ fn a_typed_duration_respelled_drifts_nothing() {
     // *opaque* trigger settings are the documented residual: see the module docs on
     // `EffectiveDef`.)
     assert_formatting_only(A1, &A1.replace("timeout 1m", "timeout 60s"));
+}
+
+/// The subject of the skills rows: one service reaching `coder` through a retuning
+/// call-site override, so *both* skill lists the model carries — `Agent.skills` and
+/// `AgentOverride.skills` — are in the service's closure and each can be moved alone.
+fn skills_src(definition: &str, call_site: &str) -> String {
+    format!(
+        "agent coder {{ worker claude {{ skills {definition}; model opus; effort high }} }}\n\
+         service a {{\n  trigger none\n  run {{ run_agent coder {{ worker {{ skills {call_site} }} }} }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_reordered_skills_list_never_drifts() {
+    // Skill order is not semantic (ADR-0017 §3): resolve → link → grant is
+    // order-independent and shadowing is by search-root precedence, not list position.
+    // `StripSpans` sorts the list before the reload compares it, so a resorted list is a
+    // formatting-only edit — the definition's list and the override's alike.
+    let src = skills_src("one two", "one two");
+    assert_formatting_only(&src, &skills_src("two one", "one two"));
+    assert_formatting_only(&src, &skills_src("one two", "two one"));
+    assert_formatting_only(&src, &skills_src("two one", "two one"));
+
+    // Sorted, not ignored: a skill added or dropped is a real change to a reached agent.
+    assert_eq!(
+        drift(&src, &skills_src("one two three", "one two")),
+        names(&["a"]),
+        "a skill added to the definition drifts"
+    );
+    assert_eq!(
+        drift(&src, &skills_src("one two", "one")),
+        names(&["a"]),
+        "a skill dropped from the override drifts"
+    );
+}
+
+#[test]
+fn drift_and_variant_name_agree_on_the_skills_axis() {
+    // **Acceptance: the two notions of "the same agent" agree.** `reconcile` compares
+    // span-stripped `EffectiveDef`s; the variant registry mints a name by hashing the
+    // override. Step 7/8 sorts `skills` on both sides, and sorting only one would split
+    // the notion in two — the reload reporting no change while a different agent is
+    // registered. So the biconditional is asserted, not the two halves separately.
+    //
+    // **The table's rows are load-bearing, and the claim holds only on the skills axis.**
+    // The biconditional is *false* for overrides in general: `prompt` survives stripping
+    // (so it drifts) but is deliberately never hashed by `variant_name` — it rides the
+    // step, not the agent — so two prompt-only calls are drift-with-the-same-name. The
+    // table stays sound because it carries exactly **one** non-retuning row: every pair
+    // that row forms differs on both sides (base name vs `coder#…`), while every other
+    // pair differs only in its skills. A second non-retuning row (a bare `run_agent
+    // coder`, a second prompt) would make this test red through no fault of the code.
+    let over_src = |over: &str| {
+        format!(
+            "agent coder {{ worker claude {{ skills a b; model opus }} }}\nservice s {{ trigger none; run {{ run_agent coder{over} }} }}\n"
+        )
+    };
+    // The `AgentOverride` the loaded service's single `run_agent` step carries: both
+    // notions read the *same* parsed override, so no hand-built one can drift from the DSL.
+    let over_of = |cfg: &Config| -> AgentOverride {
+        let Step::RunAgent { over, .. } = &cfg.services[0].on_trigger[0] else {
+            panic!("the fixture's only step is a `run_agent`");
+        };
+        over.clone()
+    };
+
+    let overrides = [
+        " { prompt \"go\" }",
+        " { worker { skills a } }",
+        " { worker { skills a b } }",
+        " { worker { skills b a } }",
+        " { worker { skills a b c } }",
+        " { worker { skills a c b } }",
+        " { worker { skills b a c } }",
+        " { worker { skills b c a } }",
+        " { worker { skills c a b } }",
+        " { worker { skills c b a } }",
+    ];
+    let loaded: Vec<Config> = overrides.iter().map(|o| load_src(&over_src(o))).collect();
+
+    let (mut agreed_same, mut agreed_different) = (0usize, 0usize);
+    for (i, a) in loaded.iter().enumerate() {
+        for (j, b) in loaded.iter().enumerate() {
+            let no_drift = drift_between(a, b).is_empty();
+            let same_name =
+                variant_name("coder", &over_of(a)) == variant_name("coder", &over_of(b));
+            assert_eq!(
+                no_drift, same_name,
+                "`{}` vs `{}`: no drift is {no_drift}, same variant_name is {same_name}",
+                overrides[i], overrides[j]
+            );
+            if i != j {
+                *(if no_drift {
+                    &mut agreed_same
+                } else {
+                    &mut agreed_different
+                }) += 1;
+            }
+        }
+    }
+    // Non-vacuity: the matrix holds both answers off the diagonal. Its equivalence classes
+    // are the prompt-only row, `[a]`, the two permutations of `[a, b]`, and the six of
+    // `[a, b, c]`; a class of size `n` contributes `n * (n - 1)` agreeing ordered pairs,
+    // and every pair across two classes is a real change.
+    let ordered_pairs_within: usize = [1usize, 1, 2, 6].iter().map(|n| n * (n - 1)).sum();
+    assert_eq!(
+        agreed_same, ordered_pairs_within,
+        "the permutation rows must agree"
+    );
+    assert!(agreed_different > 0, "the changed rows must disagree");
 }
 
 // --- Axis 2: semantic edits inside the service block MUST drift -------------
@@ -743,17 +855,12 @@ fn an_opaque_setting_respelled_still_drifts() {
 }
 
 #[test]
-fn a_reordered_list_or_settings_block_still_drifts() {
-    // RESIDUAL (accepted): no vec is canonicalized. `SettingsTree` entry order is
-    // documented as *meaningful* (a lifecycle sequence), so it must drift; an agent's
-    // `skills` order probably is not, but the same ordered `Vec<String>` backs it and
-    // `variant_name` hashes it in order, so reordering is not free to make invisible.
+fn a_reordered_settings_block_still_drifts() {
+    // RESIDUAL (accepted): a `SettingsTree`'s entry order is documented as *meaningful*
+    // (a lifecycle sequence), so it must drift. The list `StripSpans` does canonicalize
+    // is an agent's `skills`, whose order is documented as meaningless — that half of
+    // this row retired to `a_reordered_skills_list_never_drifts`.
     let src = "agent coder { worker claude { skills one two; model opus; effort high } }\nservice a { trigger none; run { run_agent coder } }\n";
-    assert_eq!(
-        drift(src, &src.replace("skills one two", "skills two one")),
-        names(&["a"]),
-        "a reordered skills list drifts"
-    );
     assert_eq!(
         drift(
             src,
@@ -831,8 +938,11 @@ mod gen {
     pub const WORKER_KINDS: [&str; 2] = ["claude", "test-worker"];
 
     /// The skill pool, one wider than the longest list [`normalize`] leaves on an agent, so
-    /// `skill_added` always has somewhere to go.
-    pub const SKILLS: [&str; 3] = ["sk0", "sk1", "sk2"];
+    /// `skill_added` always has somewhere to go. Four, so the lists it leaves are two *or
+    /// three* long: `skill_reordered`'s `swap(0, 1)` must be shown to be a reorder rather
+    /// than a reverse. `props::arb_agent` draws up to pool-many indices, and `normalize`
+    /// clamps.
+    pub const SKILLS: [&str; 4] = ["sk0", "sk1", "sk2", "sk3"];
 
     /// A body text no generated step ever spells, so appending it is always an edit.
     pub const MARKER: &str = "mutation-marker";
@@ -1056,15 +1166,17 @@ mod gen {
     ///
     /// 1. at least two sandboxes, so `sandbox_key` has somewhere else to point;
     /// 2. at least one `env` binding per service, so `env_value`/`env_removed` bite;
-    /// 3. between one and `SKILLS.len() - 1` skills per agent, so `skill_removed` has one to
-    ///    drop and `skill_added` a pool index to add;
+    /// 3. between two and `SKILLS.len() - 1` skills per agent, so `skill_removed` has one to
+    ///    drop, `skill_added` a pool index to add, and `skill_reordered` two entries to swap
+    ///    — the list is padded up with the smallest free pool indices. Two is what makes
+    ///    `skill_reordered` a guaranteed edit;
     /// 4. every service body ends with the [`TAIL`] leaf, so it is at least two steps long,
     ///    its last two steps differ, and `step_deleted` can never empty a `run` block.
     ///
-    /// Each invariant narrows the drawn shape — the one-sandbox, no-`env` and no-`skills`
-    /// services and agents are no longer generated — and each lost shape reappears as a
-    /// *mutated* config (`env_removed` empties a block, `skill_removed` a list). That is the
-    /// price of op totality, paid deliberately.
+    /// Each invariant narrows the drawn shape — the one-sandbox, no-`env`, no-`skills` and
+    /// one-skill services and agents are no longer generated — and each lost shape reappears
+    /// as a *mutated* config (`env_removed` empties a block, `skill_removed` pops a list to
+    /// one). That is the price of op totality, paid deliberately.
     ///
     /// The workflow call graph is left **unconstrained**: `wf<i>` may call any `wf<j>`,
     /// itself included, so the generator reaches cycles and diamonds. Nothing downstream
@@ -1105,16 +1217,24 @@ mod gen {
         for ag in &mut cfg.agents {
             ag.worker_kind %= WORKER_KINDS.len();
             ag.timeout %= TIMEOUTS.len();
-            // Invariant 3: a sorted, deduped list that is neither empty nor the whole pool.
+            // Invariant 3: a sorted, deduped list of two..=`SKILLS.len() - 1` entries —
+            // never the whole pool, so `skill_added` keeps a free index, and never shorter
+            // than the pair `skill_reordered` swaps.
             for sk in &mut ag.skills {
                 *sk %= SKILLS.len();
             }
             ag.skills.sort_unstable();
             ag.skills.dedup();
             ag.skills.truncate(SKILLS.len() - 1);
-            if ag.skills.is_empty() {
-                ag.skills.push(0);
+            for free in 0..SKILLS.len() {
+                if ag.skills.len() >= 2 {
+                    break;
+                }
+                if !ag.skills.contains(&free) {
+                    ag.skills.push(free);
+                }
             }
+            ag.skills.sort_unstable();
             cref(&mut ag.const_ref);
         }
         let base = || {
@@ -1780,17 +1900,18 @@ mod gen {
         pub const AGENT_WORKER_KIND: &str = "agent_worker_kind";
         pub const SKILL_ADDED: &str = "skill_added";
         pub const SKILL_REMOVED: &str = "skill_removed";
+        pub const SKILL_REORDERED: &str = "skill_reordered";
     }
 
     /// Every op, in [`Mutation::all_ops`] order.
     ///
     /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
     /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
-    /// expected **≈53 times** (`1024 / 19 = 53.9` — an expectation per run, not a guarantee).
+    /// expected **≈51 times** (`1024 / 20 = 51.2` — an expectation per run, not a guarantee).
     /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
     /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub const OPS: [&str; 19] = [
+    pub const OPS: [&str; 20] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -1810,9 +1931,11 @@ mod gen {
         ops::AGENT_WORKER_KIND,
         ops::SKILL_ADDED,
         ops::SKILL_REMOVED,
+        ops::SKILL_REORDERED,
     ];
 
-    /// One semantic edit to exactly one node of the graph.
+    /// One edit to exactly one node of the graph. Every op changes the *source*; all but
+    /// [`Mutation::SkillReordered`] change its *meaning* too.
     ///
     /// The enum **is** the anti-false-negative net: P2 can only catch drift an op knows how
     /// to introduce. Which model field each op moves — and which fields no op moves, with
@@ -1841,14 +1964,15 @@ mod gen {
         StepReordered(usize),
         StepDeleted(usize),
 
-        // An agent's typed core fields. Deliberately **no** `skill_reordered`: step 7/8
-        // changes what reordering a `skills` list means, and would have to delete the row
-        // an op here would assert (`a_reordered_list_or_settings_block_still_drifts` is the
-        // example half it owns).
+        // An agent's typed core fields.
         AgentTimeout(usize),
         AgentWorkerKind(usize),
         SkillAdded(usize),
         SkillRemoved(usize),
+        /// The one op that is a *byte* edit and not a semantic one: skill order is not
+        /// semantic (ADR-0017 §3), so this drifts **nothing**, whatever reaches the agent.
+        /// It is the randomized half of `super::drift_and_variant_name_agree_on_the_skills_axis`.
+        SkillReordered(usize),
     }
 
     impl Mutation {
@@ -1876,6 +2000,7 @@ mod gen {
                 Mutation::AgentWorkerKind(_) => ops::AGENT_WORKER_KIND,
                 Mutation::SkillAdded(_) => ops::SKILL_ADDED,
                 Mutation::SkillRemoved(_) => ops::SKILL_REMOVED,
+                Mutation::SkillReordered(_) => ops::SKILL_REORDERED,
             }
         }
 
@@ -1903,6 +2028,7 @@ mod gen {
                 Mutation::AgentWorkerKind(i),
                 Mutation::SkillAdded(i),
                 Mutation::SkillRemoved(i),
+                Mutation::SkillReordered(i),
             ]
         }
 
@@ -1930,7 +2056,8 @@ mod gen {
                 | Mutation::AgentTimeout(i)
                 | Mutation::AgentWorkerKind(i)
                 | Mutation::SkillAdded(i)
-                | Mutation::SkillRemoved(i) => *i %= agents,
+                | Mutation::SkillRemoved(i)
+                | Mutation::SkillReordered(i) => *i %= agents,
                 Mutation::WorkflowBody(i) => *i %= cfg.workflows.len(),
                 Mutation::SandboxPolicy(i) => *i %= cfg.sandboxes.len(),
                 Mutation::ConstValue(i) => *i %= cfg.consts.len(),
@@ -1938,9 +2065,10 @@ mod gen {
         }
 
         /// Apply the edit, returning the mutated graph. Every arm is guaranteed to change
-        /// the node (a distinct `network`, a marker command, a suffixed value) — on any graph
-        /// [`normalize`] has seen, which is what its four invariants buy and what
-        /// `props::every_mutation_op_actually_edits_the_config` proves.
+        /// the rendered node (a distinct `network`, a marker command, a suffixed value, a
+        /// swapped pair) — on any graph [`normalize`] has seen, which is what its four
+        /// invariants buy and what `props::every_mutation_op_actually_edits_the_config`
+        /// proves, along with which of the edits are *semantic*.
         pub fn apply(&self, cfg: &GenConfig) -> GenConfig {
             let mut out = cfg.clone();
             let marker = GenStep::Leaf(GenLeaf::Cmd {
@@ -2021,12 +2149,17 @@ mod gen {
                 Mutation::SkillRemoved(i) => {
                     out.agents[i].skills.pop();
                 }
+                // Invariant 3 leaves at least two entries, and they are deduped, so the
+                // two swapped are distinct: the *source* always changes. Its *meaning*
+                // never does, which is what makes this op the odd one out below.
+                Mutation::SkillReordered(i) => out.agents[i].skills.swap(0, 1),
             }
             out
         }
 
         /// The services this edit must mark **`changed`**, from the generated graph alone:
-        /// the ones whose closure contains the mutated node. Answers *does the definition
+        /// the ones whose closure contains the mutated node — none, for the one op that
+        /// rewrites bytes without moving the definition. Answers *does the definition
         /// differ*; [`Mutation::expect_stale`] answers *would the running instance behave
         /// differently*.
         ///
@@ -2057,6 +2190,10 @@ mod gen {
                 | Mutation::AgentWorkerKind(i)
                 | Mutation::SkillAdded(i)
                 | Mutation::SkillRemoved(i) => hits(&|r| r.agents.contains(&i)),
+                // Not a definition change at all: `StripSpans` sorts a `skills` list
+                // before the comparison, so no service drifts — not even the ones that
+                // reach the agent (ADR-0017 §3).
+                Mutation::SkillReordered(_) => vec![],
                 Mutation::WorkflowBody(i) => hits(&|r| r.workflows.contains(&i)),
                 Mutation::SandboxPolicy(i) => hits(&|r| r.sandboxes.contains(&i)),
                 Mutation::ConstValue(i) => hits(&|r| r.consts.contains(&i)),
@@ -2064,8 +2201,9 @@ mod gen {
         }
 
         /// The services this edit must mark **`stale`** when they are running: the ones whose
-        /// *running instance* would behave differently. Every op but one moves a field a live
-        /// instance observes, so `expect_stale == expect` for them.
+        /// *running instance* would behave differently. Every op that moves the definition at
+        /// all moves a field a live instance observes — but one — so `expect_stale == expect`
+        /// for every other op, `skill_reordered`'s empty set included.
         ///
         /// Exhaustive, with no `_` arm — like [`Mutation::name`] and [`Mutation::normalize`] —
         /// so a new op does not compile until its author has decided whether the field it moves
@@ -2093,7 +2231,8 @@ mod gen {
                 | Mutation::AgentTimeout(_)
                 | Mutation::AgentWorkerKind(_)
                 | Mutation::SkillAdded(_)
-                | Mutation::SkillRemoved(_) => self.expect(cfg),
+                | Mutation::SkillRemoved(_)
+                | Mutation::SkillReordered(_) => self.expect(cfg),
             }
         }
     }
@@ -2426,7 +2565,10 @@ mod surface {
             excused(line, SPAN),
             by(worker_kind, &[ops::AGENT_WORKER_KIND]),
             by(timeout, &[ops::AGENT_TIMEOUT]),
-            by(skills, &[ops::SKILL_ADDED, ops::SKILL_REMOVED]),
+            by(
+                skills,
+                &[ops::SKILL_ADDED, ops::SKILL_REMOVED, ops::SKILL_REORDERED],
+            ),
             by(settings, &[ops::AGENT_SETTING]),
         ]
     }
@@ -2710,7 +2852,11 @@ mod props {
         (
             0..gen::WORKER_KINDS.len(),
             0..gen::TIMEOUTS.len(),
-            prop::collection::vec(0..gen::SKILLS.len(), 0..3),
+            // Draw up to pool-many indices and let `normalize` clamp: dedup leaves 0..=4
+            // distinct, `truncate(SKILLS.len() - 1)` bites on the all-four draw, and the
+            // pad lifts a short draw to two. Emitted lists are 2..=3 long. A narrower draw
+            // would pin every generated list at the pad's length, whatever the pool size.
+            prop::collection::vec(0..gen::SKILLS.len(), 0..=gen::SKILLS.len()),
             word(),
             proptest::option::of(IDX),
         )
@@ -2718,7 +2864,7 @@ mod props {
                 |(worker_kind, timeout, skills, model, const_ref)| GenAgent {
                     worker_kind,
                     timeout,
-                    // `normalize` sorts, dedups, and leaves a pool index free.
+                    // `normalize` sorts, dedups, pads to two, and leaves a pool index free.
                     skills,
                     model,
                     const_ref,
@@ -2867,11 +3013,11 @@ mod props {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
-    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 19 arms: **uniform** by
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 20 arms: **uniform** by
     /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
     ///
-    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈53 draws per op** at the
-    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 19 = 53.9`), an expectation each
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈51 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 20 = 51.2`), an expectation each
     /// run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
@@ -2912,14 +3058,17 @@ mod props {
                 GenAgent {
                     worker_kind: 0,
                     timeout: 0,
-                    skills: vec![0],
+                    // Invariant 3's two..=three, written out rather than left to
+                    // `normalize`'s repair: the deterministic style tests assert a value
+                    // someone chose.
+                    skills: vec![0, 1],
                     model: "opus".into(),
                     const_ref: None,
                 },
                 GenAgent {
                     worker_kind: 1,
                     timeout: 2,
-                    skills: vec![0, 1],
+                    skills: vec![0, 1, 2],
                     model: "unused".into(),
                     const_ref: Some(1),
                 },
@@ -3054,10 +3203,10 @@ mod props {
         assert_eq!(first.services[1].trigger.kind, "watch");
         assert_eq!(first.services[1].env.len(), 1);
         assert!(!first.services[1].autostart);
-        assert_eq!(first.agents[0].skills, ["sk0"]);
+        assert_eq!(first.agents[0].skills, ["sk0", "sk1"]);
         assert_eq!(first.agents[1].worker_kind, "test-worker");
         assert_eq!(first.agents[1].timeout, std::time::Duration::from_secs(180));
-        assert_eq!(first.agents[1].skills, ["sk0", "sk1"]);
+        assert_eq!(first.agents[1].skills, ["sk0", "sk1", "sk2"]);
         assert_eq!(gen::reach_of(&cfg, 0).workflows.len(), 2);
         assert!(gen::has_workflow_cycle(&cfg));
         assert_eq!(census(&first), EMITTED.iter().copied().collect());
@@ -3133,6 +3282,29 @@ mod props {
                 "`Files::Split` emitted an empty include"
             );
         }
+    }
+
+    /// **Acceptance: invariant 3's shape is what its doc claims.** `gen::normalize` promises
+    /// every agent two..=`SKILLS.len() - 1` skills, and three ops lean on it: `skill_added`
+    /// needs a free pool index, `skill_removed` a skill to drop, `skill_reordered` two
+    /// distinct entries to swap. `every_mutation_op_actually_edits_the_config` proves those
+    /// three are total; this proves the *range* is not degenerate, which is the claim the
+    /// pool size and `arb_agent`'s draw were widened to make true.
+    ///
+    /// Both ends must occur. A list pinned at the pad's length of two would leave
+    /// `truncate(SKILLS.len() - 1)` dead code and `skill_reordered` a `swap` that has only
+    /// ever run on a two-element list — a *reverse*, never shown to be a reorder.
+    #[test]
+    fn generated_agents_carry_two_or_three_skills() {
+        let lengths: BTreeSet<usize> = samples(64)
+            .iter()
+            .flat_map(|cfg| cfg.agents.iter().map(|ag| ag.skills.len()))
+            .collect();
+        assert_eq!(
+            lengths,
+            (2..gen::SKILLS.len()).collect(),
+            "invariant 3 must emit both a two- and a three-skill agent, and nothing else"
+        );
     }
 
     /// **Acceptance: the call graph loops, and the oracle survives it.** `reach_of` is
@@ -3480,11 +3652,12 @@ mod props {
     /// strategy never draws, and an op drawn without being listed.
     ///
     /// Then the *distribution*, because set equality alone would pass on an op drawn once in
-    /// 1024. The ≈53 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// 1024. The ≈51 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
     /// uniform, so no op may fall below half the expected count or rise above double it. The
-    /// band is wide on purpose: the exact counts (44…70 today) belong to
+    /// band is wide on purpose: the exact counts (42…62 today) belong to
     /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
-    /// that backs the number.
+    /// that backs the number. Widening `OPS` re-centres the band *and* shifts those counts —
+    /// they are measured, never extrapolated from the new divisor.
     #[test]
     fn every_mutation_op_is_drawn() {
         let mut runner = TestRunner::deterministic();
@@ -3507,7 +3680,7 @@ mod props {
     }
 
     /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
-    /// must agree (`arb_mutation` indexes one by the other), and the ≈53 written on both
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈51 written on both
     /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
     ///
     /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
@@ -3521,23 +3694,31 @@ mod props {
             gen::OPS,
             "`all_ops` must list every op, in `OPS` order"
         );
-        assert_eq!(gen::OPS.len(), 19);
-        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 53);
+        assert_eq!(gen::OPS.len(), 20);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 51);
     }
 
     /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm
-    /// changes the node, and two of the new ops are one invariant away from degenerating:
-    /// `step_reordered`'s `swap` is a no-op on two identical adjacent steps, and
-    /// `skill_added`'s "smallest absent pool index" is a no-op on a full list. `gen::normalize`'s
-    /// tail-step and skills invariants are what make them total; this proves the invariants
-    /// hold on the graphs the generator actually builds, rather than asserting them in a
-    /// comment.
+    /// changes the node, and three of the newer ops are one invariant away from degenerating:
+    /// `step_reordered`'s `swap` is a no-op on two identical adjacent steps, `skill_added`'s
+    /// "smallest absent pool index" is a no-op on a full list, and `skill_reordered`'s
+    /// `swap(0, 1)` is a no-op on a list shorter than two. `gen::normalize`'s tail-step and
+    /// skills invariants are what make them total; this proves the invariants hold on the
+    /// graphs the generator actually builds, rather than asserting them in a comment.
     ///
-    /// The second assertion is the stronger one, and `const_value` is exempt from it **by
-    /// name**: its effect on the model is *conditional on a reference existing*. `Config` has
-    /// no `consts` field — a const is substituted into its reference sites at load and then
-    /// vanishes — while `arb_config` draws consts and references independently, so it readily
-    /// yields an unreferenced one, whose mutation loads to a semantically identical config.
+    /// The second assertion is the stronger one, and it splits three ways.
+    ///
+    /// `const_value` is exempt **by name**: its effect on the model is *conditional on a
+    /// reference existing*. `Config` has no `consts` field — a const is substituted into its
+    /// reference sites at load and then vanishes — while `arb_config` draws consts and
+    /// references independently, so it readily yields an unreferenced one, whose mutation
+    /// loads to a semantically identical config.
+    ///
+    /// `skill_reordered` **inverts** it rather than being exempted: skill order is not
+    /// semantic (ADR-0017 §3), so the mutated source must load to a semantically *identical*
+    /// config. Paired with the `assert_ne!` above — different bytes, same meaning — that is
+    /// step 7/8's thesis, asserted on the mutation alphabet rather than on one fixture.
+    ///
     /// Every other op edits a service, agent, workflow or sandbox **definition**, which
     /// survives into `Config` whether or not anything reaches it, so every other op is
     /// unconditional.
@@ -3561,11 +3742,16 @@ mod props {
 
                     // …and the mutated source still loads.
                     let reloaded = load_rendered(&render(&mutated, &style));
-                    if name != gen::ops::CONST_VALUE {
-                        assert!(
+                    match name {
+                        gen::ops::SKILL_REORDERED => assert!(
+                            semantically_eq(&loaded, &reloaded),
+                            "`{name}` loaded to a semantically *different* config:\n{edited}"
+                        ),
+                        gen::ops::CONST_VALUE => {}
+                        _ => assert!(
                             !semantically_eq(&loaded, &reloaded),
                             "`{name}` loaded to a semantically identical config:\n{edited}"
-                        );
+                        ),
                     }
                 }
             }
@@ -3852,7 +4038,7 @@ mod props {
         /// running (reload 1, which stashes its effective def), then pasted back (reload 2).
         ///
         /// Pasted back **verbatim** — under a different style, so the comparison is the
-        /// span-blind one — it drifts nothing. Pasted back with **any** of the 19 mutation
+        /// span-blind one — it drifts nothing. Pasted back with **any** of the 20 mutation
         /// ops applied to the graph, it drifts by the *same oracle a replaced service obeys*:
         /// `expect`/`expect_stale`, computed from the generated graph and never from
         /// `effective_def`. So the adopt path inherits `autostart`'s carve-out, the sandbox

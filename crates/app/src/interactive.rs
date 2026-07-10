@@ -2640,7 +2640,7 @@ const REPO "/repo"
 
 agent shared {
   timeout 1m
-  worker claude { model "@{MODEL}" }
+  worker claude { model "@{MODEL}"; skills code/review git/commit }
 }
 
 workflow helper {
@@ -2746,6 +2746,56 @@ service beta {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(stale, vec!["alpha"], "only the agent's reader is stale");
+    }
+
+    #[test]
+    fn reload_after_reordering_a_shared_agents_skills_stales_nothing_end_to_end() {
+        // ADR-0017 §3, through the same real `reload_now` seam: a **reordered** `skills`
+        // list on the agent `alpha` reaches is not a change. Skill order is not semantic —
+        // resolve → link → grant is order-independent and shadowing is by search-root
+        // precedence — so `StripSpans` sorts the list before the comparison and
+        // `variant_name` before it hashes. This is the observable half of that: had only
+        // one of the two sorted, the reload would say "unchanged" here while the variant
+        // registry minted a different agent.
+        //
+        // The sibling above (`…_editing_a_shared_agent_…`) edits the same block's `model`
+        // and stales `alpha`, so this row cannot pass by the fixture being unreachable.
+        let (path, mut model, cor, groups) = reload_setup_files(
+            "reload-skill-order-lock",
+            LOCK_ROOT,
+            &[("services.conf", LOCK_SERVICES)],
+        );
+        mark_running(&mut model, &["alpha", "beta"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        let reordered = LOCK_ROOT.replace(
+            "skills code/review git/commit",
+            "skills git/commit code/review",
+        );
+        assert_ne!(reordered, LOCK_ROOT, "the fixture does not actually differ");
+        std::fs::write(&path, &reordered).unwrap();
+
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            Some("Config unchanged"),
+            "a reordered skills list is not a change"
+        );
+        assert_eq!(classify(&rx), (0, 0, 0), "nothing running is touched");
+        assert!(
+            model.cards.iter().all(|c| !c.stale),
+            "a reordered skills list marked a card stale"
+        );
     }
 
     #[test]

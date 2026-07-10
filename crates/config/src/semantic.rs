@@ -7,14 +7,21 @@
 //! same?"*. Inserting one comment at the top of a file makes every definition below
 //! it compare unequal.
 //!
-//! [`StripSpans`] erases those fields, leaving only semantic content, and
-//! [`semantically_eq`] compares two values with the spans erased. The reload path
-//! uses this to decide whether a running service must be restarted to pick up the
-//! file: a comment, a reflow, or a blank line must never earn that cost.
+//! [`StripSpans`] reduces a value to its **canonical semantic form** — it erases those
+//! fields, and it sorts the lists whose order carries no meaning — and
+//! [`semantically_eq`] compares two values so reduced. The reload path uses this to
+//! decide whether a running service must be restarted to pick up the file: a comment, a
+//! reflow, a blank line, or a resorted `skills` list must never earn that cost.
 //!
 //! [`SettingsTree`] already reaches for this notion (it hand-writes `PartialEq` to
 //! exclude `block_line`) and so does `hash_settings` (it ignores entry lines); this
 //! module is the same idea made total and applied to the whole model.
+//!
+//! An ordered field is canonicalized here only when its order is *documented* as
+//! meaningless. `Agent.skills` is (ADR-0017 §3: resolve → link → grant is
+//! order-independent, and shadowing is decided by search-root precedence, not list
+//! position); a [`SettingsTree`]'s entries are **not** — they are a lifecycle sequence —
+//! and neither is a body's step list.
 //!
 //! Stripping is **lossy and one-way**: a stripped value is only ever compared, never
 //! rendered in a diagnostic.
@@ -35,16 +42,17 @@ use crate::model::{
 };
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 
-/// Erase every source-span field (line numbers, source-file paths) from a value,
-/// leaving its semantic content behind.
+/// Reduce a value to its canonical semantic form: erase every source-span field (line
+/// numbers, source-file paths), and sort every list whose order is not semantic (today,
+/// exactly the two `skills` lists — see the module docs). What is left is the content.
 ///
 /// Implemented for every type reachable from [`Config`]. See the module docs for the
 /// exhaustiveness contract each impl upholds.
 pub trait StripSpans {
-    /// Erase this value's spans in place. Idempotent.
+    /// Canonicalize this value in place. Idempotent (sorting a sorted list is a no-op).
     fn strip_spans(&mut self);
 
-    /// Erase this value's spans and return it — the by-value form, for call sites
+    /// Canonicalize this value and return it — the by-value form, for call sites
     /// that own a clone.
     fn stripped(mut self) -> Self
     where
@@ -155,10 +163,13 @@ impl StripSpans for Agent {
             line,
             worker_kind: _,
             timeout: _,
-            skills: _,
+            skills,
             settings,
         } = self;
         *line = 0;
+        // Not a span: skill order is not semantic (ADR-0017 §3), so it is sorted out of
+        // the comparison. Duplicates are kept — `skills a a` is a different list.
+        skills.sort();
         settings.strip_spans();
     }
 }
@@ -207,10 +218,16 @@ impl StripSpans for AgentOverride {
         let AgentOverride {
             prompt,
             timeout: _,
-            skills: _,
+            skills,
             worker,
         } = self;
         prompt.strip_spans();
+        // As `StripSpans for Agent`, and inside the `Option`: `None` (inherit the
+        // definition's list) and `Some([])` (clear it) are different overrides.
+        // `variant_name` folds the same order out of the same list.
+        if let Some(list) = skills {
+            list.sort();
+        }
         worker.strip_spans();
     }
 }
@@ -341,10 +358,10 @@ impl StripSpans for SettingsValue {
 
 #[cfg(test)]
 mod tests {
-    //! Per-type: the span fields are zeroed and nothing else moves. Plus a
-    //! Debug-scan backstop over a kitchen-sink config, which catches the one mistake
-    //! the exhaustiveness contract cannot: an arm that binds a new span field and
-    //! then forgets to zero it.
+    //! Per-type: the span fields are zeroed and nothing but an order-insensitive list
+    //! moves. Plus a Debug-scan backstop over a kitchen-sink config, which catches the
+    //! one mistake the exhaustiveness contract cannot: an arm that binds a new span
+    //! field and then forgets to zero it.
 
     use super::*;
     use crate::loader::MemoryLoader;
@@ -455,7 +472,8 @@ mod tests {
         assert!(semantically_eq(&plain, &commented));
     }
 
-    /// A real edit still compares unequal: stripping erases spans, not content.
+    /// A real edit still compares unequal: stripping erases spans and canonicalizes
+    /// order-insensitive content, never content itself.
     #[test]
     fn a_real_edit_is_not_semantically_equal() {
         let before = load_src("service a { trigger interval { } run { run_cmd \"x\" } }\n");
@@ -549,5 +567,50 @@ mod tests {
             "service a {\n  trigger none\n  run {\n    if is_file \"/a\" && not path_exists \"/c\" { run_cmd \"x\" }\n  }\n}\n",
         );
         assert!(!semantically_eq(&top, &other));
+    }
+
+    /// An agent **definition**'s skill order is not semantic (ADR-0017 §3): the same
+    /// names in another order are the same agent. A *changed* list still is not.
+    #[test]
+    fn a_reordered_definition_skill_list_is_semantically_equal() {
+        let agent = |skills: &str| {
+            load_src(&format!("agent coder {{ worker claude {{ {skills} }} }}\nservice a {{ trigger none; run {{ run_agent coder }} }}\n"))
+        };
+        let one_two = agent("skills one two");
+        assert_ne!(
+            one_two,
+            agent("skills two one"),
+            "the derived Eq compares list order"
+        );
+        assert!(semantically_eq(&one_two, &agent("skills two one")));
+        // Sorted, not ignored: an added or dropped skill is a real edit.
+        assert!(!semantically_eq(&one_two, &agent("skills one two three")));
+        assert!(!semantically_eq(&one_two, &agent("skills one")));
+    }
+
+    /// The same for a call-site **override**, reached through `StripSpans for Step`'s
+    /// `RunAgent` recursion — the other of the two skill lists the model carries. Nested
+    /// in a workflow body, so the recursion is what does the work.
+    #[test]
+    fn a_reordered_override_skill_list_is_semantically_equal() {
+        let over = |skills: &str| {
+            load_src(&format!(
+                "agent coder {{ worker claude {{ model opus }} }}\nworkflow w {{ run_agent coder {{ worker {{ {skills} }} }} }}\n"
+            ))
+        };
+        let one_two = over("skills one two");
+        assert_ne!(
+            one_two,
+            over("skills two one"),
+            "the derived Eq compares list order"
+        );
+        assert!(semantically_eq(&one_two, &over("skills two one")));
+        assert!(!semantically_eq(&one_two, &over("skills one two three")));
+        // `Some([])` (clear the list) is not `None` (inherit it): the sort stays inside
+        // the `Option`. The two overrides are otherwise the same worker tree.
+        assert!(!semantically_eq(
+            &over("effort high; skills"),
+            &over("effort high")
+        ));
     }
 }

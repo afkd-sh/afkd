@@ -725,8 +725,16 @@ pub fn variant_name(base: &str, over: &AgentOverride) -> String {
     over.timeout.hash(&mut hasher);
     // The typed `skills` override is retuning content (ADR-0017 §3), so it folds
     // into the variant identity beside `timeout` and the opaque `worker` tree —
-    // two calls differing only in their skill list mint distinct variants.
-    over.skills.hash(&mut hasher);
+    // two calls differing only in their skill *list* mint distinct variants. Its
+    // **order** is not semantic, though, so it is folded out: the reload's identity
+    // (`StripSpans`) sorts the list before comparing it, and the two notions of "the
+    // same agent" must not disagree. `None` (inherit) and `Some([])` (clear) stay
+    // distinct — sorting happens inside the `Option`, never collapsing it.
+    let mut skills = over.skills.clone();
+    if let Some(list) = &mut skills {
+        list.sort();
+    }
+    skills.hash(&mut hasher);
     hash_settings(&over.worker, &mut hasher);
     format!("{base}#{:016x}", hasher.finish())
 }
@@ -892,6 +900,51 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(variant_name("coder", &over), variant_name("coder", &other));
+    }
+
+    /// Skill **order** is not part of the variant identity (ADR-0017 §3): the same names
+    /// in another order name the same agent, because `StripSpans` sorts the same list
+    /// before the reload compares it. Folding order out must not fold anything else out:
+    /// a changed list, and `Some([])` against `None`, still mint distinct variants.
+    #[test]
+    fn variant_name_folds_out_skill_order_but_nothing_else() {
+        let skills = |list: Option<Vec<&str>>| AgentOverride {
+            skills: list.map(|l| l.into_iter().map(String::from).collect()),
+            ..Default::default()
+        };
+        let name = |over: &AgentOverride| variant_name("coder", over);
+
+        let ab = skills(Some(vec!["code/review", "git/commit"]));
+        let ba = skills(Some(vec!["git/commit", "code/review"]));
+        assert_eq!(name(&ab), name(&ba), "skill order is not semantic");
+        // …and the merged variants agree, since `effective_variant` names them this way.
+        let agent = base_agent();
+        assert_eq!(
+            agent.effective_variant(&ab).name,
+            agent.effective_variant(&ba).name
+        );
+
+        // Sorted, not ignored: an added skill is a real change.
+        let abc = skills(Some(vec!["code/review", "git/commit", "docs/write"]));
+        assert_ne!(name(&ab), name(&abc));
+        // Duplicates are preserved: `[a, a]` is not `[a]`.
+        assert_ne!(
+            name(&skills(Some(vec!["code/review", "code/review"]))),
+            name(&skills(Some(vec!["code/review"])))
+        );
+        // Clearing the list is not inheriting it — but a `None` override does not retune
+        // at all, so compare it through a retuning sibling field.
+        let cleared = AgentOverride {
+            skills: Some(vec![]),
+            timeout: Some(Duration::from_secs(60)),
+            ..Default::default()
+        };
+        let inherited = AgentOverride {
+            skills: None,
+            timeout: Some(Duration::from_secs(60)),
+            ..Default::default()
+        };
+        assert_ne!(name(&cleared), name(&inherited));
     }
 
     /// A non-retuning override yields the base agent unchanged (same name, same
