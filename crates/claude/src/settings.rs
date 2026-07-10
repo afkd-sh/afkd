@@ -71,6 +71,12 @@ const ALLOWED_KEYS: &[&str] = &[
     "disallowed_tools",
 ];
 
+/// The subset of [`ALLOWED_KEYS`] this worker reads as a **duration** (ADR-0028
+/// amendment): **none**. An agent's `timeout` is a typed core field, never carried in the
+/// opaque settings tree, and no Claude flag takes a duration. Declared rather than omitted —
+/// the seam is declaration-driven, so "reads no duration" is a thing a provider *says*.
+pub const DURATION_KEYS: &[&str] = &[];
+
 /// A validated per-agent Claude configuration: the plain values the launcher
 /// maps onto `claude` flags. Defaults to "no flags" (an unconfigured agent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -190,6 +196,15 @@ fn validate_member(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This worker declares **no** duration key: `timeout` is a typed core field, never a
+    /// setting. The empty declaration is the seam's "reads nothing" arm — a provider that
+    /// says so keeps today's byte-compare (ADR-0028 amendment).
+    #[test]
+    fn no_allowed_key_is_a_duration() {
+        assert!(DURATION_KEYS.is_empty());
+        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_KEYS.contains(k)));
+    }
     use afkd_config::{SettingsEntry, SettingsValue};
     use std::time::Duration;
 

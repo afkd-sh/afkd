@@ -110,6 +110,12 @@ const ALLOWED_PR_KEYS: &[&str] = &[
     "on_fail",
 ];
 
+/// The subset of both key sets this provider reads as a **duration** (ADR-0028 amendment):
+/// the reload compares those by value rather than by spelling, so `poll_interval "60s"` and
+/// `poll_interval "1m"` are the same trigger. Every other key stays an opaque scalar whose
+/// spelling *is* its identity — a `source_label` named `1m` is not the label named `60s`.
+pub const DURATION_KEYS: &[&str] = &["poll_interval"];
+
 /// The lifecycle actions an `on_*` block recognizes.
 const LIFECYCLE_KEYS: &[&str] = &[
     "assign_me",
@@ -234,6 +240,16 @@ fn label_name(entry: &SettingsEntry, key: &str) -> Result<String, SettingsError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The declared duration key is a key **both** triggers actually recognize, so renaming
+    /// `poll_interval` cannot leave a stale declaration behind for the reload to canonicalize
+    /// (ADR-0028 amendment).
+    #[test]
+    fn duration_keys_are_a_subset_of_both_allowed_key_sets() {
+        assert_eq!(DURATION_KEYS, ["poll_interval"]);
+        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_ISSUE_KEYS.contains(k)));
+        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_PR_KEYS.contains(k)));
+    }
 
     fn scalar(key: &str, value: &str) -> SettingsEntry {
         SettingsEntry {

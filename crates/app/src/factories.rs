@@ -20,7 +20,7 @@ use std::time::Duration;
 use afkd_config::{
     daily_config, hourly_config, monthly_config, none_config, watch_config, webhook_config, Agent,
     ConfigError, ConfigWarning, EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError,
-    SettingsTree,
+    SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -207,6 +207,80 @@ impl ProviderRegistry {
         kinds.sort_unstable();
         kinds
     }
+}
+
+/// The `kind → duration-typed settings keys` map (ADR-0028 amendment): the second
+/// vendor-aware table, beside the registry it mirrors.
+///
+/// Each entry names a declaration the provider owns, next to the reader that consumes those
+/// keys. The core learns only *that* a key is a duration, so the reload can compare
+/// `every "1m"` against `every "60s"` by value while every other opaque scalar keeps its
+/// spelling as its identity. A kind that reads no duration says `&[]` — declared, not
+/// omitted, and `every_registered_kind_declares_its_duration_keys` is what keeps the two
+/// tables in step.
+const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
+    (INTERVAL_KIND, afkd_config::INTERVAL_DURATION_KEYS),
+    (WATCH_KIND, afkd_config::WATCH_DURATION_KEYS),
+    // The four wall-clock/inbound built-ins carry times of day, weekday tokens, a listen
+    // address and a secret id — no duration among them.
+    (DAILY_KIND, &[]),
+    (HOURLY_KIND, &[]),
+    (MONTHLY_KIND, &[]),
+    (WEBHOOK_KIND, &[]),
+    // A `none` trigger has no settings at all.
+    (NONE_KIND, &[]),
+    (afkd_trello::TRIGGER_KIND, afkd_trello::DURATION_KEYS),
+    (afkd_gitea::ISSUE_TRIGGER_KIND, afkd_gitea::DURATION_KEYS),
+    (
+        afkd_gitea::PR_REVIEW_TRIGGER_KIND,
+        afkd_gitea::DURATION_KEYS,
+    ),
+    (afkd_gitlab::ISSUE_TRIGGER_KIND, afkd_gitlab::DURATION_KEYS),
+    (
+        afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
+        afkd_gitlab::DURATION_KEYS,
+    ),
+    (afkd_github::ISSUE_TRIGGER_KIND, afkd_github::DURATION_KEYS),
+    (
+        afkd_github::PR_REVIEW_TRIGGER_KIND,
+        afkd_github::DURATION_KEYS,
+    ),
+];
+
+/// The worker half of [`TRIGGER_DURATION_KEYS`]. The one registered worker declares nothing:
+/// an agent's `timeout` is a typed core field, never a setting.
+const WORKER_DURATION_KEYS: &[(&str, &[&str])] =
+    &[(afkd_claude::WORKER_KIND, afkd_claude::DURATION_KEYS)];
+
+/// The production [`SettingsSchema`]: the two tables above, looked up by kind. A ZST, since a
+/// declaration is `&'static` data — which is why [`reconcile`](crate::reconcile) can take a
+/// schema and still be pure, and why it never needs the registry itself.
+pub(crate) struct BuiltinSchema;
+
+impl SettingsSchema for BuiltinSchema {
+    fn trigger_duration_keys(&self, kind: &str) -> &[&str] {
+        lookup(TRIGGER_DURATION_KEYS, kind)
+    }
+
+    fn worker_duration_keys(&self, worker_kind: &str) -> &[&str] {
+        // `Config`'s agents carry an empty `worker_kind` until `resolved_agents` defaults it,
+        // and that default is the app's fact, not the core's.
+        let kind = match worker_kind.is_empty() {
+            true => crate::DEFAULT_WORKER_KIND,
+            false => worker_kind,
+        };
+        lookup(WORKER_DURATION_KEYS, kind)
+    }
+}
+
+/// The declaration for `kind`, or `&[]` for a kind no provider registered — today's
+/// byte-compare, by construction.
+fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static str] {
+    table
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, keys)| *keys)
+        .unwrap_or(&[])
 }
 
 /// The vendor-blind worker router: dispatches a [`WorkerTask`] to the provider
@@ -874,6 +948,51 @@ mod tests {
             skills: Vec::new(),
             settings: SettingsTree::default(),
         }
+    }
+
+    /// **No silent widening.** The duration-key tables and the registry are two lists of the
+    /// same kinds, so a vendor registered without answering "which of your keys is a
+    /// duration?" would silently fall through [`lookup`]'s `&[]` and keep the byte-compare —
+    /// invisibly. Set equality in both directions: a new kind cannot skip declaring, and a
+    /// removed one cannot leave a row behind.
+    #[test]
+    fn every_registered_kind_declares_its_duration_keys() {
+        let providers = ProviderRegistry::builtin();
+        let declared = |table: &[(&'static str, &[&str])]| {
+            let mut kinds: Vec<&str> = table.iter().map(|(kind, _)| *kind).collect();
+            kinds.sort_unstable();
+            kinds
+        };
+        assert_eq!(
+            declared(TRIGGER_DURATION_KEYS),
+            providers.trigger_kinds(),
+            "a trigger kind is registered but declares no duration keys (or vice versa)"
+        );
+        assert_eq!(declared(WORKER_DURATION_KEYS), providers.worker_kinds());
+
+        // The declarations resolve through the schema, and an unregistered kind — the seam's
+        // off-switch — declares nothing.
+        assert_eq!(
+            BuiltinSchema.trigger_duration_keys(INTERVAL_KIND),
+            ["every"]
+        );
+        assert_eq!(
+            BuiltinSchema.trigger_duration_keys(afkd_trello::TRIGGER_KIND),
+            ["poll_interval"]
+        );
+        assert!(BuiltinSchema.trigger_duration_keys(NONE_KIND).is_empty());
+        assert!(BuiltinSchema
+            .trigger_duration_keys("no-such-kind")
+            .is_empty());
+        assert!(BuiltinSchema
+            .worker_duration_keys("no-such-kind")
+            .is_empty());
+        // An agent's `worker_kind` is empty until `resolved_agents` defaults it, so the
+        // schema resolves the default itself rather than miss the row.
+        assert_eq!(
+            BuiltinSchema.worker_duration_keys(""),
+            BuiltinSchema.worker_duration_keys(crate::DEFAULT_WORKER_KIND)
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use afkd_config::{Agent, ConfigWarning, SettingsError};
 use afkd_system::ChildProcessGroups;
 
-pub use settings::ClaudeAgentConfig;
+pub use settings::{ClaudeAgentConfig, DURATION_KEYS};
 pub use worker::ClaudeWorker;
 
 /// The worker-kind token this provider serves, and the wiring layer's default

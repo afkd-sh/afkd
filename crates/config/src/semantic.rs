@@ -67,10 +67,12 @@ pub trait StripSpans {
 /// written: the same comparison the derived `PartialEq` makes, with source lines and
 /// file paths erased from both sides first.
 ///
-/// Residual: the core is vendor-blind, so an opaque setting's *spelling* is its
-/// identity — `every "60s"` and `every "1m"` are the same trigger but compare
-/// unequal, because only the trigger provider knows `every` is a duration. Typed
-/// fields (a `timeout`, a `sleep`) are parsed and so compare by value.
+/// The core stays vendor-blind here, so an opaque setting's *spelling* is still its
+/// identity: `every "60s"` and `every "1m"` compare unequal, because only the trigger
+/// provider knows `every` is a duration. The reload does not settle for that — it
+/// canonicalizes the provider-**declared** duration keys first
+/// ([`canonicalize_durations`](crate::canonicalize_durations)), so its comparison is by
+/// value. Typed fields (a `timeout`, a `sleep`) are parsed and so compare by value here too.
 pub fn semantically_eq<T: StripSpans + Clone + PartialEq>(a: &T, b: &T) -> bool {
     a.clone().stripped() == b.clone().stripped()
 }

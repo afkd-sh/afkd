@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_config::{semantically_eq, Config, ConfigError, Service};
+use afkd_config::{Config, ConfigError, Service};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
@@ -29,10 +29,11 @@ use afkd_engine::wallclock::WallClock;
 use afkd_system::{ChildProcessGroups, SignalListener, SystemLogClock, SystemWallClock};
 use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, ServiceEvent, Shell};
 
+use crate::factories::BuiltinSchema;
 use crate::{
-    build_first, build_reload, installed_binary_path, outcome_of, reconcile, sandbox_registry,
-    spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile, ReloadBuild,
-    SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
+    behaves_the_same, build_first, build_reload, installed_binary_path, outcome_of, reconcile,
+    sandbox_registry, spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile,
+    ReloadBuild, SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -705,10 +706,11 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             services,
         }) => {
             // No-op: the freshly built config *behaves* the same as the config-of-record,
-            // so nothing that matters changed. Compared span-blind — a comment, a blank
-            // line, or a reflow is not a change — for the same reason `EffectiveDef` is
-            // (ADR-0028 amendment). Surface a distinct flash and touch nothing running.
-            if semantically_eq(&new, &rs.cor.config) {
+            // so nothing that matters changed. Compared span-blind and duration-blind — a
+            // comment, a reflow, or `every 1m` rewritten `every 60s` is not a change — for
+            // the same reason `EffectiveDef` is, and through the same `BuiltinSchema` it
+            // uses (ADR-0028 amendment). Surface a distinct flash and touch nothing running.
+            if behaves_the_same(&new, &rs.cor.config, &BuiltinSchema) {
                 model.flash("Config unchanged", now);
                 return;
             }
@@ -717,7 +719,7 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
                 .map(|svc| (svc.name.clone(), svc.clone()))
                 .collect();
             let running = running_set(model);
-            let result = reconcile(&rs.cor, &new, &running);
+            let result = reconcile(&rs.cor, &new, &running, &BuiltinSchema);
 
             // Added: park a new Stopped service in the supervisor AND add its card. When the
             // added service's resolved `autostart` is true (incl. the default), also arm it —
@@ -2698,6 +2700,48 @@ service beta {
         assert!(
             model.cards.iter().all(|c| !c.stale),
             "a comment marked a card stale"
+        );
+    }
+
+    #[test]
+    fn reload_after_respelling_a_trigger_duration_stales_nothing_end_to_end() {
+        // Before this seam the opaque scalar's spelling was its identity and `alpha` drifted.
+        let (path, mut model, cor, groups) = reload_setup_files(
+            "reload-duration-respell",
+            LOCK_ROOT,
+            &[("services.conf", LOCK_SERVICES)],
+        );
+        mark_running(&mut model, &["alpha", "beta"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // The respelling lives in the included services file; the root is untouched.
+        let services = path.parent().unwrap().join("services.conf");
+        std::fs::write(
+            &services,
+            LOCK_SERVICES.replace("every \"1s\"", "every \"1000ms\""),
+        )
+        .unwrap();
+
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            Some("Config unchanged"),
+            "a respelled duration is not a change"
+        );
+        assert_eq!(classify(&rx), (0, 0, 0), "nothing running is touched");
+        assert!(
+            model.cards.iter().all(|c| !c.stale),
+            "a respelled duration marked a card stale"
         );
     }
 

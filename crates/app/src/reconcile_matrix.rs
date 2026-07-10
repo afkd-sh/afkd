@@ -40,9 +40,26 @@ use afkd_config::{
     semantically_eq, variant_name, AgentOverride, Config, ConfigLoader, MemoryLoader, Step,
 };
 
-use super::{effective_def, reconcile, ConfigOfRecord, Reconcile};
+use super::{effective_def, ConfigOfRecord, Reconcile};
+use crate::factories::BuiltinSchema;
 
 // --- Fixtures and the one assertion helper ----------------------------------
+
+/// [`super::reconcile`] under the **production** schema — the `BuiltinSchema` the reload
+/// wiring passes, which declares each provider's duration keys. The whole matrix reconciles
+/// through this shim, so a row stays about drift rather than about the declaration seam; the
+/// two tests that are *about* the seam call `super::reconcile` with their own schema.
+fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> Reconcile {
+    super::reconcile(old, new, running, &BuiltinSchema)
+}
+
+/// [`super::behaves_the_same`] under the production schema — the reload's "Config unchanged"
+/// notion, which canonicalizes provider-declared durations. The matrix asserts equality
+/// through this rather than the narrower [`semantically_eq`], because the `duration_millis`
+/// style axis rewrites an opaque trigger scalar that is span-equal only after canonicalization.
+fn behaves_the_same(a: &Config, b: &Config) -> bool {
+    super::behaves_the_same(a, b, &BuiltinSchema)
+}
 
 fn load_src(src: &str) -> Config {
     load_files(&[("afkd.conf", src)])
@@ -141,7 +158,7 @@ fn assert_formatting_only(old_src: &str, new_src: &str) {
     assert_ne!(old_src, new_src, "the fixture does not actually differ");
     let (old, new) = (load_src(old_src), load_src(new_src));
     assert!(
-        semantically_eq(&old, &new),
+        behaves_the_same(&old, &new),
         "a formatting-only edit changed the config's meaning"
     );
     assert_eq!(
@@ -827,32 +844,165 @@ fn an_adopted_id_with_no_stashed_def_is_conservatively_stale() {
     assert_eq!(r.stale, names(&["b"]));
 }
 
-// --- Documented residuals: the status quo, pinned ---------------------------
+// --- Typed and declared values compare by value, not by spelling ------------
 //
-// Today's behaviour is locked below, so a later change that changes one has to change a
-// test on purpose rather than by accident.
+// The reload canonicalizes provider-**declared** duration keys and span-strips the typed
+// core fields before comparing, so a value written two ways is not drift. What the core is
+// *not* told is a duration keeps its spelling as its identity — the regression lock against
+// guessing a scalar's type from its shape (ADR-0028 amendment).
 
 #[test]
-fn an_opaque_setting_respelled_still_drifts() {
-    // RESIDUAL (accepted): the core is vendor-blind, so a trigger's settings are opaque
-    // scalars and their *spelling* is their identity. `every "60s"` and `every "1m"` are
-    // the same cadence, but only the interval provider knows `every` is a duration — the
-    // fix for this lives in the providers, not here.
-    let src = "service a { trigger interval { every \"60s\" } run { run_cmd \"x\" } }\n";
+fn a_declared_duration_key_respelled_does_not_drift() {
+    // `every "60s"` and `every "1m"` are the same cadence, so
+    // the reload — which canonicalizes `interval`'s declared `every` — drifts nothing. A
+    // *different* cadence still does: canonicalization collapses spellings, never values.
+    let interval = "service a { trigger interval { every \"60s\" } run { run_cmd \"x\" } }\n";
     assert_eq!(
-        drift(src, &src.replace("60s", "1m")),
+        drift(interval, &interval.replace("60s", "1m")),
+        Vec::<String>::new(),
+        "a declared duration respelled is not drift"
+    );
+    assert_eq!(
+        drift(interval, &interval.replace("60s", "90s")),
         names(&["a"]),
-        "an opaque scalar respelled is (still) drift"
+        "a different cadence is still drift"
     );
 
-    // Not a residual, as it happens: `work_dir` is a typed `PathBuf`, which compares by
-    // component, so a trailing slash is already invisible.
+    // Not `interval`-only: `watch` declares `debounce`, so the seam bites there too. `1s`
+    // and `1000ms` are the same window.
+    let watch = "service a { trigger watch { paths \".\"; debounce 1s } run { run_cmd \"x\" } }\n";
+    assert_eq!(
+        drift(watch, &watch.replace("debounce 1s", "debounce 1000ms")),
+        Vec::<String>::new(),
+        "a declared `watch` duration respelled is not drift"
+    );
+}
+
+#[test]
+fn an_undeclared_key_that_looks_like_a_duration_still_drifts() {
+    // The lock against the type-guessing shortcut. Against a real
+    // `trigger trello { … }` under the real `BuiltinSchema`, `poll_interval` (declared) is
+    // canonicalized, but `pick_from` (a Trello **list name** that happens to read as a
+    // duration) is not. A list literally named `1m` is not the list named `60s`.
+    let src = "service a { trigger trello { poll_interval \"60s\"; pick_from \"1m\" } run { run_cmd \"x\" } }\n";
+    assert_eq!(
+        drift(
+            src,
+            &src.replace("poll_interval \"60s\"", "poll_interval \"1m\"")
+        ),
+        Vec::<String>::new(),
+        "a declared vendor duration respelled is not drift"
+    );
+    assert_eq!(
+        drift(src, &src.replace("pick_from \"1m\"", "pick_from \"60s\"")),
+        names(&["a"]),
+        "an undeclared list name that looks like a duration is still drift"
+    );
+}
+
+#[test]
+fn a_typed_path_respelled_does_not_drift() {
+    // A typed core field was never spelling-sensitive: `work_dir` is a `PathBuf`, compared
+    // by component, so a trailing slash is invisible. Kept beside the declared-duration rows
+    // it now sits next to conceptually — both are "compare by value".
     let src = "service a { work_dir \"/repo\"; trigger none; run { run_cmd \"x\" } }\n";
     assert_eq!(
         drift(src, &src.replace("/repo", "/repo/")),
         Vec::<String>::new()
     );
 }
+
+/// A [`SettingsSchema`](afkd_config::SettingsSchema) that declares **nothing** — every kind
+/// returns `&[]`. The seam's off-switch: under it the byte-compare underneath is visible, so
+/// the new behaviour above is provably *caused by the declaration*, not by parsing scalars.
+struct DeclaresNothing;
+
+impl afkd_config::SettingsSchema for DeclaresNothing {
+    fn trigger_duration_keys(&self, _kind: &str) -> &[&str] {
+        &[]
+    }
+    fn worker_duration_keys(&self, _worker_kind: &str) -> &[&str] {
+        &[]
+    }
+}
+
+#[test]
+fn a_provider_that_declares_nothing_keeps_the_byte_compare() {
+    // A schema that declares nothing gets today's behaviour, by construction: `every "60s"`
+    // vs `every "1m"` drifts. Together with the row above — same config, real schema, no
+    // drift — this proves the mechanism is declaration-driven.
+    let old = load_src("service a { trigger interval { every \"60s\" } run { run_cmd \"x\" } }\n");
+    let new = load_src("service a { trigger interval { every \"1m\" } run { run_cmd \"x\" } }\n");
+    let cor = ConfigOfRecord {
+        config: old,
+        ..Default::default()
+    };
+    let r = super::reconcile(&cor, &new, &all_running(&cor.config), &DeclaresNothing);
+    assert_eq!(
+        r.changed,
+        names(&["a"]),
+        "with nothing declared, a respelled scalar is (still) drift"
+    );
+}
+
+/// A schema that declares a worker duration key `poll`, so the [`AgentOverride`] residual is
+/// reachable — no real worker declares one today.
+struct DeclaresAWorkerDuration;
+
+impl afkd_config::SettingsSchema for DeclaresAWorkerDuration {
+    fn trigger_duration_keys(&self, _kind: &str) -> &[&str] {
+        &[]
+    }
+    fn worker_duration_keys(&self, _worker_kind: &str) -> &[&str] {
+        &["poll"]
+    }
+}
+
+#[test]
+fn the_worker_override_tree_stays_byte_compared() {
+    // RESIDUAL (decision 3, pinned): the seam canonicalizes an agent **definition**'s worker
+    // settings but *not* a call-site `run_agent a { worker { … } }` override — `variant_name`
+    // hashes that tree verbatim to mint the anonymous variant's identity (ADR-0007 §5.1), so
+    // canonicalizing one side and not the other would split the two notions of "the same
+    // agent". Under a schema that declares `poll` a duration:
+    let with = |defn: &str, over: &str| {
+        format!(
+            "agent coder {{ worker test-worker {{ poll {defn} }} }}\n\
+             service a {{ trigger none; run {{ run_agent coder {{ worker {{ poll {over} }} }} }} }}\n"
+        )
+    };
+    let reconcile_with = |old: &str, new: &str| {
+        let cor = ConfigOfRecord {
+            config: load_src(old),
+            ..Default::default()
+        };
+        super::reconcile(
+            &cor,
+            &load_src(new),
+            &all_running(&cor.config),
+            &DeclaresAWorkerDuration,
+        )
+        .changed
+    };
+    // On the **definition** side the declared key is canonicalized: `1m` and `60s` agree.
+    assert_eq!(
+        reconcile_with(&with("1m", "1m"), &with("60s", "1m")),
+        Vec::<String>::new(),
+        "a declared duration on the agent definition compares by value"
+    );
+    // On the **override** side it is not: the same respelling drifts, because the override
+    // tree is compared byte-for-byte to keep it in step with `variant_name`.
+    assert_eq!(
+        reconcile_with(&with("1m", "1m"), &with("1m", "60s")),
+        names(&["a"]),
+        "a respelling inside the call-site override tree stays drift"
+    );
+}
+
+// --- Documented residuals: the status quo, pinned ---------------------------
+//
+// Today's behaviour is locked below, so a later change that changes one has to change a
+// test on purpose rather than by accident.
 
 #[test]
 fn a_reordered_settings_block_still_drifts() {
@@ -929,9 +1079,34 @@ mod gen {
     /// trigger. Should that ever change, `trigger_kind` breaks loudly in `load_src`.
     pub const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("watch", "debounce")];
 
-    /// A trigger setting's value: an opaque scalar whose *spelling* is its identity, as
-    /// `an_opaque_setting_respelled_still_drifts` pins.
+    /// A trigger setting's value: a duration its provider **declares**, so the reload
+    /// compares it by value. `an_undeclared_key_that_looks_like_a_duration_still_drifts` is
+    /// what keeps an *undeclared* look-alike drifting.
     pub const TRIGGER_VALUES: [&str; 3] = ["1m", "5m", "10m"];
+
+    /// Rewrite a compact duration (`1m`) as whole milliseconds (`60000ms`), or leave it as
+    /// written. The renderer's spelling choice for every duration-typed value: an agent's
+    /// `timeout` and a trigger's declared setting, under [`Style::duration_millis`] and (for
+    /// the trigger) [`Mutation::TriggerSettingRespelled`]. Every [`TIMEOUTS`]/[`TRIGGER_VALUES`]
+    /// entry differs textually between the two forms, so respelling is always a byte edit.
+    pub fn spell_duration(compact: &str, as_millis: bool) -> String {
+        if !as_millis {
+            return compact.to_string();
+        }
+        let split = compact
+            .find(|c: char| !c.is_ascii_digit())
+            .expect("a duration literal has a unit");
+        let (num, unit) = compact.split_at(split);
+        let n: u64 = num.parse().expect("a duration literal starts with digits");
+        let ms = match unit {
+            "ms" => n,
+            "s" => n * 1_000,
+            "m" => n * 60_000,
+            "h" => n * 3_600_000,
+            other => panic!("unhandled duration unit `{other}`"),
+        };
+        format!("{ms}ms")
+    }
 
     /// An agent's `worker <kind>`: an opaque routing token the core stores and never
     /// interprets (ADR-0006 §5), so a second kind loads exactly as `claude` does.
@@ -1047,6 +1222,12 @@ mod gen {
         pub kind: usize,
         /// Index into [`TRIGGER_VALUES`].
         pub value: usize,
+        /// Render the duration value in the *other* spelling than [`Style::duration_millis`]
+        /// asks for — the `<n>ms`-vs-compact choice is `style.duration_millis ^ respelled`, so
+        /// the style axis and [`Mutation::TriggerSettingRespelled`] compose. The generator
+        /// always emits `false`; only the mutation sets it, so a respelling is a byte edit
+        /// that means the same cadence.
+        pub respelled: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -1077,12 +1258,17 @@ mod gen {
     /// How a [`GenConfig`] is written out. Every axis is a *semantic no-op rewrite*: two
     /// styles of one graph describe the same services, reaching the same definitions.
     ///
-    /// Eleven of the twelve preserve `semantically_eq` outright. The twelfth, [`rotate`],
-    /// permutes the definition vectors, so the two `Config`s are **not** equal even though
-    /// no service drifts — which is exactly why P1 is two properties. Which axis lands in
-    /// which is a compile-time contract, in [`super::style_axes`].
+    /// Twelve of the thirteen preserve `behaves_the_same`. Eleven of those preserve the
+    /// narrower `semantically_eq` outright; [`duration_millis`] preserves it only *after* the
+    /// schema canonicalizes provider-declared durations (an opaque `every 1m` written
+    /// `every 60000ms` is not span-equal, but is the same cadence), which is what makes it a
+    /// `Preserving` axis under the reload's real notion of equality. The thirteenth,
+    /// [`rotate`], permutes the definition vectors, so the two `Config`s are **not** equal
+    /// even though no service drifts — which is exactly why P1 is two properties. Which axis
+    /// lands in which is a compile-time contract, in [`super::style_axes`].
     ///
     /// [`rotate`]: Style::rotate
+    /// [`duration_millis`]: Style::duration_millis
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Style {
         /// Spaces per nesting level, `0..4`.
@@ -1104,6 +1290,11 @@ mod gen {
         pub const_form: ConstForm,
         pub order: Order,
         pub files: Files,
+        /// Write every duration-typed value — an agent `timeout`, a trigger's declared
+        /// setting — as `<n>ms` instead of the compact unit. Preserves *behaviour* but not
+        /// span-equality on the opaque trigger scalar, so it is the one `Preserving` axis that
+        /// needs the schema's canonicalization to compare equal (ADR-0028 amendment).
+        pub duration_millis: bool,
         /// Rotate each definition group left by one — the **only** axis that permutes a
         /// `Config` vector, and so the only member of P1b.
         pub rotate: bool,
@@ -1483,7 +1674,8 @@ mod gen {
     /// Every definition carries its own name (`sandbox sb1 { … }`), so an axis that moves a
     /// statement — [`Order`], [`Files`], [`Style::rotate`] — never renames anything: the two
     /// renderings describe the same services reaching the same definitions, and eleven of
-    /// the twelve axes describe the very same [`Config`](afkd_config::Config).
+    /// the thirteen axes describe the very same [`Config`](afkd_config::Config) (the twelfth,
+    /// [`Style::duration_millis`], one canonicalization away from it).
     pub fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
         split_files(definitions(cfg, st), st)
             .into_iter()
@@ -1538,7 +1730,13 @@ mod gen {
                 Stmt::Block(
                     format!("agent ag{i}"),
                     vec![
-                        Stmt::Leaf(format!("timeout {}", TIMEOUTS[ag.timeout])),
+                        // A typed `Duration` field, so the two spellings are already equal to
+                        // the loader — but the axis still writes both, exercising the seam on
+                        // the typed side too.
+                        Stmt::Leaf(format!(
+                            "timeout {}",
+                            spell_duration(TIMEOUTS[ag.timeout], st.duration_millis)
+                        )),
                         Stmt::Block(format!("worker {}", WORKER_KINDS[ag.worker_kind]), worker),
                     ],
                 )
@@ -1563,7 +1761,12 @@ mod gen {
                         format!("trigger {kind}"),
                         vec![Stmt::Leaf(format!(
                             "{key} {}",
-                            TRIGGER_VALUES[svc.trigger.value]
+                            // The spelling is `style.duration_millis ^ trigger.respelled`, so
+                            // the style axis and the respelling mutation compose.
+                            spell_duration(
+                                TRIGGER_VALUES[svc.trigger.value],
+                                st.duration_millis ^ svc.trigger.respelled,
+                            )
                         ))],
                     ),
                 ];
@@ -1888,6 +2091,7 @@ mod gen {
         pub const CONST_VALUE: &str = "const_value";
         pub const TRIGGER_KIND: &str = "trigger_kind";
         pub const TRIGGER_SETTING: &str = "trigger_setting";
+        pub const TRIGGER_SETTING_RESPELLED: &str = "trigger_setting_respelled";
         pub const WORK_DIR: &str = "work_dir";
         pub const AUTOSTART: &str = "autostart";
         pub const ENV_VALUE: &str = "env_value";
@@ -1907,11 +2111,11 @@ mod gen {
     ///
     /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
     /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
-    /// expected **≈51 times** (`1024 / 20 = 51.2` — an expectation per run, not a guarantee).
+    /// expected **≈48 times** (`1024 / 21 = 48.8` — an expectation per run, not a guarantee).
     /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
     /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub const OPS: [&str; 20] = [
+    pub const OPS: [&str; 21] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -1919,6 +2123,7 @@ mod gen {
         ops::CONST_VALUE,
         ops::TRIGGER_KIND,
         ops::TRIGGER_SETTING,
+        ops::TRIGGER_SETTING_RESPELLED,
         ops::WORK_DIR,
         ops::AUTOSTART,
         ops::ENV_VALUE,
@@ -1952,6 +2157,11 @@ mod gen {
         // The service block's own semantic fields.
         TriggerKind(usize),
         TriggerSetting(usize),
+        /// The second op (after [`Mutation::SkillReordered`]) that edits bytes without editing
+        /// meaning: it respells the trigger's declared duration in the other unit, which the
+        /// reload canonicalizes away. So it drifts **nothing**, and is the mutation-alphabet
+        /// half of `super::a_declared_duration_key_respelled_does_not_drift`.
+        TriggerSettingRespelled(usize),
         WorkDir(usize),
         /// The one op whose two oracles differ: `autostart` is part of a service's effective
         /// def, so flipping it is `changed` — but it is initial-state-only, so it is never
@@ -1988,6 +2198,7 @@ mod gen {
                 Mutation::ConstValue(_) => ops::CONST_VALUE,
                 Mutation::TriggerKind(_) => ops::TRIGGER_KIND,
                 Mutation::TriggerSetting(_) => ops::TRIGGER_SETTING,
+                Mutation::TriggerSettingRespelled(_) => ops::TRIGGER_SETTING_RESPELLED,
                 Mutation::WorkDir(_) => ops::WORK_DIR,
                 Mutation::Autostart(_) => ops::AUTOSTART,
                 Mutation::EnvValue(_) => ops::ENV_VALUE,
@@ -2016,6 +2227,7 @@ mod gen {
                 Mutation::ConstValue(i),
                 Mutation::TriggerKind(i),
                 Mutation::TriggerSetting(i),
+                Mutation::TriggerSettingRespelled(i),
                 Mutation::WorkDir(i),
                 Mutation::Autostart(i),
                 Mutation::EnvValue(i),
@@ -2044,6 +2256,7 @@ mod gen {
                 Mutation::ServiceBody(i)
                 | Mutation::TriggerKind(i)
                 | Mutation::TriggerSetting(i)
+                | Mutation::TriggerSettingRespelled(i)
                 | Mutation::WorkDir(i)
                 | Mutation::Autostart(i)
                 | Mutation::EnvValue(i)
@@ -2095,6 +2308,12 @@ mod gen {
                 Mutation::TriggerSetting(i) => {
                     out.services[i].trigger.value =
                         (cfg.services[i].trigger.value + 1) % TRIGGER_VALUES.len()
+                }
+                // The generator always emits `respelled: false`, so this flips it `true`:
+                // the same cadence, written in the other unit. Every `TRIGGER_VALUES` entry
+                // differs textually between its compact and `ms` forms, so it is a byte edit.
+                Mutation::TriggerSettingRespelled(i) => {
+                    out.services[i].trigger.respelled = !cfg.services[i].trigger.respelled
                 }
                 Mutation::WorkDir(i) => {
                     out.services[i].work_dir = (cfg.services[i].work_dir + 1) % WORK_DIRS.len()
@@ -2194,6 +2413,10 @@ mod gen {
                 // before the comparison, so no service drifts — not even the ones that
                 // reach the agent (ADR-0017 §3).
                 Mutation::SkillReordered(_) => vec![],
+                // Nor is respelling a declared duration: the reload canonicalizes `every`
+                // before comparing, so the same cadence in a different unit drifts nothing
+                // (ADR-0028 amendment). The mutation-alphabet half of the acceptance row.
+                Mutation::TriggerSettingRespelled(_) => vec![],
                 Mutation::WorkflowBody(i) => hits(&|r| r.workflows.contains(&i)),
                 Mutation::SandboxPolicy(i) => hits(&|r| r.sandboxes.contains(&i)),
                 Mutation::ConstValue(i) => hits(&|r| r.consts.contains(&i)),
@@ -2221,6 +2444,7 @@ mod gen {
                 | Mutation::ConstValue(_)
                 | Mutation::TriggerKind(_)
                 | Mutation::TriggerSetting(_)
+                | Mutation::TriggerSettingRespelled(_)
                 | Mutation::WorkDir(_)
                 | Mutation::EnvValue(_)
                 | Mutation::EnvAdded(_)
@@ -2534,7 +2758,10 @@ mod surface {
         vec![
             by(kind, &[ops::TRIGGER_KIND]),
             excused(line, SPAN),
-            by(settings, &[ops::TRIGGER_SETTING]),
+            by(
+                settings,
+                &[ops::TRIGGER_SETTING, ops::TRIGGER_SETTING_RESPELLED],
+            ),
         ]
     }
 
@@ -2686,6 +2913,7 @@ mod style_axes {
             const_form,
             order,
             files,
+            duration_millis,
             rotate,
         } = st;
         let whitespace = "horizontal whitespace: the lexer skips it between tokens, and no \
@@ -2766,6 +2994,15 @@ mod style_axes {
                 ),
             ),
             (
+                "duration_millis",
+                preserving(
+                    duration_millis,
+                    "a duration written `<n>ms` is the same cadence as its compact spelling; \
+                     the reload canonicalizes the provider-declared key before comparing, so \
+                     `every 1m` and `every 60000ms` are the same trigger (ADR-0028 amendment)",
+                ),
+            ),
+            (
                 "rotate",
                 reordering(
                     rotate,
@@ -2795,9 +3032,9 @@ mod props {
     };
     use super::style_axes::{self, Bucket};
     use super::surface::{self, Cover};
-    use super::{drift_between, drift_sets, load_files, load_src};
+    use super::{behaves_the_same, drift_between, drift_sets, load_files, load_src};
     use super::{reconcile, ConfigOfRecord};
-    use afkd_config::{semantically_eq, Config};
+    use afkd_config::Config;
 
     /// A short lowercase word: a command's text, an agent's model. Deliberately never
     /// [`super::gen::MARKER`], so a mutation is always a real edit.
@@ -2844,8 +3081,15 @@ mod props {
     }
 
     fn arb_trigger() -> impl Strategy<Value = GenTrigger> {
-        (0..gen::TRIGGERS.len(), 0..gen::TRIGGER_VALUES.len())
-            .prop_map(|(kind, value)| GenTrigger { kind, value })
+        // `respelled` is always `false`: only `Mutation::TriggerSettingRespelled` sets it, so
+        // a respelling is a mutation the property introduces, never a generated starting shape.
+        (0..gen::TRIGGERS.len(), 0..gen::TRIGGER_VALUES.len()).prop_map(|(kind, value)| {
+            GenTrigger {
+                kind,
+                value,
+                respelled: false,
+            }
+        })
     }
 
     fn arb_agent() -> impl Strategy<Value = GenAgent> {
@@ -2944,7 +3188,7 @@ mod props {
     /// mutation. P1a and P1b narrow it (see [`arb_preserving_style`] / [`arb_reordering_style`]).
     ///
     /// Two nested tuples: proptest implements `Strategy` for tuples of at most 10 elements,
-    /// and `Style` has 12 fields.
+    /// and `Style` has 13 fields.
     fn arb_style() -> impl Strategy<Value = Style> {
         let comments = prop_oneof![
             Just(Comments::None),
@@ -2975,12 +3219,13 @@ mod props {
                 order,
                 files,
                 any::<bool>(),
+                any::<bool>(),
             ),
         )
             .prop_map(
                 |(
                     (indent, semicolons, comments, blank_lines, inline_blocks, trailing_ws),
-                    (crlf, aliases, const_form, order, files, rotate),
+                    (crlf, aliases, const_form, order, files, duration_millis, rotate),
                 )| Style {
                     indent,
                     semicolons,
@@ -2993,13 +3238,15 @@ mod props {
                     const_form,
                     order,
                     files,
+                    duration_millis,
                     rotate,
                 },
             )
     }
 
-    /// The eleven axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
-    /// the config semantically equal.
+    /// The twelve axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
+    /// the config behaving the same (equal outright, or equal once the schema canonicalizes
+    /// the `duration_millis` axis's respelled durations).
     fn arb_preserving_style() -> impl Strategy<Value = Style> {
         arb_style().prop_map(|st| Style {
             rotate: false,
@@ -3007,17 +3254,17 @@ mod props {
         })
     }
 
-    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all eleven others:
+    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all twelve others:
     /// each definition group rotated left by one.
     fn arb_reordering_style() -> impl Strategy<Value = Style> {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
-    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 20 arms: **uniform** by
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 21 arms: **uniform** by
     /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
     ///
-    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈51 draws per op** at the
-    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 20 = 51.2`), an expectation each
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈48 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 21 = 48.8`), an expectation each
     /// run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
@@ -3102,7 +3349,11 @@ mod props {
                 GenService {
                     work_dir: 0,
                     autostart: true,
-                    trigger: GenTrigger { kind: 0, value: 0 },
+                    trigger: GenTrigger {
+                        kind: 0,
+                        value: 0,
+                        respelled: false,
+                    },
                     env: vec!["v0".into(), "v1".into()],
                     sandbox_key: Some(1),
                     body: vec![GenStep::Leaf(GenLeaf::Workflow(0))],
@@ -3110,7 +3361,11 @@ mod props {
                 GenService {
                     work_dir: 2,
                     autostart: false,
-                    trigger: GenTrigger { kind: 1, value: 2 },
+                    trigger: GenTrigger {
+                        kind: 1,
+                        value: 2,
+                        respelled: false,
+                    },
                     // `normalize` pushes the mandatory binding.
                     env: vec![],
                     sandbox_key: None,
@@ -3128,15 +3383,16 @@ mod props {
 
     /// The generator is the largest new surface here, and a renderer bug would make the
     /// properties pass vacuously (or fail for the wrong reason). Pin it deterministically:
-    /// [`rich_config`] must load under **every** combination of the eleven `Preserving`
-    /// axes, and all 12 288 must describe the same config.
+    /// [`rich_config`] must load under **every** combination of the twelve `Preserving`
+    /// axes, and all 24 576 must describe the same config.
     ///
     /// `rotate` is excluded — it is the one axis that does *not* preserve the config, and
     /// `a_reordering_style_permutes_the_definition_vectors` is its deterministic anchor.
-    /// The other eleven are crossed exhaustively rather than sampled, because the
+    /// The other twelve are crossed exhaustively rather than sampled, because the
     /// interactions are where a renderer breaks: a trailing comment inside an inline block,
     /// a CRLF ending on a line the trailing-whitespace pass just extended, a bare `@C1`
-    /// spliced into a `model` that a split file no longer holds.
+    /// spliced into a `model` that a split file no longer holds, a duration written `<n>ms`
+    /// in a block a split file moved.
     #[test]
     fn every_style_combination_renders_the_same_loadable_config() {
         let cfg = rich_config();
@@ -3152,9 +3408,9 @@ mod props {
         const ORDERS: [Order; 2] = [Order::Source, Order::Interleaved];
         const FILES: [Files; 2] = [Files::Single, Files::Split];
 
-        // A mixed-radix decode over the eleven axes: 4·2·4·2·2·2·2·2·3·2·2 = 12 288, and the
+        // A mixed-radix decode over the twelve axes: 4·2·4·2·2·2·2·2·3·2·2·2 = 24 576, and the
         // map is a bijection, so every combination appears exactly once.
-        let styles: Vec<Style> = (0..12_288usize)
+        let styles: Vec<Style> = (0..24_576usize)
             .map(|n| {
                 let mut rest = n;
                 let mut take = |radix: usize| {
@@ -3174,6 +3430,7 @@ mod props {
                     const_form: CONST_FORMS[take(3)],
                     order: ORDERS[take(2)],
                     files: FILES[take(2)],
+                    duration_millis: take(2) == 1,
                     rotate: false,
                 }
             })
@@ -3184,7 +3441,10 @@ mod props {
             let files = render(&cfg, style);
             let loaded = load_rendered(&files);
             assert!(
-                semantically_eq(&first, &loaded),
+                // `behaves_the_same`, not `semantically_eq`: the `duration_millis` axis
+                // respells the opaque `every`/`debounce` scalar, equal only once the schema
+                // canonicalizes the declared duration key.
+                behaves_the_same(&first, &loaded),
                 "style {style:?} rendered a different config:\n{}",
                 render_src(&cfg, style)
             );
@@ -3371,6 +3631,7 @@ mod props {
             const_form: ConstForm::Braced,
             order: Order::Source,
             files: Files::Single,
+            duration_millis: false,
             rotate: false,
         }
     }
@@ -3463,6 +3724,13 @@ mod props {
                     ..p
                 }],
             ),
+            (
+                "duration_millis",
+                vec![Style {
+                    duration_millis: true,
+                    ..p
+                }],
+            ),
             ("rotate", vec![Style { rotate: true, ..p }]),
         ]
     }
@@ -3505,7 +3773,9 @@ mod props {
                     Vec::<String>::new(),
                     "`{axis}` = {st:?} is a semantic no-op, yet drifted a service:\n{src}"
                 );
-                let eq = semantically_eq(&base, &loaded);
+                // The reload's real notion of equality: `duration_millis` rewrites an opaque
+                // trigger scalar that is span-equal only after the schema canonicalizes it.
+                let eq = behaves_the_same(&base, &loaded);
                 match buckets[axis] {
                     Bucket::Preserving(_) => {
                         assert!(eq, "`{axis}` is P1a, but changed the config:\n{src}")
@@ -3576,13 +3846,14 @@ mod props {
         }
         /// One of [`Style`]'s boolean axes, named, so a failure says which.
         type Flag = (&'static str, fn(&Style) -> bool);
-        let flags: [Flag; 7] = [
+        let flags: [Flag; 8] = [
             ("semicolons", |s| s.semicolons),
             ("blank_lines", |s| s.blank_lines),
             ("inline_blocks", |s| s.inline_blocks),
             ("trailing_ws", |s| s.trailing_ws),
             ("crlf", |s| s.crlf),
             ("aliases", |s| s.aliases),
+            ("duration_millis", |s| s.duration_millis),
             ("rotate", |s| s.rotate),
         ];
         for (name, read) in flags {
@@ -3619,7 +3890,7 @@ mod props {
     }
 
     /// **P1b's deterministic anchor.** A rotating style permutes `Config`'s definition
-    /// vectors — really permutes them, so `semantically_eq` is *false* and P1b may not
+    /// vectors — really permutes them, so `behaves_the_same` is *false* and P1b may not
     /// assert it — while every service still resolves its dependencies by name and drifts
     /// nothing. `normalize`'s two-sandbox invariant is what makes the permutation certain.
     #[test]
@@ -3637,8 +3908,8 @@ mod props {
         assert_eq!(base.sandboxes[0].name, "sb0");
         assert_eq!(rotated.sandboxes[0].name, "sb1");
         assert!(
-            !semantically_eq(&base, &rotated),
-            "a rotated config must not be semantically equal — that is what splits P1"
+            !behaves_the_same(&base, &rotated),
+            "a rotated config must not be equal — that is what splits P1"
         );
         assert_eq!(drift_between(&base, &rotated), Vec::<String>::new());
     }
@@ -3652,9 +3923,9 @@ mod props {
     /// strategy never draws, and an op drawn without being listed.
     ///
     /// Then the *distribution*, because set equality alone would pass on an op drawn once in
-    /// 1024. The ≈51 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// 1024. The ≈48 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
     /// uniform, so no op may fall below half the expected count or rise above double it. The
-    /// band is wide on purpose: the exact counts (42…62 today) belong to
+    /// band is wide on purpose: the exact counts (41…62 today) belong to
     /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
     /// that backs the number. Widening `OPS` re-centres the band *and* shifts those counts —
     /// they are measured, never extrapolated from the new divisor.
@@ -3680,7 +3951,7 @@ mod props {
     }
 
     /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
-    /// must agree (`arb_mutation` indexes one by the other), and the ≈51 written on both
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈48 written on both
     /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
     ///
     /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
@@ -3694,8 +3965,8 @@ mod props {
             gen::OPS,
             "`all_ops` must list every op, in `OPS` order"
         );
-        assert_eq!(gen::OPS.len(), 20);
-        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 51);
+        assert_eq!(gen::OPS.len(), 21);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 48);
     }
 
     /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm
@@ -3740,17 +4011,20 @@ mod props {
                     let name = op.name();
                     assert_ne!(src, edited, "`{name}` rendered an identical config");
 
-                    // …and the mutated source still loads.
+                    // …and the mutated source still loads. Compared with `behaves_the_same`,
+                    // the reload's real notion of equality: it is what makes the respelling
+                    // op a byte-only edit like `skill_reordered`, and the two are the only
+                    // ops whose meaning is unchanged.
                     let reloaded = load_rendered(&render(&mutated, &style));
                     match name {
-                        gen::ops::SKILL_REORDERED => assert!(
-                            semantically_eq(&loaded, &reloaded),
-                            "`{name}` loaded to a semantically *different* config:\n{edited}"
+                        gen::ops::SKILL_REORDERED | gen::ops::TRIGGER_SETTING_RESPELLED => assert!(
+                            behaves_the_same(&loaded, &reloaded),
+                            "`{name}` loaded to a *different* config:\n{edited}"
                         ),
                         gen::ops::CONST_VALUE => {}
                         _ => assert!(
-                            !semantically_eq(&loaded, &reloaded),
-                            "`{name}` loaded to a semantically identical config:\n{edited}"
+                            !behaves_the_same(&loaded, &reloaded),
+                            "`{name}` loaded to an identical config:\n{edited}"
                         ),
                     }
                 }
@@ -3970,13 +4244,15 @@ mod props {
         #![proptest_config(proptest_config())]
 
         /// **P1a — a formatting-only rewrite is not a change.** For any generated config and
-        /// any two *preserving* styles, the two renderings load to semantically equal configs
-        /// and reconcile to an empty `changed` and an empty `stale`.
+        /// any two *preserving* styles, the two renderings load to configs that *behave* the
+        /// same and reconcile to an empty `changed` and an empty `stale`. Equality is
+        /// `behaves_the_same`, not `semantically_eq`, because the `duration_millis` axis
+        /// respells an opaque scalar the schema canonicalizes.
         #[test]
         fn formatting_only_rewrites_never_drift(cfg in arb_config(), s1 in arb_preserving_style(), s2 in arb_preserving_style()) {
             let old = load_rendered(&render(&cfg, &s1));
             let new = load_rendered(&render(&cfg, &s2));
-            prop_assert!(semantically_eq(&old, &new), "two styles of one config must mean the same thing");
+            prop_assert!(behaves_the_same(&old, &new), "two styles of one config must mean the same thing");
             prop_assert!(drift_between(&old, &new).is_empty(), "a restyled config drifted a service");
         }
 
@@ -3994,7 +4270,7 @@ mod props {
             prop_assert_ne!(render_src(&cfg, &s1), render_src(&cfg, &s2), "the two renderings must differ");
             let old = load_rendered(&render(&cfg, &s1));
             let new = load_rendered(&render(&cfg, &s2));
-            prop_assert!(!semantically_eq(&old, &new), "a rotation must permute a definition vector, or this belongs in P1a");
+            prop_assert!(!behaves_the_same(&old, &new), "a rotation must permute a definition vector, or this belongs in P1a");
             prop_assert!(drift_between(&old, &new).is_empty(), "a reordered definition drifted a service");
         }
 

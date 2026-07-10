@@ -50,6 +50,16 @@ const NONE_KEYS: &[&str] = &[];
 /// key** — the `id` *is* the secret; afkd generates nothing.
 const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
 
+/// The `interval` trigger's duration-typed keys, declared for the
+/// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
+/// typed reader in this module — its `every` is read inline by the app's trigger factory —
+/// so the declaration is written out here, beside the other built-ins' key vocabulary.
+pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
+
+/// The `watch` trigger's duration-typed keys: the `debounce` window
+/// [`watch_config`] reads. The other four `watch` keys are path/glob/event lists.
+pub const WATCH_DURATION_KEYS: &[&str] = &["debounce"];
+
 /// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
 const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
@@ -810,6 +820,17 @@ mod tests {
 
     fn tree(entries: Vec<SettingsEntry>) -> SettingsTree {
         SettingsTree::from_entries(entries)
+    }
+
+    /// A duration declaration names a key its trigger actually recognizes, so a renamed key
+    /// cannot leave a stale declaration behind. `interval` has no whitelist (its `every` is
+    /// read inline by the app's factory), so only `watch` can be checked from here — the
+    /// vendor crates run the same test against their own `ALLOWED_KEYS`.
+    #[test]
+    fn watch_declares_a_duration_key_it_recognizes() {
+        assert_eq!(WATCH_DURATION_KEYS, ["debounce"]);
+        assert!(WATCH_DURATION_KEYS.iter().all(|k| WATCH_KEYS.contains(k)));
+        assert_eq!(INTERVAL_DURATION_KEYS, ["every"]);
     }
 
     // --- HH:MM / :MM parsing -----------------------------------------------

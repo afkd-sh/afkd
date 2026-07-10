@@ -148,6 +148,13 @@ const ALLOWED_KEYS: &[&str] = &[
     "on_fail",
 ];
 
+/// The subset of [`ALLOWED_KEYS`] this provider reads as a **duration** (ADR-0028
+/// amendment): the reload compares those by value rather than by spelling, so
+/// `poll_interval "60s"` and `poll_interval "1m"` are the same trigger. Every other key
+/// stays an opaque scalar whose spelling *is* its identity — a `pick_from` list named `1m`
+/// is not the list named `60s`.
+pub const DURATION_KEYS: &[&str] = &["poll_interval"];
+
 /// The lifecycle actions a `on_*` block recognizes.
 const LIFECYCLE_KEYS: &[&str] = &[
     "mark_complete",
@@ -328,6 +335,15 @@ fn member_ref(who: &str) -> MemberRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The declared duration key is a key this provider actually recognizes, so renaming
+    /// `poll_interval` cannot leave a stale declaration behind for the reload to canonicalize
+    /// (ADR-0028 amendment).
+    #[test]
+    fn duration_keys_are_a_subset_of_the_allowed_keys() {
+        assert_eq!(DURATION_KEYS, ["poll_interval"]);
+        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_KEYS.contains(k)));
+    }
     use afkd_config::SettingsValue;
 
     fn scalar(key: &str, value: &str) -> SettingsEntry {

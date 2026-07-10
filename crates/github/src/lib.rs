@@ -44,7 +44,7 @@ pub use client::{
     github_api_base, Github, GithubClient, GithubError, Issue, IssueComment, PullRequest, Repo,
     Review, User,
 };
-pub use settings::{issue_config, pr_review_config, GithubConfig, LifecycleAction};
+pub use settings::{issue_config, pr_review_config, GithubConfig, LifecycleAction, DURATION_KEYS};
 pub use trigger_issue::GithubIssueTrigger;
 pub use trigger_pr::GithubPrReviewTrigger;
 

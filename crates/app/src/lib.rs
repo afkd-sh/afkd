@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use afkd_config::{
     Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, Guard,
-    LoadOutcome, Sandbox, Service, Step, StripSpans, Workflow,
+    LoadOutcome, Sandbox, Service, SettingsSchema, Step, StripSpans, Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::readiness::HostRequirement;
@@ -754,10 +754,12 @@ pub(crate) struct ConfigOfRecord {
 /// initial-state-only, so `stale` compares the [`EffectiveDef::autostart_blind`]
 /// projection while `changed` compares the whole def (ADR-0028 amendment).
 ///
-/// Residual (accepted): an opaque setting's spelling is its identity, because the core
-/// is vendor-blind — a trigger's `every "60s"` and `every "1m"` are the same trigger
-/// but drift, since only the trigger provider knows `every` is a duration. Typed fields
-/// (an agent `timeout`, a `sleep`) are parsed, so they compare by value.
+/// An opaque setting compares by **value** wherever its provider declared the key's type:
+/// [`reconcile`] canonicalizes both configs through a [`SettingsSchema`] before computing
+/// any def, so a trigger's `every "60s"` and `every "1m"` are the same trigger. A key no
+/// provider declared keeps its spelling as its identity — a Trello list named `1m` is not
+/// the list named `60s` — and so does the call-site `worker { … }` override tree, whose
+/// bytes `variant_name` hashes (ADR-0028 amendment).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveDef {
     service: Service,
@@ -995,18 +997,51 @@ pub(crate) struct Reconcile {
     pub orphan_defs: HashMap<String, EffectiveDef>,
 }
 
+/// What a config **means**: span-stripped, with every provider-declared duration key
+/// canonicalized to its value (ADR-0028 amendment). The one definition the reload compares
+/// against, so the two comparisons below — `behaves_the_same` and every [`EffectiveDef`] —
+/// cannot answer differently.
+///
+/// A projection, in the family of [`StripSpans`] and [`EffectiveDef::autostart_blind`]:
+/// lossy, one-way, only ever compared. The canonical clone never reaches the dashboard (the
+/// info view renders the trigger's raw settings) and never reaches a provider.
+fn canonical(config: &Config, schema: &dyn SettingsSchema) -> Config {
+    let mut out = config.clone().stripped();
+    afkd_config::canonicalize_durations(&mut out, schema);
+    out
+}
+
+/// Whether the reloaded config `a` **behaves** the same as `b`: [`semantically_eq`] widened
+/// with the schema's declared-duration canonicalization. The reload's "Config unchanged"
+/// notion — the fast path a formatting-only rewrite (a comment, a reflow, `every 1m` written
+/// `every 60s`) must hit.
+pub(crate) fn behaves_the_same(a: &Config, b: &Config, schema: &dyn SettingsSchema) -> bool {
+    canonical(a, schema) == canonical(b, schema)
+}
+
 /// Reconcile a reloaded `new` config against the last-good config-of-record `old` and
 /// the set of currently `running` service names (ADR-0028). Pure — distinguishes the
 /// four ADR cases by membership (in-old / in-new / running) and computes `stale` by
 /// autostart-blind [`EffectiveDef`] drift on the running subset. Also returns the
 /// orphan-def stash the caller carries into the next config-of-record.
+///
+/// Every comparison is made over the [`canonical`] form of both configs, so a duration
+/// respelled in a key its provider declared drifts nothing. `schema` is `&'static` data, not
+/// the [`ProviderRegistry`] — which is what keeps this function pure, and what lets a test
+/// inject a schema that declares nothing and observe the byte-compare underneath.
 pub(crate) fn reconcile(
     old: &ConfigOfRecord,
     new: &Config,
     running: &HashSet<String>,
+    schema: &dyn SettingsSchema,
 ) -> Reconcile {
-    let old_names: HashSet<&str> = old
-        .config
+    // Both sides, reduced to what they mean. Every `effective_def` below reads these, so the
+    // orphan-def stash is canonical too and a re-adopt compares like for like. Two whole-
+    // `Config` clones per human keypress.
+    let old_config = canonical(&old.config, schema);
+    let new = &canonical(new, schema);
+
+    let old_names: HashSet<&str> = old_config
         .services
         .iter()
         .map(|s| s.name.as_str())
@@ -1034,7 +1069,7 @@ pub(crate) fn reconcile(
     // running, flagged); not running → dropped (its stale card is removed on apply).
     let mut orphaned = Vec::new();
     let mut dropped = Vec::new();
-    for svc in &old.config.services {
+    for svc in &old_config.services {
         let name = &svc.name;
         if !new_names.contains(name.as_str()) {
             if running.contains(name) {
@@ -1054,10 +1089,10 @@ pub(crate) fn reconcile(
     let mut changed = Vec::new();
     let mut stale = Vec::new();
     for name in &replaced {
-        let old_svc = old.config.services.iter().find(|s| &s.name == name);
+        let old_svc = old_config.services.iter().find(|s| &s.name == name);
         let new_svc = new.services.iter().find(|s| &s.name == name);
         if let (Some(o), Some(n)) = (old_svc, new_svc) {
-            let (old_def, new_def) = (effective_def(&old.config, o), effective_def(new, n));
+            let (old_def, new_def) = (effective_def(&old_config, o), effective_def(new, n));
             if old_def != new_def {
                 changed.push(name.clone());
                 if running.contains(name) && old_def.autostart_blind() != new_def.autostart_blind()
@@ -1098,7 +1133,7 @@ pub(crate) fn reconcile(
     // adopted or re-added id is in `new_names` and leaves; an orphan whose instance died
     // (however it died — a crash emits no stop edge) is out of `running` and leaves; a
     // persistent orphan, in neither config and still running, is invisible to every bucket
-    // above and stays. Newly-orphaned defs are snapshotted against `old.config`, i.e.
+    // above and stays. Newly-orphaned defs are snapshotted against `old_config`, i.e.
     // *before* the caller swaps the config that defines them.
     let mut orphan_defs: HashMap<String, EffectiveDef> = old
         .orphan_defs
@@ -1107,8 +1142,8 @@ pub(crate) fn reconcile(
         .map(|(name, def)| (name.clone(), def.clone()))
         .collect();
     for name in &orphaned {
-        if let Some(svc) = old.config.services.iter().find(|s| &s.name == name) {
-            orphan_defs.insert(name.clone(), effective_def(&old.config, svc));
+        if let Some(svc) = old_config.services.iter().find(|s| &s.name == name) {
+            orphan_defs.insert(name.clone(), effective_def(&old_config, svc));
         }
     }
 
@@ -4918,6 +4953,13 @@ from . import helper
     /// A running set from the given names.
     fn running(names: &[&str]) -> HashSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// [`super::reconcile`] under the **production** schema — the one `interactive` passes.
+    /// Shadows the glob import, so the rows below stay about reconcile rather than about the
+    /// declaration seam (`reconcile_matrix` carries the tests that are).
+    fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> Reconcile {
+        super::reconcile(old, new, running, &crate::factories::BuiltinSchema)
     }
 
     #[test]

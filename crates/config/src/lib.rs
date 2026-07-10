@@ -40,6 +40,7 @@
 #[cfg(test)]
 pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
 
+mod canon;
 mod consts;
 mod cursor;
 mod env;
@@ -58,6 +59,7 @@ mod triggers;
 mod validate;
 mod warning;
 
+pub use canon::{canonicalize_durations, SettingsSchema};
 pub use env::{EnvLookup, ProcessEnv};
 pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
@@ -73,6 +75,6 @@ pub use suggest::nearest as nearest_keyword;
 pub use triggers::{
     daily_config, hourly_config, monthly_config, none_config, watch_config, webhook_config,
     DailyConfig, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
-    WatchConfig, WebhookConfig,
+    WatchConfig, WebhookConfig, INTERVAL_DURATION_KEYS, WATCH_DURATION_KEYS,
 };
 pub use warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
