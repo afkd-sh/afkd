@@ -19,9 +19,11 @@
 //!    scoped, not global) — asserted from the other side of every Axis 3 fixture;
 //! 5. the run-state cross product: `stale == changed ∩ running`, asserted by [`drift`]
 //!    on every Axis 2/3/4 row, plus the orphan/adopt corners;
-//! 6. property tests: for a generated config, *any* pair of formatting styles yields no
-//!    drift, and any single semantic mutation drifts exactly the reaching set — the
-//!    oracle computed from the generated graph, never from the code under test.
+//! 6. property tests: for a generated config, *any* pair of formatting styles means the
+//!    same thing and yields no drift (P1a); *any* reordering of its definitions yields no
+//!    drift either, though it is a different `Config` (P1b); and any single semantic
+//!    mutation drifts exactly the reaching set (P2) — the oracle computed from the
+//!    generated graph, never from the code under test.
 //!
 //! Axis 7 (the end-to-end `reload_now` lock) lives beside the reload wiring in
 //! [`crate::interactive`].
@@ -246,11 +248,34 @@ fn a_definition_moved_verbatim_into_an_include_drifts_nothing() {
 
 #[test]
 fn a_definition_moved_within_its_file_drifts_nothing() {
-    // Reorder the workflow / agent / sandbox / const definitions around the service.
+    // Interleave the workflow / agent / const / sandbox definitions around the service.
+    // `Config` holds one vector per kind and A1 has one definition of each, so moving a
+    // workflow past an agent permutes **nothing**: this is a formatting-only edit, and the
+    // subject's effective def resolves each dependency by name anyway.
     let shuffled = "workflow helper { run_agent coder }\nagent coder { timeout 1m; worker claude { model opus } }\nconst MSG hello\nsandbox strict { network none }\nservice a {\n  work_dir \"/repo\"\n  trigger interval { every 1m }\n  sandbox strict\n  env { TOKEN \"t\" }\n  run {\n    run_workflow helper\n    run_cmd \"@{MSG}\"\n  }\n}\n";
-    // The definition *vectors* reorder, so the whole `Config` is not semantically equal
-    // — but the subject's effective def resolves each dependency by name, so no drift.
-    assert_no_drift(A1, shuffled);
+    assert_formatting_only(A1, shuffled);
+}
+
+#[test]
+fn two_definitions_of_one_kind_swapped_drift_nothing() {
+    // The other half, and the reason P1 is two properties (`props::reordered_definitions_never_drift`):
+    // swapping two definitions of the **same** kind does permute a `Config` vector, so the
+    // two configs are not semantically equal — and still no service drifts, because a
+    // dependency is reached by name, not by position.
+    let two = A1.replace(
+        "sandbox strict { network none }",
+        "sandbox strict { network none }\nsandbox other { network host }",
+    );
+    let swapped = two.replace(
+        "sandbox strict { network none }\nsandbox other { network host }",
+        "sandbox other { network host }\nsandbox strict { network none }",
+    );
+    let (before, after) = (load_src(&two), load_src(&swapped));
+    assert!(
+        !semantically_eq(&before, &after),
+        "the definition vectors must really permute, or this is an Axis 1 row"
+    );
+    assert_no_drift(&two, &swapped);
 }
 
 #[test]
@@ -628,6 +653,13 @@ fn a_reordered_list_or_settings_block_still_drifts() {
 // property cannot see — however many cases it runs. Which of the model's fields the ops
 // reach, and which are deliberately excused, is a compile-time contract too, in
 // [`surface`].
+//
+// The *style* alphabet is the anti-false-**positive** ceiling, symmetrically: a rewrite the
+// renderer cannot produce is one no property can prove harmless. It carries twelve axes, and
+// they do not all assert the same thing — a rewrite that permutes a definition vector is
+// still a no-op for every service, but it is not the same `Config`. That is why P1 is two
+// properties, and which axis is asserted under which is a compile-time contract as well, in
+// [`style_axes`].
 
 mod gen {
     //! A generated config graph, its two-style renderer, and the reachability oracle.
@@ -796,15 +828,90 @@ mod gen {
         pub services: Vec<GenService>,
     }
 
-    /// How a [`GenConfig`] is written out. Two styles of the same config differ only in
-    /// whitespace, comments, separators, and block layout — never in meaning.
-    #[derive(Debug, Clone)]
+    /// How a [`GenConfig`] is written out. Every axis is a *semantic no-op rewrite*: two
+    /// styles of one graph describe the same services, reaching the same definitions.
+    ///
+    /// Eleven of the twelve preserve `semantically_eq` outright. The twelfth, [`rotate`],
+    /// permutes the definition vectors, so the two `Config`s are **not** equal even though
+    /// no service drifts — which is exactly why P1 is two properties. Which axis lands in
+    /// which is a compile-time contract, in [`super::style_axes`].
+    ///
+    /// [`rotate`]: Style::rotate
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Style {
+        /// Spaces per nesting level, `0..4`.
         pub indent: usize,
+        /// Terminate a value-terminated statement with `;` as well as a newline.
         pub semicolons: bool,
-        pub comments: bool,
+        pub comments: Comments,
+        /// A blank line above every definition.
         pub blank_lines: bool,
+        /// Every block on one line.
         pub inline_blocks: bool,
+        /// Trailing horizontal whitespace on every line.
+        pub trailing_ws: bool,
+        /// `\r\n` line endings. The lexer folds `\r` into horizontal whitespace, so CRLF
+        /// leaves the token stream untouched.
+        pub crlf: bool,
+        /// The deprecated spellings: `root` for `work_dir`, `on_trigger` for `run`.
+        pub aliases: bool,
+        pub const_form: ConstForm,
+        pub order: Order,
+        pub files: Files,
+        /// Rotate each definition group left by one — the **only** axis that permutes a
+        /// `Config` vector, and so the only member of P1b.
+        pub rotate: bool,
+    }
+
+    /// Where a rendered file carries its comments.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Comments {
+        None,
+        /// One `# a note` line above every definition.
+        Above,
+        /// A three-line rule above every definition, a bare `#` — the empty comment —
+        /// included.
+        Banner,
+        /// ` # note` appended to **every** line. Safe wherever a line ends: a `#` runs to
+        /// the newline and no rendered line ever ends inside a string, so this composes
+        /// with `inline_blocks` too.
+        Trailing,
+    }
+
+    /// How a reference to `const C<k>` is spelled at its use sites.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ConstForm {
+        /// `@{Ck}`, interpolated into the surrounding string.
+        Braced,
+        /// A bare `@Ck` at the one site that can take it — an agent's `model`. A bare
+        /// reference splices a **whole atom** (`consts.rs`), while a sandbox's
+        /// `read_only "/ro/@{Ck}"` and a command's `run_cmd "text @{Ck}"` both sit inside a
+        /// string with surrounding text, so those two stay braced.
+        Bare,
+        /// The const's value, written literally at every site. The `const` definition is
+        /// still emitted, so [`Mutation::ConstValue`] still renders a byte difference even
+        /// when nothing references it.
+        Inlined,
+    }
+
+    /// The order the definition groups are written in. **Across** kinds only: within a
+    /// kind the order never moves, so `Config`'s per-kind vectors are identical either way.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Order {
+        /// Every const, then every sandbox, agent, workflow, service.
+        Source,
+        /// Round-robin across the five groups, so a workflow sits between an agent and a
+        /// service.
+        Interleaved,
+    }
+
+    /// Whether the definitions live in one file or are split across two `include`s.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Files {
+        Single,
+        /// Two contiguous chunks moved into `p1.conf`/`p2.conf`, each replaced in the root
+        /// by an `include` at its own position.
+        Split,
     }
 
     /// Clamp every generated index into range, so the generated config always loads, and
@@ -1049,10 +1156,27 @@ mod gen {
         }
     }
 
-    fn leaf_stmt(leaf: &GenLeaf) -> Stmt {
+    /// What a definition is rendered against: the graph a const reference resolves in, and
+    /// the style that decides how the reference is spelled.
+    struct Ctx<'a> {
+        cfg: &'a GenConfig,
+        st: &'a Style,
+    }
+
+    impl Ctx<'_> {
+        /// `const C<k>` as it is written **inside a string**, where a bare `@Ck` cannot go.
+        fn interpolated(&self, k: usize) -> String {
+            match self.st.const_form {
+                ConstForm::Inlined => self.cfg.consts[k].clone(),
+                ConstForm::Braced | ConstForm::Bare => format!("@{{C{k}}}"),
+            }
+        }
+    }
+
+    fn leaf_stmt(cx: &Ctx, leaf: &GenLeaf) -> Stmt {
         Stmt::Leaf(match leaf {
             GenLeaf::Cmd { text, const_ref } => match const_ref {
-                Some(k) => format!("run_cmd \"{text} @{{C{k}}}\""),
+                Some(k) => format!("run_cmd \"{text} {}\"", cx.interpolated(*k)),
                 None => format!("run_cmd \"{text}\""),
             },
             GenLeaf::Agent(a) => format!("run_agent ag{a}"),
@@ -1060,8 +1184,8 @@ mod gen {
         })
     }
 
-    fn body_stmts(body: &[GenStep]) -> Vec<Stmt> {
-        body.iter().map(step_stmt).collect()
+    fn body_stmts(cx: &Ctx, body: &[GenStep]) -> Vec<Stmt> {
+        body.iter().map(|step| step_stmt(cx, step)).collect()
     }
 
     /// The wrappers' own operands (`times 2`, the worktree rev, the `in_env` bindings) are
@@ -1069,104 +1193,212 @@ mod gen {
     /// binds `times`/`rev`/`bindings` to `_` — so varying them would dilute the sample for
     /// no oracle coverage. The `in_env` value is deliberately a literal and never `@{Ck}`:
     /// a const reference there is a genuinely new edge, and a different card.
-    fn step_stmt(step: &GenStep) -> Stmt {
+    fn step_stmt(cx: &Ctx, step: &GenStep) -> Stmt {
         match step {
-            GenStep::Leaf(l) => leaf_stmt(l),
+            GenStep::Leaf(l) => leaf_stmt(cx, l),
             GenStep::Sandboxed(sb, body) => {
-                Stmt::Block(format!("in_sandbox sb{sb}"), body_stmts(body))
+                Stmt::Block(format!("in_sandbox sb{sb}"), body_stmts(cx, body))
             }
             // An empty else-arm renders as no `else` clause at all.
             GenStep::Guarded(body, else_body) if else_body.is_empty() => {
-                Stmt::Block(GUARD.into(), body_stmts(body))
+                Stmt::Block(GUARD.into(), body_stmts(cx, body))
             }
-            GenStep::Guarded(body, else_body) => {
-                Stmt::IfElse(GUARD.into(), body_stmts(body), body_stmts(else_body))
-            }
+            GenStep::Guarded(body, else_body) => Stmt::IfElse(
+                GUARD.into(),
+                body_stmts(cx, body),
+                body_stmts(cx, else_body),
+            ),
             GenStep::InEnv(body) => {
-                Stmt::EnvBlock(vec![Stmt::Leaf("E \"v\"".into())], body_stmts(body))
+                Stmt::EnvBlock(vec![Stmt::Leaf("E \"v\"".into())], body_stmts(cx, body))
             }
             GenStep::InWorktree(body) => {
-                Stmt::Block("in_worktree \"main\"".into(), body_stmts(body))
+                Stmt::Block("in_worktree \"main\"".into(), body_stmts(cx, body))
             }
-            GenStep::InParallel(body) => Stmt::Block("in_parallel".into(), body_stmts(body)),
-            GenStep::Repeat(body) => Stmt::Block("times 2".into(), body_stmts(body)),
+            GenStep::InParallel(body) => Stmt::Block("in_parallel".into(), body_stmts(cx, body)),
+            GenStep::Repeat(body) => Stmt::Block("times 2".into(), body_stmts(cx, body)),
         }
     }
 
-    /// Write `cfg` out in the given `style`. Definition order is fixed, so two styles of
-    /// the same config describe the same [`Config`](afkd_config::Config) exactly.
-    pub fn render(cfg: &GenConfig, st: &Style) -> String {
-        let mut defs: Vec<Stmt> = Vec::new();
+    /// The root file of every render; `render`'s first entry, as [`super::load_files`] wants.
+    pub const ROOT_FILE: &str = "afkd.conf";
 
-        for (i, value) in cfg.consts.iter().enumerate() {
-            defs.push(Stmt::Leaf(format!("const C{i} \"{value}\"")));
-        }
-        for (i, sb) in cfg.sandboxes.iter().enumerate() {
-            let mut body = vec![Stmt::Leaf(format!("network {}", NETS[sb.net]))];
-            if let Some(k) = sb.const_ref {
-                body.push(Stmt::Leaf(format!("read_only \"/ro/@{{C{k}}}\"")));
-            }
-            defs.push(Stmt::Block(format!("sandbox sb{i}"), body));
-        }
-        for (i, ag) in cfg.agents.iter().enumerate() {
-            let model = match ag.const_ref {
-                Some(k) => format!("@{{C{k}}}"),
-                None => ag.model.clone(),
-            };
-            let mut worker = vec![Stmt::Leaf(format!("model \"{model}\""))];
-            // `skills` renders **last inside the worker block**: the list reader is greedy
-            // but stops at the `}` (the shape `grammar.rs` proves with
-            // `worker test-worker { skills code/review git/commit }`). `skill_removed` can
-            // empty the list, and then the key is omitted altogether.
-            if !ag.skills.is_empty() {
-                let list: Vec<&str> = ag.skills.iter().map(|s| SKILLS[*s]).collect();
-                worker.push(Stmt::Leaf(format!("skills {}", list.join(" "))));
-            }
-            defs.push(Stmt::Block(
-                format!("agent ag{i}"),
-                vec![
-                    Stmt::Leaf(format!("timeout {}", TIMEOUTS[ag.timeout])),
-                    Stmt::Block(format!("worker {}", WORKER_KINDS[ag.worker_kind]), worker),
-                ],
-            ));
-        }
-        for (i, steps) in cfg.workflows.iter().enumerate() {
-            defs.push(Stmt::Block(format!("workflow wf{i}"), body_stmts(steps)));
-        }
-        for (i, svc) in cfg.services.iter().enumerate() {
-            let (kind, key) = TRIGGERS[svc.trigger.kind];
-            let mut body = vec![
-                Stmt::Leaf(format!("work_dir \"{}\"", WORK_DIRS[svc.work_dir])),
-                Stmt::Leaf(format!("autostart {}", svc.autostart)),
+    /// Write `cfg` out in the given `style`, as a **file set** — `files[0]` is the root.
+    ///
+    /// Every definition carries its own name (`sandbox sb1 { … }`), so an axis that moves a
+    /// statement — [`Order`], [`Files`], [`Style::rotate`] — never renames anything: the two
+    /// renderings describe the same services reaching the same definitions, and eleven of
+    /// the twelve axes describe the very same [`Config`](afkd_config::Config).
+    pub fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
+        split_files(definitions(cfg, st), st)
+            .into_iter()
+            .map(|(name, defs)| (name, decorate(&emit_file(&defs, st), st)))
+            .collect()
+    }
+
+    /// The definition statements of `cfg`, grouped by kind and then laid out by [`Order`]
+    /// and [`Style::rotate`].
+    fn definitions(cfg: &GenConfig, st: &Style) -> Vec<Stmt> {
+        let cx = &Ctx { cfg, st };
+        let (work_dir_key, run_key) = match st.aliases {
+            true => ("root", "on_trigger"),
+            false => ("work_dir", "run"),
+        };
+
+        let consts: Vec<Stmt> = cfg
+            .consts
+            .iter()
+            .enumerate()
+            .map(|(i, value)| Stmt::Leaf(format!("const C{i} \"{value}\"")))
+            .collect();
+        let sandboxes = cfg
+            .sandboxes
+            .iter()
+            .enumerate()
+            .map(|(i, sb)| {
+                let mut body = vec![Stmt::Leaf(format!("network {}", NETS[sb.net]))];
+                if let Some(k) = sb.const_ref {
+                    body.push(Stmt::Leaf(format!(
+                        "read_only \"/ro/{}\"",
+                        cx.interpolated(k)
+                    )));
+                }
+                Stmt::Block(format!("sandbox sb{i}"), body)
+            })
+            .collect();
+        let agents = cfg
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(i, ag)| {
+                let mut worker = vec![model_stmt(cx, ag)];
+                // `skills` renders **last inside the worker block**: the list reader is
+                // greedy but stops at the `}` (the shape `grammar.rs` proves with
+                // `worker test-worker { skills code/review git/commit }`). `skill_removed`
+                // can empty the list, and then the key is omitted altogether.
+                if !ag.skills.is_empty() {
+                    let list: Vec<&str> = ag.skills.iter().map(|s| SKILLS[*s]).collect();
+                    worker.push(Stmt::Leaf(format!("skills {}", list.join(" "))));
+                }
                 Stmt::Block(
-                    format!("trigger {kind}"),
-                    vec![Stmt::Leaf(format!(
-                        "{key} {}",
-                        TRIGGER_VALUES[svc.trigger.value]
-                    ))],
-                ),
-            ];
-            if let Some(sb) = svc.sandbox_key {
-                body.push(Stmt::Leaf(format!("sandbox sb{sb}")));
-            }
-            // `env_removed` can empty the block, and then the key is omitted altogether.
-            if !svc.env.is_empty() {
-                let bindings = svc
-                    .env
-                    .iter()
-                    .enumerate()
-                    .map(|(k, v)| Stmt::Leaf(format!("E{k} \"{v}\"")))
-                    .collect();
-                body.push(Stmt::Block("env".into(), bindings));
-            }
-            body.push(Stmt::Block("run".into(), body_stmts(&svc.body)));
-            defs.push(Stmt::Block(format!("service sv{i}"), body));
-        }
+                    format!("agent ag{i}"),
+                    vec![
+                        Stmt::Leaf(format!("timeout {}", TIMEOUTS[ag.timeout])),
+                        Stmt::Block(format!("worker {}", WORKER_KINDS[ag.worker_kind]), worker),
+                    ],
+                )
+            })
+            .collect();
+        let workflows = cfg
+            .workflows
+            .iter()
+            .enumerate()
+            .map(|(i, steps)| Stmt::Block(format!("workflow wf{i}"), body_stmts(cx, steps)))
+            .collect();
+        let services = cfg
+            .services
+            .iter()
+            .enumerate()
+            .map(|(i, svc)| {
+                let (kind, key) = TRIGGERS[svc.trigger.kind];
+                let mut body = vec![
+                    Stmt::Leaf(format!("{work_dir_key} \"{}\"", WORK_DIRS[svc.work_dir])),
+                    Stmt::Leaf(format!("autostart {}", svc.autostart)),
+                    Stmt::Block(
+                        format!("trigger {kind}"),
+                        vec![Stmt::Leaf(format!(
+                            "{key} {}",
+                            TRIGGER_VALUES[svc.trigger.value]
+                        ))],
+                    ),
+                ];
+                if let Some(sb) = svc.sandbox_key {
+                    body.push(Stmt::Leaf(format!("sandbox sb{sb}")));
+                }
+                // `env_removed` can empty the block, and then the key is omitted altogether.
+                if !svc.env.is_empty() {
+                    let bindings = svc
+                        .env
+                        .iter()
+                        .enumerate()
+                        .map(|(k, v)| Stmt::Leaf(format!("E{k} \"{v}\"")))
+                        .collect();
+                    body.push(Stmt::Block("env".into(), bindings));
+                }
+                body.push(Stmt::Block(run_key.into(), body_stmts(cx, &svc.body)));
+                Stmt::Block(format!("service sv{i}"), body)
+            })
+            .collect();
 
+        let mut groups = [consts, sandboxes, agents, workflows, services];
+        if st.rotate {
+            // `normalize` guarantees two sandboxes, so this always permutes at least
+            // `Config::sandboxes`. A one-definition group rotates onto itself.
+            for group in &mut groups {
+                if !group.is_empty() {
+                    group.rotate_left(1);
+                }
+            }
+        }
+        match st.order {
+            Order::Source => groups.into_iter().flatten().collect(),
+            Order::Interleaved => round_robin(groups),
+        }
+    }
+
+    fn model_stmt(cx: &Ctx, ag: &GenAgent) -> Stmt {
+        Stmt::Leaf(match (ag.const_ref, cx.st.const_form) {
+            // The one site a whole-atom splice is legal at.
+            (Some(k), ConstForm::Bare) => format!("model @C{k}"),
+            (Some(k), _) => format!("model \"{}\"", cx.interpolated(k)),
+            (None, _) => format!("model \"{}\"", ag.model),
+        })
+    }
+
+    /// Take one statement from each group in turn until every group is drained. Each
+    /// group's own order is preserved, so only the *interleaving* changes.
+    fn round_robin(groups: [Vec<Stmt>; 5]) -> Vec<Stmt> {
+        let rows = groups.iter().map(Vec::len).max().unwrap_or(0);
+        let mut rest: Vec<_> = groups.into_iter().map(Vec::into_iter).collect();
+        let mut out = Vec::new();
+        for _ in 0..rows {
+            for group in &mut rest {
+                out.extend(group.next());
+            }
+        }
+        out
+    }
+
+    /// Cut `defs` into three contiguous chunks under [`Files::Split`]: chunk 0 stays inline
+    /// in the root, chunks 1 and 2 become `p1.conf`/`p2.conf`, each replaced in the root by
+    /// an `include` **at its own position**. An include splices at its site, so the
+    /// definition order is preserved exactly — which is what keeps this a P1a axis.
+    ///
+    /// A graph with fewer than three definitions stays single-file rather than emit an
+    /// empty include. `normalize` leaves two sandboxes, and every strategy draws at least
+    /// one const, agent, workflow and service, so no generated config takes that branch.
+    fn split_files(mut defs: Vec<Stmt>, st: &Style) -> Vec<(String, Vec<Stmt>)> {
+        let chunk = defs.len() / 3;
+        if st.files == Files::Single || chunk == 0 {
+            return vec![(ROOT_FILE.into(), defs)];
+        }
+        let mut p1 = defs.split_off(chunk);
+        let p2 = p1.split_off(chunk);
+        defs.push(Stmt::Leaf("include \"p1.conf\"".into()));
+        defs.push(Stmt::Leaf("include \"p2.conf\"".into()));
+        vec![
+            (ROOT_FILE.into(), defs),
+            ("p1.conf".into(), p1),
+            ("p2.conf".into(), p2),
+        ]
+    }
+
+    fn emit_file(defs: &[Stmt], st: &Style) -> String {
         let mut out = String::new();
-        for def in &defs {
-            if st.comments {
-                out.push_str("# a note\n");
+        for def in defs {
+            match st.comments {
+                Comments::Above => out.push_str("# a note\n"),
+                Comments::Banner => out.push_str("#\n# --- a section ---\n#\n"),
+                Comments::None | Comments::Trailing => {}
             }
             if st.blank_lines {
                 out.push('\n');
@@ -1175,6 +1407,29 @@ mod gen {
             out.push('\n');
         }
         out
+    }
+
+    /// The three axes that are not structural, applied line-wise in this order — CRLF last,
+    /// so it also converts the endings the two before it wrote past.
+    ///
+    /// A trailing comment is safe on *every* line because the lexer runs a `#` only to the
+    /// newline, and no rendered line ends inside a string literal.
+    fn decorate(src: &str, st: &Style) -> String {
+        let mut out = String::new();
+        for line in src.lines() {
+            out.push_str(line);
+            if st.trailing_ws {
+                out.push_str("  \t");
+            }
+            if st.comments == Comments::Trailing {
+                out.push_str(" # note");
+            }
+            out.push('\n');
+        }
+        match st.crlf {
+            true => out.replace('\n', "\r\n"),
+            false => out,
+        }
     }
 
     // --- The oracle ---------------------------------------------------------
@@ -2051,8 +2306,166 @@ mod surface {
     }
 }
 
+mod style_axes {
+    //! Which property each [`Style`] axis is asserted under, as a **compile-time contract**.
+    //!
+    //! P1 is two properties, because "a semantic no-op rewrite" is two things:
+    //!
+    //! - **P1a** (`props::formatting_only_rewrites_never_drift`) — the rewrite preserves
+    //!   `semantically_eq`, so *both* halves are asserted: the two renderings mean the same
+    //!   thing, and no service drifts. This is the reload's "Config unchanged" fast path.
+    //! - **P1b** (`props::reordered_definitions_never_drift`) — the rewrite permutes a
+    //!   `Config` definition vector, so the two sides are **not** semantically equal. Only
+    //!   "no service drifts" may be asserted, because an effective def resolves each
+    //!   dependency **by name**: position is not meaning.
+    //!
+    //! Getting an axis into the wrong bucket is how a property goes vacuous — P1a would
+    //! fail on a genuine no-op, or P1b would silently accept a rewrite that P1a proves is
+    //! stronger. So the assignment is not a comment: [`of`] destructures [`Style`] with no
+    //! `..`, under `#![deny(unused_variables)]`, and hands every binding to [`preserving`]
+    //! or [`reordering`] **with the reason**. A new axis does not compile until someone
+    //! chooses. `props::each_style_axis_lands_in_the_property_it_is_assigned_to` then proves
+    //! the choice is a fact rather than an opinion, and `props::axis_table_names_every_style_field`
+    //! that no axis is assigned without being exercised. (This is the same contract
+    //! [`super::alphabet`] holds over the step alphabet and [`super::surface`] over the
+    //! model's fields, in the same house style.)
+    //!
+    //! **Only `rotate` reorders.** That is why [`Order`](super::gen::Order) and
+    //! [`Files`](super::gen::Files) are P1a axes while [`Style::rotate`] is P1b's whole
+    //! membership.
+    #![deny(unused_variables)]
+
+    use super::gen::Style;
+
+    /// The property an axis is asserted under, with the reason it belongs there.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Bucket {
+        /// P1a: the axis preserves `semantically_eq`.
+        Preserving(&'static str),
+        /// P1b: the axis permutes a `Config` definition vector.
+        Reordering(&'static str),
+    }
+
+    /// The axis preserves the config's meaning. Takes the binding, so the destructure uses it.
+    fn preserving<T>(_axis: &T, why: &'static str) -> Bucket {
+        Bucket::Preserving(why)
+    }
+
+    /// The axis moves a definition past another of its own kind. `why` is the whole check a
+    /// reviewer runs.
+    fn reordering<T>(_axis: &T, why: &'static str) -> Bucket {
+        Bucket::Reordering(why)
+    }
+
+    /// Every [`Style`] axis, named and assigned. Exhaustive: this is the gate.
+    pub fn of(st: &Style) -> Vec<(&'static str, Bucket)> {
+        let Style {
+            indent,
+            semicolons,
+            comments,
+            blank_lines,
+            inline_blocks,
+            trailing_ws,
+            crlf,
+            aliases,
+            const_form,
+            order,
+            files,
+            rotate,
+        } = st;
+        let whitespace = "horizontal whitespace: the lexer skips it between tokens, and no \
+             token spans a line";
+        vec![
+            ("indent", preserving(indent, whitespace)),
+            (
+                "semicolons",
+                preserving(
+                    semicolons,
+                    "an optional separator: `;` and `\\n` both terminate a value-terminated \
+                     statement, and neither reaches the model",
+                ),
+            ),
+            (
+                "comments",
+                preserving(
+                    comments,
+                    "the lexer runs a `#` to the newline and emits no token for it — the \
+                     card's headline false positive, since a comment moves every line below it",
+                ),
+            ),
+            (
+                "blank_lines",
+                preserving(
+                    blank_lines,
+                    "a `Newline` between statements, not inside one",
+                ),
+            ),
+            (
+                "inline_blocks",
+                preserving(
+                    inline_blocks,
+                    "block layout: a reflowed statement is the same statement, only its \
+                     spans move",
+                ),
+            ),
+            ("trailing_ws", preserving(trailing_ws, whitespace)),
+            (
+                "crlf",
+                preserving(
+                    crlf,
+                    "a line ending: `\\r` folds into horizontal whitespace, so CRLF leaves \
+                     the token stream identical",
+                ),
+            ),
+            (
+                "aliases",
+                preserving(
+                    aliases,
+                    "`root` and `on_trigger` lower to the very same `Service` fields as \
+                     `work_dir` and `run`; the deprecation is a diagnostic, not a meaning",
+                ),
+            ),
+            (
+                "const_form",
+                preserving(
+                    const_form,
+                    "a const is substituted into its reference sites at load and then \
+                     vanishes — `Config` has no `consts` — so all three spellings splice the \
+                     same atoms",
+                ),
+            ),
+            (
+                "order",
+                preserving(
+                    order,
+                    "interleaving is **cross-kind**: `Config` holds one vector per kind, so \
+                     a workflow moved past an agent permutes neither vector",
+                ),
+            ),
+            (
+                "files",
+                preserving(
+                    files,
+                    "an `include` splices at its own position, so within-kind order survives \
+                     the move; the defining file is a span `StripSpans for Sandbox` erases",
+                ),
+            ),
+            (
+                "rotate",
+                reordering(
+                    rotate,
+                    "the one axis that moves a definition past another **of its own kind**, \
+                     so `Config::{sandboxes,agents,workflows,services}` really do permute — \
+                     while every service still resolves its dependencies by name, and drifts \
+                     nothing",
+                ),
+            ),
+        ]
+    }
+}
+
 mod props {
-    //! The proptest strategies over [`super::gen`], and the two properties P1/P2.
+    //! The proptest strategies over [`super::gen`], and the three properties P1a/P1b/P2.
 
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -2062,12 +2475,13 @@ mod props {
 
     use super::alphabet::{census, EMITTED};
     use super::gen::{
-        self, normalize, render, GenAgent, GenConfig, GenLeaf, GenSandbox, GenService, GenStep,
-        GenTrigger, Mutation, Style,
+        self, normalize, render, Comments, ConstForm, Files, GenAgent, GenConfig, GenLeaf,
+        GenSandbox, GenService, GenStep, GenTrigger, Mutation, Order, Style,
     };
+    use super::style_axes::{self, Bucket};
     use super::surface::{self, Cover};
-    use super::{drift_between, load_src};
-    use afkd_config::semantically_eq;
+    use super::{drift_between, load_files, load_src};
+    use afkd_config::{semantically_eq, Config};
 
     /// A short lowercase word: a command's text, an agent's model. Deliberately never
     /// [`super::gen::MARKER`], so a mutation is always a real edit.
@@ -2187,23 +2601,96 @@ mod props {
             })
     }
 
+    /// Load a rendered file set; `files[0]` is the root.
+    fn load_rendered(files: &[(String, String)]) -> Config {
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, src)| (name.as_str(), src.as_str()))
+            .collect();
+        load_files(&borrowed)
+    }
+
+    /// A rendered file set as one diagnostic string. Only ever compared to another render
+    /// of the same style, so the banners cancel; `assert_ne!` on it is "these two renderings
+    /// differ", printed readably.
+    fn render_src(cfg: &GenConfig, st: &Style) -> String {
+        render(cfg, st)
+            .iter()
+            .map(|(name, src)| format!("--- {name}\n{src}"))
+            .collect()
+    }
+
+    /// Every axis of [`Style`], `rotate` included — so P2 crosses each of them with every
+    /// mutation. P1a and P1b narrow it (see [`arb_preserving_style`] / [`arb_reordering_style`]).
+    ///
+    /// Two nested tuples: proptest implements `Strategy` for tuples of at most 10 elements,
+    /// and `Style` has 12 fields.
     fn arb_style() -> impl Strategy<Value = Style> {
+        let comments = prop_oneof![
+            Just(Comments::None),
+            Just(Comments::Above),
+            Just(Comments::Banner),
+            Just(Comments::Trailing),
+        ];
+        let const_form = prop_oneof![
+            Just(ConstForm::Braced),
+            Just(ConstForm::Bare),
+            Just(ConstForm::Inlined),
+        ];
+        let order = prop_oneof![Just(Order::Source), Just(Order::Interleaved)];
+        let files = prop_oneof![Just(Files::Single), Just(Files::Split)];
         (
-            0usize..4,
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
+            (
+                0usize..4,
+                any::<bool>(),
+                comments,
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            (
+                any::<bool>(),
+                any::<bool>(),
+                const_form,
+                order,
+                files,
+                any::<bool>(),
+            ),
         )
             .prop_map(
-                |(indent, semicolons, comments, blank_lines, inline_blocks)| Style {
+                |(
+                    (indent, semicolons, comments, blank_lines, inline_blocks, trailing_ws),
+                    (crlf, aliases, const_form, order, files, rotate),
+                )| Style {
                     indent,
                     semicolons,
                     comments,
                     blank_lines,
                     inline_blocks,
+                    trailing_ws,
+                    crlf,
+                    aliases,
+                    const_form,
+                    order,
+                    files,
+                    rotate,
                 },
             )
+    }
+
+    /// The eleven axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
+    /// the config semantically equal.
+    fn arb_preserving_style() -> impl Strategy<Value = Style> {
+        arb_style().prop_map(|st| Style {
+            rotate: false,
+            ..st
+        })
+    }
+
+    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all eleven others:
+    /// each definition group rotated left by one.
+    fn arb_reordering_style() -> impl Strategy<Value = Style> {
+        arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
     /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 19 arms: **uniform** by
@@ -2216,11 +2703,7 @@ mod props {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
     }
 
-    /// The generator is the largest new surface here, and a renderer bug would make both
-    /// properties pass vacuously (or fail for the wrong reason). Pin it deterministically:
-    /// a config using **every** construct the generator can emit must load under **every**
-    /// one of the 64 style combinations (4 indents × 4 independent flags), and all 64 must
-    /// describe the same config.
+    /// The fixture the deterministic style tests render.
     ///
     /// "Every construct" is meant literally: all six wrappers appear, mixed and nested
     /// three deep, both `if` shapes are present (with and without an `else`), the two
@@ -2228,8 +2711,11 @@ mod props {
     /// perturb is written out — a `watch` trigger beside an `interval` one, `autostart false`
     /// beside the default, a two-binding `env` block, a skills list, and a non-default
     /// `timeout`/`worker` kind.
-    #[test]
-    fn every_style_combination_renders_the_same_loadable_config() {
+    ///
+    /// It also pins the three const-reference **sites**, one each, so no value of
+    /// [`ConstForm`] renders identically to another: an agent's `model` (the one site a bare
+    /// `@C1` is legal at), a sandbox's `read_only`, and a `run_cmd`'s text.
+    fn rich_config() -> GenConfig {
         let cmd = |text: &str, const_ref| {
             GenStep::Leaf(GenLeaf::Cmd {
                 text: text.into(),
@@ -2314,25 +2800,72 @@ mod props {
             ],
         };
         normalize(&mut cfg);
+        cfg
+    }
 
-        let styles: Vec<Style> = (0..64)
-            .map(|bits: usize| Style {
-                indent: bits & 0b11,
-                semicolons: bits & 0b000_100 != 0,
-                comments: bits & 0b001_000 != 0,
-                blank_lines: bits & 0b010_000 != 0,
-                inline_blocks: bits & 0b100_000 != 0,
+    /// The generator is the largest new surface here, and a renderer bug would make the
+    /// properties pass vacuously (or fail for the wrong reason). Pin it deterministically:
+    /// [`rich_config`] must load under **every** combination of the eleven `Preserving`
+    /// axes, and all 12 288 must describe the same config.
+    ///
+    /// `rotate` is excluded — it is the one axis that does *not* preserve the config, and
+    /// `a_reordering_style_permutes_the_definition_vectors` is its deterministic anchor.
+    /// The other eleven are crossed exhaustively rather than sampled, because the
+    /// interactions are where a renderer breaks: a trailing comment inside an inline block,
+    /// a CRLF ending on a line the trailing-whitespace pass just extended, a bare `@C1`
+    /// spliced into a `model` that a split file no longer holds.
+    #[test]
+    fn every_style_combination_renders_the_same_loadable_config() {
+        let cfg = rich_config();
+
+        const COMMENTS: [Comments; 4] = [
+            Comments::None,
+            Comments::Above,
+            Comments::Banner,
+            Comments::Trailing,
+        ];
+        const CONST_FORMS: [ConstForm; 3] =
+            [ConstForm::Braced, ConstForm::Bare, ConstForm::Inlined];
+        const ORDERS: [Order; 2] = [Order::Source, Order::Interleaved];
+        const FILES: [Files; 2] = [Files::Single, Files::Split];
+
+        // A mixed-radix decode over the eleven axes: 4·2·4·2·2·2·2·2·3·2·2 = 12 288, and the
+        // map is a bijection, so every combination appears exactly once.
+        let styles: Vec<Style> = (0..12_288usize)
+            .map(|n| {
+                let mut rest = n;
+                let mut take = |radix: usize| {
+                    let digit = rest % radix;
+                    rest /= radix;
+                    digit
+                };
+                Style {
+                    indent: take(4),
+                    semicolons: take(2) == 1,
+                    comments: COMMENTS[take(4)],
+                    blank_lines: take(2) == 1,
+                    inline_blocks: take(2) == 1,
+                    trailing_ws: take(2) == 1,
+                    crlf: take(2) == 1,
+                    aliases: take(2) == 1,
+                    const_form: CONST_FORMS[take(3)],
+                    order: ORDERS[take(2)],
+                    files: FILES[take(2)],
+                    rotate: false,
+                }
             })
             .collect();
 
-        let first = load_src(&render(&cfg, &styles[0]));
+        let first = load_rendered(&render(&cfg, &styles[0]));
         for style in &styles {
-            let src = render(&cfg, style);
-            let loaded = load_src(&src);
+            let files = render(&cfg, style);
+            let loaded = load_rendered(&files);
             assert!(
                 semantically_eq(&first, &loaded),
-                "style {style:?} rendered a different config:\n{src}"
+                "style {style:?} rendered a different config:\n{}",
+                render_src(&cfg, style)
             );
+            assert_eq!(files.len(), if style.files == Files::Split { 3 } else { 1 });
         }
         // And the fixture really does exercise the generator: two services, one confined by
         // the service-level key; the first reaches both workflows through the cycle, and
@@ -2406,6 +2939,28 @@ mod props {
         }
     }
 
+    /// **`Files::Split` is not vacuous on a generated config.** `gen::split_files` falls back
+    /// to a single file rather than emit an empty `include`, and a generated config that took
+    /// that branch would render the `files` axis a no-op — P1a would pass over it having
+    /// proved nothing. It cannot: `normalize` leaves two sandboxes and the strategy draws at
+    /// least one const, agent, workflow and service, so every sample has ≥ 6 definitions and
+    /// three non-empty chunks. Pinned here rather than reasoned about in a comment.
+    #[test]
+    fn every_generated_config_really_splits_across_files() {
+        let style = Style {
+            files: Files::Split,
+            ..plain()
+        };
+        for cfg in samples(64) {
+            let files = render(&cfg, &style);
+            assert_eq!(files.len(), 3, "a generated config stayed in one file");
+            assert!(
+                files.iter().all(|(_, src)| !src.is_empty()),
+                "`Files::Split` emitted an empty include"
+            );
+        }
+    }
+
     /// **Acceptance: the call graph loops, and the oracle survives it.** `reach_of` is
     /// called on every sample here (and on every case of P2); a walk that did not terminate
     /// on a cycle would hang the suite rather than fail it, which is why the `insert` guards
@@ -2448,21 +3003,298 @@ mod props {
         let style = plain();
         let seen: BTreeSet<&str> = samples(256)
             .iter()
-            .flat_map(|cfg| census(&load_src(&render(cfg, &style))))
+            .flat_map(|cfg| census(&load_rendered(&render(cfg, &style))))
             .collect();
         assert_eq!(seen, EMITTED.iter().copied().collect());
     }
 
-    /// The style every deterministic test below renders under. Any one style suffices: the
-    /// 64-combination test above is what proves the others agree with it.
+    /// The baseline every deterministic test renders against: one file, no comments, no
+    /// aliases, source order, braced consts. Any one style suffices as a baseline — the
+    /// 12 288-combination test above is what proves the others agree with it — and every
+    /// axis's non-baseline values are the table in [`axis_variants`].
     fn plain() -> Style {
         Style {
             indent: 2,
             semicolons: false,
-            comments: false,
+            comments: Comments::None,
             blank_lines: false,
             inline_blocks: false,
+            trailing_ws: false,
+            crlf: false,
+            aliases: false,
+            const_form: ConstForm::Braced,
+            order: Order::Source,
+            files: Files::Single,
+            rotate: false,
         }
+    }
+
+    /// Every **non-baseline** value of every [`Style`] axis, against [`plain`]. The single
+    /// table `each_style_axis_lands_in_the_property_it_is_assigned_to` walks and
+    /// `axis_table_names_every_style_field` checks against [`super::style_axes`].
+    fn axis_variants() -> Vec<(&'static str, Vec<Style>)> {
+        let p = plain();
+        vec![
+            (
+                "indent",
+                vec![
+                    Style { indent: 0, ..p },
+                    Style { indent: 1, ..p },
+                    Style { indent: 3, ..p },
+                ],
+            ),
+            (
+                "semicolons",
+                vec![Style {
+                    semicolons: true,
+                    ..p
+                }],
+            ),
+            (
+                "comments",
+                vec![
+                    Style {
+                        comments: Comments::Above,
+                        ..p
+                    },
+                    Style {
+                        comments: Comments::Banner,
+                        ..p
+                    },
+                    Style {
+                        comments: Comments::Trailing,
+                        ..p
+                    },
+                ],
+            ),
+            (
+                "blank_lines",
+                vec![Style {
+                    blank_lines: true,
+                    ..p
+                }],
+            ),
+            (
+                "inline_blocks",
+                vec![Style {
+                    inline_blocks: true,
+                    ..p
+                }],
+            ),
+            (
+                "trailing_ws",
+                vec![Style {
+                    trailing_ws: true,
+                    ..p
+                }],
+            ),
+            ("crlf", vec![Style { crlf: true, ..p }]),
+            ("aliases", vec![Style { aliases: true, ..p }]),
+            (
+                "const_form",
+                vec![
+                    Style {
+                        const_form: ConstForm::Bare,
+                        ..p
+                    },
+                    Style {
+                        const_form: ConstForm::Inlined,
+                        ..p
+                    },
+                ],
+            ),
+            (
+                "order",
+                vec![Style {
+                    order: Order::Interleaved,
+                    ..p
+                }],
+            ),
+            (
+                "files",
+                vec![Style {
+                    files: Files::Split,
+                    ..p
+                }],
+            ),
+            ("rotate", vec![Style { rotate: true, ..p }]),
+        ]
+    }
+
+    /// **Acceptance: every style axis is assigned to P1a or P1b, and the assignment is a
+    /// fact.** [`super::style_axes`]'s destructure is the assignment, and the compiler is
+    /// what forces it to exist. This is what proves it *correct*: for every non-baseline
+    /// value of every axis, render [`rich_config`] twice, and assert the axis really behaves
+    /// the way its bucket claims — a `Preserving` axis leaves the config semantically equal,
+    /// a `Reordering` one does not, and neither drifts a service.
+    ///
+    /// This is the test that would have caught the comment this change came to fix: the tree
+    /// used to claim that reordering definitions "reorders the definition *vectors*, so the
+    /// whole `Config` is not semantically equal" about a fixture whose definitions were one
+    /// per kind, where it reorders nothing.
+    #[test]
+    fn each_style_axis_lands_in_the_property_it_is_assigned_to() {
+        let cfg = rich_config();
+        // `ConstForm::Bare` has exactly one legal site, and no config that draws no agent
+        // const reference renders it differently from `Braced`.
+        assert!(
+            cfg.agents.iter().any(|ag| ag.const_ref.is_some()),
+            "the fixture must pin an agent const reference, or `const_form` is vacuous"
+        );
+
+        let buckets: BTreeMap<&str, Bucket> = style_axes::of(&plain()).into_iter().collect();
+        let base_src = render_src(&cfg, &plain());
+        let base = load_rendered(&render(&cfg, &plain()));
+
+        for (axis, styles) in axis_variants() {
+            for st in styles {
+                let src = render_src(&cfg, &st);
+                assert_ne!(
+                    base_src, src,
+                    "`{axis}` = {st:?} rendered an identical source"
+                );
+                let loaded = load_rendered(&render(&cfg, &st));
+                assert_eq!(
+                    drift_between(&base, &loaded),
+                    Vec::<String>::new(),
+                    "`{axis}` = {st:?} is a semantic no-op, yet drifted a service:\n{src}"
+                );
+                let eq = semantically_eq(&base, &loaded);
+                match buckets[axis] {
+                    Bucket::Preserving(_) => {
+                        assert!(eq, "`{axis}` is P1a, but changed the config:\n{src}")
+                    }
+                    Bucket::Reordering(_) => assert!(
+                        !eq,
+                        "`{axis}` is P1b, but left the config semantically equal — P1a is the \
+                         stronger property it belongs in:\n{src}"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// **Acceptance: no axis is assigned but never exercised.** Set equality between
+    /// [`super::style_axes`]'s covers and [`axis_variants`]'s table, so a new `Style` field
+    /// cannot satisfy the compiler and then sit unproven — the same guard
+    /// `every_covered_field_names_a_drawn_op_or_a_reason` runs over `super::surface`.
+    ///
+    /// It also pins P1b's *membership*, which is what makes `arb_reordering_style`'s single
+    /// `rotate: true` the right strategy: exactly one axis reorders.
+    #[test]
+    fn axis_table_names_every_style_field() {
+        let assigned = style_axes::of(&plain());
+        let covered: BTreeSet<&str> = assigned.iter().map(|(name, _)| *name).collect();
+        let exercised: BTreeSet<&str> = axis_variants().iter().map(|(name, _)| *name).collect();
+        assert_eq!(covered, exercised);
+
+        for (name, bucket) in &assigned {
+            let why = match bucket {
+                Bucket::Preserving(why) | Bucket::Reordering(why) => why,
+            };
+            assert!(
+                !why.is_empty(),
+                "`{name}` must state why it lands where it does"
+            );
+        }
+        let reordering: Vec<&str> = assigned
+            .iter()
+            .filter(|(_, b)| matches!(b, Bucket::Reordering(_)))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            reordering,
+            ["rotate"],
+            "P1b is `rotate` alone; every other axis preserves the config"
+        );
+    }
+
+    /// **Acceptance: every style axis is drawn.** `style_axes`'s destructure proves an axis
+    /// cannot be *forgotten*; it cannot prove [`arb_style`] gives one a non-zero weight. This
+    /// does, exactly as `every_mutation_op_is_drawn` does for the mutation alphabet: without
+    /// it, an axis weighted to zero passes silently and the whole widening is theatre.
+    #[test]
+    fn every_style_axis_is_drawn() {
+        let mut runner = TestRunner::deterministic();
+        let strategy = arb_style();
+        let styles: Vec<Style> = (0..crate::DEFAULT_PROPTEST_CASES)
+            .map(|_| strategy.new_tree(&mut runner).unwrap().current())
+            .collect();
+        let drawn = |what: &str, seen: bool| assert!(seen, "`arb_style` never drew {what}");
+
+        for indent in 0..4 {
+            drawn(
+                &format!("indent {indent}"),
+                styles.iter().any(|s| s.indent == indent),
+            );
+        }
+        /// One of [`Style`]'s boolean axes, named, so a failure says which.
+        type Flag = (&'static str, fn(&Style) -> bool);
+        let flags: [Flag; 7] = [
+            ("semicolons", |s| s.semicolons),
+            ("blank_lines", |s| s.blank_lines),
+            ("inline_blocks", |s| s.inline_blocks),
+            ("trailing_ws", |s| s.trailing_ws),
+            ("crlf", |s| s.crlf),
+            ("aliases", |s| s.aliases),
+            ("rotate", |s| s.rotate),
+        ];
+        for (name, read) in flags {
+            for value in [false, true] {
+                drawn(
+                    &format!("{name} = {value}"),
+                    styles.iter().any(|s| read(s) == value),
+                );
+            }
+        }
+        for c in [
+            Comments::None,
+            Comments::Above,
+            Comments::Banner,
+            Comments::Trailing,
+        ] {
+            drawn(
+                &format!("{c:?} comments"),
+                styles.iter().any(|s| s.comments == c),
+            );
+        }
+        for f in [ConstForm::Braced, ConstForm::Bare, ConstForm::Inlined] {
+            drawn(
+                &format!("{f:?} consts"),
+                styles.iter().any(|s| s.const_form == f),
+            );
+        }
+        for o in [Order::Source, Order::Interleaved] {
+            drawn(&format!("{o:?} order"), styles.iter().any(|s| s.order == o));
+        }
+        for f in [Files::Single, Files::Split] {
+            drawn(&format!("{f:?} files"), styles.iter().any(|s| s.files == f));
+        }
+    }
+
+    /// **P1b's deterministic anchor.** A rotating style permutes `Config`'s definition
+    /// vectors — really permutes them, so `semantically_eq` is *false* and P1b may not
+    /// assert it — while every service still resolves its dependencies by name and drifts
+    /// nothing. `normalize`'s two-sandbox invariant is what makes the permutation certain.
+    #[test]
+    fn a_reordering_style_permutes_the_definition_vectors() {
+        let cfg = rich_config();
+        let base = load_rendered(&render(&cfg, &plain()));
+        let rotated = load_rendered(&render(
+            &cfg,
+            &Style {
+                rotate: true,
+                ..plain()
+            },
+        ));
+
+        assert_eq!(base.sandboxes[0].name, "sb0");
+        assert_eq!(rotated.sandboxes[0].name, "sb1");
+        assert!(
+            !semantically_eq(&base, &rotated),
+            "a rotated config must not be semantically equal — that is what splits P1"
+        );
+        assert_eq!(drift_between(&base, &rotated), Vec::<String>::new());
     }
 
     /// **Acceptance: every mutation op is drawn — and none is starved.** `Mutation::name`'s
@@ -2543,17 +3375,18 @@ mod props {
     fn every_mutation_op_actually_edits_the_config() {
         let style = plain();
         for cfg in samples(8) {
-            let src = render(&cfg, &style);
-            let loaded = load_src(&src);
+            let src = render_src(&cfg, &style);
+            let loaded = load_rendered(&render(&cfg, &style));
             for target in 0..3 {
                 for mut op in Mutation::all_ops(target) {
                     op.normalize(&cfg);
-                    let edited = render(&op.apply(&cfg), &style);
+                    let mutated = op.apply(&cfg);
+                    let edited = render_src(&mutated, &style);
                     let name = op.name();
                     assert_ne!(src, edited, "`{name}` rendered an identical config");
 
                     // …and the mutated source still loads.
-                    let reloaded = load_src(&edited);
+                    let reloaded = load_rendered(&render(&mutated, &style));
                     if name != gen::ops::CONST_VALUE {
                         assert!(
                             !semantically_eq(&loaded, &reloaded),
@@ -2693,25 +3526,107 @@ mod props {
         assert_eq!(probe(Some("7")), "7");
     }
 
+    // --- Negative controls ---------------------------------------------------
+    //
+    // A property that passes because its oracle is vacuous is worse than no property. So
+    // each of the two fixes this matrix was written to lock was **reverted, by hand, in the
+    // production code**, and the resulting red set recorded. Both reverts have since been
+    // backed out; what follows is the log, not a switch.
+    //
+    // They are recorded here rather than wired as `#[ignore]`d tests because an `#[ignore]`d
+    // test cannot apply a revert to the crate it links against, and the only alternative — a
+    // `cfg` flag that disables a correctness fix — would put a "break me" switch in
+    // production code.
+    //
+    // Reproduce either by applying the hunk to `effective_def` (`lib.rs`), running
+    // `cargo test -p afkd-app reconcile_matrix`, then `git checkout crates/app/src/lib.rs
+    // crates/app/proptest-regressions/` — a failing property writes a regression seed.
+    //
+    // **Control 1 — the `sandbox`-key fold.** A service confined only by the whole-service
+    // `sandbox NAME` property reaches that policy through no `Step::InSandbox`, so
+    // `effective_def` folds the name in by hand. Delete the fold:
+    //
+    // ```diff
+    // -    if let Some(name) = &service.sandbox {
+    // -        push_unique(&mut refs.sandboxes, name);
+    // -    }
+    // ```
+    //
+    // Observed red set: **`one_mutation_drifts_exactly_the_reaching_set` alone** among the
+    // properties — beside the two hand rows that name the same route,
+    // `a_sandbox_policy_edit_drifts_every_service_it_confines` and
+    // `a_const_reaching_only_an_agent_or_a_sandbox_policy_drifts_its_readers`. P1a and P1b
+    // stay green.
+    //
+    // **Control 2 — the span-blindness.** Drop the four `.stripped()` calls that build the
+    // `EffectiveDef`, so a moved line becomes a changed service:
+    //
+    // ```diff
+    // -        service: service.clone().stripped(),
+    // -        workflows: resolve_sorted(&refs.workflows, …).stripped(),
+    // -        agents: resolve_sorted(&refs.agents, …).stripped(),
+    // -        sandboxes: resolve_sorted(&refs.sandboxes, …).stripped(),
+    // +        service: service.clone(),
+    // +        workflows: resolve_sorted(&refs.workflows, …),
+    // +        agents: resolve_sorted(&refs.agents, …),
+    // +        sandboxes: resolve_sorted(&refs.sandboxes, …),
+    // ```
+    //
+    // Observed red set: **`formatting_only_rewrites_never_drift`,
+    // `reordered_definitions_never_drift` *and* `one_mutation_drifts_exactly_the_reaching_set`**,
+    // along with every hand-written Axis 1 row and both deterministic style tests
+    // (`each_style_axis_lands_in_the_property_it_is_assigned_to`,
+    // `a_reordering_style_permutes_the_definition_vectors`) — 14 rows in all.
+    //
+    // Control 1 does. Control 2 cannot, and the honest reading is that its intent is met and
+    // its letter is not: P2 is **inherently** span-sensitive, because it renders its two
+    // sides under different styles on purpose — "so a formatting false positive cannot hide
+    // inside a true positive" — and even at one style a mutation moves the lines of every
+    // definition below it. Making control 2 redden P1 alone would mean rendering P2's two
+    // sides identically, which deletes the very thing P2 is for.
+    //
+    // What the controls do establish is what a control is for: the two red sets are
+    // **distinct**, `{P2} ⊊ {P1a, P1b, P2}`. Each fix is load-bearing for a property the
+    // other revert leaves green, so neither passes on a vacuous oracle.
+
     proptest! {
         #![proptest_config(proptest_config())]
 
-        /// **P1 — a formatting-only rewrite is not a change.** For any generated config
-        /// and any two styles, the two renderings load to semantically equal configs and
-        /// reconcile to an empty `changed` and an empty `stale`.
+        /// **P1a — a formatting-only rewrite is not a change.** For any generated config and
+        /// any two *preserving* styles, the two renderings load to semantically equal configs
+        /// and reconcile to an empty `changed` and an empty `stale`.
         #[test]
-        fn formatting_only_rewrites_never_drift(cfg in arb_config(), s1 in arb_style(), s2 in arb_style()) {
-            let old = load_src(&render(&cfg, &s1));
-            let new = load_src(&render(&cfg, &s2));
+        fn formatting_only_rewrites_never_drift(cfg in arb_config(), s1 in arb_preserving_style(), s2 in arb_preserving_style()) {
+            let old = load_rendered(&render(&cfg, &s1));
+            let new = load_rendered(&render(&cfg, &s2));
             prop_assert!(semantically_eq(&old, &new), "two styles of one config must mean the same thing");
             prop_assert!(drift_between(&old, &new).is_empty(), "a restyled config drifted a service");
         }
 
+        /// **P1b — reordering definitions is not a change to any service.** The half of the
+        /// old P1 it could not absorb: rotating each definition group left by one permutes
+        /// `Config::{sandboxes,agents,workflows,services}`, so the two sides are **not**
+        /// semantically equal, and P1a's first assertion would fail on a rewrite that is
+        /// nonetheless a pure no-op for every service.
+        ///
+        /// So this asserts the weaker, true thing — nothing drifts — plus the reason the
+        /// weakening is necessary rather than convenient: the two configs really do differ.
+        /// An effective def resolves each dependency **by name**; position is not meaning.
+        #[test]
+        fn reordered_definitions_never_drift(cfg in arb_config(), s1 in arb_preserving_style(), s2 in arb_reordering_style()) {
+            prop_assert_ne!(render_src(&cfg, &s1), render_src(&cfg, &s2), "the two renderings must differ");
+            let old = load_rendered(&render(&cfg, &s1));
+            let new = load_rendered(&render(&cfg, &s2));
+            prop_assert!(!semantically_eq(&old, &new), "a rotation must permute a definition vector, or this belongs in P1a");
+            prop_assert!(drift_between(&old, &new).is_empty(), "a reordered definition drifted a service");
+        }
+
         /// **P2 — one semantic mutation drifts exactly the reaching set.** The two sides
-        /// are rendered under *different* styles, so a formatting false positive cannot
-        /// hide inside a true positive: `changed` must equal the oracle's reaching set,
-        /// no more and no less. The `SandboxPolicy` arm covers both the `in_sandbox` and
-        /// the service-level `sandbox` route to a policy.
+        /// are rendered under *different* styles — the full alphabet, `rotate` included, so
+        /// every style axis is crossed with every mutation — and a formatting false positive
+        /// therefore cannot hide inside a true positive: `changed` must equal the oracle's
+        /// reaching set, no more and no less. The `SandboxPolicy` arm covers both the
+        /// `in_sandbox` and the service-level `sandbox` route to a policy.
         #[test]
         fn one_mutation_drifts_exactly_the_reaching_set(
             cfg in arb_config(),
@@ -2721,8 +3636,8 @@ mod props {
         ) {
             mutation.normalize(&cfg);
             let mutated = mutation.apply(&cfg);
-            let old = load_src(&render(&cfg, &s1));
-            let new = load_src(&render(&mutated, &s2));
+            let old = load_rendered(&render(&cfg, &s1));
+            let new = load_rendered(&render(&mutated, &s2));
 
             let mut expected = mutation.expect(&cfg);
             expected.sort();
