@@ -273,21 +273,23 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
   vocabulary: services, lifecycle hooks, every trigger kind — time-based
-  (`interval`, `daily`, `hourly`), filesystem (`watch`), and work-source
-  (`trello`, `gitea`, `gitlab`, `github`) — agent/worker fields, workflow steps,
-  sandboxes, environment, and skills.
+  (`interval`, `daily`, `hourly`, `monthly`), filesystem (`watch`), inbound
+  (`webhook`), on-demand (`none`), and work-source (`trello`, `gitea`, `gitlab`,
+  `github`) — agent/worker fields, workflow steps, constants, sandboxes,
+  environment, and skills.
 - **[`llms.txt`](llms.txt)** — the whole DSL and CLI surface as one self-contained
   file, written so an LLM can author a valid config without reading anything else.
-- **[`examples/gallery/`](examples/gallery/)** — 16 focused, single-feature
-  configs (`01`–`16`), one per trigger and construct, plus `shared-agents.conf`.
+- **[`examples/gallery/`](examples/gallery/)** — 26 focused, single-feature
+  configs (`01`–`26`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story in
-  44 records (`0000`–`0043`), from the config pipeline and vendor-blind core
+  57 records (`0000`–`0056`), from the config pipeline and vendor-blind core
   through confinement, worktrees, declared environment, the TUI, cold reload,
   control flow, detached commands, the GitLab/GitHub work-source triggers, the
-  redesigned log-line format, and the boot-time `autostart` control.
+  redesigned log-line format, the boot-time `autostart` control, per-service
+  lifecycle verbs, the `webhook` trigger, and config-value constants.
 
 ### CLI at a glance
 
@@ -308,6 +310,7 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 | `1`–`9`     | Jump to a service by number                        |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
+| `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |
 | `l`         | Open the log view (`Esc` leaves it)                |
 | `i`         | Open the info / detail view                        |

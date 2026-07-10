@@ -2120,7 +2120,7 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/06-sandbox.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            disposition: Disposition::Standalone(&["interval", "interval"]),
         },
         ExpectedConfig {
             file: "gallery/07-worktree.conf",
@@ -2183,6 +2183,30 @@ mod tests {
         ExpectedConfig {
             file: "gallery/20-self-update.conf",
             disposition: Disposition::Standalone(&["interval", "watch"]),
+        },
+        ExpectedConfig {
+            file: "gallery/21-webhook-doorbell.conf",
+            disposition: Disposition::Standalone(&["webhook"]),
+        },
+        ExpectedConfig {
+            file: "gallery/22-on-demand.conf",
+            disposition: Disposition::Standalone(&["none"]),
+        },
+        ExpectedConfig {
+            file: "gallery/23-service-control.conf",
+            disposition: Disposition::Standalone(&["none", "interval", "interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/24-constants.conf",
+            disposition: Disposition::Standalone(&["interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/25-service-instances.conf",
+            disposition: Disposition::Standalone(&["interval", "interval", "interval"]),
+        },
+        ExpectedConfig {
+            file: "gallery/26-file-guards.conf",
+            disposition: Disposition::Standalone(&["interval"]),
         },
     ];
 

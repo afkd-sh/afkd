@@ -23,7 +23,7 @@ Two kinds of example live here:
 | [`03-daily-schedule.conf`](gallery/03-daily-schedule.conf) | `trigger daily { at … ; days … ; timezone … }` — wall-clock times on chosen weekdays. |
 | [`04-hourly-window.conf`](gallery/04-hourly-window.conf) | `trigger hourly { at ":MM" ; between … }` — minutes past the hour, inside an active window. |
 | [`05-watch-rebuild.conf`](gallery/05-watch-rebuild.conf) | `trigger watch { paths ; events ; glob ; ignore ; debounce }` — react to filesystem changes. |
-| [`06-sandbox.conf`](gallery/06-sandbox.conf) | A reusable `sandbox` policy applied by wrapping a region in `in_sandbox NAME { … }`. |
+| [`06-sandbox.conf`](gallery/06-sandbox.conf) | A reusable `sandbox` policy applied two ways: an `in_sandbox NAME { … }` region and the whole-service `sandbox NAME` property. |
 | [`07-worktree.conf`](gallery/07-worktree.conf) | `in_worktree <rev> { times N { … ; if run_cmd "cmd" { break } } }` — isolated worktree with a retry loop. |
 | [`08-service-lifecycle.conf`](gallery/08-service-lifecycle.conf) | `init` / `run` / `cleanup` — setup once, run per fire, tear down defensively. |
 | [`09-named-agent-override.conf`](gallery/09-named-agent-override.conf) | An `agent` with tool permissions, plus a `run_agent` call that overrides one worker key. |
@@ -34,6 +34,16 @@ Two kinds of example live here:
 | [`14-parallel.conf`](gallery/14-parallel.conf) | `in_parallel { … }` with `run_cmd … { timeout … }` — run independent checks concurrently, joining fail-fast. |
 | [`15-background-service.conf`](gallery/15-background-service.conf) | `run_cmd … { detached true }` with `sleep`, `is_file`, and `cleanup` — supervise a long-running child process. |
 | [`16-control-flow.conf`](gallery/16-control-flow.conf) | `if` / `&&` / `\|\|` / `not` / `else` / `fail` — guard on a short-circuiting boolean expression and abort the sequence explicitly. |
+| [`17-github-workflow.conf`](gallery/17-github-workflow.conf) | A `github` issue trigger + `github_pr_review`, running a workflow per issue and acting on review feedback via the bundled `github` skill. |
+| [`18-gitlab-workflow.conf`](gallery/18-gitlab-workflow.conf) | A `gitlab` issue trigger + `gitlab_mr_review`, running a workflow per issue and acting on review notes via the bundled `gitlab` skill. |
+| [`19-monthly-report.conf`](gallery/19-monthly-report.conf) | `trigger monthly { day … ; at … ; timezone … }` — fire on given day(s)-of-month, including the `last` day. |
+| [`20-self-update.conf`](gallery/20-self-update.conf) | `afkd_quit_and_restart` — pull, re-install, and restart the whole daemon into the freshly-built binary. |
+| [`21-webhook-doorbell.conf`](gallery/21-webhook-doorbell.conf) | `trigger webhook { id ; listen }` — fire on an authenticated inbound HTTP request (a capability-URL doorbell). |
+| [`22-on-demand.conf`](gallery/22-on-demand.conf) | `trigger none` — a service with no schedule that fires only on the operator's `[t]` key. |
+| [`23-service-control.conf`](gallery/23-service-control.conf) | `afkd_stop` / `afkd_start` / `afkd_restart` / `afkd_trigger` — one service orchestrating others by name. |
+| [`24-constants.conf`](gallery/24-constants.conf) | `const NAME value…` + the `@NAME` / `@{NAME}` references — name a value once and splice/interpolate it everywhere. |
+| [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition. |
+| [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |
 
 > **fragment note:** [`shared-agents.conf`](gallery/shared-agents.conf) is not a
 > numbered lesson but the include *fragment* that `12-include.conf` pulls in — it

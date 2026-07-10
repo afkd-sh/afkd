@@ -137,6 +137,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `env`          | `{ <bindings> }`               | service-level environment baseline             |
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
 | `instances`    | `N` (1–10)                     | materialize N independent copies `name (1)…(N)`; each copy's `env` gets `AFKD_INSTANCE` (1-based) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars) |
+| `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.
@@ -162,9 +163,11 @@ service rebuild_docs {
 > Setting both a preferred key and its old alias in one service (`work_dir` +
 > `root`, or `run` + `on_trigger`) is a hard error.
 
-> **Removed keys.** A `steps` block (renamed to `on_trigger`, now `run`) and a
-> per-service `sandbox` property no longer exist — both fault as unknown service
-> keys. Confinement is applied only by wrapping a region in the `in_sandbox` step.
+> **Removed keys.** A `steps` block (renamed to `on_trigger`, now `run`) no longer
+> exists — it faults as an unknown service key. The per-service `sandbox NAME`
+> property, once removed, is **back** (ADR-0015 §2) as strict sugar over an
+> outermost `in_sandbox NAME` around each lifecycle body; it introduces no new
+> confinement mechanism, so `in_sandbox` remains the one way confinement is applied.
 
 ---
 
@@ -355,7 +358,7 @@ service deploy {
     id     "b7c1…64-random-hex-chars…9f2a"   # openssl rand -hex 32
     listen "127.0.0.1:8787"
   }
-  on_trigger { run_cmd "./deploy.sh" }
+  run { run_cmd "./deploy.sh" }
 }
 # fire it:  curl -X POST https://your-proxy.example/hook/b7c1…9f2a
 ```
@@ -371,8 +374,8 @@ every other trigger needs *some* cadence, whereas `none` has none.
 `none` takes **no settings** — the block is optional, so both forms are legal:
 
 ```conf
-service deploy { trigger none         on_trigger { run_cmd "…" } }   # braceless
-service deploy { trigger none { }     on_trigger { run_cmd "…" } }   # empty block
+service deploy { trigger none         run { run_cmd "…" } }   # braceless
+service deploy { trigger none { }     run { run_cmd "…" } }   # empty block
 ```
 
 An empty block is valid; any key inside `none { }` is rejected. `autostart` still
