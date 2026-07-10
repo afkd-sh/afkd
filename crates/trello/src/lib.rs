@@ -21,6 +21,14 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+/// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
+/// many cases, four times proptest's stock 256. `PROPTEST_CASES` overrides it — the
+/// `proptest!` macro passes its config expression through
+/// [`proptest::test_runner::contextualize_config`], which reads the environment last —
+/// so a deep-fuzz CI job can dial it up without touching the source.
+#[cfg(test)]
+pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
+
 pub mod board;
 pub mod client;
 pub mod settings;

@@ -598,7 +598,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: crate::DEFAULT_PROPTEST_CASES, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
         /// A well-formed `N{unit}` duration parses to the expected number of seconds.
         /// `n` is bounded so `n * 3600` cannot overflow.

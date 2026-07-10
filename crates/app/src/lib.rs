@@ -1870,6 +1870,14 @@ impl Outcome {
     }
 }
 
+/// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
+/// many cases, four times proptest's stock 256. `PROPTEST_CASES` overrides it — the
+/// `proptest!` macro passes its config expression through
+/// [`proptest::test_runner::contextualize_config`], which reads the environment last —
+/// so a deep-fuzz CI job can dial it up without touching the source.
+#[cfg(test)]
+pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
+
 // The reload-staleness spec (ADR-0028 amendment): the Axis 1–6 matrix over `reconcile`
 // and `effective_def`. A sibling test module rather than a `mod tests` section — it is
 // long, and it is the specification of a correctness property, not of this file.

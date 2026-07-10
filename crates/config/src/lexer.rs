@@ -877,7 +877,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: crate::DEFAULT_PROPTEST_CASES, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
         /// Dedent terminates and leaves at least one non-blank line flush left (its
         /// common indentation fully removed), unless the result has no content.

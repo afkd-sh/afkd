@@ -1273,8 +1273,80 @@ mod props {
         assert_eq!(super::gen::reach_of(&cfg, 0).workflows.len(), 2);
     }
 
+    /// The config both properties run under. Hoisted out of the `#![proptest_config(…)]`
+    /// attribute so the tests below assert on the very expression `proptest!` evaluates,
+    /// and cannot drift from it.
+    fn proptest_config() -> ProptestConfig {
+        ProptestConfig {
+            cases: crate::DEFAULT_PROPTEST_CASES,
+            max_shrink_iters: 2000,
+            ..ProptestConfig::default()
+        }
+    }
+
+    /// A shrunk counterexample is the whole value of a failure here — the raised case
+    /// count buys nothing if the shrinker gives up before it reaches a readable config.
+    #[test]
+    fn shrink_budget_survives_the_raised_case_count() {
+        assert_eq!(proptest_config().max_shrink_iters, 2000);
+    }
+
+    /// The properties draw [`crate::DEFAULT_PROPTEST_CASES`] by default, and `PROPTEST_CASES`
+    /// beats that literal. The override is what lets the deep-fuzz CI job run this matrix at
+    /// a high case count without a source edit, and it is a property of `proptest!`'s
+    /// expansion — it passes the config expression through `contextualize_config`, which
+    /// applies the environment *last* — so nothing here implements it. This test is the
+    /// guard that it keeps holding.
+    ///
+    /// The environment cannot be mutated in-process to prove it: libtest runs tests on
+    /// threads and each property reads the environment as it starts, so a `set_var` would
+    /// race the properties running alongside. Instead the test re-executes its own binary,
+    /// once per case, and reads back the count the child would run with.
+    #[test]
+    fn case_count_defaults_to_the_policy_and_honours_the_environment() {
+        const PROBE: &str = "AFKD_PROPTEST_CASES_PROBE";
+
+        // Child branch: report the count `proptest!` would use, and nothing else.
+        if std::env::var_os(PROBE).is_some() {
+            println!(
+                "cases={}",
+                proptest::test_runner::contextualize_config(proptest_config()).cases
+            );
+            return;
+        }
+
+        // libtest addresses this test by `module_path!()` minus the crate segment, so a
+        // rename of the module cannot silently stop matching (the child would run zero
+        // tests, print no `cases=` line, and the probe below would panic).
+        let this = format!(
+            "{}::case_count_defaults_to_the_policy_and_honours_the_environment",
+            module_path!().split_once("::").unwrap().1
+        );
+
+        let probe = |cases: Option<&str>| -> String {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", &this, "--nocapture"]).env(PROBE, "1");
+            match cases {
+                Some(n) => cmd.env("PROPTEST_CASES", n),
+                // The deep CI job runs this binary with `PROPTEST_CASES` set, so the
+                // default half only means anything if the child cannot see it.
+                None => cmd.env_remove("PROPTEST_CASES"),
+            };
+            let out = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "probe child failed:\n{stdout}");
+            stdout
+                .lines()
+                .find_map(|l| l.strip_prefix("cases=").map(str::to_owned))
+                .unwrap_or_else(|| panic!("child printed no `cases=` line:\n{stdout}"))
+        };
+
+        assert_eq!(probe(None), crate::DEFAULT_PROPTEST_CASES.to_string());
+        assert_eq!(probe(Some("7")), "7");
+    }
+
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+        #![proptest_config(proptest_config())]
 
         /// **P1 — a formatting-only rewrite is not a change.** For any generated config
         /// and any two styles, the two renderings load to semantically equal configs and

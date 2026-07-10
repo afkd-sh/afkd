@@ -2840,7 +2840,7 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
+        #![proptest_config(ProptestConfig::with_cases(crate::DEFAULT_PROPTEST_CASES))]
 
         /// A sole claim always wins; adding strictly-later claims never turns a
         /// win into a loss (only earlier live claims can).

@@ -7123,7 +7123,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: crate::DEFAULT_PROPTEST_CASES, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
         /// The lexer + parser never panic on bounded arbitrary input, and always
         /// terminate (the test returning is the termination witness). The alphabet

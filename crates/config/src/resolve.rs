@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 2000, ..ProptestConfig::default() })]
+        #![proptest_config(ProptestConfig { cases: crate::DEFAULT_PROPTEST_CASES, max_shrink_iters: 2000, ..ProptestConfig::default() })]
 
         /// Include resolution terminates on bounded arbitrary include graphs (all
         /// edges point at existing in-memory files), ending in success or a detected
