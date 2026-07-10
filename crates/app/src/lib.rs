@@ -736,6 +736,10 @@ pub(crate) struct ConfigOfRecord {
 /// differently", never "the bytes that produced it moved down a line". A comment added
 /// above a service must not cost a restart.
 ///
+/// Not every field bears on a *running* instance, though: `autostart` is
+/// initial-state-only, so `stale` compares the [`EffectiveDef::autostart_blind`]
+/// projection while `changed` compares the whole def (ADR-0028 amendment).
+///
 /// Residual (accepted): an opaque setting's spelling is its identity, because the core
 /// is vendor-blind — a trigger's `every "60s"` and `every "1m"` are the same trigger
 /// but drift, since only the trigger provider knows `every` is a duration. Typed fields
@@ -752,6 +756,22 @@ pub(crate) struct EffectiveDef {
     /// The referenced sandbox definitions, sorted by name, so an edit to a shared
     /// sandbox policy drifts every referencing service.
     sandboxes: Vec<Sandbox>,
+}
+
+impl EffectiveDef {
+    /// This definition with `autostart` erased: the view a **running instance** has of
+    /// its own config. `autostart` decides whether a service is armed at boot and is
+    /// never read again, so two defs differing in nothing else describe the same running
+    /// behaviour — restarting on that drift would accomplish nothing (ADR-0028).
+    ///
+    /// A projection (clone-and-erase), not a field-wise comparison: `blind(a) != blind(b)`
+    /// implies `a != b`, so `stale ⊆ changed` holds by construction, and a field added to
+    /// [`Service`] later keeps being compared by default — the direction that fails safe.
+    fn autostart_blind(&self) -> Self {
+        let mut blind = self.clone();
+        blind.service.autostart = false;
+        blind
+    }
 }
 
 /// The distinct shared-resource names a service reaches: workflow targets, agent
@@ -926,11 +946,14 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 ///   mutually-exclusive split of "removed" — the running half vs. the not-running half.
 /// - `adopted` — a returning id (back in the config) that is still running as an
 ///   orphan: re-bound to its running instance, no duplicate.
-/// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and
-///   whose [`EffectiveDef`] drifted: its running instance no longer matches the config.
-/// - `changed` — the subset of `replaced ∪ adopted` whose [`EffectiveDef`] drifted,
-///   **regardless of run state** (`stale ⊆ changed`): drives the reload summary's
-///   changed count, never a marker (a stopped drift counts but earns no `*`).
+/// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and whose
+///   running instance *would behave differently*: its [`EffectiveDef`] drifted in a field
+///   the live instance can observe, i.e. its [`EffectiveDef::autostart_blind`] projection
+///   drifted. Drives the `*` marker; the cure is a restart.
+/// - `changed` — the subset of `replaced ∪ adopted` whose *definition differs*: the full
+///   [`EffectiveDef`] drifted, **regardless of run state** (`stale ⊆ changed`). Drives the
+///   reload summary's changed count, never a marker (a stopped drift counts but earns no
+///   `*`, and so does an `autostart` flip on a running service).
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
     /// Ids present in both configs. Part of the reconcile contract (and asserted by the
@@ -952,7 +975,7 @@ pub(crate) struct Reconcile {
 /// Reconcile a reloaded `new` config against the last-good config-of-record `old` and
 /// the set of currently `running` service names (ADR-0028). Pure — distinguishes the
 /// four ADR cases by membership (in-old / in-new / running) and computes `stale` by
-/// [`EffectiveDef`] drift on the running subset.
+/// autostart-blind [`EffectiveDef`] drift on the running subset.
 pub(crate) fn reconcile(
     old: &ConfigOfRecord,
     new: &Config,
@@ -998,23 +1021,27 @@ pub(crate) fn reconcile(
         }
     }
 
-    // Changed vs stale: `changed` is every `replaced` id whose effective def drifted,
-    // regardless of run state (drives the summary's count); `stale` is the running subset
-    // of that (drives the `*` marker). Both then fold in every `adopted` id — an adopted
-    // id re-binds a running orphan whose old definition the cor no longer retains, so its
+    // Changed vs stale, the two different questions: `changed` is every `replaced` id whose
+    // effective def differs, regardless of run state (drives the summary's count); `stale`
+    // is the running subset of that whose *running instance* would behave differently — so
+    // it compares the autostart-blind projection, carving out the one initial-state-only
+    // field (drives the `*` marker). Both then fold in every `adopted` id — an adopted id
+    // re-binds a running orphan whose old definition the cor no longer retains, so its
     // running instance is presumed to predate the readded definition: flagged stale until
     // a restart proves the match, and counted as changed. `effective_def` is evaluated
-    // once per replaced id.
+    // once per replaced id; the blind clones are paid only on the changed-and-running path.
     let mut changed = Vec::new();
     let mut stale = Vec::new();
     for name in &replaced {
         let old_svc = old.config.services.iter().find(|s| &s.name == name);
         let new_svc = new.services.iter().find(|s| &s.name == name);
         if let (Some(o), Some(n)) = (old_svc, new_svc) {
-            if effective_def(&old.config, o) != effective_def(new, n) {
+            let (old_def, new_def) = (effective_def(&old.config, o), effective_def(new, n));
+            if old_def != new_def {
                 changed.push(name.clone());
-                if running.contains(name) {
-                    stale.push(name.clone()); // stale is running-only.
+                if running.contains(name) && old_def.autostart_blind() != new_def.autostart_blind()
+                {
+                    stale.push(name.clone()); // stale is running-only, and autostart-blind.
                 }
             }
         }
@@ -5011,10 +5038,12 @@ from . import helper
 
     #[test]
     fn reload_flipping_autostart_on_a_running_service_does_not_stop_it() {
-        // ADR-0043: `autostart` is initial-state-only. A reload that flips a RUNNING
-        // service's `autostart` to `false` puts it in `replaced` — never
+        // ADR-0043: `autostart` is initial-state-only. A reload that flips a
+        // RUNNING service's `autostart` to `false` puts it in `replaced` — never
         // `added`/`orphaned` — so the reload issues no stop and no start (it never stops
-        // a running service).
+        // a running service). Its one observable reload effect is the summary's changed
+        // count, not the `*` badge: the running instance never reads `autostart`, so it
+        // is not stale and a restart would accomplish nothing (ADR-0028 amendment).
         let old = cor(
             r#"service svc { autostart true; trigger interval { } on_trigger { run_cmd "x" } }"#,
         );
@@ -5028,9 +5057,13 @@ from . import helper
             "an autostart edit is neither an add nor an orphan"
         );
         assert_eq!(
-            r.stale,
+            r.changed,
             vec!["svc"],
-            "flipping autostart drifts the effective def → stale (but not stopped)"
+            "the definition differs → changed (the summary counts it)"
+        );
+        assert!(
+            r.stale.is_empty(),
+            "a running instance never reads `autostart` → not stale (and not stopped)"
         );
     }
 

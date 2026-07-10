@@ -18,7 +18,9 @@
 //! 4. edits to an *unreached* dependency MUST NOT drift the subject (the closure is
 //!    scoped, not global) — asserted from the other side of every Axis 3 fixture;
 //! 5. the run-state cross product: `stale == changed ∩ running`, asserted by [`drift`]
-//!    on every Axis 2/3/4 row, plus the orphan/adopt corners;
+//!    on every Axis 2/3/4 row, plus the orphan/adopt corners — with `autostart` the one
+//!    documented exception, since it is initial-state-only and no running instance ever
+//!    reads it: `changed`, never `stale` ([`autostart_is_changed_but_never_stale`]);
 //! 6. property tests: for a generated config, *any* pair of formatting styles means the
 //!    same thing and yields no drift (P1a); *any* reordering of its definitions yields no
 //!    drift either, though it is a different `Config` (P1b); and any single semantic
@@ -54,50 +56,73 @@ fn load_files(files: &[(&str, &str)]) -> Config {
         .expect("fixture must be a valid config")
 }
 
-/// Reconcile `old` → `new` at **both** run-states and return the drifted service names,
-/// sorted.
+/// The realistic running set: the *old* config's service names — only a service that was
+/// in the last-good config can be running, and this keeps a newly-added id out of the
+/// `adopted` corner.
+fn all_running(old: &Config) -> HashSet<String> {
+    old.services.iter().map(|s| s.name.clone()).collect()
+}
+
+/// Reconcile `old` → `new` at **one** run state and return `(changed, stale)`, both sorted.
 ///
-/// This is where Axis 5 is crossed with every other axis, without a test explosion. The
-/// reconcile contract says `changed` is run-state-agnostic and `stale` is its running
-/// subset; every fixture below runs through here, so every row asserts it:
-///
-/// - with every service of the old config running: `stale == changed`;
-/// - with nothing running: `changed` unchanged, `stale` empty.
-///
-/// The running set is the *old* config's service names — the realistic one (only a
-/// service that was in the last-good config can be running), and the one that keeps a
-/// newly-added id out of the `adopted` corner.
-fn drift_between(old: &Config, new: &Config) -> Vec<String> {
+/// The primitive the whole matrix is built from. It carries the two things no fixture may
+/// break, whatever the run state: the adopted corner stays empty (it has its own tests),
+/// and `stale ⊆ changed` — the containment the autostart-blind projection preserves by
+/// construction, asserted here on every row and every property case anyway.
+fn drift_at(old: &Config, new: &Config, running: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     let cor = ConfigOfRecord {
         config: old.clone(),
         recipes: HashMap::new(),
     };
-    let all_running: HashSet<String> = old.services.iter().map(|s| s.name.clone()).collect();
-
-    let hot = reconcile(&cor, new, &all_running);
-    let cold = reconcile(&cor, new, &HashSet::new());
+    let result = reconcile(&cor, new, running);
 
     let sorted = |mut v: Vec<String>| {
         v.sort();
         v
     };
-    let (hot_changed, hot_stale) = (sorted(hot.changed), sorted(hot.stale));
-    let cold_changed = sorted(cold.changed);
+    let (changed, stale) = (sorted(result.changed), sorted(result.stale));
 
     assert!(
-        hot.adopted.is_empty(),
+        result.adopted.is_empty(),
         "fixture leaked into the adopted corner; use the dedicated adopt test"
     );
+    assert!(
+        stale.iter().all(|name| changed.contains(name)),
+        "`stale` must be a subset of `changed`: {stale:?} ⊄ {changed:?}"
+    );
+    (changed, stale)
+}
+
+/// Reconcile `old` → `new` at **both** run states and return `(changed, stale)` — the
+/// latter as seen with everything running.
+///
+/// This is where Axis 5 is crossed with every other axis, without a test explosion. The
+/// reconcile contract says `changed` is run-state-agnostic and `stale` is running-only;
+/// every fixture below runs through here, so every row asserts both.
+fn drift_sets(old: &Config, new: &Config) -> (Vec<String>, Vec<String>) {
+    let (hot_changed, hot_stale) = drift_at(old, new, &all_running(old));
+    let (cold_changed, cold_stale) = drift_at(old, new, &HashSet::new());
+
     assert_eq!(
         hot_changed, cold_changed,
         "`changed` must be run-state-agnostic"
     );
+    assert!(cold_stale.is_empty(), "`stale` is running-only");
+    (hot_changed, hot_stale)
+}
+
+/// [`drift_sets`] plus the equality that holds for every semantic edit **but `autostart`**:
+/// a running service whose definition drifted is stale. Returns the drifted names, sorted.
+///
+/// The carve-out is [`autostart_is_changed_but_never_stale`]'s; every other row goes
+/// through here, so the exception cannot silently widen to a second field.
+fn drift_between(old: &Config, new: &Config) -> Vec<String> {
+    let (changed, stale) = drift_sets(old, new);
     assert_eq!(
-        hot_stale, hot_changed,
+        stale, changed,
         "`stale` must be exactly `changed ∩ running`"
     );
-    assert!(cold.stale.is_empty(), "`stale` is running-only");
-    hot_changed
+    changed
 }
 
 fn drift(old_src: &str, new_src: &str) -> Vec<String> {
@@ -376,10 +401,6 @@ fn every_semantic_edit_inside_the_service_block_drifts() {
             "the service-level sandbox name changed",
             A2.replace("  sandbox strict", "  sandbox loose"),
         ),
-        (
-            "autostart flipped",
-            A2.replace("autostart true", "autostart false"),
-        ),
     ];
     for (what, edited) in rows {
         assert_eq!(
@@ -388,6 +409,40 @@ fn every_semantic_edit_inside_the_service_block_drifts() {
             "{what}: an edit inside the service block must drift it"
         );
     }
+}
+
+/// The Axis 2 carve-out (ADR-0028 amendment): `autostart` is the one field of the service
+/// block whose edit is `changed` but never `stale`, so it cannot ride the table above —
+/// the table's contract *is* [`drift_between`]'s `stale == changed` equality.
+///
+/// `changed` and `stale` answer different questions. `autostart` decides whether a service
+/// is armed at boot and is never read again, so flipping it on a **running** instance
+/// changes nothing a restart could deliver. It is still a real definition edit: on a
+/// **stopped** service it changes what the next boot does, and either way the reload
+/// summary counts it.
+#[test]
+fn autostart_is_changed_but_never_stale() {
+    let old = load_src(A2);
+    let new = load_src(&A2.replace("autostart true", "autostart false"));
+
+    let (changed, stale) = drift_at(&old, &new, &all_running(&old));
+    assert_eq!(
+        changed,
+        names(&["a"]),
+        "a running service's autostart flip is a definition edit"
+    );
+    assert!(
+        stale.is_empty(),
+        "a running instance never reads `autostart`; restarting it would accomplish nothing"
+    );
+
+    let (changed, stale) = drift_at(&old, &new, &HashSet::new());
+    assert_eq!(
+        changed,
+        names(&["a"]),
+        "a stopped service's autostart flip still changes what its next boot does"
+    );
+    assert!(stale.is_empty(), "`stale` is running-only");
 }
 
 // --- Axes 3 + 4: reached dependencies drift, unreached ones do not ----------
@@ -1694,8 +1749,9 @@ mod gen {
         TriggerKind(usize),
         TriggerSetting(usize),
         WorkDir(usize),
-        /// Pins **today's** behaviour: `autostart` is part of a service's effective def, so
-        /// flipping it drifts. Step 5/8 changes that and owns this row.
+        /// The one op whose two oracles differ: `autostart` is part of a service's effective
+        /// def, so flipping it is `changed` — but it is initial-state-only, so it is never
+        /// `stale` (ADR-0028 amendment). See [`Mutation::expect_stale`].
         Autostart(usize),
         EnvValue(usize),
         EnvAdded(usize),
@@ -1888,8 +1944,10 @@ mod gen {
             out
         }
 
-        /// The services this edit must drift, from the generated graph alone: the ones
-        /// whose closure contains the mutated node.
+        /// The services this edit must mark **`changed`**, from the generated graph alone:
+        /// the ones whose closure contains the mutated node. Answers *does the definition
+        /// differ*; [`Mutation::expect_stale`] answers *would the running instance behave
+        /// differently*.
         ///
         /// A service's own block — its trigger, `work_dir`, `autostart`, `env`, `sandbox`
         /// key and body — is reachable from nothing but the service itself, so every op
@@ -1921,6 +1979,40 @@ mod gen {
                 Mutation::WorkflowBody(i) => hits(&|r| r.workflows.contains(&i)),
                 Mutation::SandboxPolicy(i) => hits(&|r| r.sandboxes.contains(&i)),
                 Mutation::ConstValue(i) => hits(&|r| r.consts.contains(&i)),
+            }
+        }
+
+        /// The services this edit must mark **`stale`** when they are running: the ones whose
+        /// *running instance* would behave differently. Every op but one moves a field a live
+        /// instance observes, so `expect_stale == expect` for them.
+        ///
+        /// Exhaustive, with no `_` arm — like [`Mutation::name`] and [`Mutation::normalize`] —
+        /// so a new op does not compile until its author has decided whether the field it moves
+        /// is initial-state-only.
+        pub fn expect_stale(&self, cfg: &GenConfig) -> Vec<String> {
+            match *self {
+                // `autostart` arms a service at boot; nothing reads it afterwards, so the
+                // definition differs (`changed`) while the running instance does not
+                // (ADR-0028 amendment).
+                Mutation::Autostart(_) => vec![],
+                Mutation::ServiceBody(_)
+                | Mutation::AgentSetting(_)
+                | Mutation::WorkflowBody(_)
+                | Mutation::SandboxPolicy(_)
+                | Mutation::ConstValue(_)
+                | Mutation::TriggerKind(_)
+                | Mutation::TriggerSetting(_)
+                | Mutation::WorkDir(_)
+                | Mutation::EnvValue(_)
+                | Mutation::EnvAdded(_)
+                | Mutation::EnvRemoved(_)
+                | Mutation::SandboxKey(_)
+                | Mutation::StepReordered(_)
+                | Mutation::StepDeleted(_)
+                | Mutation::AgentTimeout(_)
+                | Mutation::AgentWorkerKind(_)
+                | Mutation::SkillAdded(_)
+                | Mutation::SkillRemoved(_) => self.expect(cfg),
             }
         }
     }
@@ -2480,7 +2572,7 @@ mod props {
     };
     use super::style_axes::{self, Bucket};
     use super::surface::{self, Cover};
-    use super::{drift_between, load_files, load_src};
+    use super::{drift_between, drift_sets, load_files, load_src};
     use afkd_config::{semantically_eq, Config};
 
     /// A short lowercase word: a command's text, an agent's model. Deliberately never
@@ -3627,6 +3719,10 @@ mod props {
         /// therefore cannot hide inside a true positive: `changed` must equal the oracle's
         /// reaching set, no more and no less. The `SandboxPolicy` arm covers both the
         /// `in_sandbox` and the service-level `sandbox` route to a policy.
+        ///
+        /// Both oracles are asserted, because they are two questions: `expect` is the set
+        /// whose *definition* differs, `expect_stale` the set whose *running instance* would
+        /// behave differently — which the `autostart` op alone separates.
         #[test]
         fn one_mutation_drifts_exactly_the_reaching_set(
             cfg in arb_config(),
@@ -3641,8 +3737,15 @@ mod props {
 
             let mut expected = mutation.expect(&cfg);
             expected.sort();
-            // `drift_between` also asserts `stale == changed ∩ running` on both run states.
-            prop_assert_eq!(drift_between(&old, &new), expected, "mutation: {:?}", mutation);
+            let mut expected_stale = mutation.expect_stale(&cfg);
+            expected_stale.sort();
+            // `drift_sets` runs at both run states: it also asserts `changed` is run-state-
+            // agnostic, `stale ⊆ changed`, and that nothing is stale with nothing running.
+            // Every expected service is in `old`, so its all-running set makes `∩ running`
+            // the identity here.
+            let (changed, stale) = drift_sets(&old, &new);
+            prop_assert_eq!(changed, expected, "mutation: {:?}", mutation);
+            prop_assert_eq!(stale, expected_stale, "mutation: {:?}", mutation);
         }
     }
 }

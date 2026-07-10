@@ -410,6 +410,69 @@ fn interactive_reload_drops_a_removed_stopped_service() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
+/// The `autostart` carve-out at the PTY level (ADR-0028's `changed` vs `stale` amendment):
+/// flipping `autostart` on a **running** service is a real definition edit — the flash counts
+/// it as changed — but the row grows no `*` stale sigil, because `autostart` is
+/// initial-state-only and the running instance never reads it. A restart would deliver
+/// nothing, so the badge must not ask for one. The service also keeps running (`Idle`), as
+/// ADR-0043 requires.
+#[test]
+fn interactive_reload_flipping_autostart_is_changed_but_not_stale() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          autostart true
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    // The service arms and settles `Idle` on its long interval, so the reload sees it in the
+    // running set — the only run state where a `*` could appear.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never settled Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service svc {
+          autostart false
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config with autostart flipped");
+
+    tui.send(b"\x12");
+    // All three signals in one poll (the flash is transient): the reload observed the drift
+    // and counted it, the service still runs, and its name carries no stale sigil. A
+    // regression that re-adds `autostart` to `stale` renders `svc*` and never satisfies this.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("1 service changed")
+            && s.contains("Idle")
+            && !s.contains("svc*")),
+        "an autostart flip must flash `1 service changed` with no `svc*` sigil; last screen:\n{}",
+        tui.screen()
+    );
+    // The selected card spells the word out in the footer when it is stale, so its absence
+    // is the same claim from the other side, asserted once the flash has been and gone.
+    let after = tui.screen();
+    assert!(
+        !after.contains("stale"),
+        "an autostart flip marked the card stale; screen:\n{after}"
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
 /// Once the dashboard is up, sending `q` drains the supervisor and the process
 /// **exits 0**.
 #[test]
