@@ -613,6 +613,14 @@ fn a_reordered_list_or_settings_block_still_drifts() {
 // mutated node?") is a plain walk over the generated edges, computed **without** calling
 // `effective_def` or `collect_reachable_refs`: if the generator and the implementation
 // ever disagree, one of them is wrong and the suite says so.
+//
+// The generator's alphabet is the ceiling on what the properties can catch, so it emits
+// every body-bearing step (`in_sandbox`, `if`/`else`, `in_env`, `in_worktree`,
+// `in_parallel`, `times`), nested to arbitrary depth, and its `run_workflow` call graph
+// is **unconstrained**: it contains cycles and diamonds. The oracle terminates on them
+// because every descent sits behind a set insert (see `walk_leaf`/`add_sandbox`), which
+// is its counterpart to `collect_reachable_refs`'s `seen_workflows` guard. Which steps
+// the alphabet holds is a compile-time contract, in [`alphabet`].
 
 mod gen {
     //! A generated config graph, its two-style renderer, and the reachability oracle.
@@ -640,13 +648,58 @@ mod gen {
         Workflow(usize),
     }
 
-    /// One step of a generated body: a bare leaf, a leaf under an `in_sandbox` scope, or
-    /// a leaf under an `if`/`else` (so the guard and the else-arm are walked too).
+    /// One step of a generated body: a leaf, or one of the six body-bearing wrappers,
+    /// which nest freely. Every wrapper [`Step`](afkd_config::Step) the loaded model has
+    /// is here, because a body the generator cannot build is a recursion
+    /// `collect_reachable_refs` is never asked to make. See [`super::alphabet`] for the
+    /// rule that decides what is in the alphabet and what is left out.
+    ///
+    /// `Guarded` holds *both* `if` arms: an empty `else_body` renders as a bare `if`, so
+    /// both `Step::If` shapes are generated.
     #[derive(Debug, Clone)]
     pub enum GenStep {
         Leaf(GenLeaf),
-        Sandboxed(usize, GenLeaf),
-        Guarded(GenLeaf),
+        /// `in_sandbox sb<i> { … }` — the one wrapper that names a shared resource.
+        Sandboxed(usize, Vec<GenStep>),
+        /// `if is_file "/g" { … } [else { … }]`
+        Guarded(Vec<GenStep>, Vec<GenStep>),
+        /// `in_env { E "v" } { … }`
+        InEnv(Vec<GenStep>),
+        /// `in_worktree "main" { … }`
+        InWorktree(Vec<GenStep>),
+        /// `in_parallel { … }`
+        InParallel(Vec<GenStep>),
+        /// `times 2 { … }`
+        Repeat(Vec<GenStep>),
+    }
+
+    impl GenStep {
+        /// The config keyword this step renders as, or `None` for a leaf. Names the
+        /// wrapper kinds the shape assertions count.
+        pub fn wrapper_kind(&self) -> Option<&'static str> {
+            match self {
+                GenStep::Leaf(_) => None,
+                GenStep::Sandboxed(_, _) => Some("in_sandbox"),
+                GenStep::Guarded(_, _) => Some("if"),
+                GenStep::InEnv(_) => Some("in_env"),
+                GenStep::InWorktree(_) => Some("in_worktree"),
+                GenStep::InParallel(_) => Some("in_parallel"),
+                GenStep::Repeat(_) => Some("times"),
+            }
+        }
+
+        /// The nested bodies this step carries, outermost-arm first (`if` carries two).
+        fn bodies(&self) -> Vec<&[GenStep]> {
+            match self {
+                GenStep::Leaf(_) => Vec::new(),
+                GenStep::Guarded(body, else_body) => vec![body, else_body],
+                GenStep::Sandboxed(_, body)
+                | GenStep::InEnv(body)
+                | GenStep::InWorktree(body)
+                | GenStep::InParallel(body)
+                | GenStep::Repeat(body) => vec![body],
+            }
+        }
     }
 
     #[derive(Debug, Clone)]
@@ -689,9 +742,21 @@ mod gen {
         pub inline_blocks: bool,
     }
 
-    /// Clamp every generated index into range and force the workflow call graph to be
-    /// acyclic (`wf<i>` may only call `wf<j>` with `j > i`), so the oracle's walk is a
-    /// plain recursion and the generated config always loads.
+    /// Clamp every generated index into range, so the generated config always loads.
+    ///
+    /// The workflow call graph is left **unconstrained**: `wf<i>` may call any `wf<j>`,
+    /// itself included, so the generator reaches cycles and diamonds. Nothing downstream
+    /// assumed the acyclicity this used to force:
+    ///
+    /// - [`reach_of`] is a walk over a graph that may now contain cycles. It terminates
+    ///   because every recursive descent sits behind a set insert — `r.workflows.insert(w)`
+    ///   before descending into `cfg.workflows[w]`, `r.sandboxes.insert(sb)` before reading
+    ///   its const — so each workflow's body is entered at most once and the recursion depth
+    ///   is bounded by the number of workflows. This is the oracle's counterpart to
+    ///   `collect_reachable_refs`'s `seen_workflows` guard.
+    /// - [`render`] emits each workflow definition once and never inlines a call, and no
+    ///   load-time walker follows `run_workflow` edges, so a cyclic config loads. Forward
+    ///   and backward references both already parse (see the hand tests above).
     pub fn normalize(cfg: &mut GenConfig) {
         let (nc, ns, na, nw) = (
             cfg.consts.len(),
@@ -711,57 +776,54 @@ mod gen {
         for ag in &mut cfg.agents {
             cref(&mut ag.const_ref);
         }
-        // `wf<i>` may call only strictly later workflows; a call that cannot be retargeted
-        // (the last workflow) degrades to a plain command.
-        for i in 0..nw {
-            let mut body = std::mem::take(&mut cfg.workflows[i]);
+        let base = || {
+            GenStep::Leaf(GenLeaf::Cmd {
+                text: "base".into(),
+                const_ref: None,
+            })
+        };
+        for body in &mut cfg.workflows {
             if body.is_empty() {
-                body.push(GenStep::Leaf(GenLeaf::Cmd {
-                    text: "base".into(),
-                    const_ref: None,
-                }));
+                body.push(base());
             }
-            for step in &mut body {
-                fix_step(step, nc, ns, na, nw, Some(i));
-            }
-            cfg.workflows[i] = body;
+            fix_body(body, nc, ns, na, nw);
         }
         for svc in &mut cfg.services {
             if let Some(sb) = &mut svc.sandbox_key {
                 *sb %= ns;
             }
             if svc.body.is_empty() {
-                svc.body.push(GenStep::Leaf(GenLeaf::Cmd {
-                    text: "base".into(),
-                    const_ref: None,
-                }));
+                svc.body.push(base());
             }
-            for step in &mut svc.body {
-                fix_step(step, nc, ns, na, nw, None);
-            }
+            fix_body(&mut svc.body, nc, ns, na, nw);
         }
     }
 
-    /// `within` is `Some(i)` inside `wf<i>`'s body (a call must target `j > i`), and
-    /// `None` inside a service body (any workflow is callable).
-    fn fix_step(
-        step: &mut GenStep,
-        nc: usize,
-        ns: usize,
-        na: usize,
-        nw: usize,
-        within: Option<usize>,
-    ) {
+    fn fix_body(body: &mut [GenStep], nc: usize, ns: usize, na: usize, nw: usize) {
+        for step in body {
+            fix_step(step, nc, ns, na, nw);
+        }
+    }
+
+    fn fix_step(step: &mut GenStep, nc: usize, ns: usize, na: usize, nw: usize) {
         match step {
-            GenStep::Leaf(l) | GenStep::Guarded(l) => fix_leaf(l, nc, na, nw, within),
-            GenStep::Sandboxed(sb, l) => {
+            GenStep::Leaf(l) => fix_leaf(l, nc, na, nw),
+            GenStep::Sandboxed(sb, body) => {
                 *sb %= ns;
-                fix_leaf(l, nc, na, nw, within);
+                fix_body(body, nc, ns, na, nw);
             }
+            GenStep::Guarded(body, else_body) => {
+                fix_body(body, nc, ns, na, nw);
+                fix_body(else_body, nc, ns, na, nw);
+            }
+            GenStep::InEnv(body)
+            | GenStep::InWorktree(body)
+            | GenStep::InParallel(body)
+            | GenStep::Repeat(body) => fix_body(body, nc, ns, na, nw),
         }
     }
 
-    fn fix_leaf(leaf: &mut GenLeaf, nc: usize, na: usize, nw: usize, within: Option<usize>) {
+    fn fix_leaf(leaf: &mut GenLeaf, nc: usize, na: usize, nw: usize) {
         match leaf {
             GenLeaf::Cmd { text: _, const_ref } => {
                 if let Some(k) = const_ref {
@@ -769,28 +831,24 @@ mod gen {
                 }
             }
             GenLeaf::Agent(a) => *a %= na,
-            GenLeaf::Workflow(j) => match within {
-                // Inside `wf<i>`: retarget to a strictly later workflow, or degrade to a
-                // plain command when `wf<i>` is the last one — the call graph stays acyclic.
-                Some(i) if i + 1 < nw => *j = i + 1 + (*j % (nw - i - 1)),
-                Some(_) => {
-                    *leaf = GenLeaf::Cmd {
-                        text: "leaf".into(),
-                        const_ref: None,
-                    }
-                }
-                None => *j %= nw,
-            },
+            GenLeaf::Workflow(w) => *w %= nw,
         }
     }
 
     // --- Rendering ----------------------------------------------------------
 
-    /// A rendered statement: a leaf line, a `header { body }` block, or an `if`/`else`.
+    /// The guard every generated `if` carries. A constant command step naming no shared
+    /// resource, exactly as `collect_guard_refs` contributes nothing today.
+    const GUARD: &str = "if is_file \"/g\"";
+
+    /// A rendered statement: a leaf line, a `header { body }` block, an `if`/`else`, or
+    /// `in_env`'s two consecutive blocks.
     enum Stmt {
         Leaf(String),
         Block(String, Vec<Stmt>),
         IfElse(String, Vec<Stmt>, Vec<Stmt>),
+        /// `in_env { <bindings> } { <body> }` — the one two-block step.
+        EnvBlock(Vec<Stmt>, Vec<Stmt>),
     }
 
     impl Stmt {
@@ -820,6 +878,16 @@ mod gen {
                 emit_close(st, &pad, out);
                 out.push_str(" else {");
                 emit_body(else_body, st, depth, out);
+                emit_close(st, &pad, out);
+            }
+            // The same two-close dance as `IfElse`, with `" {"` in place of `" else {"`:
+            // the body block opens on the line the bindings block closed on.
+            Stmt::EnvBlock(bindings, body) => {
+                emit_open("in_env", st, &pad, out);
+                emit_body(bindings, st, depth, out);
+                emit_close(st, &pad, out);
+                out.push_str(" {");
+                emit_body(body, st, depth, out);
                 emit_close(st, &pad, out);
             }
         }
@@ -872,17 +940,36 @@ mod gen {
         })
     }
 
+    fn body_stmts(body: &[GenStep]) -> Vec<Stmt> {
+        body.iter().map(step_stmt).collect()
+    }
+
+    /// The wrappers' own operands (`times 2`, the worktree rev, the `in_env` bindings) are
+    /// **fixed, not generated**: none is an edge in the dependency closure — the walker
+    /// binds `times`/`rev`/`bindings` to `_` — so varying them would dilute the sample for
+    /// no oracle coverage. The `in_env` value is deliberately a literal and never `@{Ck}`:
+    /// a const reference there is a genuinely new edge, and a different card.
     fn step_stmt(step: &GenStep) -> Stmt {
         match step {
             GenStep::Leaf(l) => leaf_stmt(l),
-            GenStep::Sandboxed(sb, l) => {
-                Stmt::Block(format!("in_sandbox sb{sb}"), vec![leaf_stmt(l)])
+            GenStep::Sandboxed(sb, body) => {
+                Stmt::Block(format!("in_sandbox sb{sb}"), body_stmts(body))
             }
-            GenStep::Guarded(l) => Stmt::IfElse(
-                "if is_file \"/g\"".into(),
-                vec![leaf_stmt(l)],
-                vec![Stmt::Leaf("run_cmd \"else\"".into())],
-            ),
+            // An empty else-arm renders as no `else` clause at all.
+            GenStep::Guarded(body, else_body) if else_body.is_empty() => {
+                Stmt::Block(GUARD.into(), body_stmts(body))
+            }
+            GenStep::Guarded(body, else_body) => {
+                Stmt::IfElse(GUARD.into(), body_stmts(body), body_stmts(else_body))
+            }
+            GenStep::InEnv(body) => {
+                Stmt::EnvBlock(vec![Stmt::Leaf("E \"v\"".into())], body_stmts(body))
+            }
+            GenStep::InWorktree(body) => {
+                Stmt::Block("in_worktree \"main\"".into(), body_stmts(body))
+            }
+            GenStep::InParallel(body) => Stmt::Block("in_parallel".into(), body_stmts(body)),
+            GenStep::Repeat(body) => Stmt::Block("times 2".into(), body_stmts(body)),
         }
     }
 
@@ -915,10 +1002,7 @@ mod gen {
             ));
         }
         for (i, steps) in cfg.workflows.iter().enumerate() {
-            defs.push(Stmt::Block(
-                format!("workflow wf{i}"),
-                steps.iter().map(step_stmt).collect(),
-            ));
+            defs.push(Stmt::Block(format!("workflow wf{i}"), body_stmts(steps)));
         }
         for (i, svc) in cfg.services.iter().enumerate() {
             let mut body = vec![Stmt::Block(
@@ -928,10 +1012,7 @@ mod gen {
             if let Some(sb) = svc.sandbox_key {
                 body.push(Stmt::Leaf(format!("sandbox sb{sb}")));
             }
-            body.push(Stmt::Block(
-                "run".into(),
-                svc.body.iter().map(step_stmt).collect(),
-            ));
+            body.push(Stmt::Block("run".into(), body_stmts(&svc.body)));
             defs.push(Stmt::Block(format!("service sv{i}"), body));
         }
 
@@ -966,13 +1047,13 @@ mod gen {
         if let Some(sb) = cfg.services[si].sandbox_key {
             add_sandbox(cfg, sb, &mut r);
         }
-        for step in &cfg.services[si].body {
-            walk_step(cfg, step, &mut r);
-        }
+        walk_body(cfg, &cfg.services[si].body, &mut r);
         r
     }
 
     fn add_sandbox(cfg: &GenConfig, sb: usize, r: &mut Reach) {
+        // One of the two insert guards that make the walk terminate on a cyclic graph:
+        // a policy's const is read at most once, however many scopes name it.
         if r.sandboxes.insert(sb) {
             if let Some(k) = cfg.sandboxes[sb].const_ref {
                 r.consts.insert(k);
@@ -980,13 +1061,30 @@ mod gen {
         }
     }
 
+    fn walk_body(cfg: &GenConfig, body: &[GenStep], r: &mut Reach) {
+        for step in body {
+            walk_step(cfg, step, r);
+        }
+    }
+
+    /// Arm for arm, this mirrors `collect_reachable_refs`. When the two disagree, one of
+    /// them is wrong and P2 says so.
     fn walk_step(cfg: &GenConfig, step: &GenStep, r: &mut Reach) {
         match step {
-            GenStep::Leaf(l) | GenStep::Guarded(l) => walk_leaf(cfg, l, r),
-            GenStep::Sandboxed(sb, l) => {
+            GenStep::Leaf(l) => walk_leaf(cfg, l, r),
+            GenStep::Sandboxed(sb, body) => {
                 add_sandbox(cfg, *sb, r);
-                walk_leaf(cfg, l, r);
+                walk_body(cfg, body, r);
             }
+            // The guard names nothing; both arms are reachable, so both are walked.
+            GenStep::Guarded(body, else_body) => {
+                walk_body(cfg, body, r);
+                walk_body(cfg, else_body, r);
+            }
+            GenStep::InEnv(body)
+            | GenStep::InWorktree(body)
+            | GenStep::InParallel(body)
+            | GenStep::Repeat(body) => walk_body(cfg, body, r),
         }
     }
 
@@ -1005,13 +1103,115 @@ mod gen {
                 }
             }
             GenLeaf::Workflow(w) => {
+                // The insert guard that breaks a `run_workflow` cycle: a workflow's body
+                // is entered at most once, so the recursion depth is bounded by the number
+                // of workflows however the call graph loops back on itself.
                 if r.workflows.insert(*w) {
-                    for step in &cfg.workflows[*w] {
-                        walk_step(cfg, step, r);
-                    }
+                    walk_body(cfg, &cfg.workflows[*w], r);
                 }
             }
         }
+    }
+
+    // --- Shape predicates over a generated graph ----------------------------
+    //
+    // The alphabet is only as wide as the samples it actually draws. These let the shape
+    // tests assert what the strategy reached, rather than what it could in principle.
+
+    /// Every root-to-leaf chain of nested wrapper kinds, over both workflow and service
+    /// bodies. `[["times", "in_env"]]` means one leaf sits inside an `in_env` inside a
+    /// `times`; a leaf at the top level of a body contributes no chain.
+    pub fn chains(cfg: &GenConfig) -> Vec<Vec<&'static str>> {
+        let mut out = Vec::new();
+        let bodies = cfg
+            .workflows
+            .iter()
+            .chain(cfg.services.iter().map(|s| &s.body));
+        for body in bodies {
+            chains_of(body, &mut Vec::new(), &mut out);
+        }
+        out
+    }
+
+    fn chains_of(
+        body: &[GenStep],
+        prefix: &mut Vec<&'static str>,
+        out: &mut Vec<Vec<&'static str>>,
+    ) {
+        for step in body {
+            match step.wrapper_kind() {
+                Some(kind) => {
+                    prefix.push(kind);
+                    for nested in step.bodies() {
+                        chains_of(nested, prefix, out);
+                    }
+                    prefix.pop();
+                }
+                None if !prefix.is_empty() => out.push(prefix.clone()),
+                None => {}
+            }
+        }
+    }
+
+    /// The direct `run_workflow` callees of each workflow, by index.
+    fn workflow_edges(cfg: &GenConfig) -> Vec<HashSet<usize>> {
+        fn calls(body: &[GenStep], out: &mut HashSet<usize>) {
+            for step in body {
+                if let GenStep::Leaf(GenLeaf::Workflow(w)) = step {
+                    out.insert(*w);
+                }
+                for nested in step.bodies() {
+                    calls(nested, out);
+                }
+            }
+        }
+        cfg.workflows
+            .iter()
+            .map(|body| {
+                let mut out = HashSet::new();
+                calls(body, &mut out);
+                out
+            })
+            .collect()
+    }
+
+    /// The workflows reachable from *any* service — the callers a diamond may be built of.
+    fn reached_workflows(cfg: &GenConfig) -> HashSet<usize> {
+        (0..cfg.services.len())
+            .flat_map(|si| reach_of(cfg, si).workflows)
+            .collect()
+    }
+
+    /// Some workflow calls itself, directly or through a chain of others.
+    pub fn has_workflow_cycle(cfg: &GenConfig) -> bool {
+        let edges = workflow_edges(cfg);
+        (0..edges.len()).any(|start| {
+            let mut stack: Vec<usize> = edges[start].iter().copied().collect();
+            let mut seen: HashSet<usize> = HashSet::new();
+            while let Some(w) = stack.pop() {
+                if w == start {
+                    return true;
+                }
+                if seen.insert(w) {
+                    stack.extend(edges[w].iter().copied());
+                }
+            }
+            false
+        })
+    }
+
+    /// Two **distinct workflows**, both reachable from some service, both calling a third:
+    /// `wf<i> → wf<k> ← wf<j>`. A self-call is not a caller, and a service is not a caller
+    /// — a service-level fan-out is not what "diamond" means here.
+    pub fn has_workflow_diamond(cfg: &GenConfig) -> bool {
+        let edges = workflow_edges(cfg);
+        let reached = reached_workflows(cfg);
+        (0..edges.len()).any(|k| {
+            (0..edges.len())
+                .filter(|&i| i != k && reached.contains(&i) && edges[i].contains(&k))
+                .count()
+                >= 2
+        })
     }
 
     // --- Mutations ----------------------------------------------------------
@@ -1081,14 +1281,209 @@ mod gen {
     }
 }
 
+mod alphabet {
+    //! Which [`Step`] variants the generator emits, as a **compile-time contract**.
+    //!
+    //! The generator's alphabet is the ceiling on what the properties can catch: a step
+    //! shape it cannot build is a recursion `collect_reachable_refs` is never asked to
+    //! make. Test counts decay silently; compile errors do not. So the alphabet is not a
+    //! list kept in someone's head — it is [`classify`], below.
+    //!
+    //! ## The compile-time contract
+    //!
+    //! Every pattern in this module destructures **all** fields by name, and every `match`
+    //! lists **all** variants. There is no `..` and no `_ =>` arm anywhere below. A new
+    //! [`Step`] variant must therefore be classified here — as one the generator emits, or
+    //! as one it deliberately leaves out, with the reason in a comment beside it — or the
+    //! crate does not build. That compiler check is the whole point of the verbosity; do
+    //! not "tidy" it away. (`afkd_config::semantic` holds the same contract over the same
+    //! enum, for the same reason.)
+    //!
+    //! ### The exclusion rule
+    //!
+    //! A variant is **excluded** iff it neither names a shared resource nor carries a body
+    //! — **and** is not needed as a carrier (`RunCmd` carries a const reference, `IsFile`
+    //! is the `if` guard). Everything excluded sits in `collect_reachable_refs`'s "Leaves
+    //! that name no shared resource" arm and has no `body` field, so it can neither widen
+    //! nor narrow a service's reaching set; emitting it would only pad the config and
+    //! dilute the sample.
+    //!
+    //! What the contract does **not** close: a new variant whose author writes an excluding
+    //! arm and leaves it out of both `EMITTED` and the strategy passes silently. That is
+    //! the blessed escape hatch — the compiler still forced the arm *and* the comment
+    //! justifying it, and no boolean flag can tell a correct exclusion from a lazy one. A
+    //! reviewer reading the comment can.
+
+    use std::collections::BTreeSet;
+
+    use afkd_config::{Config, Guard, Step};
+
+    /// The config keywords `props::arb_step` can emit, as [`classify`] names them. Compared
+    /// for **set equality** against a census of generated configs, so a variant weighted to
+    /// zero and a variant emitted but unlisted both fail.
+    pub const EMITTED: [&str; 10] = [
+        "if",
+        "in_env",
+        "in_parallel",
+        "in_sandbox",
+        "in_worktree",
+        "is_file",
+        "run_agent",
+        "run_cmd",
+        "run_workflow",
+        "times",
+    ];
+
+    /// The config keyword `step` is written with. Exhaustive over [`Step`]: this is the
+    /// gate — see the module docs.
+    fn classify(step: &Step) -> &'static str {
+        match step {
+            // Emitted: the three leaves that name a shared resource or carry a const…
+            Step::RunAgent { name: _, over: _ } => "run_agent",
+            Step::RunWorkflow { name: _ } => "run_workflow",
+            Step::RunCmd {
+                cmd: _,
+                timeout: _,
+                detached: _,
+            } => "run_cmd",
+            // …the guard leaf every generated `if` is built from…
+            Step::IsFile { path: _ } => "is_file",
+            // …and every body-bearing wrapper.
+            Step::InSandbox { name: _, body: _ } => "in_sandbox",
+            Step::If {
+                guard: _,
+                body: _,
+                else_body: _,
+            } => "if",
+            Step::Repeat { times: _, body: _ } => "times",
+            Step::InWorktree { rev: _, body: _ } => "in_worktree",
+            Step::InParallel { body: _ } => "in_parallel",
+            Step::InEnv {
+                bindings: _,
+                body: _,
+            } => "in_env",
+
+            // Excluded: leaves that name no shared resource and carry no body, so they can
+            // neither widen nor narrow a reaching set. `is_file` is the only step of this
+            // shape the generator emits, and only because an `if` needs a guard.
+            Step::PathExists { path: _ } => "path_exists", // not semantic: a bare fs probe
+            Step::IsDir { path: _ } => "is_dir",           // not semantic: a bare fs probe
+            Step::DeleteFile { path: _, props: _ } => "delete_file", // not semantic: an fs effect
+            Step::DeleteDir { path: _, props: _ } => "delete_dir", // not semantic: an fs effect
+            Step::CreateDir { path: _, props: _ } => "create_dir", // not semantic: an fs effect
+            Step::Sleep { dur: _ } => "sleep",             // not semantic: a timed no-op
+            Step::Break { line: _ } => "break",            // not semantic: control flow only
+            Step::Fail {
+                reason: _,
+                line: _,
+                file: _,
+            } => "fail", // not semantic: control flow only
+            Step::AfkdQuitAndRestart { line: _ } => "afkd_quit_and_restart", // not semantic: daemon control
+            // The four `afkd_start`/`afkd_stop`/`afkd_restart`/`afkd_trigger` verbs are one
+            // variant. Its `target` names a *service*, which is not a shared resource an
+            // effective def closes over.
+            Step::AfkdLifecycle {
+                action: _,
+                target: _,
+                wait: _,
+                timeout: _,
+                line: _,
+            } => "afkd_lifecycle",
+        }
+    }
+
+    /// Every keyword reachable in `cfg`'s workflow and service bodies, guards included.
+    pub fn census(cfg: &Config) -> BTreeSet<&'static str> {
+        let mut out = BTreeSet::new();
+        for wf in &cfg.workflows {
+            census_steps(&wf.steps, &mut out);
+        }
+        for svc in &cfg.services {
+            census_steps(&svc.init, &mut out);
+            census_steps(&svc.on_trigger, &mut out);
+            census_steps(&svc.cleanup, &mut out);
+        }
+        out
+    }
+
+    /// Name each step and descend into every body and guard it carries. Exhaustive too, so
+    /// a new body-bearing variant cannot be counted at the top level and silently skipped
+    /// when nested.
+    fn census_steps(steps: &[Step], out: &mut BTreeSet<&'static str>) {
+        for step in steps {
+            out.insert(classify(step));
+            match step {
+                Step::If {
+                    guard,
+                    body,
+                    else_body,
+                } => {
+                    census_guard(guard, out);
+                    census_steps(body, out);
+                    census_steps(else_body, out);
+                }
+                Step::InSandbox { name: _, body }
+                | Step::Repeat { times: _, body }
+                | Step::InWorktree { rev: _, body }
+                | Step::InEnv { bindings: _, body }
+                | Step::InParallel { body } => census_steps(body, out),
+                Step::RunAgent { name: _, over: _ }
+                | Step::RunWorkflow { name: _ }
+                | Step::RunCmd {
+                    cmd: _,
+                    timeout: _,
+                    detached: _,
+                }
+                | Step::PathExists { path: _ }
+                | Step::IsFile { path: _ }
+                | Step::IsDir { path: _ }
+                | Step::DeleteFile { path: _, props: _ }
+                | Step::DeleteDir { path: _, props: _ }
+                | Step::CreateDir { path: _, props: _ }
+                | Step::Break { line: _ }
+                | Step::AfkdQuitAndRestart { line: _ }
+                | Step::AfkdLifecycle {
+                    action: _,
+                    target: _,
+                    wait: _,
+                    timeout: _,
+                    line: _,
+                }
+                | Step::Sleep { dur: _ }
+                | Step::Fail {
+                    reason: _,
+                    line: _,
+                    file: _,
+                } => {}
+            }
+        }
+    }
+
+    fn census_guard(guard: &Guard, out: &mut BTreeSet<&'static str>) {
+        match guard {
+            Guard::Cmd(step) => census_steps(std::slice::from_ref(step), out),
+            Guard::Not(inner) => census_guard(inner, out),
+            Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
+                census_guard(lhs, out);
+                census_guard(rhs, out);
+            }
+        }
+    }
+}
+
 mod props {
     //! The proptest strategies over [`super::gen`], and the two properties P1/P2.
 
-    use proptest::prelude::*;
+    use std::collections::BTreeSet;
 
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    use super::alphabet::{census, EMITTED};
     use super::gen::{
-        normalize, render, GenAgent, GenConfig, GenLeaf, GenSandbox, GenService, GenStep, Mutation,
-        Style,
+        self, normalize, render, GenAgent, GenConfig, GenLeaf, GenSandbox, GenService, GenStep,
+        Mutation, Style,
     };
     use super::{drift_between, load_src};
     use afkd_config::semantically_eq;
@@ -1112,12 +1507,25 @@ mod props {
         ]
     }
 
+    /// A step tree: a leaf, or a wrapper holding one. `prop_recursive`'s depth is 4 — one
+    /// level of margin over the depth ≥ 3 the alphabet must reach — over ~16 nodes with an
+    /// expected branch of 2. Every wrapper carries equal weight, so none is starved.
     fn arb_step() -> impl Strategy<Value = GenStep> {
-        prop_oneof![
-            arb_leaf().prop_map(GenStep::Leaf),
-            (IDX, arb_leaf()).prop_map(|(sb, l)| GenStep::Sandboxed(sb, l)),
-            arb_leaf().prop_map(GenStep::Guarded),
-        ]
+        arb_leaf()
+            .prop_map(GenStep::Leaf)
+            .prop_recursive(4, 16, 2, |inner| {
+                let body = || prop::collection::vec(inner.clone(), 1..3);
+                prop_oneof![
+                    (IDX, body()).prop_map(|(sb, b)| GenStep::Sandboxed(sb, b)),
+                    // The else-arm may be empty: both `Step::If` shapes are generated.
+                    (body(), prop::collection::vec(inner.clone(), 0..2))
+                        .prop_map(|(b, e)| GenStep::Guarded(b, e)),
+                    body().prop_map(GenStep::InEnv),
+                    body().prop_map(GenStep::InWorktree),
+                    body().prop_map(GenStep::InParallel),
+                    body().prop_map(GenStep::Repeat),
+                ]
+            })
     }
 
     fn arb_body() -> impl Strategy<Value = Vec<GenStep>> {
@@ -1191,8 +1599,18 @@ mod props {
     /// a config using **every** construct the generator can emit must load under **every**
     /// one of the 64 style combinations (4 indents × 4 independent flags), and all 64 must
     /// describe the same config.
+    ///
+    /// "Every construct" is meant literally: all six wrappers appear, mixed and nested
+    /// three deep, both `if` shapes are present (with and without an `else`), and the two
+    /// workflows call each other in a cycle.
     #[test]
     fn every_style_combination_renders_the_same_loadable_config() {
+        let cmd = |text: &str, const_ref| {
+            GenStep::Leaf(GenLeaf::Cmd {
+                text: text.into(),
+                const_ref,
+            })
+        };
         let mut cfg = GenConfig {
             consts: vec!["alpha".into(), "beta".into()],
             sandboxes: vec![
@@ -1218,12 +1636,27 @@ mod props {
             workflows: vec![
                 vec![
                     GenStep::Leaf(GenLeaf::Workflow(1)),
-                    GenStep::Sandboxed(0, GenLeaf::Agent(0)),
+                    // in_sandbox / in_parallel / times, three deep.
+                    GenStep::Sandboxed(
+                        0,
+                        vec![GenStep::InParallel(vec![GenStep::Repeat(vec![
+                            GenStep::Leaf(GenLeaf::Agent(0)),
+                        ])])],
+                    ),
                 ],
-                vec![GenStep::Guarded(GenLeaf::Cmd {
-                    text: "deep".into(),
-                    const_ref: Some(0),
-                })],
+                vec![
+                    // `wf1 → wf0` closes the cycle, under two more wrappers.
+                    GenStep::InWorktree(vec![GenStep::InEnv(vec![GenStep::Leaf(
+                        GenLeaf::Workflow(0),
+                    )])]),
+                    // An `if` with a populated else-arm; the else-arm nests further.
+                    GenStep::Guarded(
+                        vec![cmd("deep", Some(0))],
+                        vec![GenStep::Repeat(vec![GenStep::InEnv(vec![cmd(
+                            "els", None,
+                        )])])],
+                    ),
+                ],
             ],
             services: vec![
                 GenService {
@@ -1233,14 +1666,9 @@ mod props {
                 GenService {
                     sandbox_key: None,
                     body: vec![
-                        GenStep::Guarded(GenLeaf::Agent(1)),
-                        GenStep::Sandboxed(
-                            1,
-                            GenLeaf::Cmd {
-                                text: "x".into(),
-                                const_ref: Some(1),
-                            },
-                        ),
+                        // An `if` with an empty else-arm: the other `Step::If` shape.
+                        GenStep::Guarded(vec![GenStep::Leaf(GenLeaf::Agent(1))], vec![]),
+                        GenStep::Sandboxed(1, vec![cmd("x", Some(1))]),
                     ],
                 },
             ],
@@ -1266,11 +1694,117 @@ mod props {
                 "style {style:?} rendered a different config:\n{src}"
             );
         }
-        // And the fixture really does exercise the generator: two services, one confined
-        // by the service-level key, reaching a two-level workflow chain.
+        // And the fixture really does exercise the generator: two services, one confined by
+        // the service-level key; the first reaches both workflows through the cycle, and
+        // every wrapper kind and every emitted keyword is present.
         assert_eq!(first.services.len(), 2);
         assert_eq!(first.services[0].sandbox.as_deref(), Some("sb1"));
-        assert_eq!(super::gen::reach_of(&cfg, 0).workflows.len(), 2);
+        assert_eq!(gen::reach_of(&cfg, 0).workflows.len(), 2);
+        assert!(gen::has_workflow_cycle(&cfg));
+        assert_eq!(census(&first), EMITTED.iter().copied().collect());
+        let mut kinds: Vec<&str> = gen::chains(&cfg).concat();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(
+            kinds,
+            [
+                "if",
+                "in_env",
+                "in_parallel",
+                "in_sandbox",
+                "in_worktree",
+                "times"
+            ]
+        );
+    }
+
+    /// `n` configs drawn from [`arb_config`] through a **fixed** seed. The tests below are
+    /// coverage assertions over what the strategy actually reaches, and a flaky coverage
+    /// assertion is worse than none.
+    fn samples(n: usize) -> Vec<GenConfig> {
+        let mut runner = TestRunner::deterministic();
+        let strategy = arb_config();
+        (0..n)
+            .map(|_| strategy.new_tree(&mut runner).unwrap().current())
+            .collect()
+    }
+
+    /// **Acceptance: the alphabet nests.** An exhaustive match proves the generator *can*
+    /// name every wrapper; this proves the strategy actually builds them, mixed and deep.
+    #[test]
+    fn generated_step_trees_nest_mixed_wrappers_three_deep() {
+        let chains: Vec<Vec<&str>> = samples(1024).iter().flat_map(gen::chains).collect();
+
+        assert!(
+            chains
+                .iter()
+                .any(|c| c.len() >= 3 && c.iter().collect::<BTreeSet<_>>().len() >= 2),
+            "no generated step tree nests three wrappers deep with two distinct kinds"
+        );
+        let kinds: BTreeSet<&str> = chains.concat().into_iter().collect();
+        for kind in [
+            "if",
+            "in_env",
+            "in_parallel",
+            "in_sandbox",
+            "in_worktree",
+            "times",
+        ] {
+            assert!(kinds.contains(kind), "the generator never emitted `{kind}`");
+        }
+    }
+
+    /// **Acceptance: the call graph loops, and the oracle survives it.** `reach_of` is
+    /// called on every sample here (and on every case of P2); a walk that did not terminate
+    /// on a cycle would hang the suite rather than fail it, which is why the `insert` guards
+    /// in `gen::walk_leaf` / `gen::add_sandbox` carry the proof in a comment.
+    ///
+    /// If a diamond ever misses at this sample size, raise `n` — never weaken the predicate.
+    #[test]
+    fn generated_workflow_graphs_contain_cycles_and_diamonds() {
+        let cfgs = samples(1024);
+        for cfg in &cfgs {
+            for si in 0..cfg.services.len() {
+                gen::reach_of(cfg, si);
+            }
+        }
+        assert!(
+            cfgs.iter().any(gen::has_workflow_cycle),
+            "the generator never emitted a workflow cycle"
+        );
+        assert!(
+            cfgs.iter().any(gen::has_workflow_diamond),
+            "the generator never emitted a workflow diamond (`wf<i> → wf<k> ← wf<j>`)"
+        );
+    }
+
+    /// **Acceptance: every emitted `Step` variant is reachable.** `alphabet::classify`'s
+    /// exhaustive match proves a new variant cannot be *forgotten*; it cannot prove the
+    /// strategy gives one a non-zero weight. This does: render a sample, load it, and census
+    /// the keywords that survived the round trip.
+    ///
+    /// Set equality, so it fails in both directions — a variant `EMITTED` claims but the
+    /// strategy never draws, and a variant the generator emits without listing it.
+    ///
+    /// The ten `Step` variants deliberately **left out** are `PathExists`, `IsDir`,
+    /// `DeleteFile`, `DeleteDir`, `CreateDir`, `Break`, `AfkdQuitAndRestart`,
+    /// `AfkdLifecycle`, `Sleep` and `Fail`: each neither names a shared resource nor carries
+    /// a body, so it can neither widen nor narrow a service's reaching set (see the
+    /// exclusion rule in [`super::alphabet`]).
+    #[test]
+    fn the_generator_reaches_every_step_variant_it_emits() {
+        let style = Style {
+            indent: 2,
+            semicolons: false,
+            comments: false,
+            blank_lines: false,
+            inline_blocks: false,
+        };
+        let seen: BTreeSet<&str> = samples(256)
+            .iter()
+            .flat_map(|cfg| census(&load_src(&render(cfg, &style))))
+            .collect();
+        assert_eq!(seen, EMITTED.iter().copied().collect());
     }
 
     /// The config both properties run under. Hoisted out of the `#![proptest_config(…)]`
