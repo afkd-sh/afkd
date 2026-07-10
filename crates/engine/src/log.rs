@@ -188,7 +188,7 @@ impl LogSink for RunFile {
 /// The sink minted at wiring is per *service*, but the file log is per *run*: so the
 /// tee **is** the service's sink and its file handle is **re-pointed each fire** at the
 /// exact seam that mints the per-run scratch dir — [`install`](Self::install) opens the
-/// run's `<name>.log`, [`clear`](Self::clear) closes it at run end. Because services
+/// run's `run.log`, [`clear`](Self::clear) closes it at run end. Because services
 /// fire serially, the interior-mutable "current file" has a clean single-writer
 /// lifetime.
 ///

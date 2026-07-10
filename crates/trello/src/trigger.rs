@@ -65,6 +65,11 @@ const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
 /// agent's prompt via a `prompt file` step referencing it by its literal path).
 pub const TASK_FILE: &str = "task.md";
 
+/// The per-run transcript afkd writes inside each attempt's run directory
+/// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
+/// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
+const RUN_LOG_FILE: &str = "run.log";
+
 // --- Environment merged into the worker child (credential + locator
 // names). ---
 
@@ -132,7 +137,7 @@ pub struct TrelloTrigger {
     report: ReportHandle,
     /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
     naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee each attempt's `<name>.log` is installed into (§4).
+    /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a card is claimed/run iff one is eligible right then).
@@ -193,7 +198,7 @@ impl TrelloTrigger {
         self
     }
 
-    /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
+    /// Set the per-service file-log tee each attempt's `run.log` is installed into
     /// (ADR-0050 §4).
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
@@ -549,18 +554,18 @@ fn sanitize(id: &str) -> String {
 }
 
 /// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
-/// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
-/// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
-/// attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
+/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared)
+/// and installs it into the per-service tee; [`Drop`] clears the tee so the handle is
+/// closed at attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
 /// build, which never fires) or the file cannot be created (best-effort — a run is never
 /// faulted by a missing transcript).
 struct RunFileLog<'a>(Option<&'a RunFileTee>);
 
 impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `<name>.log` into `tee`, if a tee is wired.
+    /// Open and install this attempt's `run.log` into `tee`, if a tee is wired.
     fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &std::path::Path, name: &str) -> Self {
         if let Some(tee) = tee {
-            let path = scratch_root.join(format!("{name}.log"));
+            let path = scratch_root.join(name).join(RUN_LOG_FILE);
             if let Ok(file) = std::fs::File::create(&path) {
                 tee.install(Box::new(file));
                 return Self(Some(tee));
@@ -2111,9 +2116,9 @@ mod tests {
     }
 
     #[test]
-    fn a_run_mints_the_grammar_name_and_a_sibling_log() {
+    fn a_run_mints_the_grammar_name_and_its_run_log() {
         // ADR-0050 §3/§5: a card attempt mints `<yymmdd>-<hhmmss>-card-<id>-<attempt>`
-        // as its scratch dir with a matching `<name>.log` SIBLING (never nested).
+        // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a sibling).
         let tmp = TempDir::new().unwrap();
         let scratch_root = tmp.path().join("scratch");
         std::fs::create_dir_all(&scratch_root).unwrap();
@@ -2152,10 +2157,15 @@ mod tests {
         trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
 
         let dir = scratch_root.join("260708-065212-card-6a4dd5de-1");
-        let log = scratch_root.join("260708-065212-card-6a4dd5de-1.log");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
-        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
-        assert!(!dir.join("260708-065212-card-6a4dd5de-1.log").exists());
+        assert!(
+            dir.join("run.log").is_file(),
+            "`run.log` sits inside the run dir"
+        );
+        // The log is no longer a sibling of the run dir.
+        assert!(!scratch_root
+            .join("260708-065212-card-6a4dd5de-1.log")
+            .exists());
         assert_eq!(runner.seen()[0].scratch_dir, dir);
     }
 

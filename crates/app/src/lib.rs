@@ -119,7 +119,7 @@ const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
 
 /// The relative per-run scratch subdir under the service **root** (ADR-0050 §2/§6b):
 /// the persistent `<root>/.afkd/runs/<service-name>/` anchor each fire's per-run dir
-/// (and its `<name>.log` sibling) is created beneath — a named peer of
+/// (which holds its `run.log`) is created beneath — a named peer of
 /// `.afkd/worktrees/` (`WORKTREE_DIR`, ADR-0019), covered by the same `.afkd/` ignore
 /// line. Replaces the old ephemeral `temp_dir()/afkd/<service>` anchor so a finished
 /// run's workspace and transcript survive on disk.
@@ -1282,7 +1282,7 @@ fn build_service(
     // else. The tee IS the service sink: it fans each line raw to the TUI's
     // `ChannelLogSink` (which stamps its own structured `StampTime`, so a shared outer
     // `StampingSink` would double-stamp the ring) and a stamped copy to the current
-    // run's `<name>.log`. Its handle is threaded to both dir-mint families, which
+    // run's `run.log`. Its handle is threaded to both dir-mint families, which
     // install/clear the file per fire. Only the hermetic `validate`/`doctor` build —
     // constructed and dropped, never firing — runs tee-less, so it never touches the
     // filesystem.
@@ -1326,7 +1326,7 @@ fn build_service(
         sink: Arc::clone(&sink),
         report,
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
-        // their per-run dir names and open their `<name>.log` with (ADR-0050): the same
+        // their per-run dir names and open their `run.log` with (ADR-0050): the same
         // shared clock the sink stamps with, and the run path's tee (`None` only on the
         // `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
@@ -1509,7 +1509,7 @@ fn build_service(
         // The keyless run-name clock + file-log tee (ADR-0050): the same shared clock
         // the sink stamps with (so a run's dir name and its log stamps read one
         // instant), and the run path's tee the `PerRunSubdir` arm installs each fire's
-        // `<name>.log` into (`None` only on the `validate`/`doctor` build).
+        // `run.log` into (`None` only on the `validate`/`doctor` build).
         .with_naming_clock(Arc::clone(stamp_clock))
         .with_run_log(run_log);
 
@@ -1552,7 +1552,7 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
 /// The per-service scratch root (the per-run/per-attempt subdir is created
 /// beneath it): `<root>/.afkd/runs/<service>` (ADR-0050 §2/§6b). Anchored on the
 /// service's declared `root` (`work_dir`) — **not** the disposable per-run worktree
-/// copy (§2) — so a finished run's scratch dir and its `<name>.log` sibling persist on
+/// copy (§2) — so a finished run's scratch dir — `run.log` included — persists on
 /// disk to be inspected, and the per-service segment keeps two services sharing a
 /// `root` from colliding on an identical run name (§6b).
 fn scratch_root(service: &Service) -> std::path::PathBuf {

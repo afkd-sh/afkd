@@ -34,6 +34,11 @@ pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
 /// prompt via a `prompt file` step referencing it by its literal path).
 pub const TASK_FILE: &str = "task.md";
 
+/// The per-run transcript afkd writes inside each attempt's run directory
+/// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
+/// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
+pub const RUN_LOG_FILE: &str = "run.log";
+
 /// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
 /// `ask` action) to request the run be parked pending human input. The workflow
 /// gates on it to stop the run at the ask — `if run_cmd "test -f
@@ -114,18 +119,18 @@ pub fn unit_run_name(
 }
 
 /// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
-/// `<scratch_root>/<name>.log` (a **sibling** of the run dir, never nested) and installs
-/// it into the per-service tee; [`Drop`] clears the tee so the handle is closed at
-/// attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
+/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared)
+/// and installs it into the per-service tee; [`Drop`] clears the tee so the handle is
+/// closed at attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
 /// build, which never fires) or the file cannot be created (best-effort — a run is never
 /// faulted by a missing transcript).
 pub struct RunFileLog<'a>(Option<&'a RunFileTee>);
 
 impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `<name>.log` into `tee`, if a tee is wired.
+    /// Open and install this attempt's `run.log` into `tee`, if a tee is wired.
     pub fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &Path, name: &str) -> Self {
         if let Some(tee) = tee {
-            let path = scratch_root.join(format!("{name}.log"));
+            let path = scratch_root.join(name).join(RUN_LOG_FILE);
             if let Ok(file) = std::fs::File::create(&path) {
                 tee.install(Box::new(file));
                 return Self(Some(tee));

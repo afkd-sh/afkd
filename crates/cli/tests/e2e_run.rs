@@ -1090,8 +1090,8 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 }
 
 /// T-H — **the per-run file log is reachable on the real run path** (ADR-0050 §4, as
-/// amended). A keyless `interval` fire writes its transcript to the `<token>.log`
-/// sibling under `<work_dir>/.afkd/runs/<service>/`, stamped, containing the child's
+/// amended). A keyless `interval` fire writes its transcript to the `run.log` inside its
+/// run dir under `<work_dir>/.afkd/runs/<service>/`, stamped, containing the child's
 /// stdout. This is the assertion the seam-level tests could not make: they wired
 /// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
 /// only on the headless path ADR-0024 had already removed). Existential on purpose —
@@ -1120,7 +1120,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
     let logs = run_logs(dir.path(), "worker");
     assert!(
         !logs.is_empty(),
-        "a real run left no `.log` under `.afkd/runs/worker/`"
+        "a real run left no `run.log` under `.afkd/runs/worker/`"
     );
 
     // Some fire's transcript holds the child's stdout: the tee reached the run path.
@@ -1146,11 +1146,14 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
         );
     }
 
-    // §3: the `.log` is a SIBLING of the run's scratch dir, never nested inside it.
-    let scratch = log.with_extension("");
+    // §3 (as amended): the transcript is `run.log` INSIDE the run's scratch dir, and no
+    // `<name>.log` sibling is left beside it — one run, one dir.
+    let scratch = log.parent().expect("`run.log` sits inside a run dir");
+    assert!(scratch.is_dir(), "the run's scratch dir holds its log");
+    assert_eq!(log.file_name().unwrap(), "run.log");
+    let sibling = scratch.with_extension("log");
     assert!(
-        scratch.is_dir(),
-        "the run's scratch dir sits beside its log"
+        !sibling.exists(),
+        "no `<name>.log` sibling remains: {sibling:?}"
     );
-    assert!(!scratch.join(log.file_name().unwrap()).exists());
 }

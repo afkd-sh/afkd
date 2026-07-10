@@ -74,7 +74,7 @@ pub struct GithubIssueTrigger {
     /// Defaults to [`EpochLogClock`]; the wiring injects the shared [`SystemLogClock`]
     /// via [`with_naming_clock`](Self::with_naming_clock).
     naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee each attempt's `<name>.log` is installed into
+    /// The per-service file-log tee each attempt's `run.log` is installed into
     /// (ADR-0050 §4). `None` until the run wiring injects it via
     /// [`with_run_log`](Self::with_run_log).
     run_log: Option<Arc<RunFileTee>>,
@@ -134,7 +134,7 @@ impl GithubIssueTrigger {
         self
     }
 
-    /// Set the per-service file-log tee each attempt's `<name>.log` is installed into
+    /// Set the per-service file-log tee each attempt's `run.log` is installed into
     /// (ADR-0050 §4). The run wiring passes the tee that IS the service sink; left `None`
     /// (no file log) on the `validate`/`doctor` build.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
@@ -296,8 +296,9 @@ impl GithubIssueTrigger {
             n,
         );
         let scratch = self.prepare_scratch(unit, &name);
-        // Open this attempt's `<name>.log` sibling and install it into the tee for the
-        // run's extent (ADR-0050 §3/§4); the guard clears the tee on the way out.
+        // Open this attempt's `run.log` inside the dir `prepare_scratch` just minted and
+        // install it into the tee for the run's extent (ADR-0050 §3/§4); the guard clears
+        // the tee on the way out.
         let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
         let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
@@ -828,10 +829,10 @@ mod tests {
     }
 
     #[test]
-    fn a_run_mints_the_grammar_name_and_a_sibling_log() {
+    fn a_run_mints_the_grammar_name_and_its_run_log() {
         // ADR-0050 §3/§5: an issue attempt mints `<yymmdd>-<hhmmss>-issue-<n>-<attempt>`
-        // as its scratch dir, with a matching `<name>.log` SIBLING next to it (never
-        // nested inside), opened via the injected file-log tee.
+        // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a
+        // sibling), opened via the injected file-log tee.
         let tmp = TempDir::new().unwrap();
         let scratch_root = tmp.path().join("scratch");
         std::fs::create_dir_all(&scratch_root).unwrap();
@@ -862,10 +863,13 @@ mod tests {
         trigger.run_one_attempt(&runner, &StopToken::new(), &unit(42), 1);
 
         let dir = scratch_root.join("260708-090000-issue-42-1");
-        let log = scratch_root.join("260708-090000-issue-42-1.log");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
-        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
-        assert!(!dir.join("260708-090000-issue-42-1.log").exists());
+        assert!(
+            dir.join("run.log").is_file(),
+            "`run.log` sits inside the run dir"
+        );
+        // The log is no longer a sibling of the run dir.
+        assert!(!scratch_root.join("260708-090000-issue-42-1.log").exists());
         // The run saw exactly that dir as its scratch.
         assert_eq!(runner.seen()[0].scratch_dir, dir);
     }

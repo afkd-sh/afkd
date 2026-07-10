@@ -126,7 +126,7 @@ pub(crate) struct ServiceCtx {
     /// tz library).
     pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
     /// The per-run file-log tee (ADR-0050 §4) a vendor `CallerPrepared` trigger installs
-    /// each fire's `<name>.log` into. `Some` on the run path, `None` on the
+    /// each fire's `run.log` into. `Some` on the run path, `None` on the
     /// `validate`/`doctor` build (which never fires).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
     /// Whether a `webhook` trigger (ADR-0055) should register against the shared inbound
@@ -645,7 +645,7 @@ fn gitea_issue_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
@@ -672,7 +672,7 @@ fn gitea_pr_review_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
@@ -700,7 +700,7 @@ fn gitlab_issue_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
@@ -727,7 +727,7 @@ fn gitlab_mr_review_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
@@ -754,7 +754,7 @@ fn github_issue_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {
@@ -781,7 +781,7 @@ fn github_pr_review_trigger_factory(
             .with_report(ctx.report.clone())
             // The per-run dir-naming clock + file-log tee (ADR-0050 §4/§5): the trigger
             // mints its kind-bearing leaf names off the shared clock and opens each
-            // attempt's `<name>.log` into the same tee sitting below the service sink.
+            // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone());
     Ok(BuiltTrigger {

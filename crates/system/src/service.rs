@@ -10,11 +10,11 @@
 //! - [`ScratchPolicy::PerRunSubdir`] (the keyless triggers — interval/daily/hourly/
 //!   watch/monthly and manual `t`): the base scratch is a shared *root*, so each fire
 //!   mints a fresh per-run subdirectory under it named by the [`run_name`] grammar
-//!   (ADR-0050 §5) off the runner's naming clock — created here, along with the run's
-//!   sibling `<name>.log` teed off the per-service sink, the effects this layer adds.
+//!   (ADR-0050 §5) off the runner's naming clock — created here, along with the
+//!   `run.log` it holds, teed off the per-service sink: the effects this layer adds.
 //! - [`ScratchPolicy::CallerPrepared`] (the forge/card-board triggers): the trigger
 //!   has already prepared a per-unit-attempt scratch directory (named by the same §5
-//!   grammar) and written the task text into it — and opened its own `<name>.log` — so
+//!   grammar) and written the task text into it — and opened its own `run.log` — so
 //!   the runner uses the base context verbatim.
 //!
 //! It implements an engine seam using engine types; no control-flow *logic*
@@ -44,6 +44,11 @@ use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
 use crate::worktree::GitWorktrees;
+
+/// The per-run transcript afkd writes inside each run's scratch directory
+/// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
+/// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
+const RUN_LOG_FILE: &str = "run.log";
 
 /// How [`ServiceRunner`] obtains each fire's per-run scratch directory.
 pub enum ScratchPolicy {
@@ -146,7 +151,7 @@ pub struct ServiceRunner {
     /// root's clock.
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee (ADR-0050 §3/§4) the keyless path installs its
-    /// per-run `<name>.log` into for the duration of each fire. `Some` on the run path,
+    /// per-run `run.log` into for the duration of each fire. `Some` on the run path,
     /// injected by the wiring via [`Self::with_run_log`]; `None` on the
     /// `validate`/`doctor` build (no file log) and in the many tests that omit it.
     run_log: Option<Arc<RunFileTee>>,
@@ -287,7 +292,7 @@ impl ServiceRunner {
     }
 
     /// Set the per-service file-log tee (ADR-0050 §3/§4) the keyless path installs each
-    /// fire's `<name>.log` into. The run wiring passes the same tee that **is** the
+    /// fire's `run.log` into. The run wiring passes the same tee that **is** the
     /// service's sink; left `None` (no file log) on the `validate`/`doctor` build.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
@@ -368,28 +373,26 @@ impl ServiceRunner {
         ctx
     }
 
-    /// Open this run's `<name>.log` sibling next to its scratch dir and install it into
+    /// Open this run's [`RUN_LOG_FILE`] inside its scratch dir and install it into
     /// the per-service tee for the fire's extent (ADR-0050 §3/§4), returning a guard
     /// that clears the tee on drop. Only the keyless `PerRunSubdir` path opens here (the
     /// vendor `CallerPrepared` triggers own the open/close at their own dir-mint seam);
     /// `None` when no tee is wired (the `validate`/`doctor` build) or the log cannot be
-    /// created (best-effort — a run is never faulted by a missing transcript). The log is
-    /// a **sibling** of the scratch dir (`<base scratch>/<name>.log`), never nested
-    /// inside it, so the agent workspace stays clean.
+    /// created (best-effort — a run is never faulted by a missing transcript). The log
+    /// lives *inside* the run dir (`<base scratch>/<name>/run.log`), which
+    /// [`Self::context_for`] has already minted: one run, one directory.
     fn install_run_log(&self, ctx: &RunContext) -> Option<TeeGuard<'_>> {
         if !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return None;
         }
         let tee = self.run_log.as_ref()?;
-        let name = ctx.run_token.as_str();
-        let log_path = ctx.scratch_dir.parent()?.join(format!("{name}.log"));
-        let file = std::fs::File::create(&log_path).ok()?;
+        let file = std::fs::File::create(ctx.scratch_dir.join(RUN_LOG_FILE)).ok()?;
         tee.install(Box::new(file));
         Some(TeeGuard(tee))
     }
 }
 
-/// Clears the per-service [`RunFileTee`] when dropped, so a fire's `<name>.log` is
+/// Clears the per-service [`RunFileTee`] when dropped, so a fire's `run.log` is
 /// detached at run end even on an early return or panic (ADR-0050 §4).
 struct TeeGuard<'a>(&'a RunFileTee);
 
@@ -425,9 +428,9 @@ impl StepsRunner for ServiceRunner {
         // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
         // inside the body (ADR-0015 §2/§3), never by a per-service seed.
         let ctx = self.context_for(base);
-        // Open this run's `<name>.log` sibling and point the per-service tee at it for
-        // the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on the way
-        // out so an early return / panic still closes the handle. Only the keyless
+        // Open this run's `run.log` inside its scratch dir and point the per-service tee
+        // at it for the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on
+        // the way out so an early return / panic still closes the handle. Only the keyless
         // `PerRunSubdir` path opens here — the `CallerPrepared` vendor triggers own the
         // open/close at their own dir-mint seam.
         let _run_log = self.install_run_log(&ctx);
@@ -1022,9 +1025,9 @@ mod tests {
     }
 
     #[test]
-    fn a_run_log_sibling_is_written_next_to_the_scratch_dir_not_nested() {
-        // §3/§4: with a `RunFileTee` wired, a keyless fire opens `<name>.log` as a
-        // SIBLING of the scratch dir (never inside it) and tees the run's narration +
+    fn a_run_log_is_written_inside_the_run_dir() {
+        // §3/§4: with a `RunFileTee` wired, a keyless fire opens `run.log` INSIDE the
+        // run's scratch dir (never a sibling of it) and tees the run's narration +
         // `run_cmd` output into it, stamped by the tee's own file branch. The tee IS the
         // service sink, exactly as the run wiring mints it.
         use afkd_engine::log::{stdio_sink, RunFileTee};
@@ -1057,10 +1060,14 @@ mod tests {
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
 
         let scratch = dir.path().join(format!("scratch/{FIXED_NAME}"));
-        let log = dir.path().join(format!("scratch/{FIXED_NAME}.log"));
+        let log = scratch.join(RUN_LOG_FILE);
         assert!(scratch.is_dir(), "the run scratch dir exists");
-        assert!(log.is_file(), "the `.log` sibling exists next to the dir");
-        // The log is a sibling, NOT nested inside the scratch dir.
+        assert!(log.is_file(), "`run.log` sits inside the run dir");
+        // The log is NOT a sibling of the run dir, and the name is not repeated.
+        assert!(!dir
+            .path()
+            .join(format!("scratch/{FIXED_NAME}.log"))
+            .exists());
         assert!(!scratch.join(format!("{FIXED_NAME}.log")).exists());
         let body = std::fs::read_to_string(&log).unwrap();
         assert!(

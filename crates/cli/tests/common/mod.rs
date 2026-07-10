@@ -520,14 +520,17 @@ pub fn run_observing_pty(dir: &Path, args: &[&str], sentinel: &str) -> Output {
     out
 }
 
-/// The per-run `.log` files a service left under `<root>/.afkd/runs/<service>/`
-/// (ADR-0050 §3): the sibling transcript beside each run's scratch dir. Empty when the
-/// service never ran a body — or, before the tee reached the interactive path, always.
+/// The per-run transcripts a service left under `<root>/.afkd/runs/<service>/`
+/// (ADR-0050 §3): the `run.log` inside each run's scratch dir. Empty when the service
+/// never ran a body — or, before the tee reached the interactive path, always.
+///
+/// Matches that one filename at that one level of nesting, never a glob: an agent is
+/// free to write its own `.log` files into its scratch dir, and they are not run logs.
 ///
 /// Sorted by path only so panic output is stable: that order is **not** chronological
-/// (a same-second collision appends a `-<millis>` suffix, which sorts ahead of the bare
-/// `.log`), and a service's `init`/`cleanup` bodies mint run dirs of their own. Assert
-/// **existentially** over the returned logs, never by index or count.
+/// (a same-second collision appends a `-<millis>` suffix to the run dir's name), and a
+/// service's `init`/`cleanup` bodies mint run dirs of their own. Assert **existentially**
+/// over the returned logs, never by index or count.
 pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
     let runs = root.join(".afkd").join("runs").join(service);
     let Ok(entries) = std::fs::read_dir(&runs) else {
@@ -535,8 +538,8 @@ pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
     };
     let mut logs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .map(|e| e.path().join("run.log"))
+        .filter(|p| p.is_file())
         .collect();
     logs.sort();
     logs
