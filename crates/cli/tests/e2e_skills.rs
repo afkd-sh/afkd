@@ -254,6 +254,217 @@ fn gitea_open_pr_without_git_on_path_fails_observably() {
     );
 }
 
+/// `create_issue.py` with neither enqueue flag files an **inert** issue: exactly one
+/// request, the create, carrying no assignees and no labels. Nothing hands it back to
+/// afkd, so nobody starts work on it — the default, and the "file it, don't work on
+/// it" case.
+#[test]
+fn gitea_create_issue_files_an_inert_issue() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues", r#"{"number":14}"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/create_issue.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+        ],
+        &["Batch the user loader's N+1", "--body", "one query per row"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("#14") && stdout_of(&out).contains("nobody will work on it yet"),
+        "the skill states the issue is inert; stdout=\n{}",
+        stdout_of(&out)
+    );
+
+    let seen = forge.captured();
+    assert_eq!(seen.len(), 1, "only the create is issued; saw {seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path(), "/api/v1/repos/acme/widgets/issues");
+    assert!(
+        !seen[0].body.contains("assignees") && !seen[0].body.contains("labels"),
+        "an inert issue is created with neither enqueue signal; body={}",
+        seen[0].body
+    );
+}
+
+/// `create_issue.py --assign-me --label` hands the issue back to afkd. Both signals
+/// are applied after the create, in order: labels, then the assignment that (alone)
+/// makes the trigger claim it.
+#[test]
+fn gitea_create_issue_assigns_and_labels_when_asked() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .post("/api/v1/repos/acme/widgets/issues", r#"{"number":14}"#)
+        .post("/api/v1/repos/acme/widgets/issues/14/labels", "{}")
+        .patch("/api/v1/repos/acme/widgets/issues/14", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/create_issue.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+        ],
+        &[
+            "Batch the user loader's N+1",
+            "--assign-me",
+            "--label",
+            "afkd/ready",
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("afkd will pick it up"),
+        "the skill states the issue is enqueued; stdout=\n{}",
+        stdout_of(&out)
+    );
+
+    let seen = forge.captured();
+    let calls: Vec<_> = seen.iter().map(|c| (c.method.as_str(), c.path())).collect();
+    assert_eq!(
+        calls,
+        vec![
+            ("GET", "/api/v1/user"),
+            ("POST", "/api/v1/repos/acme/widgets/issues"),
+            ("POST", "/api/v1/repos/acme/widgets/issues/14/labels"),
+            ("PATCH", "/api/v1/repos/acme/widgets/issues/14"),
+        ],
+        "the assignment lands last, after the labels"
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/14/labels", r#""labels": ["afkd/ready"]"#),
+        "labels are applied by name, the shape `add_label` sends"
+    );
+    assert!(
+        forge.saw_body("PATCH", "/issues/14", r#""assignees": ["bot"]"#),
+        "the bot resolved from GET /user is the assignee"
+    );
+}
+
+/// The ordering property: when the labels fail (an undefined label name — Gitea never
+/// creates one), the issue is **never assigned**. Assignment alone enqueues it, so
+/// assigning after a failed label would hand afkd an issue carrying the wrong labels.
+/// The issue is left open but inert, and the failure names it so a human can triage.
+#[test]
+fn gitea_create_issue_does_not_assign_when_labeling_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .post("/api/v1/repos/acme/widgets/issues", r#"{"number":14}"#)
+        .route(
+            "POST",
+            "/api/v1/repos/acme/widgets/issues/14/labels",
+            422,
+            "{}",
+        )
+        .patch("/api/v1/repos/acme/widgets/issues/14", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "gitea/create_issue.py",
+        bin.path(),
+        &[
+            ("GITEA_BASE_URL", forge.base_url()),
+            ("GITEA_TOKEN", "PAT"),
+            ("GITEA_REPO", "acme/widgets"),
+        ],
+        &["Batch the N+1", "--assign-me", "--label", "afkd/undefined"],
+    );
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a failed label must not pass silently"
+    );
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("#14") && stderr.contains("will NOT be picked up"),
+        "the failure names the created issue and its fate; stderr=\n{stderr}"
+    );
+    assert!(
+        !forge.saw("PATCH", "/issues/14"),
+        "the issue is never assigned once its labels failed"
+    );
+}
+
+/// The provenance footer links the follow-up back to the PR the run was working on,
+/// read from the same env the comment helpers use — and `--no-footer` suppresses it,
+/// leaving the agent's body verbatim.
+#[test]
+fn gitea_create_issue_footer_links_the_source_pr() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let create = |forge: &Loopback, args: &[&str]| {
+        run_skill(
+            "gitea/create_issue.py",
+            bin.path(),
+            &[
+                ("GITEA_BASE_URL", forge.base_url()),
+                ("GITEA_TOKEN", "PAT"),
+                ("GITEA_REPO", "acme/widgets"),
+                ("GITEA_PR_NUMBER", "7"),
+            ],
+            args,
+        )
+    };
+
+    let forge = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues", r#"{"number":14}"#)
+        .start();
+    let out = create(&forge, &["Batch the N+1", "--body", "one query per row"]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("POST", "/issues", r"one query per row\n\nFiled from #7."),
+        "the body ends in a backlink to the PR the follow-up was filed from; saw {:?}",
+        forge.captured()
+    );
+
+    let bare = Loopback::builder()
+        .post("/api/v1/repos/acme/widgets/issues", r#"{"number":15}"#)
+        .start();
+    let out = create(
+        &bare,
+        &[
+            "Batch the N+1",
+            "--body",
+            "one query per row",
+            "--no-footer",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        !bare.saw_body("POST", "/issues", "Filed from"),
+        "--no-footer leaves the agent's body verbatim; saw {:?}",
+        bare.captured()
+    );
+}
+
 /// `list_attachments.py` enumerates the issue/PR's assets AND each comment's
 /// assets — asserted by both asset ids/names on stdout and the comment-assets GET
 /// the loopback saw (proving comment assets are fetched, not just the issue's).

@@ -1,7 +1,7 @@
 ---
 name: gitea
-description: Read and post comments on the Gitea issue or pull request this run works on, read and post attachments on it, ask a clarifying question that parks the issue until a human replies, and open a pull request for the branch it committed. Use it to list what reviewers have already said, to fetch a file a human attached (that is where a pasted screenshot or log lives, not in the comment text) so you can look at it, to ask before implementing when the issue is genuinely ambiguous, to reply once you have addressed feedback (the reply is what marks the round done), to attach an artifact back onto the issue/PR, and to open a PR linking back to the originating issue — not routine chatter.
-allowed-tools: Bash(*/post_comment.py *), Bash(*/ask.py *), Bash(*/open_pr.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_attachment.py *)
+description: Read and post comments on the Gitea issue or pull request this run works on, read and post attachments on it, ask a clarifying question that parks the issue until a human replies, open a pull request for the branch it committed, and file a follow-up issue for work found but deliberately not done here. Use it to list what reviewers have already said, to fetch a file a human attached (that is where a pasted screenshot or log lives, not in the comment text) so you can look at it, to ask before implementing when the issue is genuinely ambiguous, to reply once you have addressed feedback (the reply is what marks the round done), to attach an artifact back onto the issue/PR, to open a PR linking back to the originating issue, and to file out-of-scope work as its own issue — either left for a human or queued for afkd to start on at once — not routine chatter.
+allowed-tools: Bash(*/post_comment.py *), Bash(*/ask.py *), Bash(*/open_pr.py *), Bash(*/create_issue.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_attachment.py *)
 requires-executables: [python3, git]
 ---
 
@@ -92,6 +92,37 @@ It **refuses** two mistakes rather than opening a broken PR: a placeholder title
 one, and a branch with **no commits over the base** exits non-zero — open a PR only
 after you have actually committed the change.
 
+## File a follow-up issue
+
+When you find work that is **outside the scope** of the issue or PR you were given —
+a bug you noticed in passing, a refactor the change makes obvious, a test that should
+exist — file it as its own issue and **stay on the work you were given**. Do not fix
+it in the current PR, and do not bury it in a comment nobody re-reads. This is not for
+chatter, and not for work you are about to do anyway as part of the current task.
+
+By default the new issue is **inert**: it is opened, and nobody starts on it. That is
+the right call unless the human has said the work should begin now.
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/create_issue.py" "‹one-line summary of the work›" --body "‹what is wrong and why it matters›"`
+
+Two flags each hand the issue straight back to afkd, which claims it on its next poll
+and **starts a run on it immediately**. Either one alone is enough; `--assign-me`
+assigns the bot, and `afkd/ready` is the label afkd watches for.
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/gitea/create_issue.py" "‹one-line summary of the work›" --body "‹what is wrong and why it matters›" --assign-me --label "afkd/ready"`
+
+Pass them **only when the human has asked for the work to start immediately.** Adding
+them speculatively enqueues autonomous work nobody asked for yet, and spends model
+budget on it. When the human says to file it but not work on it now, pass neither.
+
+Substitute a real title for the `‹…›` fill-in — a placeholder exits non-zero, as with
+`open_pr.py`. Use `--body-file PATH` instead of `--body` for a long, multi-line body,
+and repeat `--label` to add more than one. The issue is filed on the same repo as this
+run, and its body gets a `Filed from #N.` line pointing back at the issue/PR you were
+working on; pass `--from N` to name a different source, or `--no-footer` to write your
+own backlink (or none). On success it prints the new issue's number and URL, and says
+plainly whether anything will pick it up.
+
 ## Required environment
 
 Every helper reads the issue/PR number and credentials from the environment afkd
@@ -111,6 +142,15 @@ ADR-0017):
   download destination) and by `ask.py` (where its park marker, `needs-input`, is
   written). Both fail loudly when it is unset.
 - `GITEA_PR_BASE` — the PR base branch, defaulting to `main`.
+
+`create_issue.py` needs only the three credentials — it files onto `GITEA_REPO`, the
+repo this run works on, and there is no way to point it at another. Its `--from`
+default reads the active issue/PR the same way the comment helpers do. Every name
+passed to `--label` must **already exist** in the repo: Gitea never creates a label,
+so an undefined name fails the call (and the helper then leaves the issue unassigned
+rather than half-enqueued). `afkd/ready` is the conventional name for the label afkd
+picks issues up by, but it must match the `source_label` set in the service's
+`trigger gitea { … }` block — if that block names a different label, use that one.
 
 ## Failure handling
 
