@@ -4,7 +4,8 @@
 //! This is the **only** place in the system that binds an inbound socket. The engine
 //! defines the [`WebhookSource`] port and owns the fire policy (run once, coalesce a
 //! burst — [`afkd_engine::webhook`]); this adapter is the **dumb source**: it binds one
-//! loopback port, authenticates each request against the registered ids, and rings the
+//! port (`127.0.0.1:8787` by default, or whatever `listen` names — bound as-is),
+//! authenticates each request against the registered ids, and rings the
 //! doorbell of the matching id's channel. The request body is **ignored** (doorbell
 //! only), so no untrusted external data reaches the engine.
 //!
@@ -64,14 +65,15 @@ const MAX_BODY: usize = 64 * 1024;
 type Routes = Arc<RwLock<HashMap<String, Sender<()>>>>;
 
 /// The process-shared webhook doorbell registry: an id→channel routing table plus the
-/// lazily-bound accept loop. Binds **one** loopback server on first arm (ADR-0055).
+/// lazily-bound accept loop. Binds **one** server on first arm (ADR-0055).
 ///
 /// Held behind an `Arc` so each [`WebhookRegistration`] can retain it (to RAII-unregister
 /// its id on drop) and the app layer can retain it (to [`shutdown`](Self::shutdown) the
 /// accept thread after the supervisor joins).
 pub struct WebhookRegistry {
-    /// The single loopback address the shared server binds (default `127.0.0.1:8787` is
-    /// resolved by the app layer; this is the parsed result).
+    /// The single address the shared server binds — the default `127.0.0.1:8787` is
+    /// resolved by the app layer, but a `listen` may name any `host:port`; this is the
+    /// parsed result, bound as-is.
     addr: SocketAddr,
     /// The id → doorbell-channel map, matched constant-time by the accept thread.
     routes: Routes,

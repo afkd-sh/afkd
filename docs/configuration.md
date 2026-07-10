@@ -338,7 +338,9 @@ unguessable, random string — a **capability URL**. An id shorter than 32 chara
 earns a `validate` warning, because a weak id is an unauthenticated trigger anyone who
 guesses the path can fire. Choose something like `openssl rand -hex 32`.
 
-**Exposure & TLS.** afkd binds **loopback only** (`127.0.0.1`) and speaks plain HTTP —
+**Exposure & TLS.** The default bind is loopback (`127.0.0.1:8787`), but `listen` binds
+the `host:port` you name **as-is** — a `listen` such as `0.0.0.0:8787` binds publicly, so
+securing exposure is the operator's job. afkd speaks plain HTTP —
 put a reverse proxy (nginx/caddy) in front to terminate TLS and expose it publicly, so
 the secret path never crosses the network in cleartext. Configure the proxy **not to
 log** the request path for the hook location (e.g. nginx `access_log off;`), since the

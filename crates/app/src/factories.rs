@@ -517,8 +517,8 @@ fn none_trigger_factory(
 }
 
 /// The default loopback address the shared webhook server binds when a `webhook` trigger
-/// names no `listen` (ADR-0055). Loopback only — TLS and public exposure are the
-/// operator's reverse proxy, never afkd's.
+/// names no `listen` (ADR-0055). This is only the default: a custom `listen` binds its
+/// `host:port` as-is, so TLS and public exposure remain the operator's reverse proxy.
 const DEFAULT_WEBHOOK_LISTEN: &str = "127.0.0.1:8787";
 
 /// Process-wide shared webhook servers, keyed by bind address (ADR-0055). Every `webhook`
