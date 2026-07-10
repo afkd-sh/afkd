@@ -11,7 +11,8 @@
 //! fields, and it sorts the lists whose order carries no meaning — and
 //! [`semantically_eq`] compares two values so reduced. The reload path uses this to
 //! decide whether a running service must be restarted to pick up the file: a comment, a
-//! reflow, a blank line, or a resorted `skills` list must never earn that cost.
+//! reflow, a blank line, a resorted `skills` list, or a reordered `env` block must never
+//! earn that cost.
 //!
 //! [`SettingsTree`] already reaches for this notion (it hand-writes `PartialEq` to
 //! exclude `block_line`) and so does `hash_settings` (it ignores entry lines); this
@@ -20,8 +21,10 @@
 //! An ordered field is canonicalized here only when its order is *documented* as
 //! meaningless. `Agent.skills` is (ADR-0017 §3: resolve → link → grant is
 //! order-independent, and shadowing is decided by search-root precedence, not list
-//! position); a [`SettingsTree`]'s entries are **not** — they are a lifecycle sequence —
-//! and neither is a body's step list.
+//! position); env bindings are too (`Service.env` and `Step::InEnv.bindings` resolve
+//! through a name-keyed `BTreeMap`, and a duplicate key is a load-time fault); a
+//! [`SettingsTree`]'s entries are **not** — they are a lifecycle sequence — and neither
+//! is a body's step list.
 //!
 //! Stripping is **lossy and one-way**: a stripped value is only ever compared, never
 //! rendered in a diagnostic.
@@ -44,7 +47,8 @@ use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 
 /// Reduce a value to its canonical semantic form: erase every source-span field (line
 /// numbers, source-file paths), and sort every list whose order is not semantic (today,
-/// exactly the two `skills` lists — see the module docs). What is left is the content.
+/// the two `skills` lists and the two `env` binding lists — see the module docs). What is
+/// left is the content.
 ///
 /// Implemented for every type reachable from [`Config`]. See the module docs for the
 /// exhaustiveness contract each impl upholds.
@@ -152,6 +156,15 @@ impl StripSpans for Service {
         *line = 0;
         trigger.strip_spans();
         env.strip_spans();
+        // Not a span: env binding order is not semantic. The runtime resolves bindings
+        // through a name-keyed `BTreeMap` (`system::service::resolve_env`) and a
+        // duplicate key is a load-time fault (`ConfigError::DuplicateEnvKey`), so a
+        // running service sees the same environment however the distinct-key bindings
+        // were ordered. The sort is safe *because* keys are unique: two blocks sort
+        // equal iff they are the same set of bindings iff they resolve to the same
+        // environment, so it adds no false negative — a changed value or an
+        // added/dropped binding still differs after the sort.
+        env.sort_by(|a, b| a.name.cmp(&b.name));
         init.strip_spans();
         on_trigger.strip_spans();
         cleanup.strip_spans();
@@ -309,6 +322,10 @@ impl StripSpans for Step {
             Step::InParallel { body } => body.strip_spans(),
             Step::InEnv { bindings, body } => {
                 bindings.strip_spans();
+                // Same class as `Service.env`: the bindings resolve through a name-keyed
+                // `BTreeMap` with a `DuplicateEnvKey` guard, so distinct-key order is
+                // invisible to the running step. See `StripSpans for Service`.
+                bindings.sort_by(|a, b| a.name.cmp(&b.name));
                 body.strip_spans();
             }
             Step::Fail {
@@ -614,5 +631,48 @@ mod tests {
             &over("effort high; skills"),
             &over("effort high")
         ));
+    }
+
+    /// A service-level `env` block's binding order is not semantic: distinct keys resolve
+    /// through a name-keyed `BTreeMap`, so a swapped order is the same environment. A
+    /// *changed value* or an *added/dropped binding* still is a real edit.
+    #[test]
+    fn a_reordered_service_env_block_is_semantically_equal() {
+        let svc = |env: &str| {
+            load_src(&format!(
+                "service a {{ trigger none; env {{ {env} }} run {{ run_cmd \"x\" }} }}\n"
+            ))
+        };
+        let a_b = svc("A \"1\"; B \"2\"");
+        assert_ne!(
+            a_b,
+            svc("B \"2\"; A \"1\""),
+            "the derived Eq compares binding order"
+        );
+        assert!(semantically_eq(&a_b, &svc("B \"2\"; A \"1\"")));
+        // Sorted, not ignored: a changed value, or an added/dropped binding, still differs.
+        assert!(!semantically_eq(&a_b, &svc("A \"1\"; B \"9\"")));
+        assert!(!semantically_eq(&a_b, &svc("A \"1\"; B \"2\"; C \"3\"")));
+        assert!(!semantically_eq(&a_b, &svc("A \"1\"")));
+    }
+
+    /// The same for a body-level `in_env` block, reached through `StripSpans for Step`'s
+    /// `InEnv` recursion — the other of the two env binding lists the model carries.
+    #[test]
+    fn a_reordered_in_env_block_is_semantically_equal() {
+        let step = |env: &str| {
+            load_src(&format!(
+                "service a {{ trigger none; run {{ in_env {{ {env} }} {{ run_cmd \"x\" }} }} }}\n"
+            ))
+        };
+        let a_b = step("A \"1\"; B \"2\"");
+        assert_ne!(
+            a_b,
+            step("B \"2\"; A \"1\""),
+            "the derived Eq compares binding order"
+        );
+        assert!(semantically_eq(&a_b, &step("B \"2\"; A \"1\"")));
+        assert!(!semantically_eq(&a_b, &step("A \"1\"; B \"9\"")));
+        assert!(!semantically_eq(&a_b, &step("A \"1\"")));
     }
 }

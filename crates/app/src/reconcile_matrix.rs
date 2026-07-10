@@ -361,6 +361,37 @@ fn a_typed_duration_respelled_drifts_nothing() {
     assert_formatting_only(A1, &A1.replace("timeout 1m", "timeout 60s"));
 }
 
+#[test]
+fn a_reordered_env_block_drifts_nothing() {
+    // Env binding order is not semantic: distinct keys resolve through a name-keyed
+    // `BTreeMap` and a duplicate key is a load-time fault, so a running service sees the
+    // same environment however the bindings were ordered. `StripSpans` sorts both the
+    // service-level `env` and a body-level `in_env` before the reload compares them — so a
+    // reorder of either is a formatting-only edit. (`E<k>` stays paired with its value; only
+    // the textual order swaps.)
+    let svc = |env: &str, in_env: &str| {
+        format!(
+            "service a {{\n  trigger none\n  env {{ {env} }}\n  run {{ in_env {{ {in_env} }} {{ run_cmd \"x\" }} }}\n}}\n"
+        )
+    };
+    let base = svc("A \"1\"; B \"2\"", "C \"3\"; D \"4\"");
+    assert_formatting_only(&base, &svc("B \"2\"; A \"1\"", "C \"3\"; D \"4\"")); // service-level
+    assert_formatting_only(&base, &svc("A \"1\"; B \"2\"", "D \"4\"; C \"3\"")); // in_env
+    assert_formatting_only(&base, &svc("B \"2\"; A \"1\"", "D \"4\"; C \"3\"")); // both
+
+    // Sorted, not ignored: a changed value on either block still drifts the service.
+    assert_eq!(
+        drift(&base, &svc("A \"1\"; B \"9\"", "C \"3\"; D \"4\"")),
+        names(&["a"]),
+        "a changed service-level env value drifts"
+    );
+    assert_eq!(
+        drift(&base, &svc("A \"1\"; B \"2\"", "C \"3\"; D \"9\"")),
+        names(&["a"]),
+        "a changed in_env value drifts"
+    );
+}
+
 /// The subject of the skills rows: one service reaching `coder` through a retuning
 /// call-site override, so *both* skill lists the model carries — `Agent.skills` and
 /// `AgentOverride.skills` — are in the service's closure and each can be moved alone.
@@ -723,6 +754,46 @@ fn a_workflow_cycle_terminates_and_still_drifts() {
     );
 }
 
+#[test]
+fn a_dep_reached_only_through_init_drifts_its_service() {
+    // `effective_def` walks all three lifecycle bodies — `init`, `on_trigger`, `cleanup` —
+    // not just `run`. A workflow a service names **only** in its `init` (which runs at boot,
+    // so it shapes the confinement/recipe the service comes up with) is in that service's
+    // closure: editing it drifts exactly that service, and the twin it does not reach stays
+    // put (the A3 disjoint-closure shape, moved onto `init`).
+    let src = "workflow wi { run_cmd \"boot\" }\nworkflow wr { run_cmd \"other\" }\n\
+        service reacher { trigger none; init { run_workflow wi } run { run_cmd \"x\" } }\n\
+        service bystander { trigger none; run { run_workflow wr } }\n";
+    assert_eq!(
+        drift(src, &src.replace("run_cmd \"boot\"", "run_cmd \"BOOT\"")),
+        names(&["reacher"]),
+        "editing an init-reached workflow drifts its service"
+    );
+    // Axis 4: the workflow the init does not reach drifts only its own caller.
+    assert_eq!(
+        drift(src, &src.replace("run_cmd \"other\"", "run_cmd \"OTHER\"")),
+        names(&["bystander"]),
+    );
+}
+
+#[test]
+fn a_dep_reached_only_through_cleanup_drifts_its_service() {
+    // The same for `cleanup`, which runs at drain: a workflow named only there is still in
+    // the service's closure, so editing it drifts exactly that service.
+    let src = "workflow wc { run_cmd \"drain\" }\nworkflow wr { run_cmd \"other\" }\n\
+        service reacher { trigger none; run { run_cmd \"x\" } cleanup { run_workflow wc } }\n\
+        service bystander { trigger none; run { run_workflow wr } }\n";
+    assert_eq!(
+        drift(src, &src.replace("run_cmd \"drain\"", "run_cmd \"DRAIN\"")),
+        names(&["reacher"]),
+        "editing a cleanup-reached workflow drifts its service"
+    );
+    assert_eq!(
+        drift(src, &src.replace("run_cmd \"other\"", "run_cmd \"OTHER\"")),
+        names(&["bystander"]),
+    );
+}
+
 // --- Axis 5: the run-state corners `drift` cannot reach ---------------------
 
 /// The Axis-5 subject: `a` stays put, `b` is the id that leaves and (usually) comes back.
@@ -1048,7 +1119,7 @@ fn a_reordered_settings_block_still_drifts() {
 // [`surface`].
 //
 // The *style* alphabet is the anti-false-**positive** ceiling, symmetrically: a rewrite the
-// renderer cannot produce is one no property can prove harmless. It carries twelve axes, and
+// renderer cannot produce is one no property can prove harmless. It carries fourteen axes, and
 // they do not all assert the same thing — a rewrite that permutes a definition vector is
 // still a no-op for every service, but it is not the same `Config`. That is why P1 is two
 // properties, and which axis is asserted under which is a compile-time contract as well, in
@@ -1258,11 +1329,11 @@ mod gen {
     /// How a [`GenConfig`] is written out. Every axis is a *semantic no-op rewrite*: two
     /// styles of one graph describe the same services, reaching the same definitions.
     ///
-    /// Twelve of the thirteen preserve `behaves_the_same`. Eleven of those preserve the
+    /// Thirteen of the fourteen preserve `behaves_the_same`. Twelve of those preserve the
     /// narrower `semantically_eq` outright; [`duration_millis`] preserves it only *after* the
     /// schema canonicalizes provider-declared durations (an opaque `every 1m` written
     /// `every 60000ms` is not span-equal, but is the same cadence), which is what makes it a
-    /// `Preserving` axis under the reload's real notion of equality. The thirteenth,
+    /// `Preserving` axis under the reload's real notion of equality. The fourteenth,
     /// [`rotate`], permutes the definition vectors, so the two `Config`s are **not** equal
     /// even though no service drifts — which is exactly why P1 is two properties. Which axis
     /// lands in which is a compile-time contract, in [`super::style_axes`].
@@ -1295,6 +1366,13 @@ mod gen {
         /// span-equality on the opaque trigger scalar, so it is the one `Preserving` axis that
         /// needs the schema's canonicalization to compare equal (ADR-0028 amendment).
         pub duration_millis: bool,
+        /// Reverse the textual order of every **service-level** `env { }` block's binding
+        /// statements, each `E<k>` name staying paired with its value. The runtime resolves
+        /// bindings through a name-keyed `BTreeMap` and a duplicate key is a load-time fault,
+        /// so reordering distinct keys leaves the environment identical — a `semantically_eq`
+        /// no-op, a member of P1a. (The `in_env` operand is a fixed single binding, so this
+        /// axis does not touch it; that class is hand-locked.)
+        pub env_reverse: bool,
         /// Rotate each definition group left by one — the **only** axis that permutes a
         /// `Config` vector, and so the only member of P1b.
         pub rotate: bool,
@@ -1673,8 +1751,8 @@ mod gen {
     ///
     /// Every definition carries its own name (`sandbox sb1 { … }`), so an axis that moves a
     /// statement — [`Order`], [`Files`], [`Style::rotate`] — never renames anything: the two
-    /// renderings describe the same services reaching the same definitions, and eleven of
-    /// the thirteen axes describe the very same [`Config`](afkd_config::Config) (the twelfth,
+    /// renderings describe the same services reaching the same definitions, and twelve of
+    /// the fourteen axes describe the very same [`Config`](afkd_config::Config) (the thirteenth,
     /// [`Style::duration_millis`], one canonicalization away from it).
     pub fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
         split_files(definitions(cfg, st), st)
@@ -1775,12 +1853,20 @@ mod gen {
                 }
                 // `env_removed` can empty the block, and then the key is omitted altogether.
                 if !svc.env.is_empty() {
-                    let bindings = svc
+                    let mut bindings: Vec<Stmt> = svc
                         .env
                         .iter()
                         .enumerate()
                         .map(|(k, v)| Stmt::Leaf(format!("E{k} \"{v}\"")))
                         .collect();
+                    // Reverse the **already-built** leaf list — `E<k>` stays paired with
+                    // the value it was `enumerate`d with, so the two renders describe the
+                    // identical binding set in swapped textual order (`env { E1 "v1" E0
+                    // "v0" }`). Reversing `svc.env` ahead of `.enumerate()` would instead
+                    // re-pair the names and be a real environment change; this must not.
+                    if st.env_reverse {
+                        bindings.reverse();
+                    }
                     body.push(Stmt::Block("env".into(), bindings));
                 }
                 body.push(Stmt::Block(run_key.into(), body_stmts(cx, &svc.body)));
@@ -2914,6 +3000,7 @@ mod style_axes {
             order,
             files,
             duration_millis,
+            env_reverse,
             rotate,
         } = st;
         let whitespace = "horizontal whitespace: the lexer skips it between tokens, and no \
@@ -3000,6 +3087,15 @@ mod style_axes {
                     "a duration written `<n>ms` is the same cadence as its compact spelling; \
                      the reload canonicalizes the provider-declared key before comparing, so \
                      `every 1m` and `every 60000ms` are the same trigger (ADR-0028 amendment)",
+                ),
+            ),
+            (
+                "env_reverse",
+                preserving(
+                    env_reverse,
+                    "env binding order: the runtime resolves bindings through a name-keyed \
+                     BTreeMap and a duplicate key is a load-time fault, so reordering distinct \
+                     keys leaves the environment identical",
                 ),
             ),
             (
@@ -3188,7 +3284,7 @@ mod props {
     /// mutation. P1a and P1b narrow it (see [`arb_preserving_style`] / [`arb_reordering_style`]).
     ///
     /// Two nested tuples: proptest implements `Strategy` for tuples of at most 10 elements,
-    /// and `Style` has 13 fields.
+    /// and `Style` has 14 fields.
     fn arb_style() -> impl Strategy<Value = Style> {
         let comments = prop_oneof![
             Just(Comments::None),
@@ -3220,12 +3316,13 @@ mod props {
                 files,
                 any::<bool>(),
                 any::<bool>(),
+                any::<bool>(),
             ),
         )
             .prop_map(
                 |(
                     (indent, semicolons, comments, blank_lines, inline_blocks, trailing_ws),
-                    (crlf, aliases, const_form, order, files, duration_millis, rotate),
+                    (crlf, aliases, const_form, order, files, duration_millis, env_reverse, rotate),
                 )| Style {
                     indent,
                     semicolons,
@@ -3239,12 +3336,13 @@ mod props {
                     order,
                     files,
                     duration_millis,
+                    env_reverse,
                     rotate,
                 },
             )
     }
 
-    /// The twelve axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
+    /// The thirteen axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
     /// the config behaving the same (equal outright, or equal once the schema canonicalizes
     /// the `duration_millis` axis's respelled durations).
     fn arb_preserving_style() -> impl Strategy<Value = Style> {
@@ -3254,7 +3352,7 @@ mod props {
         })
     }
 
-    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all twelve others:
+    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all thirteen others:
     /// each definition group rotated left by one.
     fn arb_reordering_style() -> impl Strategy<Value = Style> {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
@@ -3383,12 +3481,12 @@ mod props {
 
     /// The generator is the largest new surface here, and a renderer bug would make the
     /// properties pass vacuously (or fail for the wrong reason). Pin it deterministically:
-    /// [`rich_config`] must load under **every** combination of the twelve `Preserving`
-    /// axes, and all 24 576 must describe the same config.
+    /// [`rich_config`] must load under **every** combination of the thirteen `Preserving`
+    /// axes, and all 49 152 must describe the same config.
     ///
     /// `rotate` is excluded — it is the one axis that does *not* preserve the config, and
     /// `a_reordering_style_permutes_the_definition_vectors` is its deterministic anchor.
-    /// The other twelve are crossed exhaustively rather than sampled, because the
+    /// The other thirteen are crossed exhaustively rather than sampled, because the
     /// interactions are where a renderer breaks: a trailing comment inside an inline block,
     /// a CRLF ending on a line the trailing-whitespace pass just extended, a bare `@C1`
     /// spliced into a `model` that a split file no longer holds, a duration written `<n>ms`
@@ -3408,9 +3506,9 @@ mod props {
         const ORDERS: [Order; 2] = [Order::Source, Order::Interleaved];
         const FILES: [Files; 2] = [Files::Single, Files::Split];
 
-        // A mixed-radix decode over the twelve axes: 4·2·4·2·2·2·2·2·3·2·2·2 = 24 576, and the
-        // map is a bijection, so every combination appears exactly once.
-        let styles: Vec<Style> = (0..24_576usize)
+        // A mixed-radix decode over the thirteen axes: 4·2·4·2·2·2·2·2·3·2·2·2·2 = 49 152, and
+        // the map is a bijection, so every combination appears exactly once.
+        let styles: Vec<Style> = (0..49_152usize)
             .map(|n| {
                 let mut rest = n;
                 let mut take = |radix: usize| {
@@ -3431,6 +3529,7 @@ mod props {
                     order: ORDERS[take(2)],
                     files: FILES[take(2)],
                     duration_millis: take(2) == 1,
+                    env_reverse: take(2) == 1,
                     rotate: false,
                 }
             })
@@ -3616,7 +3715,7 @@ mod props {
 
     /// The baseline every deterministic test renders against: one file, no comments, no
     /// aliases, source order, braced consts. Any one style suffices as a baseline — the
-    /// 12 288-combination test above is what proves the others agree with it — and every
+    /// 49 152-combination test above is what proves the others agree with it — and every
     /// axis's non-baseline values are the table in [`axis_variants`].
     fn plain() -> Style {
         Style {
@@ -3632,6 +3731,7 @@ mod props {
             order: Order::Source,
             files: Files::Single,
             duration_millis: false,
+            env_reverse: false,
             rotate: false,
         }
     }
@@ -3728,6 +3828,13 @@ mod props {
                 "duration_millis",
                 vec![Style {
                     duration_millis: true,
+                    ..p
+                }],
+            ),
+            (
+                "env_reverse",
+                vec![Style {
+                    env_reverse: true,
                     ..p
                 }],
             ),
@@ -3846,7 +3953,7 @@ mod props {
         }
         /// One of [`Style`]'s boolean axes, named, so a failure says which.
         type Flag = (&'static str, fn(&Style) -> bool);
-        let flags: [Flag; 8] = [
+        let flags: [Flag; 9] = [
             ("semicolons", |s| s.semicolons),
             ("blank_lines", |s| s.blank_lines),
             ("inline_blocks", |s| s.inline_blocks),
@@ -3854,6 +3961,7 @@ mod props {
             ("crlf", |s| s.crlf),
             ("aliases", |s| s.aliases),
             ("duration_millis", |s| s.duration_millis),
+            ("env_reverse", |s| s.env_reverse),
             ("rotate", |s| s.rotate),
         ];
         for (name, read) in flags {
