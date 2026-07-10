@@ -135,6 +135,7 @@ impl ConfigLoaderBuilder {
             loader,
             max_depth: self.max_depth,
             stack: Vec::new(),
+            files: Vec::new(),
             raw: RawConfig::default(),
             errors: Vec::new(),
             stopped_early: false,
@@ -143,12 +144,15 @@ impl ConfigLoaderBuilder {
 
         // A truncated tree (a fatal bail) is not trustworthy to semantically walk:
         // return the parse findings gathered up to the bail, no config, no warnings.
+        // The file list rides along as what the walk *did* read — truthfully partial,
+        // never a coverage claim (see `LoadOutcome::files`).
         if walk.stopped_early {
             return LoadOutcome {
                 config: None,
                 errors: walk.errors,
                 warnings: Vec::new(),
                 stopped_early: true,
+                files: walk.files,
             };
         }
 
@@ -168,6 +172,8 @@ impl ConfigLoaderBuilder {
             errors: semantic_errors,
             warnings,
             stopped_early: _,
+            // The file list is the walk's to report; the semantic pass reads no files.
+            files: _,
         } = semantic;
         errors.extend(semantic_errors);
         let config = if errors.is_empty() { config } else { None };
@@ -176,6 +182,7 @@ impl ConfigLoaderBuilder {
             errors,
             warnings,
             stopped_early: false,
+            files: walk.files,
         }
     }
 }
@@ -189,6 +196,10 @@ struct CollectingWalk<'a> {
     loader: &'a dyn SourceLoader,
     max_depth: usize,
     stack: Vec<PathBuf>,
+    /// Every file the walk read, in discovery order, deduplicated by [`normalize`].
+    /// Separate from `stack` because that one pops as the walk unwinds (it is the
+    /// ancestor chain for cycle detection), so no record of the closure survives it.
+    files: Vec<PathBuf>,
     raw: RawConfig,
     errors: Vec<Finding>,
     stopped_early: bool,
@@ -247,6 +258,12 @@ impl CollectingWalk<'_> {
             return;
         };
 
+        // The read succeeded, so this file is part of the checked closure. Every arm
+        // that reports a read failure, a cycle, or a depth overrun `return`s above
+        // this point, which is what keeps an unread file out of the list.
+        if !self.files.contains(&key) {
+            self.files.push(key.clone());
+        }
         self.stack.push(key);
         let tokens = lex(&text);
         let (parsed, errors, stopped) = grammar::parse_recovering(&tokens);
@@ -659,6 +676,101 @@ mod tests {
             matches!(e, ConfigError::ServiceWithoutTrigger { .. })
         });
         assert_eq!(finding.file, std::path::Path::new("main.conf"));
+    }
+
+    /// The walk's checked-file list as plain strings, so a test can pin both its
+    /// contents and its discovery order in one `assert_eq!`.
+    fn checked(outcome: &crate::LoadOutcome) -> Vec<String> {
+        outcome
+            .files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_collecting_walk_lists_every_file_it_read_in_discovery_order() {
+        // The whole include closure — root first, then pre-order DFS — is what the one
+        // root-anchored validation actually covered, so it is what the walk records.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "workflow wa { run_cmd \"true\" }\n")
+            .with(
+                "b.conf",
+                "include \"c.conf\"\nworkflow wb { run_cmd \"true\" }\n",
+            )
+            .with("c.conf", "workflow wc { run_cmd \"true\" }\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(
+            checked(&outcome),
+            ["main.conf", "a.conf", "b.conf", "c.conf"],
+            "the root, then each include in the order the walk reached it"
+        );
+    }
+
+    #[test]
+    fn a_file_that_failed_to_read_is_not_listed_as_validated() {
+        // A missing include is recoverable: it surfaces as a `ReadInclude` finding and
+        // must NOT also be claimed as covered. The rest of the tree still validates.
+        let loader = MemoryLoader::new()
+            .with(
+                "main.conf",
+                "include \"missing.conf\"\ninclude \"good.conf\"\n",
+            )
+            .with("good.conf", "workflow w { run_cmd \"true\" }\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        let finding = find_error(&outcome, |e| matches!(e, ConfigError::ReadInclude { .. }));
+        assert_eq!(finding.file, std::path::Path::new("missing.conf"));
+        assert_eq!(checked(&outcome), ["main.conf", "good.conf"]);
+    }
+
+    #[test]
+    fn a_file_included_twice_is_listed_once() {
+        // A diamond (`main` → `a`, `b`; both → `leaf`) re-reads `leaf`, because the
+        // cycle `stack` pops as the walk unwinds. The visited set dedupes the listing by
+        // the same normalized key, keeping first-discovery order.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "include \"leaf.conf\"\n")
+            .with("b.conf", "include \"leaf.conf\"\n")
+            .with("leaf.conf", "\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        assert_eq!(
+            checked(&outcome),
+            ["main.conf", "a.conf", "leaf.conf", "b.conf"]
+        );
+    }
+
+    #[test]
+    fn a_fatal_bail_leaves_the_file_list_partial() {
+        // A fatal fault (a lost brace balance) stops the walk mid-closure: `b.conf` is
+        // never read even though nothing is wrong with it. The list stays truthful about
+        // what WAS read — which is exactly why a `stopped_early` list must never be
+        // presented as coverage of the closure.
+        let loader = MemoryLoader::new()
+            .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
+            .with("a.conf", "workflow wa {\n  run_cmd \"true\"\n")
+            .with("b.conf", "workflow wb { run_cmd \"true\" }\n");
+        let outcome = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load_collecting();
+        assert!(outcome.stopped_early, "the unclosed block is fatal");
+        assert_eq!(
+            checked(&outcome),
+            ["main.conf", "a.conf"],
+            "the walk never reached b.conf"
+        );
     }
 
     #[test]

@@ -97,6 +97,9 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
         errors,
         warnings,
         stopped_early: false,
+        // The checked-file list belongs to the include walk, not the semantic pass:
+        // this outcome is folded into the walk's, which supplies it.
+        files: Vec::new(),
     }
 }
 

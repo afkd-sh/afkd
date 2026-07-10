@@ -10,7 +10,7 @@ use afkd_app::{
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One-line description of what afkd does, shown under the title.
 const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven changes.";
@@ -229,7 +229,13 @@ pub fn validate_report(path: &str, report: &ValidationReport) {
     // renderer, is what preserves the regression lock (AC D).
     let _ = write_warning_notices(&mut stderr_stream(), &report.warnings);
     let verdict = valid_verdict(path);
-    let _ = write_severity_line(&mut stdout_stream(), &verdict);
+    let mut out = stdout_stream();
+    let _ = write_severity_line(&mut out, &verdict);
+    // The closure the verdict actually covered, under it: these lines carry no severity
+    // glyph, so they are written plainly rather than through `write_severity_line`.
+    for line in checked_files_lines(&report.files, report.stopped_early) {
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 /// One row of the unified findings card, worded once by the config core: the severity
@@ -533,6 +539,30 @@ pub(crate) fn valid_verdict(path: &str) -> String {
     format!("✓ {path}: valid")
 }
 
+/// The `checked N files:` header and one indented full path per file — the include
+/// closure the verdict above actually covered, in walk order. Returns the strings so a
+/// unit test pins them exactly (mirrors [`deprecation_lines`]).
+///
+/// Empty — no header, no list — in two cases, which is the whole guard both the
+/// `validate` and `doctor` verdicts share:
+///
+/// - `stopped_early`: the walk never reached EOF and stopped following includes at the
+///   bail, so `files` is a *partial* closure. Printing it as coverage would restate the
+///   very false confidence this listing exists to remove.
+/// - Fewer than two files: a single-file config's list would only repeat the verdict's
+///   own path, so it renders exactly as it did before this listing existed.
+///
+/// Paths are full, never basenames: telling apart two same-named copies of a fragment is
+/// the point of naming the closure at all.
+pub(crate) fn checked_files_lines(files: &[PathBuf], stopped_early: bool) -> Vec<String> {
+    if stopped_early || files.len() < 2 {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("  checked {} files:", files.len())];
+    lines.extend(files.iter().map(|f| format!("    {}", f.display())));
+    lines
+}
+
 /// Render the deprecation warnings as an aligned card: one `⚠ <path:line>  <deprecated
 /// key … in …>  → use <preferred>` line per occurrence, with the `path:line` and the
 /// `deprecated key` body each padded into a column so the `→ use` fixes line up
@@ -698,8 +728,10 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
 /// run) still adds a "could not be determined" caveat to the summary — so the
 /// operator knows part of the gap is "investigate the probe", not "provision a
 /// tool".
-pub fn report(path: &str, report: &ReadinessReport) {
-    let _ = write_report(&mut stdout_stream(), path, report);
+/// `files` is the config closure the up-front `validate_report` gate read (see
+/// [`checked_files_lines`]); it is listed under the config verdict it belongs to.
+pub fn report(path: &str, report: &ReadinessReport, files: &[PathBuf]) {
+    let _ = write_report(&mut stdout_stream(), path, report, files);
 }
 
 /// Render a readiness report to any color-aware sink (ADR-0014 §8) — the implementation
@@ -710,7 +742,16 @@ pub fn report(path: &str, report: &ReadinessReport) {
 /// [`write_severity_line`], so a passing `✓` is green and a failing `✗` red on a TTY and
 /// plain when piped. The empty-probe-set case writes no rows and no separator, dropping
 /// straight to the two summary lines.
-fn write_report(out: &mut dyn WriteColor, path: &str, report: &ReadinessReport) -> io::Result<()> {
+///
+/// The checked-file listing, when there is one, sits between the config verdict and the
+/// readiness line — it qualifies the verdict above it, not the host probes. `doctor`
+/// only reaches here past its clean-report gate, hence the `stopped_early: false`.
+fn write_report(
+    out: &mut dyn WriteColor,
+    path: &str,
+    report: &ReadinessReport,
+    files: &[PathBuf],
+) -> io::Result<()> {
     let rows = readiness_rows(&report.findings);
     for row in &rows {
         write_severity_line(out, row)?;
@@ -719,6 +760,9 @@ fn write_report(out: &mut dyn WriteColor, path: &str, report: &ReadinessReport) 
         writeln!(out)?;
     }
     write_severity_line(out, &valid_verdict(path))?;
+    for line in checked_files_lines(files, false) {
+        writeln!(out, "{line}")?;
+    }
     write_severity_line(out, &readiness_line(&report.findings))
 }
 
@@ -875,6 +919,9 @@ pub fn config_fault(path: &Path, err: ConfigError) {
         errors: vec![finding],
         warnings: Vec::new(),
         stopped_early,
+        // The `✗` card carries no file listing, and this fallback ran no collecting
+        // walk: empty is the honest value.
+        files: Vec::new(),
     };
     validate_report(&path.display().to_string(), &report);
 }
@@ -991,9 +1038,9 @@ mod tests {
     /// Render a readiness report to a plain (color-stripped) in-memory buffer. The
     /// `NoColor` sink stands in for a non-TTY / `NO_COLOR` target, so every exact-byte
     /// doctor assertion also proves colour auto-strips to the identical plain bytes.
-    fn report_to_string(path: &str, report: &ReadinessReport) -> String {
+    fn report_to_string(path: &str, report: &ReadinessReport, files: &[PathBuf]) -> String {
         let mut buf = NoColor::new(Vec::new());
-        write_report(&mut buf, path, report).expect("write to in-memory buffer");
+        write_report(&mut buf, path, report, files).expect("write to in-memory buffer");
         String::from_utf8(buf.into_inner()).expect("utf-8")
     }
 
@@ -1030,8 +1077,59 @@ mod tests {
         // drops straight to the two summary lines — no rows, no leading blank — with
         // a zero-count readiness line (vacuously ready, exit 0).
         let report = ReadinessReport { findings: vec![] };
-        let text = report_to_string("afkd.conf", &report);
+        let text = report_to_string("afkd.conf", &report, &[]);
         assert_eq!(text, "✓ afkd.conf: valid\n✓ ready — 0 of 0 checks passed\n");
+    }
+
+    /// The checked-file listing over `paths`, spelled as the renderer receives them.
+    fn checked_lines(paths: &[&str], stopped_early: bool) -> Vec<String> {
+        let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        checked_files_lines(&files, stopped_early)
+    }
+
+    #[test]
+    fn checked_files_lines_names_the_closure_under_a_two_space_header() {
+        // The verdict names the root; the listing names every file the walk actually
+        // read, in walk order, indented one level under a `checked N files:` header.
+        assert_eq!(
+            checked_lines(&["a.conf", "b.conf", "c.conf"], false),
+            [
+                "  checked 3 files:",
+                "    a.conf",
+                "    b.conf",
+                "    c.conf",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_file_config_renders_no_file_list() {
+        // A one-file closure's listing would only repeat the verdict's own path, so a
+        // config with no includes renders exactly as it did before this listing existed.
+        assert!(checked_lines(&["afkd.conf"], false).is_empty());
+        assert!(checked_lines(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_stopped_early_walk_renders_no_file_list() {
+        // A fatal bail truncates the walk, so the files it managed to read are NOT the
+        // closure. Presenting that partial list as coverage is the very false confidence
+        // the listing exists to remove — suppress it, however many files are in hand.
+        assert!(checked_lines(&["main.conf", "a.conf"], true).is_empty());
+    }
+
+    #[test]
+    fn a_ready_report_lists_the_closure_between_the_verdict_and_the_readiness_line() {
+        // `doctor` shares the config verdict line, so it shares the listing: it sits
+        // under the verdict it qualifies, above the (unrelated) host readiness line.
+        let report = ReadinessReport { findings: vec![] };
+        let files = [PathBuf::from("afkd.conf"), PathBuf::from("extra.conf")];
+        let text = report_to_string("afkd.conf", &report, &files);
+        assert_eq!(
+            text,
+            "✓ afkd.conf: valid\n  checked 2 files:\n    afkd.conf\n    extra.conf\n\
+             ✓ ready — 0 of 0 checks passed\n"
+        );
     }
 
     #[test]
@@ -1170,7 +1268,7 @@ mod tests {
                 sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
             ],
         };
-        let text = report_to_string("~/.afkd/afkd.conf", &report);
+        let text = report_to_string("~/.afkd/afkd.conf", &report, &[]);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
         let last_two = &lines[lines.len() - 2..];
         assert_eq!(last_two[0], "✓ ~/.afkd/afkd.conf: valid");
@@ -1207,7 +1305,7 @@ mod tests {
                 ),
             ],
         };
-        let text = report_to_string("afkd.conf", &report);
+        let text = report_to_string("afkd.conf", &report, &[]);
         // The failing sandbox row shows `✗` and states its cause.
         assert!(text.contains("✗ sandbox"), "{text}");
         assert!(
@@ -1250,7 +1348,7 @@ mod tests {
             findings: vec![finding("claude", ProbeOutcome::Indeterminate, "timed out")],
         };
         assert!(!rep.is_ready());
-        report("afkd.conf", &rep);
+        report("afkd.conf", &rep, &[]);
     }
 
     #[test]
@@ -1781,7 +1879,7 @@ mod tests {
             ],
         };
         let mut ansi = Ansi::new(Vec::new());
-        write_report(&mut ansi, "afkd.conf", &report).expect("write");
+        write_report(&mut ansi, "afkd.conf", &report, &[]).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(coloured.contains("\u{1b}[32m"), "green ✓: {coloured:?}");
         assert!(coloured.contains("\u{1b}[31m"), "red ✗: {coloured:?}");

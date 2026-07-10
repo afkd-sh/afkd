@@ -255,6 +255,10 @@ pub struct ValidationReport {
     pub warnings: Vec<ConfigWarning>,
     /// Whether a fatal fault cut the scan short before EOF.
     pub stopped_early: bool,
+    /// The config files the load read — the root and its `include` closure, in discovery
+    /// order. **Not exhaustive when `stopped_early`** (see [`LoadOutcome::files`]), so a
+    /// caller must not present it as full coverage of the closure.
+    pub files: Vec<PathBuf>,
 }
 
 /// The `validate` **surface** (the sibling of [`validate`], called **only** by the
@@ -281,6 +285,7 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
             errors: outcome.errors,
             warnings: outcome.warnings,
             stopped_early: outcome.stopped_early,
+            files: outcome.files,
         };
     }
 
@@ -294,6 +299,7 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
         errors,
         warnings,
         stopped_early: false,
+        files: outcome.files,
     }
 }
 

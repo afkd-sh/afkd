@@ -384,6 +384,92 @@ fn a_clean_config_prints_exactly_the_valid_verdict() {
 }
 
 #[test]
+fn a_config_with_includes_names_every_file_it_checked() {
+    // The verdict names the root, but the check covered the whole include closure. Both
+    // files are named, by full path, under a `checked N files:` header — so an edit to a
+    // fragment the root does not include can no longer hide behind a `✓ valid`. Exit 0.
+    let dir = dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
+    write_sibling(
+        dir.path(),
+        "extra.conf",
+        "workflow x { run_cmd \"true\" }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "the listing is purely additive: {stdout}");
+    let root = dir.path().join(".afkd/afkd.conf");
+    let extra = dir.path().join(".afkd/extra.conf");
+    assert!(
+        stdout.starts_with(&format!("✓ {}: valid\n", root.display())),
+        "the verdict line is unchanged: {stdout}"
+    );
+    assert!(stdout.contains("  checked 2 files:\n"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("    {}\n", root.display())),
+        "the root is part of the closure it lists: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("    {}\n", extra.display())),
+        "the included fragment is named, so its coverage is visible: {stdout}"
+    );
+    assert!(
+        stderr.is_empty(),
+        "no notices on a clean config: {stderr:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_include_is_never_listed_as_checked() {
+    // A missing include is a recoverable *error*, so the run renders the findings card
+    // (exit 1) — and no `checked` header, because nothing may claim coverage of a file
+    // that was never read.
+    let dir = dir_with_config("include \"gone.conf\"\nworkflow w { run_cmd \"true\" }\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "a missing include is still an error");
+    assert!(stderr.contains("gone.conf"), "{stderr}");
+    assert!(stdout.contains(": invalid"), "{stdout}");
+    assert!(
+        !stdout.contains("checked") && !stderr.contains("checked"),
+        "the ✗ path grew no file listing: {stdout}{stderr}"
+    );
+}
+
+#[test]
+fn doctor_names_the_same_closure_under_the_verdict_it_shares() {
+    // `doctor` shares `validate`'s config verdict line, so it shares the listing — and it
+    // is the real binary, not the renderer, that has to hand its own closure over. The
+    // listing sits under the verdict it qualifies and above the (unrelated) host
+    // readiness line. Exit 0: a probe-free config is vacuously ready.
+    let dir = dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
+    write_sibling(
+        dir.path(),
+        "extra.conf",
+        "workflow x { run_cmd \"true\" }\n",
+    );
+    let out = run_subcommand(dir.path(), "doctor");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let root = dir.path().join(".afkd/afkd.conf");
+    let extra = dir.path().join(".afkd/extra.conf");
+    assert!(stdout.contains("  checked 2 files:\n"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("    {}\n", root.display())),
+        "the root is part of the closure it lists: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("    {}\n", extra.display())),
+        "the included fragment is named, so its coverage is visible: {stdout}"
+    );
+    assert!(
+        at(&stdout, "checked 2 files:") > at(&stdout, ": valid"),
+        "the listing qualifies the verdict above it: {stdout}"
+    );
+    assert!(
+        at(&stdout, "checked 2 files:") < at(&stdout, "ready — "),
+        "…and belongs to the config verdict, not the host probes: {stdout}"
+    );
+}
+
+#[test]
 fn a_warnings_only_config_keeps_the_deprecation_card_and_stays_valid() {
     // AC D regression lock: a deprecation-only config still verdicts `✓ valid` (exit 0)
     // with the aligned deprecation card + caveat on stderr — the byte-for-byte path.

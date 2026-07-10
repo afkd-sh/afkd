@@ -179,7 +179,7 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
     // One renderer for both verdicts (ADR-0014 §12): it derives the ready/not-ready
     // prose and per-row markers from the findings. The CLI still owns the exit-code
     // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
-    render::report(&path.display().to_string(), &readiness);
+    render::report(&path.display().to_string(), &readiness, &report.files);
     if readiness.is_ready() {
         Ok(Outcome::Success)
     } else {

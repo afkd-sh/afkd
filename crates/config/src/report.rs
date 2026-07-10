@@ -76,4 +76,11 @@ pub struct LoadOutcome {
     /// Whether a fatal fault cut the scan short before EOF (the count is not
     /// exhaustive).
     pub stopped_early: bool,
+    /// The config files the walk read — the root followed by its `include` closure, in
+    /// discovery order, deduplicated. A file that failed to read is never listed.
+    ///
+    /// **Not exhaustive when `stopped_early`**: the walk never reached EOF and stops
+    /// following includes at the bail, so files beyond it were never read. A presentation
+    /// layer must not render a partial list as full coverage.
+    pub files: Vec<PathBuf>,
 }
