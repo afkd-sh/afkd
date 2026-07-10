@@ -1,0 +1,29 @@
+name: Soak
+
+# Loop-run the concurrency-heavy afkd-engine suite to shake out hangs and
+# nondeterministic failures. Runs nightly as a regression net and on demand via
+# workflow_dispatch (with a caller-chosen depth). Not wired into the push/PR
+# gate so it never slows normal CI, but — unlike proptest-deep — a failure here
+# is a real regression, so this job is NOT continue-on-error.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "Soak iterations (blank = tools/soak default of 50)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Soak the engine suite
+        run: bash tools/soak "${{ inputs.count }}"

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -eu
+# Loop-run the concurrency-heavy afkd-engine suite (watch/trigger/supervisor/
+# StopToken) N times, per-iteration hard-timeout, stopping on the first
+# failure or hang. This is the diagnosis tool the whole-suite gate is not:
+# engine-scoped, loopable, and narrowable to one module via extra args.
+#
+#   tools/soak [COUNT] [extra cargo test args...]
+#
+# COUNT defaults to $SOAK_COUNT, else 50. Args after the count pass straight
+# through to `cargo test`, e.g. `tools/soak 100 --test-threads=16 supervisor`.
+
+# `:-` (not `-`) so an explicit empty first arg — e.g. the CI workflow passing a
+# blank dispatch input — also falls through to $SOAK_COUNT / the 50 default.
+count="${1:-${SOAK_COUNT:-50}}"
+[ "$#" -gt 0 ] && shift
+
+# Warm-build once up front (uncapped) so the per-iteration timeout covers test
+# *execution* only — a slow cold compile must not read as a hang.
+echo "==> warm build (cargo test -p afkd-engine --locked --no-run)"
+cargo test -p afkd-engine --locked --no-run "$@"
+
+for i in $(seq 1 "$count"); do
+  echo "==> soak iteration $i/$count"
+  rc=0
+  timeout --kill-after=15s 120s cargo test -p afkd-engine --locked "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    hint=""
+    [ "$rc" -eq 124 ] && hint=" = timeout/hang"
+    echo "soak: iteration $i FAILED (exit $rc$hint)"
+    exit "$rc"
+  fi
+done
+
+echo "soak: $count/$count green"
