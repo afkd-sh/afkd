@@ -895,8 +895,7 @@ pub struct DashboardModel {
     /// Whether the current [`Quitting`](RunState::Quitting) drain is a **restart**
     /// (ADR-0049 §5), set by [`begin_restarting`](Self::begin_restarting) when the
     /// `afkd_quit_and_restart` step fires. The drain is byte-identical to `q`; this flag only
-    /// re-labels the header/footer (`Restarting…` in place of `Quitting…`) and adds the
-    /// `(stays on current version)` abort hint. Cleared by
+    /// re-labels the header/footer (`Restarting…` in place of `Quitting…`). Cleared by
     /// [`abort_quitting`](Self::abort_quitting) (the `a` escape hatch). Read post-drain by
     /// `run_interactive` to yield [`Outcome::Restart`] instead of `Success`.
     restarting: bool,

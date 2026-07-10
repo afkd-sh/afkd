@@ -383,21 +383,16 @@ fn footer(
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
-        // A restart-flavored drain (ADR-0049 §5) re-labels the same prompt `Restarting…`
-        // and adds the `(stays on current version)` hint on `[a]`: after `a` the watch
-        // won't re-fire (the on-disk binary already changed), so the process stays on the
-        // old in-memory image. The suffix is un-bracketed prose (stays dim); the legend
-        // flag is unchanged so `[q]`/`[a]` still whiten.
-        if model.is_restarting() {
-            return (
-                format!(
-                    "Restarting…  {target}   [q] force-kill  [a] abort (stays on current version)"
-                ),
-                true,
-            );
-        }
+        // A restart-flavored drain (ADR-0049 §5, as revised) swaps the verb and nothing
+        // else: `afkd_quit_and_restart` is a nullary step any service can fire, so the TUI
+        // has no basis to say anything about binary versions.
+        let verb = if model.is_restarting() {
+            "Restarting"
+        } else {
+            "Quitting"
+        };
         return (
-            format!("Quitting…  {target}   [q] force-kill  [a] abort"),
+            format!("{verb}…  {target}   [q] force-kill  [a] abort"),
             true,
         );
     }
@@ -1523,28 +1518,54 @@ mod tests {
 
     #[test]
     fn restarting_relabels_the_header_and_footer() {
-        // ADR-0049 §5: a restart-flavored drain re-labels the same `Quitting` surface.
-        // The header reads `◓ Restarting` and the footer reads `Restarting…` with the
-        // `(stays on current version)` abort hint — the drain body is otherwise identical.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_restarting();
-        let v = view(&m, m.started);
-        assert!(v.header.starts_with("◓ Restarting"), "got {:?}", v.header);
-        assert!(v.footer.starts_with("Restarting…"), "got {:?}", v.footer);
+        // ADR-0049 §5, as revised: a restart-flavored drain re-labels the same `Quitting`
+        // surface and nothing more. The header reads `◓ Restarting`, and the footer is the
+        // quit footer with the verb swapped — no prose about binary versions, because
+        // `afkd_quit_and_restart` is a nullary step any service can fire.
+        let drain = |restart: bool| {
+            let mut m = model();
+            for event in [
+                ServiceEvent::Armed {
+                    service: "deploy_stage".into(),
+                },
+                ServiceEvent::FireStarted {
+                    service: "deploy_stage".into(),
+                },
+            ] {
+                m.apply(event, m.started);
+            }
+            if restart {
+                m.begin_restarting();
+            } else {
+                m.begin_quitting();
+            }
+            view(&m, m.started)
+        };
+        let restart = drain(true);
+        let quit = drain(false);
+
         assert!(
-            v.footer.contains("(stays on current version)"),
-            "footer carries the abort hint: {:?}",
-            v.footer
+            restart.header.starts_with("◓ Restarting"),
+            "got {:?}",
+            restart.header
         );
-        // The abort hint is un-bracketed prose, so the legend flag is unchanged (the shell
-        // still whitens `[q]`/`[a]`).
-        assert!(v.footer_is_legend, "drain prompt stays a legend");
+        assert_eq!(
+            restart.footer, "Restarting…  draining 1 service   [q] force-kill  [a] abort",
+            "the restart footer states the two keys and nothing more"
+        );
+        assert_eq!(
+            restart.footer.strip_prefix("Restarting…"),
+            quit.footer.strip_prefix("Quitting…"),
+            "the restart footer is the quit footer with the verb swapped"
+        );
+        assert!(
+            !restart.footer.contains("version"),
+            "no version prose: {:?}",
+            restart.footer
+        );
+        // Dropping the un-bracketed prose leaves the legend flag alone (the shell still
+        // whitens `[q]`/`[a]`).
+        assert!(restart.footer_is_legend, "drain prompt stays a legend");
     }
 
     #[test]
