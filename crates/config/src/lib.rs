@@ -42,6 +42,7 @@ mod model;
 mod raw;
 mod report;
 mod resolve;
+mod semantic;
 mod settings;
 mod suggest;
 mod triggers;
@@ -56,6 +57,7 @@ pub use model::{
 };
 pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
+pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 pub use suggest::nearest as nearest_keyword;
 pub use triggers::{

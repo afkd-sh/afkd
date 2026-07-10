@@ -121,7 +121,8 @@ impl SettingsTree {
     }
 
     /// The block's entries, mutably — used by the const-substitution pass
-    /// ([`crate::consts`]) to rewrite `@`-references in place (ADR-0051).
+    /// ([`crate::consts`]) to rewrite `@`-references in place (ADR-0051), and by the
+    /// span-stripping pass ([`crate::semantic`]).
     /// Crate-internal: the public read surface stays [`Self::entries`].
     pub(crate) fn entries_mut(&mut self) -> &mut [SettingsEntry] {
         &mut self.entries
@@ -130,6 +131,13 @@ impl SettingsTree {
     /// The source line of the block's opening brace (`0` when unknown).
     pub fn block_line(&self) -> usize {
         self.block_line
+    }
+
+    /// Forget where the block opened — the tree's one span field. Crate-internal,
+    /// for [`crate::semantic`]; `block_line` is already excluded from equality, so
+    /// this only makes "a stripped tree carries no span" literally true.
+    pub(crate) fn clear_block_line(&mut self) {
+        self.block_line = 0;
     }
 
     /// Whether the block has no entries.

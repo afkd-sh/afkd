@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use afkd_config::{Config, ConfigError, Service};
+use afkd_config::{semantically_eq, Config, ConfigError, Service};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
@@ -694,9 +694,11 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             config: new,
             services,
         }) => {
-            // No-op: the freshly built config equals the config-of-record, so nothing in
-            // the file changed. Surface a distinct flash and touch nothing running.
-            if new == rs.cor.config {
+            // No-op: the freshly built config *behaves* the same as the config-of-record,
+            // so nothing that matters changed. Compared span-blind — a comment, a blank
+            // line, or a reflow is not a change — for the same reason `EffectiveDef` is
+            // (ADR-0028 amendment). Surface a distinct flash and touch nothing running.
+            if semantically_eq(&new, &rs.cor.config) {
                 model.flash("Config unchanged", now);
                 return;
             }
@@ -2374,10 +2376,28 @@ mod tests {
         ConfigOfRecord,
         Arc<ChildProcessGroups>,
     ) {
+        reload_setup_files(tag, src, &[])
+    }
+
+    /// [`reload_setup`] over an `include` graph: `src` is the root `afkd.conf`, and each
+    /// `(name, text)` in `included` is written beside it.
+    fn reload_setup_files(
+        tag: &str,
+        src: &str,
+        included: &[(&str, &str)],
+    ) -> (
+        std::path::PathBuf,
+        DashboardModel,
+        ConfigOfRecord,
+        Arc<ChildProcessGroups>,
+    ) {
         let dir = std::env::temp_dir().join(format!("afkd-itest-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("afkd.conf");
         std::fs::write(&path, src).expect("write config");
+        for (name, text) in included {
+            std::fs::write(dir.join(name), text).expect("write included config");
+        }
         let config = crate::load(&path).expect("config loads");
         let model = seed_dashboard(&config, &path);
         let (process_groups, services) = match build_first(&config, None, None).expect("builds") {
@@ -2566,6 +2586,121 @@ mod tests {
             .map(|s| s.name.clone())
             .collect();
         assert_eq!(before, after, "the cor service set is unchanged");
+    }
+
+    /// The root of the multi-file regression-lock fixture. A realistic shape: consts and
+    /// a shared agent in the root, the services spliced in from an `include`.
+    const LOCK_ROOT: &str = r#"const MODEL "opus"
+const REPO "/repo"
+
+agent shared {
+  timeout 1m
+  worker claude { model "@{MODEL}" }
+}
+
+workflow helper {
+  run_agent shared
+}
+
+include "services.conf"
+"#;
+
+    const LOCK_SERVICES: &str = r#"service alpha {
+  work_dir "@{REPO}"
+  trigger interval { every "1s" }
+  run { run_workflow helper }
+}
+
+service beta {
+  work_dir "@{REPO}"
+  trigger interval { every "5s" }
+  run { run_cmd "beta" }
+}
+"#;
+
+    #[test]
+    fn reload_after_a_comment_in_the_root_stales_nothing_end_to_end() {
+        // Before span-blind comparison this comment pushed every line of `agent shared`
+        // and of the `include` down by one, so both services drifted and the only safe
+        // response was to restart the lot — the disruption the marker exists to avoid.
+        let (path, mut model, cor, groups) = reload_setup_files(
+            "reload-comment-lock",
+            LOCK_ROOT,
+            &[("services.conf", LOCK_SERVICES)],
+        );
+        mark_running(&mut model, &["alpha", "beta"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        std::fs::write(&path, format!("# a note about this config\n{LOCK_ROOT}")).unwrap();
+
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            Some("Config unchanged"),
+            "a comment is not a change"
+        );
+        assert_eq!(classify(&rx), (0, 0, 0), "nothing running is touched");
+        assert!(
+            model.cards.iter().all(|c| !c.stale),
+            "a comment marked a card stale"
+        );
+    }
+
+    #[test]
+    fn reload_after_editing_a_shared_agent_stales_every_service_reaching_it() {
+        // The other half of the same seam: a real edit to a shared agent, in the root of
+        // the same `include` graph, stales exactly the service that reaches it through
+        // `helper` — and leaves `beta`, which reaches nothing shared, alone.
+        let (path, mut model, cor, groups) = reload_setup_files(
+            "reload-agent-drift",
+            LOCK_ROOT,
+            &[("services.conf", LOCK_SERVICES)],
+        );
+        mark_running(&mut model, &["alpha", "beta"]);
+        let make_sink = test_sink;
+        let mut rs = ReloadState {
+            config_path: path.as_path(),
+            process_groups: groups,
+            sink_for: &make_sink,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        };
+        // A comment *and* a real edit: the comment must not widen the blast radius.
+        std::fs::write(
+            &path,
+            format!("# a note\n{}", LOCK_ROOT.replace("\"opus\"", "\"haiku\"")),
+        )
+        .unwrap();
+
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        let flash = model.flash_message(Instant::now()).expect("a summary");
+        assert_eq!(flash, "Config reloaded: 1 service changed", "got {flash:?}");
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "a drift issues no insert/start/stop"
+        );
+        let stale: Vec<&str> = model
+            .cards
+            .iter()
+            .filter(|c| c.stale)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(stale, vec!["alpha"], "only the agent's reader is stale");
     }
 
     #[test]

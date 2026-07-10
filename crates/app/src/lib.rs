@@ -42,8 +42,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, LoadOutcome,
-    Sandbox, Service, Step, Workflow,
+    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, Guard,
+    LoadOutcome, Sandbox, Service, Step, StripSpans, Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::readiness::HostRequirement;
@@ -724,6 +724,16 @@ pub(crate) struct ConfigOfRecord {
 /// sandboxes, and reachable workflows. Two effective defs compare structurally (every
 /// config type is `Clone + Eq`), so a reload that edits a service **or any shared
 /// definition it depends on** is detectable as drift, marking a running service stale.
+///
+/// Every part is stored **span-stripped** ([`StripSpans`]), so `PartialEq` *is*
+/// semantic identity and no caller can forget: drift means "this service now behaves
+/// differently", never "the bytes that produced it moved down a line". A comment added
+/// above a service must not cost a restart.
+///
+/// Residual (accepted): an opaque setting's spelling is its identity, because the core
+/// is vendor-blind — a trigger's `every "60s"` and `every "1m"` are the same trigger
+/// but drift, since only the trigger provider knows `every` is a duration. Typed fields
+/// (an agent `timeout`, a `sleep`) are parsed, so they compare by value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveDef {
     service: Service,
@@ -750,18 +760,28 @@ struct ReachableRefs {
 /// Compute a service's [`EffectiveDef`] (ADR-0028): walk its `init`/`on_trigger`/
 /// `cleanup` (descending into nested bodies and `run_workflow` targets once) for the
 /// shared resources it references, then snapshot those definitions resolved against
-/// `config`. Pure — no I/O, no host read.
+/// `config`, span-stripped. Pure — no I/O, no host read.
 fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
+    // The whole-service `sandbox NAME` property is sugar over an outermost
+    // `in_sandbox NAME` around every body (ADR-0015 §2), desugared later in the app
+    // layer — so it leaves no `Step::InSandbox` for the walk below to find. A service
+    // confined *only* via the property still depends on that policy: an edit to it
+    // changes the service's confinement at the next restart, so it must drift. Fold
+    // the name in as if a top-level `in_sandbox` referenced it, as `confinable_stacks`
+    // does for the doctor probe.
+    if let Some(name) = &service.sandbox {
+        push_unique(&mut refs.sandboxes, name);
+    }
     for body in [&service.init, &service.on_trigger, &service.cleanup] {
         collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
     }
     EffectiveDef {
-        service: service.clone(),
-        workflows: resolve_sorted(&refs.workflows, &config.workflows, |w| &w.name),
-        agents: resolve_sorted(&refs.agents, &config.agents, |a| &a.name),
-        sandboxes: resolve_sorted(&refs.sandboxes, &config.sandboxes, |s| &s.name),
+        service: service.clone().stripped(),
+        workflows: resolve_sorted(&refs.workflows, &config.workflows, |w| &w.name).stripped(),
+        agents: resolve_sorted(&refs.agents, &config.agents, |a| &a.name).stripped(),
+        sandboxes: resolve_sorted(&refs.sandboxes, &config.sandboxes, |s| &s.name).stripped(),
     }
 }
 
@@ -780,6 +800,12 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
 /// distinct shared-resource names referenced. Mirrors the existing reachability walks
 /// ([`collect_in_sandbox_names`]/[`collect_retuning`]); `seen_workflows` breaks a
 /// `run_workflow` reference cycle so the walk terminates.
+///
+/// The `match` below is **deliberately exhaustive**: no `_ =>` arm, no `..` in a
+/// pattern. Reload staleness must have no false negatives, so a new ref-bearing or
+/// body-bearing [`Step`] variant has to be classified here or the crate does not
+/// build. Under-reporting a reference means a service silently keeps running against
+/// an edited definition; that must not be reachable by forgetting to update a walker.
 fn collect_reachable_refs<'a>(
     steps: &'a [Step],
     config: &'a Config,
@@ -788,32 +814,90 @@ fn collect_reachable_refs<'a>(
 ) {
     for step in steps {
         match step {
-            Step::RunAgent { name, .. } => push_unique(&mut refs.agents, name),
+            Step::RunAgent { name, over: _ } => push_unique(&mut refs.agents, name),
             Step::InSandbox { name, body } => {
                 push_unique(&mut refs.sandboxes, name);
                 collect_reachable_refs(body, config, refs, seen_workflows);
             }
-            // `if` has two bodies: a ref inside an `else` branch is still reachable.
+            // `if` has two bodies, and the guard is an expression over command steps:
+            // a ref in an `else` branch — or, one day, in a guard leaf — is reachable.
             Step::If {
-                body, else_body, ..
+                guard,
+                body,
+                else_body,
             } => {
+                collect_guard_refs(guard, config, refs, seen_workflows);
                 collect_reachable_refs(body, config, refs, seen_workflows);
                 collect_reachable_refs(else_body, config, refs, seen_workflows);
             }
-            Step::Repeat { body, .. }
-            | Step::InWorktree { body, .. }
-            | Step::InEnv { body, .. }
+            Step::Repeat { times: _, body }
+            | Step::InWorktree { rev: _, body }
+            | Step::InEnv { bindings: _, body }
             | Step::InParallel { body } => {
                 collect_reachable_refs(body, config, refs, seen_workflows);
             }
-            Step::RunWorkflow { name } if !seen_workflows.contains(&name.as_str()) => {
-                push_unique(&mut refs.workflows, name);
-                seen_workflows.push(name);
-                if let Some(wf) = config.workflows.iter().find(|w| &w.name == name) {
-                    collect_reachable_refs(&wf.steps, config, refs, seen_workflows);
+            Step::RunWorkflow { name } => {
+                if !seen_workflows.contains(&name.as_str()) {
+                    push_unique(&mut refs.workflows, name);
+                    seen_workflows.push(name);
+                    if let Some(wf) = config.workflows.iter().find(|w| &w.name == name) {
+                        collect_reachable_refs(&wf.steps, config, refs, seen_workflows);
+                    }
                 }
             }
-            _ => {}
+            // Leaves that name no shared resource. Listed one by one, and destructured
+            // in full, so a new field on any of them is a compile error too.
+            Step::RunCmd {
+                cmd: _,
+                timeout: _,
+                detached: _,
+            }
+            | Step::PathExists { path: _ }
+            | Step::IsFile { path: _ }
+            | Step::IsDir { path: _ }
+            | Step::DeleteFile { path: _, props: _ }
+            | Step::DeleteDir { path: _, props: _ }
+            | Step::CreateDir { path: _, props: _ }
+            | Step::Break { line: _ }
+            | Step::AfkdQuitAndRestart { line: _ }
+            | Step::AfkdLifecycle {
+                action: _,
+                target: _,
+                wait: _,
+                timeout: _,
+                line: _,
+            }
+            | Step::Sleep { dur: _ }
+            | Step::Fail {
+                reason: _,
+                line: _,
+                file: _,
+            } => {}
+        }
+    }
+}
+
+/// Walk a [`Step::If`]'s guard expression for the shared resources its command-step
+/// leaves reference, descending through `not`/`&&`/`||` (ADR-0053 §2).
+///
+/// Today a guard leaf can never name one: `COMMAND_KEYWORDS` forbids `run_agent`,
+/// `run_workflow` and `in_sandbox` inside a guard, so this contributes nothing. It
+/// exists so that widening that grammar cannot silently reintroduce a stale-marker
+/// false negative.
+fn collect_guard_refs<'a>(
+    guard: &'a Guard,
+    config: &'a Config,
+    refs: &mut ReachableRefs,
+    seen_workflows: &mut Vec<&'a str>,
+) {
+    match guard {
+        Guard::Cmd(step) => {
+            collect_reachable_refs(std::slice::from_ref(step), config, refs, seen_workflows)
+        }
+        Guard::Not(inner) => collect_guard_refs(inner, config, refs, seen_workflows),
+        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
+            collect_guard_refs(lhs, config, refs, seen_workflows);
+            collect_guard_refs(rhs, config, refs, seen_workflows);
         }
     }
 }
@@ -1779,6 +1863,12 @@ impl Outcome {
         }
     }
 }
+
+// The reload-staleness spec (ADR-0028 amendment): the Axis 1–6 matrix over `reconcile`
+// and `effective_def`. A sibling test module rather than a `mod tests` section — it is
+// long, and it is the specification of a correctness property, not of this file.
+#[cfg(test)]
+mod reconcile_matrix;
 
 #[cfg(test)]
 mod tests {
