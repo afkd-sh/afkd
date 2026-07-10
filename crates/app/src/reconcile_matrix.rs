@@ -621,6 +621,13 @@ fn a_reordered_list_or_settings_block_still_drifts() {
 // because every descent sits behind a set insert (see `walk_leaf`/`add_sandbox`), which
 // is its counterpart to `collect_reachable_refs`'s `seen_workflows` guard. Which steps
 // the alphabet holds is a compile-time contract, in [`alphabet`].
+//
+// The *mutation* alphabet is the other ceiling, and the sharper one:
+// `one_mutation_drifts_exactly_the_reaching_set` can only catch the drift it knows how to
+// introduce, so a semantic field no [`gen::Mutation`] perturbs is a false negative the
+// property cannot see — however many cases it runs. Which of the model's fields the ops
+// reach, and which are deliberately excused, is a compile-time contract too, in
+// [`surface`].
 
 mod gen {
     //! A generated config graph, its two-style renderer, and the reachability oracle.
@@ -631,8 +638,42 @@ mod gen {
     /// always has somewhere else to go.
     const NETS: [&str; 3] = ["none", "loopback", "host"];
 
+    /// A service's `work_dir`. **Absolute**, which is what `validate` demands of the key
+    /// once it is declared (`reject_relative_service_work_dir`).
+    pub const WORK_DIRS: [&str; 3] = ["/w0", "/w1", "/w2"];
+
+    /// An agent's `timeout`. Typed as a `Duration` by the loader, so these are three
+    /// distinct *values*, not three spellings of one.
+    pub const TIMEOUTS: [&str; 3] = ["1m", "2m", "3m"];
+
+    /// A trigger kind and the settings key that rides it — a `watch` never spells `every`.
+    /// Both keys take a duration scalar, so [`TRIGGER_VALUES`] is shared between them.
+    ///
+    /// The loader validates neither: the core is vendor-blind (ADR-0006 §5), the per-kind
+    /// key whitelists belong to the app's trigger factories, and this matrix builds no
+    /// trigger. Should that ever change, `trigger_kind` breaks loudly in `load_src`.
+    pub const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("watch", "debounce")];
+
+    /// A trigger setting's value: an opaque scalar whose *spelling* is its identity, as
+    /// `an_opaque_setting_respelled_still_drifts` pins.
+    pub const TRIGGER_VALUES: [&str; 3] = ["1m", "5m", "10m"];
+
+    /// An agent's `worker <kind>`: an opaque routing token the core stores and never
+    /// interprets (ADR-0006 §5), so a second kind loads exactly as `claude` does.
+    pub const WORKER_KINDS: [&str; 2] = ["claude", "test-worker"];
+
+    /// The skill pool, one wider than the longest list [`normalize`] leaves on an agent, so
+    /// `skill_added` always has somewhere to go.
+    pub const SKILLS: [&str; 3] = ["sk0", "sk1", "sk2"];
+
     /// A body text no generated step ever spells, so appending it is always an edit.
     pub const MARKER: &str = "mutation-marker";
+
+    /// The terminal `run_cmd` [`normalize`] appends to every service body. No generated
+    /// command can spell it (`props::word` is `[a-z]{1,5}`), so a body's last two steps
+    /// always differ and `step_reordered`'s swap is *provably* an edit — a swap that
+    /// silently no-opped would fail P2 spuriously, not pass it vacuously.
+    const TAIL: &str = "tail-step";
 
     /// A step that names at most one shared resource.
     #[derive(Debug, Clone)]
@@ -710,12 +751,36 @@ mod gen {
 
     #[derive(Debug, Clone)]
     pub struct GenAgent {
+        /// Index into [`WORKER_KINDS`].
+        pub worker_kind: usize,
+        /// Index into [`TIMEOUTS`].
+        pub timeout: usize,
+        /// Indices into [`SKILLS`]; sorted, deduped, and non-empty after [`normalize`].
+        pub skills: Vec<usize>,
         pub model: String,
         pub const_ref: Option<usize>,
     }
 
+    /// A service's `trigger <kind> { <key> <value> }`. The settings key rides the kind, so
+    /// `trigger_kind` moves both and `trigger_setting` moves only the value.
+    #[derive(Debug, Clone)]
+    pub struct GenTrigger {
+        /// Index into [`TRIGGERS`] — the kind *and* its settings key.
+        pub kind: usize,
+        /// Index into [`TRIGGER_VALUES`].
+        pub value: usize,
+    }
+
     #[derive(Debug, Clone)]
     pub struct GenService {
+        /// Index into [`WORK_DIRS`].
+        pub work_dir: usize,
+        pub autostart: bool,
+        pub trigger: GenTrigger,
+        /// The environment bindings' **values**; binding `k` is named `E<k>` at render, so
+        /// `validate_env_block`'s per-block name uniqueness holds structurally. Non-empty
+        /// after [`normalize`].
+        pub env: Vec<String>,
         /// The **service-level** `sandbox NAME` key — the dependency the closure used to
         /// miss, so the generator emits it beside the `in_sandbox` form.
         pub sandbox_key: Option<usize>,
@@ -742,7 +807,21 @@ mod gen {
         pub inline_blocks: bool,
     }
 
-    /// Clamp every generated index into range, so the generated config always loads.
+    /// Clamp every generated index into range, so the generated config always loads, and
+    /// establish the four invariants that make **every** [`Mutation::apply`] arm a
+    /// guaranteed edit:
+    ///
+    /// 1. at least two sandboxes, so `sandbox_key` has somewhere else to point;
+    /// 2. at least one `env` binding per service, so `env_value`/`env_removed` bite;
+    /// 3. between one and `SKILLS.len() - 1` skills per agent, so `skill_removed` has one to
+    ///    drop and `skill_added` a pool index to add;
+    /// 4. every service body ends with the [`TAIL`] leaf, so it is at least two steps long,
+    ///    its last two steps differ, and `step_deleted` can never empty a `run` block.
+    ///
+    /// Each invariant narrows the drawn shape — the one-sandbox, no-`env` and no-`skills`
+    /// services and agents are no longer generated — and each lost shape reappears as a
+    /// *mutated* config (`env_removed` empties a block, `skill_removed` a list). That is the
+    /// price of op totality, paid deliberately.
     ///
     /// The workflow call graph is left **unconstrained**: `wf<i>` may call any `wf<j>`,
     /// itself included, so the generator reaches cycles and diamonds. Nothing downstream
@@ -758,6 +837,13 @@ mod gen {
     ///   load-time walker follows `run_workflow` edges, so a cyclic config loads. Forward
     ///   and backward references both already parse (see the hand tests above).
     pub fn normalize(cfg: &mut GenConfig) {
+        // Invariant 1. The strategy draws `2..4`; a hand-built graph with fewer is repaired.
+        while cfg.sandboxes.len() < 2 {
+            cfg.sandboxes.push(GenSandbox {
+                net: 0,
+                const_ref: None,
+            });
+        }
         let (nc, ns, na, nw) = (
             cfg.consts.len(),
             cfg.sandboxes.len(),
@@ -774,6 +860,18 @@ mod gen {
             cref(&mut sb.const_ref);
         }
         for ag in &mut cfg.agents {
+            ag.worker_kind %= WORKER_KINDS.len();
+            ag.timeout %= TIMEOUTS.len();
+            // Invariant 3: a sorted, deduped list that is neither empty nor the whole pool.
+            for sk in &mut ag.skills {
+                *sk %= SKILLS.len();
+            }
+            ag.skills.sort_unstable();
+            ag.skills.dedup();
+            ag.skills.truncate(SKILLS.len() - 1);
+            if ag.skills.is_empty() {
+                ag.skills.push(0);
+            }
             cref(&mut ag.const_ref);
         }
         let base = || {
@@ -789,14 +887,36 @@ mod gen {
             fix_body(body, nc, ns, na, nw);
         }
         for svc in &mut cfg.services {
+            svc.work_dir %= WORK_DIRS.len();
+            svc.trigger.kind %= TRIGGERS.len();
+            svc.trigger.value %= TRIGGER_VALUES.len();
             if let Some(sb) = &mut svc.sandbox_key {
                 *sb %= ns;
+            }
+            // Invariant 2.
+            if svc.env.is_empty() {
+                svc.env.push("base".into());
             }
             if svc.body.is_empty() {
                 svc.body.push(base());
             }
+            // Invariant 4, idempotently: re-normalizing a graph appends no second tail.
+            if !ends_with_tail(&svc.body) {
+                svc.body.push(tail_step());
+            }
             fix_body(&mut svc.body, nc, ns, na, nw);
         }
+    }
+
+    fn tail_step() -> GenStep {
+        GenStep::Leaf(GenLeaf::Cmd {
+            text: TAIL.into(),
+            const_ref: None,
+        })
+    }
+
+    fn ends_with_tail(body: &[GenStep]) -> bool {
+        matches!(body.last(), Some(GenStep::Leaf(GenLeaf::Cmd { text, .. })) if text == TAIL)
     }
 
     fn fix_body(body: &mut [GenStep], nc: usize, ns: usize, na: usize, nw: usize) {
@@ -993,24 +1113,51 @@ mod gen {
                 Some(k) => format!("@{{C{k}}}"),
                 None => ag.model.clone(),
             };
+            let mut worker = vec![Stmt::Leaf(format!("model \"{model}\""))];
+            // `skills` renders **last inside the worker block**: the list reader is greedy
+            // but stops at the `}` (the shape `grammar.rs` proves with
+            // `worker test-worker { skills code/review git/commit }`). `skill_removed` can
+            // empty the list, and then the key is omitted altogether.
+            if !ag.skills.is_empty() {
+                let list: Vec<&str> = ag.skills.iter().map(|s| SKILLS[*s]).collect();
+                worker.push(Stmt::Leaf(format!("skills {}", list.join(" "))));
+            }
             defs.push(Stmt::Block(
                 format!("agent ag{i}"),
-                vec![Stmt::Block(
-                    "worker claude".into(),
-                    vec![Stmt::Leaf(format!("model \"{model}\""))],
-                )],
+                vec![
+                    Stmt::Leaf(format!("timeout {}", TIMEOUTS[ag.timeout])),
+                    Stmt::Block(format!("worker {}", WORKER_KINDS[ag.worker_kind]), worker),
+                ],
             ));
         }
         for (i, steps) in cfg.workflows.iter().enumerate() {
             defs.push(Stmt::Block(format!("workflow wf{i}"), body_stmts(steps)));
         }
         for (i, svc) in cfg.services.iter().enumerate() {
-            let mut body = vec![Stmt::Block(
-                "trigger interval".into(),
-                vec![Stmt::Leaf("every 1m".into())],
-            )];
+            let (kind, key) = TRIGGERS[svc.trigger.kind];
+            let mut body = vec![
+                Stmt::Leaf(format!("work_dir \"{}\"", WORK_DIRS[svc.work_dir])),
+                Stmt::Leaf(format!("autostart {}", svc.autostart)),
+                Stmt::Block(
+                    format!("trigger {kind}"),
+                    vec![Stmt::Leaf(format!(
+                        "{key} {}",
+                        TRIGGER_VALUES[svc.trigger.value]
+                    ))],
+                ),
+            ];
             if let Some(sb) = svc.sandbox_key {
                 body.push(Stmt::Leaf(format!("sandbox sb{sb}")));
+            }
+            // `env_removed` can empty the block, and then the key is omitted altogether.
+            if !svc.env.is_empty() {
+                let bindings = svc
+                    .env
+                    .iter()
+                    .enumerate()
+                    .map(|(k, v)| Stmt::Leaf(format!("E{k} \"{v}\"")))
+                    .collect();
+                body.push(Stmt::Block("env".into(), bindings));
             }
             body.push(Stmt::Block("run".into(), body_stmts(&svc.body)));
             defs.push(Stmt::Block(format!("service sv{i}"), body));
@@ -1042,6 +1189,10 @@ mod gen {
         pub consts: HashSet<usize>,
     }
 
+    /// None of the service's other semantic fields is an edge in the dependency closure —
+    /// `env` values are literals, `work_dir` is a path, trigger settings are opaque scalars,
+    /// and an agent's `timeout`/`skills`/`worker_kind` hang off an agent already reached by
+    /// its `run_agent` — so the walk below reads exactly what it always did.
     pub fn reach_of(cfg: &GenConfig, si: usize) -> Reach {
         let mut r = Reach::default();
         if let Some(sb) = cfg.services[si].sandbox_key {
@@ -1216,22 +1367,178 @@ mod gen {
 
     // --- Mutations ----------------------------------------------------------
 
+    /// The name of every [`Mutation`] op. One place, so [`OPS`], the `surface` coverage
+    /// table and `props::arb_mutation`'s uniform draw cannot drift apart.
+    pub mod ops {
+        pub const SERVICE_BODY: &str = "service_body";
+        pub const AGENT_SETTING: &str = "agent_setting";
+        pub const WORKFLOW_BODY: &str = "workflow_body";
+        pub const SANDBOX_POLICY: &str = "sandbox_policy";
+        pub const CONST_VALUE: &str = "const_value";
+        pub const TRIGGER_KIND: &str = "trigger_kind";
+        pub const TRIGGER_SETTING: &str = "trigger_setting";
+        pub const WORK_DIR: &str = "work_dir";
+        pub const AUTOSTART: &str = "autostart";
+        pub const ENV_VALUE: &str = "env_value";
+        pub const ENV_ADDED: &str = "env_added";
+        pub const ENV_REMOVED: &str = "env_removed";
+        pub const SANDBOX_KEY: &str = "sandbox_key";
+        pub const STEP_REORDERED: &str = "step_reordered";
+        pub const STEP_DELETED: &str = "step_deleted";
+        pub const AGENT_TIMEOUT: &str = "agent_timeout";
+        pub const AGENT_WORKER_KIND: &str = "agent_worker_kind";
+        pub const SKILL_ADDED: &str = "skill_added";
+        pub const SKILL_REMOVED: &str = "skill_removed";
+    }
+
+    /// Every op, in [`Mutation::all_ops`] order.
+    ///
+    /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
+    /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
+    /// expected **≈53 times** (`1024 / 19 = 53.9` — an expectation per run, not a guarantee).
+    /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
+    /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
+    /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
+    pub const OPS: [&str; 19] = [
+        ops::SERVICE_BODY,
+        ops::AGENT_SETTING,
+        ops::WORKFLOW_BODY,
+        ops::SANDBOX_POLICY,
+        ops::CONST_VALUE,
+        ops::TRIGGER_KIND,
+        ops::TRIGGER_SETTING,
+        ops::WORK_DIR,
+        ops::AUTOSTART,
+        ops::ENV_VALUE,
+        ops::ENV_ADDED,
+        ops::ENV_REMOVED,
+        ops::SANDBOX_KEY,
+        ops::STEP_REORDERED,
+        ops::STEP_DELETED,
+        ops::AGENT_TIMEOUT,
+        ops::AGENT_WORKER_KIND,
+        ops::SKILL_ADDED,
+        ops::SKILL_REMOVED,
+    ];
+
     /// One semantic edit to exactly one node of the graph.
+    ///
+    /// The enum **is** the anti-false-negative net: P2 can only catch drift an op knows how
+    /// to introduce. Which model field each op moves — and which fields no op moves, with
+    /// the reason — is the compile-time contract in [`super::surface`].
     #[derive(Debug, Clone)]
     pub enum Mutation {
+        // Whole-definition edits.
         ServiceBody(usize),
         AgentSetting(usize),
         WorkflowBody(usize),
         SandboxPolicy(usize),
         ConstValue(usize),
+
+        // The service block's own semantic fields.
+        TriggerKind(usize),
+        TriggerSetting(usize),
+        WorkDir(usize),
+        /// Pins **today's** behaviour: `autostart` is part of a service's effective def, so
+        /// flipping it drifts. Step 5/8 changes that and owns this row.
+        Autostart(usize),
+        EnvValue(usize),
+        EnvAdded(usize),
+        EnvRemoved(usize),
+        SandboxKey(usize),
+        StepReordered(usize),
+        StepDeleted(usize),
+
+        // An agent's typed core fields. Deliberately **no** `skill_reordered`: step 7/8
+        // changes what reordering a `skills` list means, and would have to delete the row
+        // an op here would assert (`a_reordered_list_or_settings_block_still_drifts` is the
+        // example half it owns).
+        AgentTimeout(usize),
+        AgentWorkerKind(usize),
+        SkillAdded(usize),
+        SkillRemoved(usize),
     }
 
     impl Mutation {
-        /// Clamp the generated index into range for `cfg`.
-        pub fn normalize(&mut self, cfg: &GenConfig) {
+        /// The op's name, as [`OPS`] spells it. Exhaustive, with no `_` arm, so a new variant
+        /// does not compile until it is named — and `props::every_mutation_op_is_drawn` then
+        /// fails until it is also listed and drawn.
+        pub fn name(&self) -> &'static str {
             match self {
-                Mutation::ServiceBody(i) => *i %= cfg.services.len(),
-                Mutation::AgentSetting(i) => *i %= cfg.agents.len(),
+                Mutation::ServiceBody(_) => ops::SERVICE_BODY,
+                Mutation::AgentSetting(_) => ops::AGENT_SETTING,
+                Mutation::WorkflowBody(_) => ops::WORKFLOW_BODY,
+                Mutation::SandboxPolicy(_) => ops::SANDBOX_POLICY,
+                Mutation::ConstValue(_) => ops::CONST_VALUE,
+                Mutation::TriggerKind(_) => ops::TRIGGER_KIND,
+                Mutation::TriggerSetting(_) => ops::TRIGGER_SETTING,
+                Mutation::WorkDir(_) => ops::WORK_DIR,
+                Mutation::Autostart(_) => ops::AUTOSTART,
+                Mutation::EnvValue(_) => ops::ENV_VALUE,
+                Mutation::EnvAdded(_) => ops::ENV_ADDED,
+                Mutation::EnvRemoved(_) => ops::ENV_REMOVED,
+                Mutation::SandboxKey(_) => ops::SANDBOX_KEY,
+                Mutation::StepReordered(_) => ops::STEP_REORDERED,
+                Mutation::StepDeleted(_) => ops::STEP_DELETED,
+                Mutation::AgentTimeout(_) => ops::AGENT_TIMEOUT,
+                Mutation::AgentWorkerKind(_) => ops::AGENT_WORKER_KIND,
+                Mutation::SkillAdded(_) => ops::SKILL_ADDED,
+                Mutation::SkillRemoved(_) => ops::SKILL_REMOVED,
+            }
+        }
+
+        /// One instance of **every** op, all aimed at index `i` — the single source both
+        /// `props::arb_mutation` and the census tests draw from, so no op can be forgotten
+        /// by one and remembered by the other.
+        pub fn all_ops(i: usize) -> Vec<Mutation> {
+            vec![
+                Mutation::ServiceBody(i),
+                Mutation::AgentSetting(i),
+                Mutation::WorkflowBody(i),
+                Mutation::SandboxPolicy(i),
+                Mutation::ConstValue(i),
+                Mutation::TriggerKind(i),
+                Mutation::TriggerSetting(i),
+                Mutation::WorkDir(i),
+                Mutation::Autostart(i),
+                Mutation::EnvValue(i),
+                Mutation::EnvAdded(i),
+                Mutation::EnvRemoved(i),
+                Mutation::SandboxKey(i),
+                Mutation::StepReordered(i),
+                Mutation::StepDeleted(i),
+                Mutation::AgentTimeout(i),
+                Mutation::AgentWorkerKind(i),
+                Mutation::SkillAdded(i),
+                Mutation::SkillRemoved(i),
+            ]
+        }
+
+        /// Clamp the generated index into range for `cfg`.
+        ///
+        /// The target index is drawn from `props::IDX` independently of the collection sizes
+        /// drawn alongside it, so every variant needs an arm against the collection it
+        /// addresses — [`apply`](Self::apply) indexes that collection directly. The match has
+        /// no `_` arm, so the compiler asks for one.
+        pub fn normalize(&mut self, cfg: &GenConfig) {
+            let (services, agents) = (cfg.services.len(), cfg.agents.len());
+            match self {
+                Mutation::ServiceBody(i)
+                | Mutation::TriggerKind(i)
+                | Mutation::TriggerSetting(i)
+                | Mutation::WorkDir(i)
+                | Mutation::Autostart(i)
+                | Mutation::EnvValue(i)
+                | Mutation::EnvAdded(i)
+                | Mutation::EnvRemoved(i)
+                | Mutation::SandboxKey(i)
+                | Mutation::StepReordered(i)
+                | Mutation::StepDeleted(i) => *i %= services,
+                Mutation::AgentSetting(i)
+                | Mutation::AgentTimeout(i)
+                | Mutation::AgentWorkerKind(i)
+                | Mutation::SkillAdded(i)
+                | Mutation::SkillRemoved(i) => *i %= agents,
                 Mutation::WorkflowBody(i) => *i %= cfg.workflows.len(),
                 Mutation::SandboxPolicy(i) => *i %= cfg.sandboxes.len(),
                 Mutation::ConstValue(i) => *i %= cfg.consts.len(),
@@ -1239,7 +1546,9 @@ mod gen {
         }
 
         /// Apply the edit, returning the mutated graph. Every arm is guaranteed to change
-        /// the node (a distinct `network`, a marker command, a suffixed value).
+        /// the node (a distinct `network`, a marker command, a suffixed value) — on any graph
+        /// [`normalize`] has seen, which is what its four invariants buy and what
+        /// `props::every_mutation_op_actually_edits_the_config` proves.
         pub fn apply(&self, cfg: &GenConfig) -> GenConfig {
             let mut out = cfg.clone();
             let marker = GenStep::Leaf(GenLeaf::Cmd {
@@ -1257,12 +1566,79 @@ mod gen {
                     out.sandboxes[i].net = (cfg.sandboxes[i].net + 1) % NETS.len()
                 }
                 Mutation::ConstValue(i) => out.consts[i].push('z'),
+
+                // Each cycles through a table of at least two entries, so each is an edit.
+                Mutation::TriggerKind(i) => {
+                    out.services[i].trigger.kind =
+                        (cfg.services[i].trigger.kind + 1) % TRIGGERS.len()
+                }
+                Mutation::TriggerSetting(i) => {
+                    out.services[i].trigger.value =
+                        (cfg.services[i].trigger.value + 1) % TRIGGER_VALUES.len()
+                }
+                Mutation::WorkDir(i) => {
+                    out.services[i].work_dir = (cfg.services[i].work_dir + 1) % WORK_DIRS.len()
+                }
+                Mutation::Autostart(i) => out.services[i].autostart = !cfg.services[i].autostart,
+
+                // Invariant 2 leaves a binding to edit and one to drop. An added binding is
+                // named `E<len>` at render, which no existing binding can already spell.
+                Mutation::EnvValue(i) => out.services[i].env[0].push('z'),
+                Mutation::EnvAdded(i) => {
+                    let env = &mut out.services[i].env;
+                    env.push(format!("added{}", env.len()));
+                }
+                Mutation::EnvRemoved(i) => {
+                    out.services[i].env.pop();
+                }
+                // Invariant 1 leaves a second sandbox to retarget onto; an unset key takes
+                // the first.
+                Mutation::SandboxKey(i) => {
+                    let sandboxes = cfg.sandboxes.len();
+                    out.services[i].sandbox_key = Some(
+                        cfg.services[i]
+                            .sandbox_key
+                            .map_or(0, |sb| (sb + 1) % sandboxes),
+                    )
+                }
+                // Invariant 4: the body is at least two steps long and its last two differ.
+                Mutation::StepReordered(i) => {
+                    let body = &mut out.services[i].body;
+                    let n = body.len();
+                    body.swap(n - 2, n - 1);
+                }
+                Mutation::StepDeleted(i) => {
+                    out.services[i].body.remove(0);
+                }
+
+                Mutation::AgentTimeout(i) => {
+                    out.agents[i].timeout = (cfg.agents[i].timeout + 1) % TIMEOUTS.len()
+                }
+                Mutation::AgentWorkerKind(i) => {
+                    out.agents[i].worker_kind = (cfg.agents[i].worker_kind + 1) % WORKER_KINDS.len()
+                }
+                // Invariant 3 leaves a pool index free to add and a skill to drop.
+                Mutation::SkillAdded(i) => {
+                    let skills = &mut out.agents[i].skills;
+                    let free = (0..SKILLS.len())
+                        .find(|s| !skills.contains(s))
+                        .expect("`normalize` leaves a pool index free");
+                    skills.push(free);
+                    skills.sort_unstable();
+                }
+                Mutation::SkillRemoved(i) => {
+                    out.agents[i].skills.pop();
+                }
             }
             out
         }
 
         /// The services this edit must drift, from the generated graph alone: the ones
         /// whose closure contains the mutated node.
+        ///
+        /// A service's own block — its trigger, `work_dir`, `autostart`, `env`, `sandbox`
+        /// key and body — is reachable from nothing but the service itself, so every op
+        /// aimed at one drifts exactly it.
         pub fn expect(&self, cfg: &GenConfig) -> Vec<String> {
             let hits = |pred: &dyn Fn(&Reach) -> bool| -> Vec<String> {
                 (0..cfg.services.len())
@@ -1271,8 +1647,22 @@ mod gen {
                     .collect()
             };
             match *self {
-                Mutation::ServiceBody(i) => vec![format!("sv{i}")],
-                Mutation::AgentSetting(i) => hits(&|r| r.agents.contains(&i)),
+                Mutation::ServiceBody(i)
+                | Mutation::TriggerKind(i)
+                | Mutation::TriggerSetting(i)
+                | Mutation::WorkDir(i)
+                | Mutation::Autostart(i)
+                | Mutation::EnvValue(i)
+                | Mutation::EnvAdded(i)
+                | Mutation::EnvRemoved(i)
+                | Mutation::SandboxKey(i)
+                | Mutation::StepReordered(i)
+                | Mutation::StepDeleted(i) => vec![format!("sv{i}")],
+                Mutation::AgentSetting(i)
+                | Mutation::AgentTimeout(i)
+                | Mutation::AgentWorkerKind(i)
+                | Mutation::SkillAdded(i)
+                | Mutation::SkillRemoved(i) => hits(&|r| r.agents.contains(&i)),
                 Mutation::WorkflowBody(i) => hits(&|r| r.workflows.contains(&i)),
                 Mutation::SandboxPolicy(i) => hits(&|r| r.sandboxes.contains(&i)),
                 Mutation::ConstValue(i) => hits(&|r| r.consts.contains(&i)),
@@ -1471,10 +1861,200 @@ mod alphabet {
     }
 }
 
+mod surface {
+    //! Which model **fields** a [`Mutation`](super::gen::Mutation) can perturb, as a
+    //! **compile-time contract**.
+    //!
+    //! [`alphabet`](super::alphabet) gates the generator's step *variants*; this gates the
+    //! mutation alphabet's *fields*. It has to, for the same reason: P2 can only catch the
+    //! drift an op knows how to introduce, so a semantic field no op moves is a false
+    //! negative the property cannot see, however many cases it runs. Roughly half a
+    //! service's semantic surface was once exactly that.
+    //!
+    //! ## The compile-time contract
+    //!
+    //! Every function below opens with a **full destructure** of its type — no `..` — and
+    //! hands each binding to [`by`] (these ops perturb it) or [`excused`] (this is why none
+    //! can). A new public field on [`Service`], [`Agent`], [`Sandbox`], [`Workflow`],
+    //! [`Trigger`] or [`EnvBinding`] therefore fails the destructure (E0027) until it is
+    //! given a `Mutation` op or explicitly excused. `#![deny(unused_variables)]` closes the
+    //! other half: a field bound and then dropped on the floor is a hard error, and the only
+    //! way past is `field: _` — the same visible, reviewable escape hatch `alphabet`'s module
+    //! doc already blesses, since no boolean flag can tell a correct exclusion from a lazy
+    //! one and a reviewer reading the reason can.
+    //!
+    //! `afkd_config::semantic` already carries this contract over the same types, for the
+    //! neighbouring reason (a new field must be classified span-or-semantic; see its line-25
+    //! module doc). It is not redone here. This module asks the *next* question of the same
+    //! field: granted it is semantic, can the property move it?
+    //!
+    //! Two things sit outside the table. `const_value` names no model field at all: [`Config`]
+    //! has no `consts` — a const is substituted into its reference sites at load and then
+    //! vanishes — so nothing here gates it, and `every_covered_field_names_a_drawn_op_or_a_reason`
+    //! asserts it is the *only* such op. And `Config::sparkline_style` is process-global, not
+    //! part of any service's effective def.
+    #![deny(unused_variables)]
+
+    use afkd_config::{Agent, Config, EnvBinding, Sandbox, Service, Trigger, Workflow};
+
+    use super::gen::ops;
+
+    /// How one model field is covered.
+    pub enum Cover {
+        /// The named [`Mutation`](super::gen::Mutation) ops perturb it.
+        By(&'static [&'static str]),
+        /// No op perturbs it, for the stated reason.
+        Excused(&'static str),
+    }
+
+    /// The field is perturbed by `ops`. Takes the binding so the destructure uses it.
+    fn by<T>(_field: &T, ops: &'static [&'static str]) -> Cover {
+        Cover::By(ops)
+    }
+
+    /// The field is deliberately not perturbed. `why` is the whole check a reviewer runs.
+    fn excused<T>(_field: &T, why: &'static str) -> Cover {
+        Cover::Excused(why)
+    }
+
+    const SPAN: &str = "a source span: `StripSpans` erases it before any comparison";
+
+    pub fn service(svc: &Service) -> Vec<Cover> {
+        let Service {
+            name,
+            line,
+            root,
+            trigger: trig,
+            autostart,
+            env,
+            sandbox,
+            init,
+            on_trigger,
+            cleanup,
+        } = svc;
+        let bodies = "the generator renders only `run`. `effective_def` walks `init`/`run`/\
+             `cleanup` through one loop and snapshots the whole stripped `Service`, so an \
+             `on_trigger` op drives the identical path; rendering three bodies per service \
+             is a generator widening, and a card of its own";
+        let mut out = vec![
+            excused(
+                name,
+                "identity, not content: a renamed service is an add plus an orphan — the \
+                 `adopted`/`orphaned` corner, never drift",
+            ),
+            excused(line, SPAN),
+            by(root, &[ops::WORK_DIR]),
+            by(autostart, &[ops::AUTOSTART]),
+            by(sandbox, &[ops::SANDBOX_KEY]),
+            by(
+                on_trigger,
+                &[ops::SERVICE_BODY, ops::STEP_REORDERED, ops::STEP_DELETED],
+            ),
+            excused(init, bodies),
+            excused(cleanup, bodies),
+        ];
+        out.extend(trigger(trig));
+        out.extend(env.iter().flat_map(env_binding));
+        out
+    }
+
+    pub fn trigger(trig: &Trigger) -> Vec<Cover> {
+        let Trigger {
+            kind,
+            line,
+            settings,
+        } = trig;
+        vec![
+            by(kind, &[ops::TRIGGER_KIND]),
+            excused(line, SPAN),
+            by(settings, &[ops::TRIGGER_SETTING]),
+        ]
+    }
+
+    pub fn env_binding(binding: &EnvBinding) -> Vec<Cover> {
+        let EnvBinding { name, value, line } = binding;
+        vec![
+            by(name, &[ops::ENV_ADDED, ops::ENV_REMOVED]),
+            by(value, &[ops::ENV_VALUE]),
+            excused(line, SPAN),
+        ]
+    }
+
+    pub fn agent(ag: &Agent) -> Vec<Cover> {
+        let Agent {
+            name,
+            line,
+            worker_kind,
+            timeout,
+            skills,
+            settings,
+        } = ag;
+        vec![
+            excused(
+                name,
+                "identity, not content: a `run_agent` reaches it *by* that name, so a rename \
+                 is an unknown-agent load error",
+            ),
+            excused(line, SPAN),
+            by(worker_kind, &[ops::AGENT_WORKER_KIND]),
+            by(timeout, &[ops::AGENT_TIMEOUT]),
+            by(skills, &[ops::SKILL_ADDED, ops::SKILL_REMOVED]),
+            by(settings, &[ops::AGENT_SETTING]),
+        ]
+    }
+
+    pub fn sandbox(sb: &Sandbox) -> Vec<Cover> {
+        let Sandbox {
+            name,
+            line,
+            file,
+            policy,
+        } = sb;
+        vec![
+            excused(
+                name,
+                "the definition's identity: a service reaches it *by* that name, and \
+                 retargeting the reference is `sandbox_key`",
+            ),
+            excused(line, SPAN),
+            excused(
+                file,
+                "a source span: `StripSpans for Sandbox` erases the defining file",
+            ),
+            by(policy, &[ops::SANDBOX_POLICY]),
+        ]
+    }
+
+    pub fn workflow(wf: &Workflow) -> Vec<Cover> {
+        let Workflow { name, line, steps } = wf;
+        vec![
+            excused(
+                name,
+                "identity, not content: a `run_workflow` reaches it *by* that name, so a \
+                 rename is an unknown-workflow load error",
+            ),
+            excused(line, SPAN),
+            by(steps, &[ops::WORKFLOW_BODY]),
+        ]
+    }
+
+    /// Every field of every definition in `cfg`. An empty `env` contributes no
+    /// [`EnvBinding`] covers, so the fixture that walks this must declare one.
+    pub fn of(cfg: &Config) -> Vec<Cover> {
+        cfg.services
+            .iter()
+            .flat_map(service)
+            .chain(cfg.agents.iter().flat_map(agent))
+            .chain(cfg.sandboxes.iter().flat_map(sandbox))
+            .chain(cfg.workflows.iter().flat_map(workflow))
+            .collect()
+    }
+}
+
 mod props {
     //! The proptest strategies over [`super::gen`], and the two properties P1/P2.
 
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -1483,8 +2063,9 @@ mod props {
     use super::alphabet::{census, EMITTED};
     use super::gen::{
         self, normalize, render, GenAgent, GenConfig, GenLeaf, GenSandbox, GenService, GenStep,
-        Mutation, Style,
+        GenTrigger, Mutation, Style,
     };
+    use super::surface::{self, Cover};
     use super::{drift_between, load_src};
     use afkd_config::semantically_eq;
 
@@ -1532,25 +2113,66 @@ mod props {
         prop::collection::vec(arb_step(), 1..4)
     }
 
+    fn arb_trigger() -> impl Strategy<Value = GenTrigger> {
+        (0..gen::TRIGGERS.len(), 0..gen::TRIGGER_VALUES.len())
+            .prop_map(|(kind, value)| GenTrigger { kind, value })
+    }
+
+    fn arb_agent() -> impl Strategy<Value = GenAgent> {
+        (
+            0..gen::WORKER_KINDS.len(),
+            0..gen::TIMEOUTS.len(),
+            prop::collection::vec(0..gen::SKILLS.len(), 0..3),
+            word(),
+            proptest::option::of(IDX),
+        )
+            .prop_map(
+                |(worker_kind, timeout, skills, model, const_ref)| GenAgent {
+                    worker_kind,
+                    timeout,
+                    // `normalize` sorts, dedups, and leaves a pool index free.
+                    skills,
+                    model,
+                    const_ref,
+                },
+            )
+    }
+
+    fn arb_service() -> impl Strategy<Value = GenService> {
+        (
+            0..gen::WORK_DIRS.len(),
+            any::<bool>(),
+            arb_trigger(),
+            // The bindings' *values*; binding `k` is named `E<k>` at render, so uniqueness is
+            // structural. `normalize` pushes one when the draw is empty.
+            prop::collection::vec(word(), 0..3),
+            proptest::option::of(IDX),
+            arb_body(),
+        )
+            .prop_map(|(work_dir, autostart, trigger, env, sandbox_key, body)| {
+                GenService {
+                    work_dir,
+                    autostart,
+                    trigger,
+                    env,
+                    sandbox_key,
+                    body,
+                }
+            })
+    }
+
     fn arb_config() -> impl Strategy<Value = GenConfig> {
         (
             prop::collection::vec(word(), 1..4),
+            // Two sandboxes at least: `sandbox_key`'s retarget needs somewhere else to point.
             prop::collection::vec(
                 (0usize..3, proptest::option::of(IDX))
                     .prop_map(|(net, const_ref)| GenSandbox { net, const_ref }),
-                1..4,
+                2..4,
             ),
-            prop::collection::vec(
-                (word(), proptest::option::of(IDX))
-                    .prop_map(|(model, const_ref)| GenAgent { model, const_ref }),
-                1..4,
-            ),
+            prop::collection::vec(arb_agent(), 1..4),
             prop::collection::vec(arb_body(), 1..4),
-            prop::collection::vec(
-                (proptest::option::of(IDX), arb_body())
-                    .prop_map(|(sandbox_key, body)| GenService { sandbox_key, body }),
-                1..4,
-            ),
+            prop::collection::vec(arb_service(), 1..4),
         )
             .prop_map(|(consts, sandboxes, agents, workflows, services)| {
                 let mut cfg = GenConfig {
@@ -1584,14 +2206,14 @@ mod props {
             )
     }
 
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 19 arms: **uniform** by
+    /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
+    ///
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈53 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 19 = 53.9`), an expectation each
+    /// run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
-        prop_oneof![
-            IDX.prop_map(Mutation::ServiceBody),
-            IDX.prop_map(Mutation::AgentSetting),
-            IDX.prop_map(Mutation::WorkflowBody),
-            IDX.prop_map(Mutation::SandboxPolicy),
-            IDX.prop_map(Mutation::ConstValue),
-        ]
+        (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
     }
 
     /// The generator is the largest new surface here, and a renderer bug would make both
@@ -1601,8 +2223,11 @@ mod props {
     /// describe the same config.
     ///
     /// "Every construct" is meant literally: all six wrappers appear, mixed and nested
-    /// three deep, both `if` shapes are present (with and without an `else`), and the two
-    /// workflows call each other in a cycle.
+    /// three deep, both `if` shapes are present (with and without an `else`), the two
+    /// workflows call each other in a cycle, and every semantic field a [`Mutation`] can
+    /// perturb is written out — a `watch` trigger beside an `interval` one, `autostart false`
+    /// beside the default, a two-binding `env` block, a skills list, and a non-default
+    /// `timeout`/`worker` kind.
     #[test]
     fn every_style_combination_renders_the_same_loadable_config() {
         let cmd = |text: &str, const_ref| {
@@ -1625,10 +2250,16 @@ mod props {
             ],
             agents: vec![
                 GenAgent {
+                    worker_kind: 0,
+                    timeout: 0,
+                    skills: vec![0],
                     model: "opus".into(),
                     const_ref: None,
                 },
                 GenAgent {
+                    worker_kind: 1,
+                    timeout: 2,
+                    skills: vec![0, 1],
                     model: "unused".into(),
                     const_ref: Some(1),
                 },
@@ -1660,10 +2291,19 @@ mod props {
             ],
             services: vec![
                 GenService {
+                    work_dir: 0,
+                    autostart: true,
+                    trigger: GenTrigger { kind: 0, value: 0 },
+                    env: vec!["v0".into(), "v1".into()],
                     sandbox_key: Some(1),
                     body: vec![GenStep::Leaf(GenLeaf::Workflow(0))],
                 },
                 GenService {
+                    work_dir: 2,
+                    autostart: false,
+                    trigger: GenTrigger { kind: 1, value: 2 },
+                    // `normalize` pushes the mandatory binding.
+                    env: vec![],
                     sandbox_key: None,
                     body: vec![
                         // An `if` with an empty else-arm: the other `Step::If` shape.
@@ -1699,6 +2339,18 @@ mod props {
         // every wrapper kind and every emitted keyword is present.
         assert_eq!(first.services.len(), 2);
         assert_eq!(first.services[0].sandbox.as_deref(), Some("sb1"));
+        // Every new semantic field survived the round trip, under all 64 styles.
+        assert_eq!(first.services[0].root, std::path::Path::new("/w0"));
+        assert_eq!(first.services[0].env.len(), 2);
+        assert_eq!(first.services[0].trigger.kind, "interval");
+        assert!(first.services[0].autostart);
+        assert_eq!(first.services[1].trigger.kind, "watch");
+        assert_eq!(first.services[1].env.len(), 1);
+        assert!(!first.services[1].autostart);
+        assert_eq!(first.agents[0].skills, ["sk0"]);
+        assert_eq!(first.agents[1].worker_kind, "test-worker");
+        assert_eq!(first.agents[1].timeout, std::time::Duration::from_secs(180));
+        assert_eq!(first.agents[1].skills, ["sk0", "sk1"]);
         assert_eq!(gen::reach_of(&cfg, 0).workflows.len(), 2);
         assert!(gen::has_workflow_cycle(&cfg));
         assert_eq!(census(&first), EMITTED.iter().copied().collect());
@@ -1793,18 +2445,180 @@ mod props {
     /// exclusion rule in [`super::alphabet`]).
     #[test]
     fn the_generator_reaches_every_step_variant_it_emits() {
-        let style = Style {
-            indent: 2,
-            semicolons: false,
-            comments: false,
-            blank_lines: false,
-            inline_blocks: false,
-        };
+        let style = plain();
         let seen: BTreeSet<&str> = samples(256)
             .iter()
             .flat_map(|cfg| census(&load_src(&render(cfg, &style))))
             .collect();
         assert_eq!(seen, EMITTED.iter().copied().collect());
+    }
+
+    /// The style every deterministic test below renders under. Any one style suffices: the
+    /// 64-combination test above is what proves the others agree with it.
+    fn plain() -> Style {
+        Style {
+            indent: 2,
+            semicolons: false,
+            comments: false,
+            blank_lines: false,
+            inline_blocks: false,
+        }
+    }
+
+    /// **Acceptance: every mutation op is drawn — and none is starved.** `Mutation::name`'s
+    /// exhaustive match proves a new op cannot be *forgotten*; it cannot prove `arb_mutation`
+    /// gives one a non-zero weight. This does, exactly as
+    /// `the_generator_reaches_every_step_variant_it_emits` does for the step alphabet.
+    ///
+    /// Set equality first, so it fails in both directions — an op `gen::OPS` claims but the
+    /// strategy never draws, and an op drawn without being listed.
+    ///
+    /// Then the *distribution*, because set equality alone would pass on an op drawn once in
+    /// 1024. The ≈53 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// uniform, so no op may fall below half the expected count or rise above double it. The
+    /// band is wide on purpose: the exact counts (44…70 today) belong to
+    /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
+    /// that backs the number.
+    #[test]
+    fn every_mutation_op_is_drawn() {
+        let mut runner = TestRunner::deterministic();
+        let strategy = arb_mutation();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for _ in 0..crate::DEFAULT_PROPTEST_CASES {
+            let op = strategy.new_tree(&mut runner).unwrap().current();
+            *counts.entry(op.name()).or_default() += 1;
+        }
+        let drawn: BTreeSet<&str> = counts.keys().copied().collect();
+        assert_eq!(drawn, gen::OPS.iter().copied().collect());
+
+        let expected = crate::DEFAULT_PROPTEST_CASES as usize / gen::OPS.len();
+        for (op, count) in &counts {
+            assert!(
+                (expected / 2..=expected * 2).contains(count),
+                "`{op}` was drawn {count} times, not ≈{expected}: the draw is not uniform"
+            );
+        }
+    }
+
+    /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈53 written on both
+    /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
+    ///
+    /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
+    /// would have to update the comment too. `PROPTEST_CASES` does not enter here: the
+    /// environment is applied later, by `contextualize_config`.
+    #[test]
+    fn draws_per_op_matches_the_configured_case_count() {
+        let named: Vec<&str> = Mutation::all_ops(0).iter().map(Mutation::name).collect();
+        assert_eq!(
+            named,
+            gen::OPS,
+            "`all_ops` must list every op, in `OPS` order"
+        );
+        assert_eq!(gen::OPS.len(), 19);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 53);
+    }
+
+    /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm
+    /// changes the node, and two of the new ops are one invariant away from degenerating:
+    /// `step_reordered`'s `swap` is a no-op on two identical adjacent steps, and
+    /// `skill_added`'s "smallest absent pool index" is a no-op on a full list. `gen::normalize`'s
+    /// tail-step and skills invariants are what make them total; this proves the invariants
+    /// hold on the graphs the generator actually builds, rather than asserting them in a
+    /// comment.
+    ///
+    /// The second assertion is the stronger one, and `const_value` is exempt from it **by
+    /// name**: its effect on the model is *conditional on a reference existing*. `Config` has
+    /// no `consts` field — a const is substituted into its reference sites at load and then
+    /// vanishes — while `arb_config` draws consts and references independently, so it readily
+    /// yields an unreferenced one, whose mutation loads to a semantically identical config.
+    /// Every other op edits a service, agent, workflow or sandbox **definition**, which
+    /// survives into `Config` whether or not anything reaches it, so every other op is
+    /// unconditional.
+    ///
+    /// Note what this is *not*. An op whose `expect` is empty is not a vacuous property:
+    /// `sandbox_policy` on a sandbox no service reaches must drift **nothing**, and P2
+    /// asserting that is the Axis-4 half of the same row.
+    #[test]
+    fn every_mutation_op_actually_edits_the_config() {
+        let style = plain();
+        for cfg in samples(8) {
+            let src = render(&cfg, &style);
+            let loaded = load_src(&src);
+            for target in 0..3 {
+                for mut op in Mutation::all_ops(target) {
+                    op.normalize(&cfg);
+                    let edited = render(&op.apply(&cfg), &style);
+                    let name = op.name();
+                    assert_ne!(src, edited, "`{name}` rendered an identical config");
+
+                    // …and the mutated source still loads.
+                    let reloaded = load_src(&edited);
+                    if name != gen::ops::CONST_VALUE {
+                        assert!(
+                            !semantically_eq(&loaded, &reloaded),
+                            "`{name}` loaded to a semantically identical config:\n{edited}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Acceptance: a new public semantic field fails to compile.** The exhaustive
+    /// destructures in [`super::surface`] are that gate (E0027, plus `deny(unused_variables)`).
+    /// This is their runtime half: every `Cover::By` must name an op `arb_mutation` really
+    /// draws — so a renamed op cannot leave a stale string behind — and every `Cover::Excused`
+    /// must carry a reason for a reviewer to weigh.
+    ///
+    /// It also closes the table from the other side: `const_value` is the **only** op that
+    /// names no model field, because consts are substituted away at load.
+    #[test]
+    fn every_covered_field_names_a_drawn_op_or_a_reason() {
+        let cfg = load_src(
+            "sandbox sb { network none }\n\
+             agent ag { timeout 1m; worker claude { model \"opus\"; skills sk0 } }\n\
+             workflow wf { run_agent ag }\n\
+             service sv {\n\
+               work_dir \"/w\"\n\
+               autostart false\n\
+               trigger interval { every 1m }\n\
+               sandbox sb\n\
+               env { E0 \"v\" }\n\
+               run { run_workflow wf }\n\
+             }\n",
+        );
+        assert_eq!(cfg.services[0].env.len(), 1);
+
+        let ops: BTreeSet<&str> = gen::OPS.iter().copied().collect();
+        let covers = surface::of(&cfg);
+        for cover in &covers {
+            match cover {
+                Cover::By(names) => {
+                    assert!(!names.is_empty(), "a covered field must name an op");
+                    for name in *names {
+                        assert!(ops.contains(name), "`{name}` is not a drawn mutation op");
+                    }
+                }
+                Cover::Excused(why) => assert!(!why.is_empty(), "an excused field must say why"),
+            }
+        }
+
+        let claimed: BTreeSet<&str> = covers
+            .iter()
+            .filter_map(|c| match c {
+                Cover::By(names) => Some(*names),
+                Cover::Excused(_) => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let unclaimed: Vec<&str> = ops.difference(&claimed).copied().collect();
+        assert_eq!(
+            unclaimed,
+            [gen::ops::CONST_VALUE],
+            "every op but `const_value` must be anchored to a gated model field"
+        );
     }
 
     /// The config both properties run under. Hoisted out of the `#![proptest_config(…)]`
