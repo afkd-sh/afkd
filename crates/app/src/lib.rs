@@ -1721,6 +1721,13 @@ fn build_service(
         // lines and the real git-command lines ride the one stamped sink — on both
         // surfaces.
         .with_narration(Some(narration))
+        // Qualify the two repo-global worktree namespaces (branch + dir) with this
+        // service's name so two services sharing a `work_dir` and firing the same
+        // second — thus minting the SAME run token (Interval/Manual are not service-
+        // qualified) — can never reset or remove each other's live checkout. This is
+        // the single per-service builder used by both boot and reload, so one line
+        // covers every worktree-minting path (mirrors the per-service scratch root).
+        .with_worktree_namespace(&service.name)
         // The keyless run-name clock + file-log tee (ADR-0050): the same shared clock
         // the sink stamps with (so a run's dir name and its log stamps read one
         // instant), and the run path's tee the `PerRunSubdir` arm installs each fire's

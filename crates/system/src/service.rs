@@ -281,6 +281,19 @@ impl ServiceRunner {
         self
     }
 
+    /// Qualify this service's worktree branch and dir with its own name, so two
+    /// services sharing a `work_dir` and firing on the same second — thus minting the
+    /// SAME run token, since `RunKind::Interval`/`Manual` are not service-qualified —
+    /// can never mint the same branch/dir and reset or remove each other's live
+    /// checkout. The default (unset ⇒ `None`) keeps the un-namespaced
+    /// `afkd/run/<token>` shape; the production wiring passes `&service.name` here,
+    /// mirroring [`Self::with_narration`]. Uniqueness lives in the `<service>/<token>`
+    /// pair, matching the per-service scratch root and the lifecycle token precedent.
+    pub fn with_worktree_namespace(mut self, name: impl Into<String>) -> Self {
+        self.worktrees.set_namespace(Some(name.into()));
+        self
+    }
+
     /// Set the civil-time clock the keyless `PerRunSubdir` run names are minted
     /// against (ADR-0050 §5). The wiring passes the SAME shared [`SystemLogClock`] it
     /// stamps logs with, so a run's dir name and its log stamps read the one instant;
@@ -1083,5 +1096,66 @@ mod tests {
         let before = body.len();
         sink.write_line(afkd_engine::log::LogStream::Stdout, b"[svc] after\n");
         assert_eq!(std::fs::read_to_string(&log).unwrap().len(), before);
+    }
+
+    #[test]
+    fn with_worktree_namespace_qualifies_the_branch() {
+        // The threading proof: the builder passes the service name into the worktree
+        // adapter, so a real `in_worktree` fire mints a branch qualified by it —
+        // `afkd/run/<service>/<token>` — the segment that keeps two services sharing a
+        // `work_dir` from resetting each other's checkout. Driven through the REAL
+        // runner + interpreter over a real temp git repo, asserting on the narrated
+        // `git worktree add … -B <branch>` line.
+        let dir = TempDir::new().unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(dir.path().join("seed.txt"), "seed").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "seed"]);
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: Arc<dyn afkd_engine::log::LogSink> =
+            Arc::new(RecordingSink(Arc::clone(&captured)));
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![Step::InWorktree {
+                    rev: "main".into(),
+                    body: Vec::new(),
+                }],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_narration(Some(afkd_engine::log::CapturedOutput {
+            sink: Arc::clone(&sink),
+            prefix: Arc::from(&b"[svc] "[..]),
+        }))
+        .with_worktree_namespace("svc");
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            lines.iter().any(|l| l.contains(&format!(
+                "git worktree add --force -B afkd/run/svc/{FIXED_NAME}"
+            ))),
+            "the worktree add narrates the service-qualified branch: {lines:?}"
+        );
     }
 }

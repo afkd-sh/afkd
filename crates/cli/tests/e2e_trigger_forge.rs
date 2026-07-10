@@ -678,9 +678,14 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
         !names.iter().any(|n| n.contains("card-CARD")),
         "an attempt dir was named from the internal card id: {names:?}"
     );
-    // The branch and the scratch dir come from the one `RunToken`, so they agree.
+    // The branch and the scratch dir come from the one `RunToken`, so they agree —
+    // qualified by the service name (`worker`), which the wiring prepends to the
+    // repo-global worktree namespaces so two services sharing a `work_dir` never
+    // collide (`afkd/run/<service>/<token>`).
     assert!(
-        names.iter().any(|n| branch == format!("afkd/run/{n}")),
+        names
+            .iter()
+            .any(|n| branch == format!("afkd/run/worker/{n}")),
         "branch {branch:?} names the same run as one of the attempt dirs {names:?}"
     );
 }

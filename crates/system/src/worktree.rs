@@ -65,6 +65,17 @@ pub struct GitWorktrees {
     /// default, and unit-test construction) ⇒ the adapter narrates nothing; the
     /// `ServiceRunner` shares the one sink onto it via `set_narration`.
     narration: Option<CapturedOutput>,
+    /// The owning service's name, prepended as a path segment to the two repo-global
+    /// worktree namespaces (branch `afkd/run/<ns>/<token>`, dir
+    /// `.afkd/worktrees/<ns>/<token>`) so two services sharing a `work_dir` and firing
+    /// on the same second — thus minting the SAME run token (`RunKind::Interval`/
+    /// `Manual` are not service-qualified) — can never mint the same branch/dir and
+    /// reset or remove each other's live checkout. `None` (the default, and unit-test
+    /// construction) ⇒ today's un-namespaced `afkd/run/<token>` shape; the
+    /// `ServiceRunner` sets it via `set_namespace`. Uniqueness now lives in the
+    /// `<service>/<token>` pair, mirroring the per-service scratch root
+    /// (`.afkd/runs/<service>`) and the service-qualified lifecycle token.
+    namespace: Option<String>,
 }
 
 impl GitWorktrees {
@@ -74,6 +85,7 @@ impl GitWorktrees {
             repo: repo.into(),
             process_groups,
             narration: None,
+            namespace: None,
         }
     }
 
@@ -93,6 +105,16 @@ impl GitWorktrees {
         self.narration = narration;
     }
 
+    /// Qualify this adapter's worktree branch and dir with the owning service's name in
+    /// place — the `&mut self` form
+    /// [`ServiceRunner::with_worktree_namespace`](crate::service::ServiceRunner::with_worktree_namespace)
+    /// uses, which holds the adapter behind a field and so cannot consume + rebuild it.
+    /// See [`Self::namespace`] for why: two services sharing a `work_dir` mint the same
+    /// run token, so the service segment is what disambiguates their checkouts.
+    pub fn set_namespace(&mut self, namespace: Option<String>) {
+        self.namespace = namespace;
+    }
+
     /// Emit one tagged narration line for a real git command into the per-service
     /// ring, framed identically to the `run_cmd` and interpreter narration via the
     /// shared `engine::narrate` tag column. A no-op when no channel is installed.
@@ -105,14 +127,28 @@ impl GitWorktrees {
         }
     }
 
-    /// The per-run branch name derived from a run token.
-    fn branch_for(token: &RunToken) -> String {
-        format!("afkd/run/{}", token.as_str())
+    /// The per-run branch name derived from a run token, qualified by the owning
+    /// service when a [`Self::namespace`] is set: `afkd/run/<service>/<token>`, or the
+    /// un-namespaced `afkd/run/<token>` (unit-test default). The `<service>` is a bare
+    /// `Word` (ref-safe) and the `<token>` never contains a `/`, so the branch still
+    /// round-trips unambiguously to its `<service>/<token>` scratch/dir leaf.
+    fn branch_for(&self, token: &RunToken) -> String {
+        match &self.namespace {
+            Some(ns) => format!("afkd/run/{ns}/{}", token.as_str()),
+            None => format!("afkd/run/{}", token.as_str()),
+        }
     }
 
-    /// The per-run worktree directory for a run token.
+    /// The per-run worktree directory for a run token, qualified by the owning service
+    /// when a [`Self::namespace`] is set: `.afkd/worktrees/<service>/<token>`, or the
+    /// un-namespaced `.afkd/worktrees/<token>` (unit-test default). The (now one-level-
+    /// deeper) intermediate dir is created by `create`'s `create_dir_all(parent)`.
     fn dir_for(&self, token: &RunToken) -> PathBuf {
-        self.repo.join(WORKTREE_DIR).join(token.as_str())
+        let root = self.repo.join(WORKTREE_DIR);
+        match &self.namespace {
+            Some(ns) => root.join(ns).join(token.as_str()),
+            None => root.join(token.as_str()),
+        }
     }
 
     /// Ensure an empty `config.worktree` exists in the copy's per-worktree gitdir,
@@ -297,7 +333,7 @@ impl GitWorktrees {
 
 impl Worktrees for GitWorktrees {
     fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError> {
-        let branch = Self::branch_for(token);
+        let branch = self.branch_for(token);
         let dir = self.dir_for(token);
         let dir_arg = path_str(&dir);
         let key = token.as_str();
@@ -455,6 +491,111 @@ mod tests {
 
         wts.teardown(wt2);
         assert!(!repo.path().join(WORKTREE_DIR).join("abc123").exists());
+    }
+
+    /// The abbreviated branch `HEAD` currently resolves to inside a worktree copy.
+    fn head_branch(dir: &Path) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "rev-parse HEAD in {dir:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn two_services_sharing_a_repo_get_independent_worktrees() {
+        // The bug: two services over one `work_dir`, firing the same second, mint the
+        // SAME run token (`RunKind::Interval`/`Manual` are not service-qualified). Under
+        // the pre-fix code both collapse to `afkd/run/<token>` at `.afkd/worktrees/<token>`,
+        // so the second `create` resets the first's branch and removes its checkout
+        // mid-run. With the per-service namespace the branch/dir carry a leading
+        // `<service>` segment, so the two runs are independent. Token-agnostic: exercise
+        // all three exposed kinds' shapes — Interval (no suffix), Manual (`-m`), and Unit
+        // (gitea vs github both claiming issue #42) — since the service segment is what
+        // disambiguates, not the token.
+        for raw in [
+            "260709-141530",            // Interval — no suffix
+            "260709-141530-m",          // Manual — the `t` force-fire path
+            "260709-141530-issue-42-1", // Unit — a gitea/github service over one repo
+        ] {
+            let repo = init_repo();
+            let pg = ChildProcessGroups::new();
+            let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+            a.set_namespace(Some("svcA".into()));
+            let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+            b.set_namespace(Some("svcB".into()));
+            let token = RunToken::new(raw);
+
+            let wt_a = a.create("main", &token).expect("svcA create");
+            // The second service fires with the identical token. Pre-fix this would
+            // reset svcA's branch and remove its checkout.
+            let wt_b = b.create("main", &token).expect("svcB create");
+
+            // Two distinct branches, each qualified by its service.
+            assert_eq!(wt_a.branch(), format!("afkd/run/svcA/{raw}"));
+            assert_eq!(wt_b.branch(), format!("afkd/run/svcB/{raw}"));
+            assert_ne!(wt_a.branch(), wt_b.branch(), "branches must differ ({raw})");
+
+            // Two distinct dirs, each under its service segment.
+            assert_ne!(wt_a.path(), wt_b.path(), "dirs must differ ({raw})");
+            assert!(
+                wt_a.path()
+                    .starts_with(repo.path().join(WORKTREE_DIR).join("svcA")),
+                "svcA dir under its namespace: {:?}",
+                wt_a.path()
+            );
+
+            // The hard AC: svcA's checkout still exists after svcB's create, and still
+            // sits on its own branch — neither removed nor reset.
+            assert!(
+                wt_a.path().exists() && wt_a.path().join("seed.txt").exists(),
+                "svcA's checkout survives svcB's create ({raw})"
+            );
+            assert_eq!(
+                head_branch(wt_a.path()),
+                format!("afkd/run/svcA/{raw}"),
+                "svcA's HEAD is still its own branch, not reset by svcB ({raw})"
+            );
+
+            // Round-trip (card test 6, unit level): the branch's `<service>/<token>`
+            // tail reconstructs the worktree dir under WORKTREE_DIR.
+            let tail = wt_a.branch().strip_prefix("afkd/run/").unwrap();
+            assert_eq!(wt_a.path(), &repo.path().join(WORKTREE_DIR).join(tail));
+
+            a.teardown(wt_a);
+            b.teardown(wt_b);
+        }
+    }
+
+    #[test]
+    fn lifecycle_tokens_stay_collision_free_under_the_namespace() {
+        // Regression lock (card test 4): the lifecycle token is already service-
+        // qualified (`<service>-lifecycle`); adding the worktree namespace keeps
+        // init/cleanup worktrees independent across two services — the redundant
+        // `afkd/run/<svc>/<svc>-lifecycle` is harmless and still unique.
+        let repo = init_repo();
+        let pg = ChildProcessGroups::new();
+        let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+        a.set_namespace(Some("svcA".into()));
+        let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
+        b.set_namespace(Some("svcB".into()));
+
+        let wt_a = a
+            .create("main", &RunToken::new("svcA-lifecycle"))
+            .expect("svcA lifecycle");
+        let wt_b = b
+            .create("main", &RunToken::new("svcB-lifecycle"))
+            .expect("svcB lifecycle");
+
+        assert_eq!(wt_a.branch(), "afkd/run/svcA/svcA-lifecycle");
+        assert_eq!(wt_b.branch(), "afkd/run/svcB/svcB-lifecycle");
+        assert_ne!(wt_a.path(), wt_b.path());
+
+        a.teardown(wt_a);
+        b.teardown(wt_b);
     }
 
     #[test]
