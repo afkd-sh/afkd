@@ -12,6 +12,14 @@
 //! a crashed run left mid-flight — either way this process must not seize it. To
 //! retry such a card, a human moves it back to the source list.
 //!
+//! The claim win is the *commit point*. Before it — abandon: delete the claim
+//! comment, claim nothing, let `drive` break. After it — drain: run the claimed
+//! unit to completion, fire the terminal lifecycle, release the lease (finishing
+//! a started body under a tripped token is deliberate — "finish what you
+//! started"). Because a stop can always land one instruction after any check,
+//! the guarantee is "we never *begin* a unit after *observing* a stop," not "a
+//! stop never starts a unit."
+//!
 //! SoC: the *board protocol* lives behind [`BoardClient`]; *running the steps*
 //! lives behind [`StepsRunner`]; this module owns only the trigger's own
 //! control flow. The pure decision helpers (claim tie-break, task-text
@@ -280,17 +288,32 @@ impl TrelloTrigger {
         // Settle so a rival's earlier claim has time to be seen; a stop here
         // abandons the attempt and releases our claim.
         if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
-            let _ = self.board.delete_comment(&card.id, &claim.id);
+            if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
+                self.log_board(&e);
+            }
             return Ok(None);
         }
         let comments = match self.board.card_comments(&card.id) {
             Ok(c) => c,
             Err(e) => {
-                let _ = self.board.delete_comment(&card.id, &claim.id);
+                if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
+                    self.log_board(&e);
+                }
                 return Err(e);
             }
         };
         if wins_claim(&comments, &claim.id, self.claim_lifetime) {
+            // Commit point: we hold the sole live claim. But a stop observed here
+            // — a realistic landing spot, since the `card_comments` read above is
+            // a real HTTP round-trip — means we must not *begin* a unit. Abandon:
+            // delete our claim so the card is left unclaimed, and claim nothing so
+            // `drive` breaks (see the commit-point contract in the module doc).
+            if stop.is_stopped() {
+                if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
+                    self.log_board(&e);
+                }
+                return Ok(None);
+            }
             // First claim of this card: narrate the win, then the on_claim
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
@@ -311,7 +334,9 @@ impl TrelloTrigger {
                 delivered_upto: delivered,
             }))
         } else {
-            let _ = self.board.delete_comment(&card.id, &claim.id);
+            if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
+                self.log_board(&e);
+            }
             Ok(None)
         }
     }
@@ -1784,6 +1809,60 @@ mod tests {
         assert!(
             !acts.iter().any(|a| matches!(a, Action::Move { .. })),
             "an abandoned claim runs no on_claim lifecycle"
+        );
+    }
+
+    #[test]
+    fn a_stop_observed_after_the_win_abandons_before_on_claim() {
+        // The window *after* the settle elapses is the commit point's near side: the
+        // `card_comments` read is a real round-trip, so a stop can land here. The settle
+        // *elapses* (not Interrupted) so we reach and judge the claim, but the token is
+        // really stopped — so the win is abandoned before `on_claim`: the claim comment is
+        // deleted, the poll claims nothing, and no Move runs. This exercises the new
+        // `stop.is_stopped()` guard, not the `WaitOutcome::Interrupted` settle branch.
+        let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle elapses; we judge the claim
+        let stop = StopToken::new();
+        stop.stop(); // but a stop was observed after the win
+
+        assert!(
+            h.trigger.poll(&clock, &stop).is_none(),
+            "a stop observed at the commit point claims nothing"
+        );
+        let acts = h.board.actions();
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, Action::DeleteComment { .. })),
+            "the abandoned claim released its own comment, got {acts:?}"
+        );
+        assert!(
+            !acts.iter().any(|a| matches!(a, Action::Move { .. })),
+            "abandoning before the commit point runs no on_claim lifecycle"
+        );
+    }
+
+    #[test]
+    fn a_failing_claim_abandon_delete_is_logged() {
+        // The claim-abandon deletes are best-effort but no longer silent: a failed cleanup
+        // now surfaces a board diagnostic (mirroring the release path) instead of vanishing
+        // and leaving the card unclaimable until CLAIM_LIFETIME ages the claim out.
+        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        h.board.fail("delete comment");
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+        stop.stop();
+
+        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(
+            stderr_lines(&h)
+                .iter()
+                .any(|l| l.contains("delete comment")),
+            "a failing claim-abandon delete surfaces a board diagnostic, got {:?}",
+            stderr_lines(&h)
         );
     }
 
