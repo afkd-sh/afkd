@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
-use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
 use afkd_engine::log::RunFileTee;
@@ -372,6 +372,18 @@ impl ServiceRunner {
         for (name, value) in &self.service_env {
             ctx.extra_env.insert(name.clone(), value.clone());
         }
+        // Advertise the per-run scratch dir to every child, for EVERY trigger kind
+        // (ADR-0050 §5): a post-match insert reaches the `PerRunSubdir` rebuild
+        // (interval/daily/hourly/monthly/watch/manual `t`) AND the `CallerPrepared`
+        // vendor path — the value is `ctx.scratch_dir` on both. Deliberately AFTER the
+        // service-`env` loop so afkd's real scratch path is AUTHORITATIVE: a user's
+        // `env { AFKD_SCRATCH_DIR "…" }` cannot repoint the agent at a directory afkd
+        // never created. Vendor triggers used to each insert this themselves; that is
+        // now dead weight — this one seam serves them all.
+        ctx.extra_env.insert(
+            ENV_SCRATCH_DIR.to_string(),
+            ctx.scratch_dir.to_string_lossy().into_owned(),
+        );
         // Stamp the per-fire captured-output payload AFTER the scratch-policy match
         // (ADR-0027), so it reaches BOTH the `PerRunSubdir` rebuild — which mints a
         // fresh `RunContext` that would otherwise drop a base-stamped field — and the
@@ -681,6 +693,79 @@ mod tests {
                 Some("kept")
             );
         }
+    }
+
+    #[test]
+    fn scratch_dir_exported_for_every_scratch_policy() {
+        // `AFKD_SCRATCH_DIR` reaches the child for EVERY trigger kind (ADR-0050 §5),
+        // set to the fire's own `scratch_dir`. Checked over all three policies: the
+        // `PerRunSubdir` arms (interval/daily/hourly/monthly/watch and the manual `t`
+        // trigger, `RunKind::Manual`) rebuild a FRESH `RunContext`, so a pre-match
+        // insert would be dropped; the `CallerPrepared` arm is the vendor path that no
+        // longer sets it itself.
+        let dir = TempDir::new().unwrap();
+        let base = base_in(&dir);
+        for scratch in [
+            ScratchPolicy::PerRunSubdir { manual: false },
+            ScratchPolicy::PerRunSubdir { manual: true },
+            ScratchPolicy::CallerPrepared,
+        ] {
+            let runner = ServiceRunner::with_scratch_policy(
+                Arc::new(MockWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: Vec::new(),
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                scratch,
+                LinePrefix::plain("svc"),
+            );
+            let ctx = runner.context_for(&base);
+            assert_eq!(
+                ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
+                Some(ctx.scratch_dir.to_string_lossy().as_ref()),
+                "AFKD_SCRATCH_DIR must equal the fire's own scratch dir",
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_dir_export_is_authoritative_over_service_env() {
+        // Precedence is deliberate: afkd's real scratch path wins a clash with a
+        // user's `env { AFKD_SCRATCH_DIR "…" }` — the insert runs AFTER the
+        // service-`env` merge — so a config can never repoint the agent at a
+        // directory afkd never created.
+        let dir = TempDir::new().unwrap();
+        let base = base_in(&dir);
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: vec![EnvBinding {
+                    name: "AFKD_SCRATCH_DIR".into(),
+                    value: "/user/override".into(),
+                    line: 0,
+                }],
+            },
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain("svc"),
+        );
+        let ctx = runner.context_for(&base);
+        assert_eq!(
+            ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
+            Some(ctx.scratch_dir.to_string_lossy().as_ref()),
+        );
+        assert_ne!(
+            ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
+            Some("/user/override"),
+        );
     }
 
     #[test]

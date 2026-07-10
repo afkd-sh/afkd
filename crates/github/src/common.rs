@@ -56,8 +56,6 @@ pub const ENV_ISSUE_NUMBER: &str = "GITHUB_ISSUE_NUMBER";
 pub const ENV_PR_NUMBER: &str = "GITHUB_PR_NUMBER";
 /// Env var carrying the active PR's head branch to the worker child.
 pub const ENV_PR_BRANCH: &str = "GITHUB_PR_BRANCH";
-/// Env var carrying the per-run scratch directory location to the worker child.
-pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
 /// The credentials merged into every run's environment: the token and host (the
 /// repo + number are per-unit and merged at run time). Built once from `cfg` at

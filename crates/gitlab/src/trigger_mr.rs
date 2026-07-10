@@ -36,7 +36,7 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
     apply_actions, claim_item, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
-    ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, MR_DIR, NUMBER_FILE, TASK_FILE,
+    ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, MR_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -293,10 +293,8 @@ impl GitlabMrReviewTrigger {
             .insert(ENV_MR_NUMBER.to_string(), unit.iid.to_string());
         ctx.extra_env
             .insert(ENV_MR_BRANCH.to_string(), unit.source_branch.clone());
-        ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
-            scratch.to_string_lossy().into_owned(),
-        );
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
         runner.run_once(&ctx)
     }

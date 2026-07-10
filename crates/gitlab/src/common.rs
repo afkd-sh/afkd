@@ -57,8 +57,6 @@ pub const ENV_ISSUE_NUMBER: &str = "GITLAB_ISSUE_NUMBER";
 pub const ENV_MR_NUMBER: &str = "GITLAB_MR_NUMBER";
 /// Env var carrying the active MR's source branch to the worker child.
 pub const ENV_MR_BRANCH: &str = "GITLAB_MR_BRANCH";
-/// Env var carrying the per-run scratch directory location to the worker child.
-pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
 /// The credentials merged into every run's environment: the token and base URL
 /// (the project + number are per-unit and merged at run time). Built once from

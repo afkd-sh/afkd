@@ -33,8 +33,7 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 use crate::client::{GitlabClient, GitlabError, Issue, ItemKind, Project, User};
 use crate::common::{
     apply_actions, claim_item, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
-    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_PROJECT, ENV_SCRATCH_DIR, ISSUE_DIR, NUMBER_FILE,
-    TASK_FILE,
+    CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_PROJECT, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -305,10 +304,8 @@ impl GitlabIssueTrigger {
             .insert(ENV_PROJECT.to_string(), self.project.raw().to_string());
         ctx.extra_env
             .insert(ENV_ISSUE_NUMBER.to_string(), unit.iid.to_string());
-        ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
-            scratch.to_string_lossy().into_owned(),
-        );
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
         runner.run_once(&ctx)
     }
@@ -801,7 +798,9 @@ mod tests {
                 .map(String::as_str),
             Some("PAT")
         );
-        assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
+        // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
+        // double bypasses `ServiceRunner::context_for`, which now owns that export for
+        // every trigger kind (proven in `crates/system` unit tests + e2e).
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

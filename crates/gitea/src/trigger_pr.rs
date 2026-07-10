@@ -36,7 +36,7 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 use crate::client::{GiteaClient, GiteaError, IssueComment, Repo, Review};
 use crate::common::{
     apply_actions, claim_issue, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
-    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, ENV_SCRATCH_DIR, NUMBER_FILE, PR_DIR, TASK_FILE,
+    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -299,10 +299,8 @@ impl GiteaPrReviewTrigger {
             .insert(ENV_PR_NUMBER.to_string(), unit.number.to_string());
         ctx.extra_env
             .insert(ENV_PR_BRANCH.to_string(), unit.head_branch.clone());
-        ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
-            scratch.to_string_lossy().into_owned(),
-        );
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
         runner.run_once(&ctx)
     }

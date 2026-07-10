@@ -47,7 +47,7 @@ pub const RUN_LOG_FILE: &str = "run.log";
 /// unassigns), re-claiming once a human replies.
 ///
 /// It lives in the attempt's scratch dir, which the agent reaches through
-/// [`ENV_SCRATCH_DIR`], for two reasons. The scratch dir is *outside* any
+/// [`afkd_engine::context::ENV_SCRATCH_DIR`], for two reasons. The scratch dir is *outside* any
 /// `in_worktree` copy, so agent, gate, and trigger name the same file whether the
 /// run is in-repo or in a worktree the engine tears down. And it is minted fresh
 /// per unit-attempt, so a marker can only ever speak for the attempt that wrote
@@ -75,8 +75,6 @@ pub const ENV_ISSUE_NUMBER: &str = "GITEA_ISSUE_NUMBER";
 pub const ENV_PR_NUMBER: &str = "GITEA_PR_NUMBER";
 /// Env var carrying the active PR's head branch to the worker child.
 pub const ENV_PR_BRANCH: &str = "GITEA_PR_BRANCH";
-/// Env var carrying the per-run scratch directory location to the worker child.
-pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
 /// The credentials merged into every run's environment: the token and base URL
 /// (the repo + number are per-unit and merged at run time). Built once from

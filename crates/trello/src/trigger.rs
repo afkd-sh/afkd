@@ -89,8 +89,6 @@ pub const ENV_TOKEN: &str = "TRELLO_TOKEN";
 pub const ENV_BOARD_ID: &str = "TRELLO_BOARD_ID";
 /// Env var carrying the active card id to the worker child.
 pub const ENV_CARD_ID: &str = "TRELLO_CARD_ID";
-/// Env var carrying the per-run scratch directory location to the worker child.
-pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
 /// One card taken on as a unit of work.
 struct Unit {
@@ -454,10 +452,8 @@ impl TrelloTrigger {
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env
             .insert(ENV_CARD_ID.to_string(), card.id.clone());
-        ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
-            scratch.to_string_lossy().into_owned(),
-        );
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         // Stamp the trigger loop's cooperative stop onto the run (ADR-0009 §8) so
         // the interpreter can observe a graceful-shutdown flip — the same token
         // `drive` waits on. Slice-A plumbing: no current step reads it.
@@ -2211,7 +2207,9 @@ mod tests {
             base.extra_env.get(ENV_BOARD_ID).map(String::as_str),
             Some("BID")
         );
-        assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
+        // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
+        // double bypasses `ServiceRunner::context_for`, which now owns that export for
+        // every trigger kind (proven in `crates/system` unit tests + e2e).
         assert_eq!(base.working_dir, h._tmp.path().join("work"));
     }
 

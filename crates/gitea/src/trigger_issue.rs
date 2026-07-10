@@ -36,7 +36,7 @@ use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
     apply_actions, claim_issue, creds_env, has_new_human_comment, panic_message, park_issue,
     unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO,
-    ENV_SCRATCH_DIR, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -405,10 +405,8 @@ impl GiteaIssueTrigger {
             .insert(ENV_REPO.to_string(), unit.repo.full_name());
         ctx.extra_env
             .insert(ENV_ISSUE_NUMBER.to_string(), unit.number.to_string());
-        ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
-            scratch.to_string_lossy().into_owned(),
-        );
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
         let signal = runner.run_once(&ctx);
         // The marker is authoritative: when the agent asked for input (the `gitea`
@@ -1265,7 +1263,9 @@ mod tests {
                 .map(String::as_str),
             Some("PAT")
         );
-        assert!(base.extra_env.contains_key(ENV_SCRATCH_DIR));
+        // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
+        // double bypasses `ServiceRunner::context_for`, which now owns that export for
+        // every trigger kind (proven in `crates/system` unit tests + e2e).
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

@@ -49,6 +49,14 @@ impl std::fmt::Display for RunToken {
     }
 }
 
+/// The environment variable naming the per-run scratch directory
+/// ([`RunContext::scratch_dir`]) for every child a step spawns. Exported by the
+/// supervisor for **every** trigger kind (ADR-0050 §5), so a prompt or `run_cmd`
+/// can anchor a path at the run's scratch dir regardless of how the run fired.
+/// The single workspace definition — vendor triggers used to each carry their
+/// own copy.
+pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+
 /// The small context every step threads through: where the steps run, the
 /// per-run scratch directory, the run's token, and environment values added to
 /// any child the step spawns.

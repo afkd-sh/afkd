@@ -45,6 +45,50 @@ fn service_level_env_baseline_reaches_run_cmd() {
     );
 }
 
+/// `AFKD_SCRATCH_DIR` is exported to a spawned `run_cmd` for a keyless trigger kind
+/// (here `interval`), and names a directory that really exists on disk (ADR-0050 §5).
+/// Before this feature only the four vendor triggers set it, so `$AFKD_SCRATCH_DIR`
+/// expanded to the empty string on an interval service — `test -d ""` was false and
+/// no `ok.marker` was written. This is the whole-binary proof of the central export.
+#[test]
+fn scratch_dir_exported_to_run_cmd_on_interval() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "printf '%s' \"$AFKD_SCRATCH_DIR\" > scratch.txt"
+              if run_cmd "test -d \"$AFKD_SCRATCH_DIR\"" {
+                run_cmd "touch ok.marker"
+              }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("ok.marker").exists(),
+        "AFKD_SCRATCH_DIR named an existing directory (`test -d` passed)"
+    );
+    let scratch = read_trimmed(dir.path(), "scratch.txt");
+    assert!(
+        !scratch.is_empty(),
+        "AFKD_SCRATCH_DIR reached the spawned run_cmd's environment (non-empty)"
+    );
+    // The exported value is relative to the run's working dir (that is where the
+    // `test -d` above resolved it); resolve it the same way to confirm on the host.
+    assert!(
+        dir.path().join(&scratch).is_dir(),
+        "AFKD_SCRATCH_DIR ({scratch:?}) is a real directory afkd created"
+    );
+}
+
 /// A step-scoped `in_env` shadows the service `env` baseline for the wrapped region
 /// only: a `run_cmd` inside the block sees the override, and a `run_cmd` *after* the
 /// block sees the restored baseline. Pins the precedence + scope-restoration
