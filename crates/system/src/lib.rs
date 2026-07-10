@@ -61,6 +61,7 @@ pub mod service;
 pub mod signals;
 pub mod subprocess;
 pub mod wallclock;
+pub mod webhook;
 pub mod worktree;
 
 pub use clock::SystemClock;
@@ -74,4 +75,5 @@ pub use service::{ServiceDef, ServiceRunner};
 pub use signals::SignalListener;
 pub use subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 pub use wallclock::SystemWallClock;
+pub use webhook::{WebhookRegistration, WebhookRegistry};
 pub use worktree::GitWorktrees;

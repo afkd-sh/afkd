@@ -12,30 +12,38 @@
 //! owned at the crate root (shared with the `interactive` sibling) and imported here.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use afkd_config::{
-    daily_config, hourly_config, monthly_config, none_config, watch_config, Agent, ConfigError,
-    ConfigWarning, EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError, SettingsTree,
+    daily_config, hourly_config, monthly_config, none_config, watch_config, webhook_config, Agent,
+    ConfigError, ConfigWarning, EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError,
+    SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::schedule::{DailySchedule, HourlySchedule, MonthlySchedule, Nth, OrdinalDay};
+use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{
     DailyTrigger, HourlyTrigger, IntervalTrigger, MonthlyTrigger, NoneTrigger, Trigger,
 };
 use afkd_engine::wallclock::Weekday;
 use afkd_engine::watch::{WatchFilter, WatchTrigger};
+use afkd_engine::webhook::WebhookTrigger;
+use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_gitea::{Gitea, GiteaIssueTrigger, GiteaPrReviewTrigger};
 use afkd_github::{Github, GithubIssueTrigger, GithubPrReviewTrigger};
 use afkd_gitlab::{Gitlab, GitlabIssueTrigger, GitlabMrReviewTrigger};
-use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock};
+use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 use afkd_trello::{TrelloClient, TrelloTrigger};
 
-use crate::{DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WATCH_KIND};
+use crate::{
+    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WATCH_KIND, WEBHOOK_KIND,
+};
 
 /// Builds a worker provider for the agents of one `worker_kind`: validates each
 /// agent's settings and returns the boxed [`Worker`] **paired with the host
@@ -121,6 +129,11 @@ pub(crate) struct ServiceCtx {
     /// each fire's `<name>.log` into. `Some` on the run path, `None` on the
     /// `validate`/`doctor` build (which never fires).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
+    /// Whether a `webhook` trigger (ADR-0055) should register against the shared inbound
+    /// server and thus arm a real bound socket. `true` on the run path; `false` on the
+    /// hermetic `validate`/`doctor` build, which constructs the trigger only to read its
+    /// warnings and must never bind a socket (a detached source is used instead).
+    pub(crate) webhook_bind: bool,
 }
 
 /// The `kind → provider` map. The only vendor-aware place in the system;
@@ -143,6 +156,7 @@ impl ProviderRegistry {
         triggers.insert(HOURLY_KIND, hourly_trigger_factory);
         triggers.insert(MONTHLY_KIND, monthly_trigger_factory);
         triggers.insert(WATCH_KIND, watch_trigger_factory);
+        triggers.insert(WEBHOOK_KIND, webhook_trigger_factory);
         triggers.insert(NONE_KIND, none_trigger_factory);
         triggers.insert(afkd_trello::TRIGGER_KIND, trello_trigger_factory);
         triggers.insert(afkd_gitea::ISSUE_TRIGGER_KIND, gitea_issue_trigger_factory);
@@ -425,6 +439,107 @@ fn none_trigger_factory(
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         manual: true,
         warnings: Vec::new(),
+    })
+}
+
+/// The default loopback address the shared webhook server binds when a `webhook` trigger
+/// names no `listen` (ADR-0055). Loopback only — TLS and public exposure are the
+/// operator's reverse proxy, never afkd's.
+const DEFAULT_WEBHOOK_LISTEN: &str = "127.0.0.1:8787";
+
+/// Process-wide shared webhook servers, keyed by bind address (ADR-0055). Every `webhook`
+/// trigger on the same address shares **one** bound port (routed by id), and a cold
+/// reload reuses the already-bound server rather than rebinding it — so removed triggers
+/// just drop their registration (RAII-unregister) and new ones register against the
+/// retained server. Created lazily and **socket-free** (the bind is deferred to first
+/// arm, reached only under the supervisor's drive loop); entries live for the process, so
+/// the OS reclaims the port at exit.
+fn webhook_registries() -> &'static Mutex<HashMap<SocketAddr, Arc<WebhookRegistry>>> {
+    static REGISTRIES: OnceLock<Mutex<HashMap<SocketAddr, Arc<WebhookRegistry>>>> = OnceLock::new();
+    REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The shared [`WebhookRegistry`] for `addr`, created (socket-free) on first request and
+/// reused thereafter — so services on the same address share one server and a reload
+/// rebinds nothing. `sink` seeds a newly-created registry's arm-failure diagnostic
+/// (ADR-0027); a reuse ignores it (the first creator's sink stands).
+fn shared_webhook_registry(
+    addr: SocketAddr,
+    sink: &Arc<dyn afkd_engine::log::LogSink>,
+) -> Arc<WebhookRegistry> {
+    let mut map = webhook_registries()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    Arc::clone(
+        map.entry(addr)
+            .or_insert_with(|| WebhookRegistry::new(addr, Arc::clone(sink))),
+    )
+}
+
+/// A [`WebhookSource`] that never fires — it blocks until `stop`, then drains. Used on
+/// the hermetic `validate`/`doctor` build (where `ctx.webhook_bind` is `false`), so the
+/// webhook trigger constructs to read its warnings without ever binding a socket
+/// (ADR-0010 hermeticity), mirroring the `run_log: None` no-op split.
+struct DetachedWebhookSource;
+
+impl WebhookSource for DetachedWebhookSource {
+    fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
+        while !stop.is_stopped() {
+            stop.wait_timeout(Duration::from_millis(50));
+        }
+        DeliveryOutcome::Interrupted
+    }
+}
+
+/// The built-in `webhook` doorbell trigger's factory (ADR-0055): validate the `id`/`listen`
+/// settings, resolve the bind address (default `127.0.0.1:8787`, a bad `host:port` is an
+/// `InvalidSetting` caught at `validate` too), and assemble a [`WebhookTrigger`].
+///
+/// On the run path (`ctx.webhook_bind`), the trigger registers its secret `id` against the
+/// shared server for its address (one per address, reused across reloads) — the capability
+/// URL, where the `id` **is** the secret. On the hermetic `validate`/`doctor` build it uses
+/// a [`DetachedWebhookSource`] that never binds a socket. A short-but-non-empty `id` earns a
+/// non-fatal [`ConfigWarning::WeakWebhookId`] built **here** (where the service name is known
+/// via `ctx.service_name`), with an empty `file` stamped at the `collect_wiring_errors` seam,
+/// exactly as the `monthly` overshoot is.
+fn webhook_trigger_factory(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    _process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltTrigger, ConfigError> {
+    let cfg = webhook_config(settings).map_err(|e| invalid_setting(WEBHOOK_KIND, e))?;
+    // Resolve the bind address (validated on every path, so a bad address faults at
+    // `validate`/`doctor`, not just at run). Default loopback when `listen` is omitted.
+    let listen = cfg.listen.as_deref().unwrap_or(DEFAULT_WEBHOOK_LISTEN);
+    let addr: SocketAddr = listen.parse().map_err(|_| ConfigError::InvalidSetting {
+        kind: WEBHOOK_KIND.to_string(),
+        key: "listen".to_string(),
+        line: cfg.listen_line,
+        problem: format!("`{listen}` is not a valid `host:port` address"),
+    })?;
+    let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    // On the run path, register the secret id against the shared server for this address
+    // (one per address, reused across reloads); on the hermetic build, a detached source
+    // that never binds a socket and drains on stop.
+    let source: Box<dyn WebhookSource + Send + Sync> = if ctx.webhook_bind {
+        shared_webhook_registry(addr, &ctx.sink).register(&cfg.id)
+    } else {
+        Box::new(DetachedWebhookSource)
+    };
+    let mut warnings = Vec::new();
+    if cfg.is_weak_id() {
+        warnings.push(ConfigWarning::WeakWebhookId {
+            service: ctx.service_name.clone(),
+            id_len: cfg.id.chars().count(),
+            line: cfg.id_line,
+            file: PathBuf::new(),
+        });
+    }
+    Ok(BuiltTrigger {
+        trigger: Arc::new(WebhookTrigger::new(source, base)),
+        prepares_scratch: false,
+        manual: false,
+        warnings,
     })
 }
 
@@ -812,6 +927,7 @@ mod tests {
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
+            webhook_bind: false,
         }
     }
 
@@ -998,6 +1114,104 @@ mod tests {
         }
     }
 
+    /// A settings tree whose entries carry **scalar** values (not the `settings` helper's
+    /// whitespace lists), for driving the webhook factory whose `id`/`listen` are scalars.
+    fn scalar_settings(entries: &[(&str, &str)]) -> SettingsTree {
+        use afkd_config::{SettingsEntry, SettingsValue};
+        SettingsTree::from_entries(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| SettingsEntry {
+                    key: (*k).to_string(),
+                    line: 10 + i,
+                    value: Some(SettingsValue::Scalar((*v).to_string())),
+                    block: None,
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn webhook_trigger_factory_builds_and_warns_on_a_short_id() {
+        // A short id builds the trigger (no scratch, not manual) AND raises exactly one
+        // weak-id warning naming the service and the id length (`file` empty, stamped later
+        // at the wiring seam). `webhook_bind: false` (the ctx default) uses the detached
+        // source, so no socket is bound.
+        let groups = ChildProcessGroups::new();
+        let built = webhook_trigger_factory(
+            &scalar_settings(&[("id", "short-id")]),
+            &ctx("deploy"),
+            &groups,
+        )
+        .expect("a short id still builds");
+        assert!(!built.prepares_scratch);
+        assert!(!built.manual);
+        assert_eq!(built.warnings.len(), 1);
+        match &built.warnings[0] {
+            ConfigWarning::WeakWebhookId {
+                service,
+                id_len,
+                line,
+                file,
+            } => {
+                assert_eq!(service, "deploy");
+                assert_eq!(*id_len, 8);
+                assert_eq!(*line, 10); // the `id` entry's line in the tree above
+                assert!(file.as_os_str().is_empty()); // stamped later at the seam
+            }
+            other => panic!("expected WeakWebhookId, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn webhook_trigger_factory_strong_id_raises_no_warning() {
+        // A 32+-char id is strong ⇒ zero warnings.
+        let groups = ChildProcessGroups::new();
+        let built = webhook_trigger_factory(
+            &scalar_settings(&[("id", "0123456789abcdef0123456789abcdef")]),
+            &ctx("deploy"),
+            &groups,
+        )
+        .expect("a strong id builds");
+        assert!(built.warnings.is_empty());
+    }
+
+    #[test]
+    fn webhook_trigger_factory_rejects_missing_id() {
+        // No `id` is an InvalidSetting tagged with the `webhook` kind.
+        let groups = ChildProcessGroups::new();
+        match webhook_trigger_factory(&scalar_settings(&[]), &ctx("deploy"), &groups) {
+            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
+                assert_eq!(kind, WEBHOOK_KIND);
+                assert_eq!(key, "id");
+            }
+            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("a webhook with no id must be refused"),
+        }
+    }
+
+    #[test]
+    fn webhook_trigger_factory_rejects_a_bad_listen_address() {
+        // A malformed `host:port` faults at build (so `validate` catches it too).
+        let groups = ChildProcessGroups::new();
+        match webhook_trigger_factory(
+            &scalar_settings(&[
+                ("id", "a-long-enough-random-capability-url-value"),
+                ("listen", "not-an-address"),
+            ]),
+            &ctx("deploy"),
+            &groups,
+        ) {
+            Err(ConfigError::InvalidSetting { kind, key, .. }) => {
+                assert_eq!(kind, WEBHOOK_KIND);
+                assert_eq!(key, "listen");
+            }
+            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("a bad listen address must be refused"),
+        }
+    }
+
     #[test]
     fn event_kind_lowers_every_token() {
         // Each config event token lowers to its engine EventKind (both coarse
@@ -1082,6 +1296,7 @@ mod tests {
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
+            webhook_bind: false,
         };
         let groups = ChildProcessGroups::new();
         // Scalar values (not the `settings` helper's whitespace lists) so `debounce`

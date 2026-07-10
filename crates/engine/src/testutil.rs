@@ -25,6 +25,7 @@ use crate::signal::Signal;
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::wallclock::{CivilTime, WallClock, Weekday};
+use crate::webhooksource::{DeliveryOutcome, WebhookSource};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
 use afkd_config::{Agent, SettingsTree, Step};
 use std::time::Duration as Dur;
@@ -711,6 +712,119 @@ impl FsWatch for FakeFsWatch {
 fn block_until_stopped(stop: &StopToken) {
     while !stop.is_stopped() {
         stop.wait_timeout(Dur::from_millis(5));
+    }
+}
+
+/// One scripted step a [`FakeWebhookSource`] replays from a [`DeliveryScript`],
+/// modelling what the real webhook adapter would do on the next `next_delivery` call.
+#[derive(Debug, Clone)]
+enum DeliveryStep {
+    /// Return [`DeliveryOutcome::Fired`] immediately — an authenticated request arrived.
+    Fired,
+    /// Return [`DeliveryOutcome::Interrupted`] immediately — the stop-at-source case
+    /// (the real stop is already flipped, or the server drained).
+    Interrupted,
+    /// Block on the passed token until it is flipped, then return `Interrupted` — the
+    /// idle-block case a force-fire (`[t]`) wakes: the trigger's `[t]` gate flips the
+    /// wake child, so this returns `Interrupted` and the trigger disambiguates it as a
+    /// force-fire (the wake child flipped, not the real stop).
+    Blocked,
+    /// Flip the **real** run stop (captured on the first call), then block until the
+    /// passed token is flipped (the cascade reaches the wake child) and return
+    /// `Interrupted` — a real shutdown arriving while blocked on the source.
+    StopThenInterrupted,
+}
+
+/// A scripted, OS-free [`WebhookSource`] for the `webhook` trigger tests: it replays a
+/// [`DeliveryScript`] of [`DeliveryStep`]s, one per `next_delivery` call, so the whole
+/// fire + single-slot coalescing path is exercised with **no real HTTP server** (exactly
+/// as [`FakeFsWatch`] does for the filesystem and [`FakeClock`] for time).
+///
+/// It holds the trigger's real run stop so a [`DeliveryStep::StopThenInterrupted`] step
+/// can model a graceful shutdown arriving mid-block. The trigger hands `next_delivery` a
+/// fire-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
+/// scraped for the run stop — flipping a child never cascades back up to its parent, so
+/// the real stop must be injected here.
+pub struct FakeWebhookSource {
+    steps: Mutex<VecDeque<DeliveryStep>>,
+    run_stop: StopToken,
+}
+
+/// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
+/// test order (`.fired().interrupted()`), one step consumed per `next_delivery`.
+#[derive(Default)]
+pub struct DeliveryScript {
+    steps: Vec<DeliveryStep>,
+}
+
+impl DeliveryScript {
+    /// An empty script.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `next_delivery` returns `Fired` immediately (an authenticated request).
+    pub fn fired(mut self) -> Self {
+        self.steps.push(DeliveryStep::Fired);
+        self
+    }
+
+    /// The next `next_delivery` returns `Interrupted` immediately (the source drains).
+    pub fn interrupted(mut self) -> Self {
+        self.steps.push(DeliveryStep::Interrupted);
+        self
+    }
+
+    /// The next `next_delivery` blocks until the wake child is flipped, then returns
+    /// `Interrupted` — the idle block a `[t]` force-fire wakes.
+    pub fn blocked(mut self) -> Self {
+        self.steps.push(DeliveryStep::Blocked);
+        self
+    }
+
+    /// The next `next_delivery` flips the real run stop, then returns `Interrupted` — a
+    /// graceful shutdown arriving while the trigger is blocked on the source.
+    pub fn stop_then_interrupted(mut self) -> Self {
+        self.steps.push(DeliveryStep::StopThenInterrupted);
+        self
+    }
+}
+
+impl FakeWebhookSource {
+    /// A fake source replaying `script`, one step per `next_delivery` call, over the
+    /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip it).
+    /// An exhausted script behaves like an idle block that ends on stop.
+    pub fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
+        Self {
+            steps: Mutex::new(script.steps.into_iter().collect()),
+            run_stop,
+        }
+    }
+}
+
+impl WebhookSource for FakeWebhookSource {
+    fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
+        let step = lock(&self.steps).pop_front();
+        match step {
+            Some(DeliveryStep::Fired) => DeliveryOutcome::Fired,
+            // The source drains: return `Interrupted` at once. An exhausted script
+            // (`None`) behaves the same — a quiet source that ends.
+            Some(DeliveryStep::Interrupted) | None => DeliveryOutcome::Interrupted,
+            // The idle-block case: `stop` is the wake child the trigger's `[t]` gate
+            // flips. Block until that flip, then report `Interrupted`.
+            Some(DeliveryStep::Blocked) => {
+                block_until_stopped(stop);
+                DeliveryOutcome::Interrupted
+            }
+            // A real shutdown arriving mid-block: flip the real run stop, which cascades
+            // into the wake child `stop`, then report `Interrupted`. The trigger
+            // disambiguates by reading the real stop and drains without firing.
+            Some(DeliveryStep::StopThenInterrupted) => {
+                self.run_stop.stop();
+                block_until_stopped(stop);
+                DeliveryOutcome::Interrupted
+            }
+        }
     }
 }
 

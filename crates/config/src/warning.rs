@@ -139,6 +139,26 @@ pub enum ConfigWarning {
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
+    /// A `webhook` trigger's `id` is short enough to be guessable (ADR-0055). The `id`
+    /// **is** the secret (a capability URL — possession of the unguessable path is the
+    /// authorization), so a short id is effectively an unauthenticated trigger anyone
+    /// who guesses the path can fire. **Non-fatal**: the config still loads and the
+    /// trigger works — afkd generates no id and does not force a length, it only nudges.
+    /// Built by the app factory (which knows the service name via `ServiceCtx`) with an
+    /// **empty** `file`, stamped with the root config path at the wiring seam (as
+    /// [`ConfigWarning::MonthlyDayOvershoot`] is).
+    WeakWebhookId {
+        /// Name of the service whose `webhook` trigger has a weak id.
+        service: String,
+        /// The length (in characters) of the configured id.
+        id_len: usize,
+        /// Line the `id` setting appears on.
+        line: usize,
+        /// The source file the setting was written in — **empty** as produced by the
+        /// app factory, stamped with the root config path at the wiring seam that owns
+        /// it ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -225,7 +245,8 @@ impl ConfigWarning {
             | ConfigWarning::EmptyWorkflow { file, line, .. }
             | ConfigWarning::UnknownModel { file, line, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
-            | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. } => {
+            | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
+            | ConfigWarning::WeakWebhookId { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -244,7 +265,8 @@ impl ConfigWarning {
             | ConfigWarning::EmptyWorkflow { file, .. }
             | ConfigWarning::UnknownModel { file, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
-            | ConfigWarning::MonthlyOrdinalOvershoot { file, .. } => *file = source,
+            | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
+            | ConfigWarning::WeakWebhookId { file, .. } => *file = source,
         }
         self
     }
@@ -276,6 +298,9 @@ impl ConfigWarning {
                 let joined = tokens.join(" ");
                 format!("monthly day `{joined}` in `{service}` overshoots short months")
             }
+            ConfigWarning::WeakWebhookId {
+                service, id_len, ..
+            } => format!("webhook id in `{service}` is short ({id_len} chars) — a weak id is an unauthenticated trigger"),
         }
     }
 
@@ -302,6 +327,9 @@ impl ConfigWarning {
             ConfigWarning::MonthlyOrdinalOvershoot { .. } => {
                 "a fifth weekday does not occur in every month; those months are skipped"
                     .to_string()
+            }
+            ConfigWarning::WeakWebhookId { .. } => {
+                "use a random id of at least 32 characters".to_string()
             }
         }
     }
@@ -471,6 +499,16 @@ impl std::fmt::Display for ConfigWarning {
             // sibling takes the same shape with a month-independent fix tail.
             ConfigWarning::MonthlyDayOvershoot { .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // A weak webhook id reads `<file>:<line>  webhook id in `svc` is short (10
+            // chars) — a weak id is an unauthenticated trigger  → use a random id of at
+            // least 32 characters` — the same body→fix shape as the monthly overshoots.
+            ConfigWarning::WeakWebhookId { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -733,6 +771,47 @@ mod tests {
         let unstamped = ConfigWarning::MonthlyDayOvershoot {
             service: "svc".to_string(),
             days: vec![31],
+            line: 9,
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":9");
+        let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
+        assert_eq!(stamped.location(), "afkd.conf:9");
+    }
+
+    /// The weak-webhook-id nudge (ADR-0055) names the service + the id length, and its
+    /// fix names the 32-char floor. `location()` is the shared `<file>:<line>`; the
+    /// deprecation-only accessors stay empty.
+    #[test]
+    fn weak_webhook_id_renders() {
+        let w = ConfigWarning::WeakWebhookId {
+            service: "deploy".to_string(),
+            id_len: 10,
+            line: 4,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:4");
+        assert_eq!(
+            w.card_body(),
+            "webhook id in `deploy` is short (10 chars) — a weak id is an unauthenticated trigger"
+        );
+        assert_eq!(w.card_fix(), "use a random id of at least 32 characters");
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:4  webhook id in `deploy` is short (10 chars) — a weak id is an \
+             unauthenticated trigger  → use a random id of at least 32 characters",
+        );
+        assert_eq!(w.deprecation_note(), "");
+        assert_eq!(w.fix_note(), "");
+    }
+
+    /// The weak-id nudge is produced by the app factory with an empty `file`, stamped at
+    /// the wiring seam via `with_source_file` (like the monthly overshoots).
+    #[test]
+    fn weak_webhook_id_stamps_the_source_file() {
+        let unstamped = ConfigWarning::WeakWebhookId {
+            service: "deploy".to_string(),
+            id_len: 10,
             line: 9,
             file: PathBuf::new(),
         };
