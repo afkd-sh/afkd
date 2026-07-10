@@ -435,6 +435,7 @@ The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
 | `archive`                             | archive the card                              |
 | `add_label "<name>"`                  | add a label by name, creating it if absent    |
 | `add_member "<name>"`                 | add a member; `self` names the authenticated member |
+| `remove_member "<name>"`              | remove a member; `self` names the authenticated member; idempotent |
 
 `move_to` carries the destination list as its own value and the position in a
 nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both legal.
@@ -1066,9 +1067,10 @@ DSL.
    in a block with no key whitelist like `interval`, nothing at all. Put every
    setting on its own line, or separate them with `;`.
 8. **Mixing the forge and trello action vocabularies.** Forges use `label_add` and
-   `label_remove`; trello uses `add_label` and `add_member`. There is no
-   `remove_label` anywhere. `add_labels`, `remove_labels`, and `assignee_ids` are
-   GitLab REST field names, not config keys.
+   `label_remove`; trello uses `add_label` and `add_member`/`remove_member`. Trello
+   has member removal but not label removal — there is no `remove_label` anywhere.
+   `add_labels`, `remove_labels`, and `assignee_ids` are GitLab REST field names,
+   not config keys.
 9. **Putting `source_label` on a review trigger, or `author_me` on an issue
    trigger.** Each is rejected by the other family. `on_needs_input` exists only on
    `gitea`.

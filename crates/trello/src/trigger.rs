@@ -512,6 +512,9 @@ impl TrelloTrigger {
             LifecycleAction::AddMember(member) => {
                 self.board.add_member(&self.board_id, &card.id, member)?;
             }
+            LifecycleAction::RemoveMember(member) => {
+                self.board.remove_member(&self.board_id, &card.id, member)?;
+            }
         }
         self.narrate(&action_line(action, card));
         Ok(())
@@ -662,6 +665,10 @@ fn action_line(action: &LifecycleAction, card: &Card) -> String {
         LifecycleAction::AddMember(member) => {
             let who = member_word(member);
             format!("{ACTION_TAG} adding member \"{who}\" to card \"{title}\"")
+        }
+        LifecycleAction::RemoveMember(member) => {
+            let who = member_word(member);
+            format!("{ACTION_TAG} removing member \"{who}\" from card \"{title}\"")
         }
     }
 }
@@ -1057,6 +1064,10 @@ mod tests {
 
     fn add_member_named(username: &str) -> LifecycleAction {
         LifecycleAction::AddMember(MemberRef::Username(username.to_string()))
+    }
+
+    fn remove_member_named(username: &str) -> LifecycleAction {
+        LifecycleAction::RemoveMember(MemberRef::Username(username.to_string()))
     }
 
     fn cfg(
@@ -2621,6 +2632,40 @@ mod tests {
         );
         assert!(!outs[0].contains("BID"), "board id leaked: {}", outs[0]);
         assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn remove_member_logs_friendly_line() {
+        // A successful remove_member narrates one tagged line naming the member and
+        // the card title, on Stdout with no error signal, and the board records the
+        // detach against the configured operand — proving both the dispatch arm and
+        // the log line.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            short_link: "sl-card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+        };
+
+        assert!(h
+            .trigger
+            .apply_actions(&[remove_member_named("marisa")], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("removing"));
+        assert!(outs[0].contains("marisa"));
+        assert!(outs[0].contains("Fix the bug"));
+        assert!(h.events().is_empty());
+        assert!(h.board.actions().iter().any(|a| matches!(
+            a,
+            Action::RemoveMember { card, member }
+                if card == "card1" && *member == MemberRef::Username("marisa".into())
+        )));
     }
 
     #[test]

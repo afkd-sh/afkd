@@ -189,6 +189,18 @@ pub trait BoardClient: Send + Sync {
         member: &MemberRef,
     ) -> Result<(), BoardError>;
 
+    /// Remove `member` from card `card_id`, resolving the operand the same way
+    /// [`add_member`](BoardClient::add_member) does. The mirror of `add_member`
+    /// and idempotent the same way: detaching a member who is not on the card is
+    /// a no-op. A member who is not on the board is a
+    /// [`BoardError::MemberNotFound`].
+    fn remove_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError>;
+
     /// Resolve `member` to a member id: [`SelfMember`](MemberRef::SelfMember) to
     /// the member the client's credentials authenticate as,
     /// [`Username`](MemberRef::Username) against `board_id`'s membership. An
@@ -241,6 +253,14 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
         member: &MemberRef,
     ) -> Result<(), BoardError> {
         (**self).add_member(board_id, card_id, member)
+    }
+    fn remove_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError> {
+        (**self).remove_member(board_id, card_id, member)
     }
     fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError> {
         (**self).resolve_member(board_id, member)
@@ -317,6 +337,13 @@ mod mock {
             /// The card the member was added to.
             card: String,
             /// Who was added, as configured.
+            member: MemberRef,
+        },
+        /// A member was removed from a card.
+        RemoveMember {
+            /// The card the member was removed from.
+            card: String,
+            /// Who was removed, as configured.
             member: MemberRef,
         },
     }
@@ -632,6 +659,20 @@ mod mock {
             Ok(())
         }
 
+        fn remove_member(
+            &self,
+            _board_id: &str,
+            card_id: &str,
+            member: &MemberRef,
+        ) -> Result<(), BoardError> {
+            self.guard("remove member")?;
+            lock(&self.actions).push(Action::RemoveMember {
+                card: card_id.to_string(),
+                member: member.clone(),
+            });
+            Ok(())
+        }
+
         fn resolve_member(
             &self,
             _board_id: &str,
@@ -878,6 +919,32 @@ mod mock {
     }
 
     #[test]
+    fn remove_member_records_the_action() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board
+            .remove_member("BID", "c1", &MemberRef::SelfMember)
+            .unwrap();
+        board
+            .remove_member("BID", "c1", &MemberRef::Username("marisa".into()))
+            .unwrap();
+        assert_eq!(
+            board.actions(),
+            vec![
+                Action::RemoveMember {
+                    card: "c1".into(),
+                    member: MemberRef::SelfMember,
+                },
+                Action::RemoveMember {
+                    card: "c1".into(),
+                    member: MemberRef::Username("marisa".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn failure_injection_covers_every_stage() {
         for stage in [
             "resolve list",
@@ -889,6 +956,7 @@ mod mock {
             "complete card",
             "add label",
             "add member",
+            "remove member",
             "resolve member",
         ] {
             let board = MockBoard::new();
@@ -905,6 +973,7 @@ mod mock {
                 "complete card" => board.complete_card("c1").err(),
                 "add label" => board.add_label("b", "c1", "x").err(),
                 "add member" => board.add_member("b", "c1", &MemberRef::SelfMember).err(),
+                "remove member" => board.remove_member("b", "c1", &MemberRef::SelfMember).err(),
                 "resolve member" => board.resolve_member("b", &MemberRef::SelfMember).err(),
                 _ => unreachable!(),
             };
@@ -987,6 +1056,9 @@ mod board_error_tests {
         board
             .add_member("b", "c1", &MemberRef::Username("marisa".into()))
             .unwrap();
+        board
+            .remove_member("b", "c1", &MemberRef::Username("marisa".into()))
+            .unwrap();
 
         // The Arc handle and the inner board are the same state.
         assert_eq!(board.resolve_count(), 1);
@@ -1004,6 +1076,11 @@ mod board_error_tests {
         assert!(board.actions().iter().any(|a| matches!(
             a,
             Action::AddMember { card, member }
+                if card == "c1" && *member == MemberRef::Username("marisa".into())
+        )));
+        assert!(board.actions().iter().any(|a| matches!(
+            a,
+            Action::RemoveMember { card, member }
                 if card == "c1" && *member == MemberRef::Username("marisa".into())
         )));
     }

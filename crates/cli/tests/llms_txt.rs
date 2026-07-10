@@ -197,6 +197,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "move_to",
             "add_label",
             "add_member",
+            "remove_member",
         ],
     ),
     // `crates/gitea/src/settings.rs`, `crates/github/src/settings.rs`, and
@@ -328,7 +329,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "recursive",     // `watch` has no such key — depth is the `glob`'s job
     "steps",         // removed service key (ADR-0012 §3)
     "from",          // `in_worktree` takes a bare revision, not `from <rev>`
-    "remove_label",  // forges spell it `label_remove`; trello has no removal
+    "remove_label",  // forges spell it `label_remove`; trello has no `remove_label`
     "add_labels",    // a GitLab REST field name, not a config key
     "remove_labels", // a GitLab REST field name, not a config key
     "assignee_ids",  // a GitLab REST field name, not a config key

@@ -2913,6 +2913,40 @@ mod tests {
     }
 
     #[test]
+    fn trello_remove_member_reads_bare_and_quoted_self() {
+        // The mirror of `add_member`: the `self` operand is spelled bare or quoted and
+        // parses to the same `SelfMember`, since the settings value carries no quoting
+        // by the time `board_config` reads it. Proven through the REAL grammar — the
+        // only place parsed config text meets `afkd_trello::board_config`.
+        use afkd_trello::{LifecycleAction, MemberRef};
+        let cfg = load_src(
+            r#"
+            service board {
+              trigger trello {
+                board "https://trello.com/b/X/y"
+                api_key "k"
+                token "t"
+                on_claim { remove_member self }
+                on_done { remove_member "self" }
+                on_fail { remove_member "marisa" }
+              }
+              on_trigger { run_cmd "a" }
+            }
+            "#,
+        );
+        let board = afkd_trello::board_config(&cfg.services[0].trigger.settings).expect("valid");
+        let want_self = vec![LifecycleAction::RemoveMember(MemberRef::SelfMember)];
+        assert_eq!(board.on_claim, want_self);
+        assert_eq!(board.on_done, want_self);
+        assert_eq!(
+            board.on_fail,
+            vec![LifecycleAction::RemoveMember(MemberRef::Username(
+                "marisa".into()
+            ))]
+        );
+    }
+
+    #[test]
     fn trello_require_member_reads_bare_and_quoted_self() {
         // As with `add_member`, the intake gate's `self` operand is spelled bare or
         // quoted and parses to the same `SelfMember` — the settings tree carries no

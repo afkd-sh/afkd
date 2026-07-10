@@ -68,6 +68,9 @@ pub enum LifecycleAction {
     /// members, so two of these leave two members on it, and re-adding a member
     /// already on the card is a no-op.
     AddMember(MemberRef),
+    /// Remove a member from the card. The mirror of [`AddMember`], and idempotent
+    /// the same way: detaching a member who is not on the card is a no-op.
+    RemoveMember(MemberRef),
 }
 
 /// A validated Trello trigger configuration, parsed from the generic settings
@@ -162,6 +165,7 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "move_to",
     "add_label",
     "add_member",
+    "remove_member",
 ];
 
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
@@ -237,6 +241,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "move_to" => parse_move_to(entry)?,
             "add_label" => parse_add_label(entry)?,
             "add_member" => parse_add_member(entry)?,
+            "remove_member" => parse_remove_member(entry)?,
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -304,6 +309,21 @@ fn parse_add_member(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsEr
             key: "add_member".to_string(),
             line: entry.line,
             problem: "`add_member` expects a member name".to_string(),
+        }),
+    }
+}
+
+/// Parse a `remove_member` entry into a [`LifecycleAction::RemoveMember`].
+///
+/// The mirror of [`parse_add_member`]: the entry's own scalar value names the
+/// member (`self` or a username), and a non-scalar/missing value is a fault.
+fn parse_remove_member(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(who)) => Ok(LifecycleAction::RemoveMember(member_ref(who))),
+        _ => Err(SettingsError {
+            key: "remove_member".to_string(),
+            line: entry.line,
+            problem: "`remove_member` expects a member name".to_string(),
         }),
     }
 }
@@ -519,6 +539,54 @@ mod tests {
         )]))
         .unwrap_err();
         assert_eq!(err.key, "add_member");
+        assert_eq!(err.line, 9);
+        assert!(err.problem.contains("member"), "{}", err.problem);
+    }
+
+    #[test]
+    fn remove_member_parses_self_and_a_username() {
+        // The mirror of `add_member`: `self` selects the authed member, any other
+        // scalar names a board member by username. By the time the parser sees the
+        // operand it is a `Scalar`, so `remove_member self` and the quoted
+        // `remove_member "self"` are the same `Scalar("self")` here.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![
+                    block("on_claim", vec![scalar("remove_member", "self")]),
+                    block("on_fail", vec![scalar("remove_member", "marisa")]),
+                ],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_claim,
+            vec![LifecycleAction::RemoveMember(MemberRef::SelfMember)]
+        );
+        assert_eq!(
+            cfg.on_fail,
+            vec![LifecycleAction::RemoveMember(MemberRef::Username(
+                "marisa".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn remove_member_without_a_name_faults() {
+        // A `remove_member` whose value is not a scalar (here: no value at all)
+        // names no member, which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_fail",
+            vec![SettingsEntry {
+                key: "remove_member".into(),
+                line: 9,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "remove_member");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("member"), "{}", err.problem);
     }

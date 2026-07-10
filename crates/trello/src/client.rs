@@ -409,6 +409,30 @@ impl BoardClient for TrelloClient {
         self.attach_member(stage, card_id, &member_id)
     }
 
+    fn remove_member(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        member: &MemberRef,
+    ) -> Result<(), BoardError> {
+        let stage = "remove member";
+        // Resolve the operand to a member id first, so an unknown username faults
+        // before the card is touched. The DELETE is idempotent server-side —
+        // Trello returns the card's remaining members whether or not the member
+        // was attached — so no re-remove swallow is needed (unlike `attach_member`,
+        // which exists only because Trello *faults* a re-add).
+        let member_id = self.resolve(stage, board_id, member)?;
+        let req = self
+            .agent
+            .delete(&format!(
+                "{}/cards/{card_id}/idMembers/{member_id}",
+                self.base
+            ))
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+
     fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError> {
         self.resolve("resolve member", board_id, member)
     }
@@ -1286,6 +1310,87 @@ mod tests {
             "got {err:?}"
         );
         let _ = stub.captured_seq(2);
+    }
+
+    #[test]
+    fn remove_member_self_resolves_me_and_deletes() {
+        // The mirror of `add_member`: resolve the authed id, then DELETE it off the
+        // card's members — the detach the config's `remove_member self` asks for.
+        let me = r#"{"id":"me1","username":"afkd-bot"}"#;
+        let stub = Stub::serve_seq(vec![ok_json_close(me), ok_json_close("{}")]);
+        let client = stub.client("k", "t");
+
+        client
+            .remove_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/members/me");
+        assert_eq!(reqs[1].method, "DELETE");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idMembers/me1");
+        assert!(
+            reqs[1].has_query("key", "k"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+        assert!(
+            reqs[1].has_query("token", "t"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+    }
+
+    #[test]
+    fn remove_member_repeat_is_a_no_op() {
+        // Trello's DELETE /idMembers is idempotent server-side, returning a 200 with
+        // the card's remaining members whether or not the member was attached. So two
+        // successive `self` removals both succeed, and the authed id is resolved once
+        // (memoized) — the second removal goes straight to the DELETE.
+        let me = r#"{"id":"me1","username":"afkd-bot"}"#;
+        let stub = Stub::serve_seq(vec![
+            ok_json_close(me),
+            ok_json_close("{}"),
+            ok_json_close("{}"),
+        ]);
+        let client = stub.client("k", "t");
+
+        client
+            .remove_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+        client
+            .remove_member("BID", "CARD", &MemberRef::SelfMember)
+            .unwrap();
+
+        let reqs = stub.captured_seq(3);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/members/me");
+        assert_eq!(reqs[1].method, "DELETE");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idMembers/me1");
+        // The memo holds: the second removal issues no second `GET /members/me`.
+        assert_eq!(reqs[2].method, "DELETE");
+        assert_eq!(reqs[2].path(), "/cards/CARD/idMembers/me1");
+    }
+
+    #[test]
+    fn remove_member_unknown_username_is_member_not_found_and_deletes_nothing() {
+        // Resolution precedes the DELETE, so an unrecognized username never touches
+        // the card. Exactly one response is queued: the stub's accept loop ends after
+        // the GET, and the single captured request pins that it was the GET.
+        let stub = Stub::serve_seq(vec![ok_json_close("[]")]);
+        let client = stub.client("k", "t");
+
+        let err = client
+            .remove_member("BID", "CARD", &MemberRef::Username("ghost".into()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BoardError::MemberNotFound { stage: "remove member", name } if name == "ghost"),
+            "got {err:?}"
+        );
+
+        let reqs = stub.captured_seq(1);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/members");
     }
 
     #[test]

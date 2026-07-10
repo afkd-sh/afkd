@@ -411,6 +411,7 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `archive`                           | archive the card                        |
 | `add_label "<name>"`                | add a named label to the card           |
 | `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
+| `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
 
 **Cadence.** **Polls** the board every `poll_interval` and fires for cards in
 `pick_from`; a service works **one card at a time, to completion**, and
