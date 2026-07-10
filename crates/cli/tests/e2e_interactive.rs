@@ -410,6 +410,73 @@ fn interactive_reload_drops_a_removed_stopped_service() {
     assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
 }
 
+/// The re-adopt at the PTY level (ADR-0028's orphan-stash amendment): a **running** service
+/// cut out of the config becomes an orphan, and pasting the same block back adopts it. The
+/// reload reports `1 service adopted` and nothing else — no `changed` count, no `*` sigil —
+/// because the returning definition is compared against the one stashed when the service was
+/// orphaned, and it is identical.
+///
+/// The second reload is also the one that would **panic** a real session if the summary still
+/// counted `changed.len() - adopted.len()`: an adopted-and-unchanged id makes that `usize`
+/// subtraction underflow. A dead TUI never renders the flash, so this test observes both.
+#[test]
+fn interactive_reload_re_adds_an_orphan_verbatim_and_adopts_it() {
+    const BOTH: &str = r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service beta {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#;
+    const ALPHA_ONLY: &str = r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#;
+    let dir = dir_with_config(BOTH);
+    let conf = dir.path().join(".afkd").join("afkd.conf");
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    // Both services arm and settle `Idle` on their long interval: `beta` is in the running
+    // set, so removing it orphans it rather than dropping it.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("alpha")
+            && s.contains("beta")
+            && s.contains("Idle")),
+        "alpha + an Idle beta never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Cut `beta` out: it keeps running as an orphan, and the reload stashes its definition.
+    std::fs::write(&conf, ALPHA_ONLY).expect("rewrite config with beta removed");
+    tui.send(b"\x12");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("beta")
+            && s.contains("removed")),
+        "beta never orphaned with a `removed` flash after Ctrl-R; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Paste it back verbatim: adopted, and drifted nothing. A reconcile that presumed the
+    // adopted id stale would flash `1 changed, 1 adopted` and render `beta*`.
+    std::fs::write(&conf, BOTH).expect("rewrite config with beta restored");
+    tui.send(b"\x12");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("1 service adopted")
+            && !s.contains("beta*")),
+        "a verbatim re-add must flash `1 service adopted` with no `beta*` sigil; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
 /// The `autostart` carve-out at the PTY level (ADR-0028's `changed` vs `stale` amendment):
 /// flipping `autostart` on a **running** service is a real definition edit — the flash counts
 /// it as changed — but the row grows no `*` stale sigil, because `autostart` is

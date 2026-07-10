@@ -718,11 +718,20 @@ pub(crate) fn build_reload(
 /// per-service arm-recipe map the front-end clones from when it (re-)arms a service.
 /// Lives beside the dashboard model in `run_interactive`; swapped wholesale on a
 /// successful reload.
+#[derive(Default)]
 pub(crate) struct ConfigOfRecord {
     /// The last-good loaded config (the reconcile baseline).
     pub config: Config,
     /// One arm-recipe per service name, cloned to carry on a `Start`/`Insert`.
     pub recipes: HashMap<String, SupervisedService>,
+    /// The [`EffectiveDef`] of every service this session **orphaned** and that is still
+    /// running, keyed by name: the baseline a re-adopt compares against, so a service cut
+    /// and pasted back verbatim reports the drift it actually has (ADR-0028 amendment).
+    ///
+    /// Invariant, re-established by [`reconcile`] on every reload: a name is in here iff it
+    /// is (a) absent from `config` and (b) still running. An adopted id, a dead orphan, and
+    /// an id that returns while stopped all leave — the stash cannot grow across reloads.
+    pub orphan_defs: HashMap<String, EffectiveDef>,
 }
 
 /// A service's **effective definition** (ADR-0028): the cloned service block plus the
@@ -730,6 +739,11 @@ pub(crate) struct ConfigOfRecord {
 /// sandboxes, and reachable workflows. Two effective defs compare structurally (every
 /// config type is `Clone + Eq`), so a reload that edits a service **or any shared
 /// definition it depends on** is detectable as drift, marking a running service stale.
+///
+/// Usually computed twice from two configs and compared on the spot. It is also the value
+/// [`ConfigOfRecord::orphan_defs`] stashes when a service leaves the config while its
+/// instance keeps running, so that the same comparison can be made against a definition
+/// that has since been deleted — a re-adopt is a comparison, not a presumption.
 ///
 /// Every part is stored **span-stripped** ([`StripSpans`]), so `PartialEq` *is*
 /// semantic identity and no caller can forget: drift means "this service now behaves
@@ -945,7 +959,9 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 ///   dashboard, counted toward `removed`. `orphaned` and `dropped` are the
 ///   mutually-exclusive split of "removed" — the running half vs. the not-running half.
 /// - `adopted` — a returning id (back in the config) that is still running as an
-///   orphan: re-bound to its running instance, no duplicate.
+///   orphan: re-bound to its running instance, no duplicate. Its returning definition is
+///   compared against the [`ConfigOfRecord::orphan_defs`] stash, so it lands in
+///   `changed`/`stale` only when it really drifted while it was away.
 /// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and whose
 ///   running instance *would behave differently*: its [`EffectiveDef`] drifted in a field
 ///   the live instance can observe, i.e. its [`EffectiveDef::autostart_blind`] projection
@@ -954,6 +970,7 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 ///   [`EffectiveDef`] drifted, **regardless of run state** (`stale ⊆ changed`). Drives the
 ///   reload summary's changed count, never a marker (a stopped drift counts but earns no
 ///   `*`, and so does an `autostart` flip on a running service).
+/// - `orphan_defs` — the stash the caller must carry into the **next** config-of-record.
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
     /// Ids present in both configs. Part of the reconcile contract (and asserted by the
@@ -970,12 +987,19 @@ pub(crate) struct Reconcile {
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
     pub changed: Vec<String>,
+    /// The orphan-def stash for the config-of-record this reload is about to install:
+    /// the surviving entries of `old.orphan_defs` plus the freshly `orphaned` ids, each
+    /// snapshotted against the **old** config (the only one that still defines them).
+    /// Returned rather than written through `old`, so `reconcile` stays pure and the whole
+    /// stash lifecycle is testable without the reload wiring.
+    pub orphan_defs: HashMap<String, EffectiveDef>,
 }
 
 /// Reconcile a reloaded `new` config against the last-good config-of-record `old` and
 /// the set of currently `running` service names (ADR-0028). Pure — distinguishes the
 /// four ADR cases by membership (in-old / in-new / running) and computes `stale` by
-/// autostart-blind [`EffectiveDef`] drift on the running subset.
+/// autostart-blind [`EffectiveDef`] drift on the running subset. Also returns the
+/// orphan-def stash the caller carries into the next config-of-record.
 pub(crate) fn reconcile(
     old: &ConfigOfRecord,
     new: &Config,
@@ -1025,11 +1049,8 @@ pub(crate) fn reconcile(
     // effective def differs, regardless of run state (drives the summary's count); `stale`
     // is the running subset of that whose *running instance* would behave differently — so
     // it compares the autostart-blind projection, carving out the one initial-state-only
-    // field (drives the `*` marker). Both then fold in every `adopted` id — an adopted id
-    // re-binds a running orphan whose old definition the cor no longer retains, so its
-    // running instance is presumed to predate the readded definition: flagged stale until
-    // a restart proves the match, and counted as changed. `effective_def` is evaluated
-    // once per replaced id; the blind clones are paid only on the changed-and-running path.
+    // field (drives the `*` marker). `effective_def` is evaluated once per replaced id; the
+    // blind clones are paid only on the changed-and-running path.
     let mut changed = Vec::new();
     let mut stale = Vec::new();
     for name in &replaced {
@@ -1046,9 +1067,50 @@ pub(crate) fn reconcile(
             }
         }
     }
-    // Adopted ids are running by construction: stale (def predates the readd) and changed.
-    stale.extend(adopted.iter().cloned());
-    changed.extend(adopted.iter().cloned());
+    // An adopted id re-binds a running orphan, whose definition the cor stashed when it left
+    // (`orphan_defs`, read here *before* it is pruned below). So the same two questions get
+    // the same two answers as on the replaced path — an orphan pasted back verbatim drifted
+    // nothing — and the running-only gate is free, since an adopted id runs by construction.
+    // A missing stash entry means the orphan's baseline was never recorded (unreachable via
+    // the reload wiring, which always reconciles the reload that orphaned it): fail safe by
+    // presuming the running instance predates the readded definition.
+    for name in &adopted {
+        let Some(n) = new.services.iter().find(|s| &s.name == name) else {
+            continue;
+        };
+        let new_def = effective_def(new, n);
+        match old.orphan_defs.get(name) {
+            Some(old_def) if *old_def == new_def => {} // Re-added verbatim: neither.
+            Some(old_def) => {
+                changed.push(name.clone());
+                if old_def.autostart_blind() != new_def.autostart_blind() {
+                    stale.push(name.clone());
+                }
+            }
+            None => {
+                changed.push(name.clone());
+                stale.push(name.clone());
+            }
+        }
+    }
+
+    // The stash for the next config-of-record. The filter is the whole pruning story: an
+    // adopted or re-added id is in `new_names` and leaves; an orphan whose instance died
+    // (however it died — a crash emits no stop edge) is out of `running` and leaves; a
+    // persistent orphan, in neither config and still running, is invisible to every bucket
+    // above and stays. Newly-orphaned defs are snapshotted against `old.config`, i.e.
+    // *before* the caller swaps the config that defines them.
+    let mut orphan_defs: HashMap<String, EffectiveDef> = old
+        .orphan_defs
+        .iter()
+        .filter(|(name, _)| !new_names.contains(name.as_str()) && running.contains(*name))
+        .map(|(name, def)| (name.clone(), def.clone()))
+        .collect();
+    for name in &orphaned {
+        if let Some(svc) = old.config.services.iter().find(|s| &s.name == name) {
+            orphan_defs.insert(name.clone(), effective_def(&old.config, svc));
+        }
+    }
 
     Reconcile {
         added,
@@ -1058,6 +1120,7 @@ pub(crate) fn reconcile(
         adopted,
         stale,
         changed,
+        orphan_defs,
     }
 }
 
@@ -4848,7 +4911,7 @@ from . import helper
     fn cor(src: &str) -> ConfigOfRecord {
         ConfigOfRecord {
             config: load_src(src),
-            recipes: HashMap::new(),
+            ..Default::default()
         }
     }
 
@@ -4916,7 +4979,7 @@ from . import helper
         );
         let old = ConfigOfRecord {
             config: old,
-            recipes: HashMap::new(),
+            ..Default::default()
         };
         let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
         let r = reconcile(&old, &new, &running(&["a", "b"]));
@@ -4940,7 +5003,7 @@ from . import helper
         );
         let old = ConfigOfRecord {
             config: old,
-            recipes: HashMap::new(),
+            ..Default::default()
         };
         let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
@@ -4985,6 +5048,89 @@ from . import helper
             r.added.is_empty(),
             "a returning running id is adopted, not added"
         );
+    }
+
+    /// The config-of-record a successful reload installs: the new config plus the stash
+    /// `reconcile` handed back. Models the caller's wholesale swap (`reload_now`), which is
+    /// what makes the stash lifecycle observable across a sequence of reloads.
+    fn swap(new: Config, result: Reconcile) -> ConfigOfRecord {
+        ConfigOfRecord {
+            config: new,
+            orphan_defs: result.orphan_defs,
+            ..Default::default()
+        }
+    }
+
+    /// `a` alone, and `a` beside `b` — the two configs the stash tests reload between,
+    /// orphaning `b` and (maybe) re-adopting it.
+    const ONLY_A: &str = r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#;
+    const A_AND_B: &str = r#"
+        service a { trigger interval { } on_trigger { run_cmd "x" } }
+        service b { trigger interval { } on_trigger { run_cmd "y" } }
+        "#;
+
+    /// The reload that orphans a still-running `b`, and the cor it installs: the stash now
+    /// holds `b`'s effective def, snapshotted against the config that still defined it.
+    fn orphan_b() -> ConfigOfRecord {
+        let old = cor(A_AND_B);
+        let r = reconcile(&old, &load_src(ONLY_A), &running(&["a", "b"]));
+        assert_eq!(r.orphaned, vec!["b"]);
+        let b = old
+            .config
+            .services
+            .iter()
+            .find(|s| s.name == "b")
+            .expect("the fixture defines `b`");
+        assert_eq!(
+            r.orphan_defs.get("b"),
+            Some(&effective_def(&old.config, b)),
+            "orphaning stashes the def from the OLD config, before the swap"
+        );
+        swap(load_src(ONLY_A), r)
+    }
+
+    #[test]
+    fn reconcile_drops_the_stashed_def_when_the_id_is_adopted() {
+        // The stash answers one question, once: the adopt that reads it consumes it, so a
+        // later orphan/adopt cycle starts from a fresh baseline rather than a stale one.
+        let mid = orphan_b();
+        let r = reconcile(&mid, &load_src(A_AND_B), &running(&["a", "b"]));
+        assert_eq!(r.adopted, vec!["b"]);
+        assert!(
+            r.orphan_defs.is_empty(),
+            "an adopted id's stashed def is dropped: {:?}",
+            r.orphan_defs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn reconcile_drops_a_dead_orphans_stashed_def() {
+        // The orphan's instance died (a stop, or a crash — which emits no stop edge, so the
+        // next reload is the only place it can be noticed): its entry goes, and no number of
+        // further reloads brings it back. The "no unbounded growth" half of the invariant.
+        let mut current = orphan_b();
+        for _ in 0..3 {
+            let r = reconcile(&current, &load_src(ONLY_A), &running(&["a"]));
+            assert!(
+                r.orphan_defs.is_empty(),
+                "a dead orphan's stashed def must not survive a reload"
+            );
+            current = swap(load_src(ONLY_A), r);
+        }
+
+        // A *persistent* orphan — absent from both configs, still running — is not a leak:
+        // it keeps exactly its one entry, the baseline a later adopt still has to compare
+        // against. Reloading the same config repeatedly never accretes a second.
+        let mut current = orphan_b();
+        for _ in 0..3 {
+            let r = reconcile(&current, &load_src(ONLY_A), &running(&["a", "b"]));
+            assert_eq!(
+                r.orphan_defs.keys().collect::<Vec<_>>(),
+                vec!["b"],
+                "a still-running orphan keeps exactly its stashed def"
+            );
+            current = swap(load_src(ONLY_A), r);
+        }
     }
 
     #[test]

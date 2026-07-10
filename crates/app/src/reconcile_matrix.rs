@@ -18,23 +18,27 @@
 //! 4. edits to an *unreached* dependency MUST NOT drift the subject (the closure is
 //!    scoped, not global) — asserted from the other side of every Axis 3 fixture;
 //! 5. the run-state cross product: `stale == changed ∩ running`, asserted by [`drift`]
-//!    on every Axis 2/3/4 row, plus the orphan/adopt corners — with `autostart` the one
-//!    documented exception, since it is initial-state-only and no running instance ever
-//!    reads it: `changed`, never `stale` ([`autostart_is_changed_but_never_stale`]);
+//!    on every Axis 2/3/4 row, plus the orphan/adopt corners — where a service that left
+//!    the config and came back is compared against the def stashed when it was orphaned,
+//!    so a verbatim re-add drifts nothing ([`an_adopted_id_readded_verbatim_is_neither_changed_nor_stale`])
+//!    — with `autostart` the one documented exception, since it is initial-state-only and
+//!    no running instance ever reads it: `changed`, never `stale`
+//!    ([`autostart_is_changed_but_never_stale`], and its adopt-path mirror);
 //! 6. property tests: for a generated config, *any* pair of formatting styles means the
 //!    same thing and yields no drift (P1a); *any* reordering of its definitions yields no
-//!    drift either, though it is a different `Config` (P1b); and any single semantic
-//!    mutation drifts exactly the reaching set (P2) — the oracle computed from the
-//!    generated graph, never from the code under test.
+//!    drift either, though it is a different `Config` (P1b); any single semantic mutation
+//!    drifts exactly the reaching set (P2); and a re-adopted orphan drifts by exactly the
+//!    same oracle as a replaced service (P3) — each oracle computed from the generated
+//!    graph, never from the code under test.
 //!
 //! Axis 7 (the end-to-end `reload_now` lock) lives beside the reload wiring in
 //! [`crate::interactive`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use afkd_config::{semantically_eq, Config, ConfigLoader, MemoryLoader};
 
-use super::{reconcile, ConfigOfRecord};
+use super::{effective_def, reconcile, ConfigOfRecord, Reconcile};
 
 // --- Fixtures and the one assertion helper ----------------------------------
 
@@ -72,7 +76,7 @@ fn all_running(old: &Config) -> HashSet<String> {
 fn drift_at(old: &Config, new: &Config, running: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     let cor = ConfigOfRecord {
         config: old.clone(),
-        recipes: HashMap::new(),
+        ..Default::default()
     };
     let result = reconcile(&cor, new, running);
 
@@ -592,46 +596,123 @@ fn a_workflow_cycle_terminates_and_still_drifts() {
 
 // --- Axis 5: the run-state corners `drift` cannot reach ---------------------
 
+/// The Axis-5 subject: `a` stays put, `b` is the id that leaves and (usually) comes back.
+const AB: &str =
+    "service a { trigger none run { run_cmd \"x\" } }\nservice b { trigger none run { run_cmd \"y\" } }\n";
+/// `AB` with `b` removed — the config a reload orphans `b` with.
+const ONLY_A: &str = "service a { trigger none run { run_cmd \"x\" } }\n";
+
 #[test]
 fn an_orphaned_id_is_neither_changed_nor_stale() {
     // A removed-but-running id is `orphaned`. It is not in the new config, so it has no
-    // effective def to compare: it never lands in `changed`/`stale`.
+    // effective def to compare: it never lands in `changed`/`stale`. Its old def is
+    // stashed instead, so the reload that brings it back has a baseline to compare with.
     let old = ConfigOfRecord {
-        config: load_src("service a { trigger none run { run_cmd \"x\" } }\nservice b { trigger none run { run_cmd \"y\" } }\n"),
-        recipes: HashMap::new(),
+        config: load_src(AB),
+        ..Default::default()
     };
-    let new = load_src("service a { trigger none run { run_cmd \"x\" } }\n");
-    let r = reconcile(
-        &old,
-        &new,
-        &["a", "b"].iter().map(|s| s.to_string()).collect(),
-    );
+    let new = load_src(ONLY_A);
+    let r = reconcile(&old, &new, &running(&["a", "b"]));
     assert_eq!(r.orphaned, names(&["b"]));
     assert!(r.changed.is_empty() && r.stale.is_empty());
+    let b = old.config.services.iter().find(|s| s.name == "b").unwrap();
+    assert_eq!(
+        r.orphan_defs.get("b"),
+        Some(&effective_def(&old.config, b)),
+        "the orphan's def is stashed, as computed against the config it is leaving"
+    );
+}
+
+/// The running set for an Axis-5 row.
+fn running(names: &[&str]) -> HashSet<String> {
+    names.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Orphan `b` out of `old` and then reload `new`, both with `a` and `b` running: the two
+/// reconciles a cut-and-paste of a service block really performs. Returns the second one.
+///
+/// The orphan's stashed def is produced by the **first** reconcile, never hand-planted, so
+/// the rows below exercise the same stash the reload wiring carries.
+fn orphan_then_readd(old: &str, new: &str) -> Reconcile {
+    let cor = ConfigOfRecord {
+        config: load_src(old),
+        ..Default::default()
+    };
+    let orphaning = reconcile(&cor, &load_src(ONLY_A), &running(&["a", "b"]));
+    assert_eq!(orphaning.orphaned, names(&["b"]), "the fixture orphans `b`");
+
+    let cor = ConfigOfRecord {
+        config: load_src(ONLY_A),
+        orphan_defs: orphaning.orphan_defs,
+        ..Default::default()
+    };
+    let r = reconcile(&cor, &load_src(new), &running(&["a", "b"]));
+    assert_eq!(r.adopted, names(&["b"]), "the fixture re-adopts `b`");
+    assert!(
+        r.orphan_defs.is_empty(),
+        "adopting the orphan drops its stashed def"
+    );
+    // And `a` — a plain replaced id, pushed around the file — is never dragged along.
+    assert!(!r.changed.contains(&"a".to_string()));
+    assert!(!r.stale.contains(&"a".to_string()));
+    r
 }
 
 #[test]
-fn an_adopted_id_is_stale_even_under_a_formatting_only_rewrite() {
-    // Pinned residual (ADR-0028): an adopted id re-binds a running orphan whose old
-    // definition the config-of-record no longer retains, so there is nothing to compare
-    // against — it is stale unconditionally, span-blindness notwithstanding. A later
-    // change that reconstructs the orphan's def has to change this test on purpose.
-    let old = ConfigOfRecord {
-        config: load_src("service a { trigger none run { run_cmd \"x\" } }\n"),
-        recipes: HashMap::new(),
-    };
-    // `b` is running as an orphan; the reload re-adds it, byte-identical but for a comment.
-    let new = load_src("service a { trigger none run { run_cmd \"x\" } }\n# a note\nservice b { trigger none run { run_cmd \"y\" } }\n");
-    let r = reconcile(
-        &old,
-        &new,
-        &["a", "b"].iter().map(|s| s.to_string()).collect(),
+fn an_adopted_id_readded_verbatim_is_neither_changed_nor_stale() {
+    // The re-adopt is a *comparison* against the stashed def, not a presumption: a service
+    // block cut and pasted back — here landing under a fresh comment, two lines down — has
+    // drifted nothing, so it earns neither `changed` nor `stale`.
+    let r = orphan_then_readd(
+        AB,
+        "service a { trigger none run { run_cmd \"x\" } }\n# a note\nservice b { trigger none run { run_cmd \"y\" } }\n",
     );
-    assert_eq!(r.adopted, names(&["b"]));
-    assert_eq!(r.stale, names(&["b"]));
+    assert!(
+        r.changed.is_empty() && r.stale.is_empty(),
+        "a verbatim re-add drifted: changed={:?} stale={:?}",
+        r.changed,
+        r.stale
+    );
+}
+
+#[test]
+fn an_adopted_id_readded_with_an_edit_is_changed_and_stale() {
+    // It came back different: the running instance predates the edit, exactly as on the
+    // replaced path — `changed` because the definition differs, `stale` because the live
+    // instance would behave differently.
+    let r = orphan_then_readd(AB, &AB.replace("run_cmd \"y\"", "run_cmd \"EDITED\""));
     assert_eq!(r.changed, names(&["b"]));
-    // And `a` — a plain replaced id, pushed down two lines — is untouched.
-    assert!(!r.stale.contains(&"a".to_string()));
+    assert_eq!(r.stale, names(&["b"]));
+}
+
+#[test]
+fn an_adopted_id_readded_with_only_an_autostart_flip_is_changed_but_never_stale() {
+    // The `autostart` carve-out projects onto the adopt path unchanged: it is part of the
+    // effective def (`changed`) but initial-state-only, and the adopted instance is already
+    // running — restarting it would accomplish nothing (ADR-0028 amendment).
+    let r = orphan_then_readd(
+        AB,
+        "service a { trigger none run { run_cmd \"x\" } }\nservice b { autostart false; trigger none run { run_cmd \"y\" } }\n",
+    );
+    assert_eq!(r.changed, names(&["b"]));
+    assert!(r.stale.is_empty(), "an autostart flip is never stale");
+}
+
+#[test]
+fn an_adopted_id_with_no_stashed_def_is_conservatively_stale() {
+    // The fail-safe fallback: with no baseline to compare against — an orphan the current
+    // cor never stashed, which the reload wiring cannot produce but a future control that
+    // re-adopts a stopped orphan could — the running instance is presumed to predate the
+    // returning definition. A false positive costs a restart; a false negative silently
+    // runs an instance against an edited sandbox policy.
+    let old = ConfigOfRecord {
+        config: load_src(ONLY_A),
+        ..Default::default()
+    };
+    let r = reconcile(&old, &load_src(AB), &running(&["a", "b"]));
+    assert_eq!(r.adopted, names(&["b"]));
+    assert_eq!(r.changed, names(&["b"]));
+    assert_eq!(r.stale, names(&["b"]));
 }
 
 // --- Documented residuals: the status quo, pinned ---------------------------
@@ -2557,9 +2638,9 @@ mod style_axes {
 }
 
 mod props {
-    //! The proptest strategies over [`super::gen`], and the three properties P1a/P1b/P2.
+    //! The proptest strategies over [`super::gen`], and the four properties P1a/P1b/P2/P3.
 
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
 
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -2573,6 +2654,7 @@ mod props {
     use super::style_axes::{self, Bucket};
     use super::surface::{self, Cover};
     use super::{drift_between, drift_sets, load_files, load_src};
+    use super::{reconcile, ConfigOfRecord};
     use afkd_config::{semantically_eq, Config};
 
     /// A short lowercase word: a command's text, an agent's model. Deliberately never
@@ -3621,8 +3703,8 @@ mod props {
     // --- Negative controls ---------------------------------------------------
     //
     // A property that passes because its oracle is vacuous is worse than no property. So
-    // each of the two fixes this matrix was written to lock was **reverted, by hand, in the
-    // production code**, and the resulting red set recorded. Both reverts have since been
+    // each of the three fixes this matrix was written to lock was **reverted, by hand, in the
+    // production code**, and the resulting red set recorded. Every revert has since been
     // backed out; what follows is the log, not a switch.
     //
     // They are recorded here rather than wired as `#[ignore]`d tests because an `#[ignore]`d
@@ -3630,7 +3712,7 @@ mod props {
     // `cfg` flag that disables a correctness fix — would put a "break me" switch in
     // production code.
     //
-    // Reproduce either by applying the hunk to `effective_def` (`lib.rs`), running
+    // Reproduce any of them by applying the hunk to `lib.rs`, running
     // `cargo test -p afkd-app reconcile_matrix`, then `git checkout crates/app/src/lib.rs
     // crates/app/proptest-regressions/` — a failing property writes a regression seed.
     //
@@ -3677,9 +3759,26 @@ mod props {
     // definition below it. Making control 2 redden P1 alone would mean rendering P2's two
     // sides identically, which deletes the very thing P2 is for.
     //
-    // What the controls do establish is what a control is for: the two red sets are
-    // **distinct**, `{P2} ⊊ {P1a, P1b, P2}`. Each fix is load-bearing for a property the
-    // other revert leaves green, so neither passes on a vacuous oracle.
+    // **Control 3 — the orphan-def comparison.** Restore the presumption an adopted id used
+    // to carry, i.e. replace the loop over `adopted` in `reconcile` (`lib.rs`) with the two
+    // lines it grew out of:
+    //
+    // ```diff
+    // +    stale.extend(adopted.iter().cloned());
+    // +    changed.extend(adopted.iter().cloned());
+    // ```
+    //
+    // Observed red set: **`a_readopted_orphan_drifts_exactly_like_a_replaced_service` alone**
+    // among the properties, beside the two hand rows that ask the same question of one graph,
+    // `an_adopted_id_readded_verbatim_is_neither_changed_nor_stale` and
+    // `an_adopted_id_readded_with_only_an_autostart_flip_is_changed_but_never_stale`. P1a,
+    // P1b and P2 stay green: `drift_at` asserts the adopted corner is empty, so none of them
+    // can reach the code this revert breaks.
+    //
+    // What the controls do establish is what a control is for: the three red sets are
+    // **distinct**, and `{P3}` is disjoint from both `{P2}` and `{P1a, P1b, P2}`. Each fix is
+    // load-bearing for a property the other reverts leave green, so none passes on a vacuous
+    // oracle.
 
     proptest! {
         #![proptest_config(proptest_config())]
@@ -3746,6 +3845,78 @@ mod props {
             let (changed, stale) = drift_sets(&old, &new);
             prop_assert_eq!(changed, expected, "mutation: {:?}", mutation);
             prop_assert_eq!(stale, expected_stale, "mutation: {:?}", mutation);
+        }
+
+        /// **P3 — a re-adopted orphan drifts exactly like a replaced service.** The corner
+        /// [`drift_sets`] refuses to enter: a service is cut out of the config while it keeps
+        /// running (reload 1, which stashes its effective def), then pasted back (reload 2).
+        ///
+        /// Pasted back **verbatim** — under a different style, so the comparison is the
+        /// span-blind one — it drifts nothing. Pasted back with **any** of the 19 mutation
+        /// ops applied to the graph, it drifts by the *same oracle a replaced service obeys*:
+        /// `expect`/`expect_stale`, computed from the generated graph and never from
+        /// `effective_def`. So the adopt path inherits `autostart`'s carve-out, the sandbox
+        /// and workflow closures, and every op a future change adds to the alphabet.
+        ///
+        /// That is why no dedicated `Mutation` op is added for adopt: an op is a single edit
+        /// to one graph (`apply(&GenConfig) -> GenConfig`), while orphan-then-re-add is a
+        /// two-reload *sequence*. Drawing the whole alphabet through this property covers the
+        /// adopt path with every op at once, under the same compile-time `surface` contract.
+        ///
+        /// The service is removed from the **loaded `Config`**, not from the `GenConfig`:
+        /// `GenConfig` names services by vector index, so dropping one would rename its
+        /// successors and invalidate the oracle. Dropping a `Service` leaves every shared
+        /// definition, and every other service's closure, intact.
+        #[test]
+        fn a_readopted_orphan_drifts_exactly_like_a_replaced_service(
+            cfg in arb_config(),
+            s1 in arb_style(),
+            s2 in arb_style(),
+            mut mutation in arb_mutation(),
+            target in IDX,
+        ) {
+            mutation.normalize(&cfg);
+            let target = format!("sv{}", target % cfg.services.len());
+            let full = load_rendered(&render(&cfg, &s1));
+            let running: HashSet<String> = full.services.iter().map(|s| s.name.clone()).collect();
+            let mut without = full.clone();
+            without.services.retain(|s| s.name != target);
+
+            // Reload 1: the target leaves the config while it is still running.
+            let cor = ConfigOfRecord { config: full, ..Default::default() };
+            let orphaning = reconcile(&cor, &without, &running);
+            prop_assert_eq!(&orphaning.orphaned, &vec![target.clone()]);
+            prop_assert!(orphaning.orphan_defs.contains_key(&target), "the orphan's def is stashed");
+            let cor = ConfigOfRecord {
+                config: without,
+                orphan_defs: orphaning.orphan_defs,
+                ..Default::default()
+            };
+
+            // Reload 2a: the target comes back verbatim, restyled. Nothing drifted — neither
+            // the adopted id (against its stash) nor any of its neighbours (against the cor).
+            let verbatim = load_rendered(&render(&cfg, &s2));
+            let readopted = reconcile(&cor, &verbatim, &running);
+            prop_assert_eq!(&readopted.adopted, &vec![target.clone()]);
+            prop_assert!(readopted.changed.is_empty(), "a verbatim re-add changed {:?}", readopted.changed);
+            prop_assert!(readopted.stale.is_empty(), "a verbatim re-add staled {:?}", readopted.stale);
+            prop_assert!(readopted.orphan_defs.is_empty(), "the adopted id's stash entry is dropped");
+
+            // Reload 2b: the target comes back with one semantic edit somewhere in the graph.
+            // Whether the edit lands on the adopted service, on a neighbour, or on a shared
+            // definition the adopted service reaches transitively, the two oracles hold.
+            let edited = load_rendered(&render(&mutation.apply(&cfg), &s2));
+            let drifted = reconcile(&cor, &edited, &running);
+            prop_assert_eq!(&drifted.adopted, &vec![target.clone()]);
+            prop_assert!(drifted.orphan_defs.is_empty(), "the adopted id's stash entry is dropped");
+
+            let sorted = |mut v: Vec<String>| { v.sort(); v };
+            let mut expected = mutation.expect(&cfg);
+            expected.sort();
+            let mut expected_stale = mutation.expect_stale(&cfg);
+            expected_stale.sort();
+            prop_assert_eq!(sorted(drifted.changed), expected, "mutation: {:?}", mutation);
+            prop_assert_eq!(sorted(drifted.stale), expected_stale, "mutation: {:?}", mutation);
         }
     }
 }

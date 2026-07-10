@@ -175,7 +175,11 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
                     process_groups,
                     sink_for: &sink_for,
                     reporter: Arc::clone(&observer),
-                    cor: ConfigOfRecord { config, recipes },
+                    cor: ConfigOfRecord {
+                        config,
+                        recipes,
+                        ..Default::default()
+                    },
                     pending_restart: HashSet::new(),
                     pending_drop: HashSet::new(),
                 };
@@ -314,7 +318,7 @@ fn drive_shell(
                     service.clone(),
                     on_stop_edge(
                         service,
-                        &rs.cor,
+                        &mut rs.cor,
                         &mut rs.pending_restart,
                         &mut rs.pending_drop,
                     ),
@@ -616,12 +620,18 @@ enum EdgeAction {
 /// service finishes draining. A pending restart re-arms onto the **current** cor recipe
 /// (read at the edge, so a `Ctrl-R` that landed mid-drain is the one adopted); a pending
 /// drop removes the orphan's card. The sets are consumed (the deferral fires once).
+///
+/// The stop edge is also where an orphan's instance dies, so it is where the cor forgets
+/// that orphan's stashed effective def: nothing is left to adopt, and the next reload's
+/// baseline must not be a definition no instance is running any more. A non-orphan's stop
+/// edge (an `r` restart) removes nothing — only orphaned ids are ever stashed.
 fn on_stop_edge(
     name: &str,
-    cor: &ConfigOfRecord,
+    cor: &mut ConfigOfRecord,
     pending_restart: &mut HashSet<String>,
     pending_drop: &mut HashSet<String>,
 ) -> EdgeAction {
+    cor.orphan_defs.remove(name);
     if pending_restart.remove(name) {
         // Re-arm from the current config-of-record recipe (bound at the edge, not at the
         // keypress). A missing recipe (the service was removed mid-drain) drops through.
@@ -761,11 +771,11 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
                 );
             }
             for name in &result.stale {
-                // `reconcile` folds `adopted` into `stale`, but an adopted service is
-                // reported as *adopted* only — it carries no `*` (R2/C3). Skipping it here
-                // makes the displayed stale set exactly `stale − adopted`, the **running**
-                // subset of the summary's `changed` count (stopped drift counts but earns
-                // no `*`, so the two diverge in the stopped-drift case).
+                // An adopted service that really drifted while it was away *is* in `stale`,
+                // but it is reported as *adopted* only — it carries no `*` (R2/C3). Skipping
+                // it here makes the displayed stale set exactly `stale − adopted`, the
+                // **running** subset of the summary's `changed` count (stopped drift counts
+                // but earns no `*`, so the two diverge in the stopped-drift case).
                 if result.adopted.contains(name) {
                     continue;
                 }
@@ -793,10 +803,15 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             // Build the success summary before `new` is moved into the cor.
             let summary = reload_summary(&result);
 
-            // Swap the config-of-record and surface the outcome summary.
+            // Swap the config-of-record and surface the outcome summary. The reconcile's
+            // orphan-def stash rides along: it is the baseline every *later* reload compares
+            // a returning orphan against, and it is meaningless without the config it was
+            // computed from. Every early return above leaves the old cor — and so the old
+            // stash — untouched, which is right: nothing was orphaned or adopted.
             rs.cor = ConfigOfRecord {
                 config: new,
                 recipes,
+                orphan_defs: result.orphan_defs,
             };
             model.flash(summary, now);
         }
@@ -805,9 +820,11 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
 
 /// Build the success summary for a reload from its reconcile result (C1/C2): the locked
 /// sentence-case strings, no `~`/`+`/`-` anywhere. `changed` is the drifted-*replaced*
-/// subset, run-state-agnostic — `result.changed` minus the `adopted` it was extended with
-/// (the two sets are disjoint, so the subtraction is exact). It counts stopped drift too,
-/// so it is a superset of the displayed `*` count, which stays running-only.
+/// subset, run-state-agnostic — `result.changed` less the adopted ids, which the `adopted`
+/// count already spells. The two sets are **not** disjoint: `changed ∩ adopted` is exactly
+/// the orphans that drifted while they were away, so this is a set difference and not a
+/// subtraction. It counts stopped drift too, so it is a superset of the displayed `*`
+/// count, which stays running-only.
 ///
 /// - All four counts zero → `Config reloaded: no changes`.
 /// - Exactly one category non-zero → the noun is spelled: `Config reloaded: 3 services
@@ -820,7 +837,11 @@ fn reload_summary(result: &Reconcile) -> String {
     // `removed` counts outcomes, not mechanisms: both the still-running removed
     // (`orphaned`) and the not-running removed (`dropped`) fold into the one verb.
     let removed = result.orphaned.len() + result.dropped.len();
-    let changed = result.changed.len() - result.adopted.len();
+    let changed = result
+        .changed
+        .iter()
+        .filter(|name| !result.adopted.contains(name))
+        .count();
     let adopted = result.adopted.len();
 
     // The non-zero parts in fixed order, each `N <verb>` — the single source of order both
@@ -2414,7 +2435,11 @@ mod tests {
         (
             path,
             model,
-            ConfigOfRecord { config, recipes },
+            ConfigOfRecord {
+                config,
+                recipes,
+                ..Default::default()
+            },
             process_groups,
         )
     }
@@ -2463,6 +2488,8 @@ mod tests {
         // case is running, but the two are distinct fields.
         // `orphaned` and `dropped` are the two contributors to `removed`; the closure
         // takes both so cases can prove the summary counts their sum, not either alone.
+        // Every adopted id here drifted while it was away, so it lands in `changed` too —
+        // the overlap the summary has to subtract out.
         let recon =
             |added: usize, orphaned: usize, dropped: usize, changed: usize, adopted: usize| {
                 // drifted replaced + adopted, folded in the order the engine builds them.
@@ -2478,8 +2505,23 @@ mod tests {
                     adopted: (0..adopted).map(|i| format!("d{i}")).collect(),
                     stale: drifted.clone(),
                     changed: drifted,
+                    orphan_defs: HashMap::new(),
                 }
             };
+
+        // The other adopt shape: an orphan re-added verbatim is adopted and NOT changed, so
+        // `changed` is empty while `adopted` is not. The summary's changed count is a set
+        // difference for exactly this case — `changed.len() - adopted.len()` would underflow.
+        let verbatim_adopt = |added: usize| Reconcile {
+            added: (0..added).map(|i| format!("a{i}")).collect(),
+            replaced: vec![],
+            orphaned: vec![],
+            dropped: vec![],
+            adopted: vec!["d0".to_string()],
+            stale: vec![],
+            changed: vec![],
+            orphan_defs: HashMap::new(),
+        };
 
         let cases: &[(Reconcile, &str)] = &[
             (recon(0, 0, 0, 0, 0), "Config reloaded: no changes"),
@@ -2496,6 +2538,9 @@ mod tests {
                 "Config reloaded: 2 added, 1 removed, 1 changed",
             ),
             (recon(1, 0, 0, 0, 1), "Config reloaded: 1 added, 1 adopted"),
+            // A verbatim re-adopt, alone and beside an add: the adopted id is not `changed`.
+            (verbatim_adopt(0), "Config reloaded: 1 service adopted"),
+            (verbatim_adopt(1), "Config reloaded: 1 added, 1 adopted"),
         ];
         for (result, expected) in cases {
             let got = reload_summary(result);
@@ -3247,6 +3292,152 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
         assert_eq!(sigils, 1, "exactly one `*` is shown");
     }
 
+    /// The two configs the orphan-then-re-add wiring tests reload between: `b` leaves, then
+    /// returns byte-for-byte (`A_AND_B` again) or with an edited body (`A_AND_EDITED_B`).
+    const WIRING_A_AND_B: &str = r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "y" } }
+            "#;
+    const WIRING_ONLY_A: &str = r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            "#;
+    const WIRING_A_AND_EDITED_B: &str = r#"
+            service a { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "x" } }
+            service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "EDITED" } }
+            "#;
+
+    /// Reload `WIRING_A_AND_B` → `WIRING_ONLY_A` with both services running: `b` becomes a
+    /// real orphan and the cor stashes its effective def. The starting point of every
+    /// re-adopt test below — the orphan card is produced by the wiring, not injected.
+    fn orphaned_b(tag: &str, path: &Path, model: &mut DashboardModel, rs: &mut ReloadState<'_>) {
+        mark_running(model, &["a", "b"]);
+        std::fs::write(path, WIRING_ONLY_A).unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(rs, model, Some(&sender));
+        assert!(
+            model.cards.iter().find(|c| c.name == "b").unwrap().orphan,
+            "{tag}: the removed running service is orphaned"
+        );
+        assert_eq!(
+            rs.cor.orphan_defs.keys().collect::<Vec<_>>(),
+            vec!["b"],
+            "{tag}: the orphan's def is stashed on the cor"
+        );
+    }
+
+    /// `reload_setup` plus the `ReloadState` every reload test wraps it in.
+    fn reload_state<'p>(
+        path: &'p Path,
+        cor: ConfigOfRecord,
+        groups: Arc<ChildProcessGroups>,
+        sink_for: SinkFor<'p>,
+    ) -> ReloadState<'p> {
+        ReloadState {
+            config_path: path,
+            process_groups: groups,
+            sink_for,
+            reporter: Arc::new(afkd_engine::report::NoopReporter),
+            cor,
+            pending_restart: HashSet::new(),
+            pending_drop: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn an_orphan_re_added_verbatim_is_adopted_and_drops_the_stash() {
+        // The whole stash lifecycle, end to end through the reload wiring: the reload that
+        // orphans `b` stashes its def (`orphaned_b`), and the reload that pastes the block
+        // back verbatim adopts `b`, finds no drift, and consumes the entry.
+        //
+        // This is also the reload that would **panic** on a `changed.len() - adopted.len()`
+        // summary: with `b` adopted and nothing changed, the subtraction underflows.
+        let (path, mut model, cor, groups) = reload_setup("reload-readd-verbatim", WIRING_A_AND_B);
+        let make_sink = test_sink;
+        let mut rs = reload_state(&path, cor, groups, &make_sink);
+        orphaned_b("verbatim", &path, &mut model, &mut rs);
+
+        std::fs::write(&path, WIRING_A_AND_B).unwrap();
+        let (sender, rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        let b = model.cards.iter().find(|c| c.name == "b").expect("b stays");
+        assert!(!b.orphan, "the returning id is adopted → orphan cleared");
+        assert!(!b.stale, "a verbatim re-add drifted nothing");
+        assert_eq!(
+            classify(&rx),
+            (0, 0, 0),
+            "an adopted id sends no Insert/Start"
+        );
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a successful reload flashes");
+        assert_eq!(flash, "Config reloaded: 1 service adopted", "got {flash:?}");
+        assert!(
+            rs.cor.orphan_defs.is_empty(),
+            "the stashed def is dropped once it has been adopted"
+        );
+    }
+
+    #[test]
+    fn an_orphan_re_added_with_an_edit_is_reported_exactly_as_a_verbatim_one() {
+        // C3, restated now that the two cases are distinguishable *inside* reconcile: an
+        // adopted id is reported as adopted and nothing else. Making the sigil meaningful
+        // here is a semantics change.
+        let (path, mut model, cor, groups) = reload_setup("reload-readd-edited", WIRING_A_AND_B);
+        let make_sink = test_sink;
+        let mut rs = reload_state(&path, cor, groups, &make_sink);
+        orphaned_b("edited", &path, &mut model, &mut rs);
+
+        std::fs::write(&path, WIRING_A_AND_EDITED_B).unwrap();
+        let (sender, _rx) = control_channel();
+        reload_now(&mut rs, &mut model, Some(&sender));
+
+        let b = model.cards.iter().find(|c| c.name == "b").expect("b stays");
+        assert!(!b.orphan, "the returning id is adopted");
+        assert!(!b.stale, "an adopted service carries no sigil (C3)");
+        let flash = model
+            .flash_message(Instant::now())
+            .expect("a successful reload flashes");
+        assert_eq!(flash, "Config reloaded: 1 service adopted", "got {flash:?}");
+        assert!(rs.cor.orphan_defs.is_empty(), "adopting drops the stash");
+    }
+
+    #[test]
+    fn a_stop_edge_forgets_the_dead_instances_stashed_def() {
+        // The eager half of the prune: the orphan's instance drains and dies, so nothing is
+        // left to adopt and the stashed baseline goes with it. A stop edge for any *other*
+        // service leaves the stash alone — only orphaned ids are ever stashed.
+        let (path, mut model, cor, groups) = reload_setup("reload-stash-stop-edge", WIRING_A_AND_B);
+        let make_sink = test_sink;
+        let mut rs = reload_state(&path, cor, groups, &make_sink);
+        orphaned_b("stop-edge", &path, &mut model, &mut rs);
+
+        let action = on_stop_edge(
+            "a",
+            &mut rs.cor,
+            &mut rs.pending_restart,
+            &mut rs.pending_drop,
+        );
+        assert!(matches!(action, EdgeAction::None), "no deferral for `a`");
+        assert_eq!(
+            rs.cor.orphan_defs.keys().collect::<Vec<_>>(),
+            vec!["b"],
+            "a non-orphan's stop edge forgets nothing"
+        );
+
+        let action = on_stop_edge(
+            "b",
+            &mut rs.cor,
+            &mut rs.pending_restart,
+            &mut rs.pending_drop,
+        );
+        assert!(matches!(action, EdgeAction::None), "no deferral for `b`");
+        assert!(
+            rs.cor.orphan_defs.is_empty(),
+            "the dead orphan's stashed def is forgotten at the stop edge"
+        );
+    }
+
     #[test]
     fn reload_marks_stale_via_a_shared_agent_edit() {
         let (path, mut model, cor, groups) = reload_setup(
@@ -3364,7 +3555,12 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
         reload_now(&mut rs, &mut model, Some(&reload_sender));
 
         // Now the stop edge fires: it re-arms from the current cor recipe.
-        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        let action = on_stop_edge(
+            "a",
+            &mut rs.cor,
+            &mut rs.pending_restart,
+            &mut rs.pending_drop,
+        );
         match action {
             EdgeAction::StartFrom(recipe) => assert_eq!(recipe.name, "a"),
             _ => panic!("a pending restart must yield StartFrom at the edge"),
@@ -3400,7 +3596,12 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
         assert_eq!(classify(&rx), (0, 0, 1), "an orphan restart sends one Stop");
         assert!(rs.pending_drop.contains("a"));
         // At the edge the card is dropped and NO Start is sent.
-        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        let action = on_stop_edge(
+            "a",
+            &mut rs.cor,
+            &mut rs.pending_restart,
+            &mut rs.pending_drop,
+        );
         assert!(matches!(action, EdgeAction::DropCard));
         apply_edge_action("a".into(), action, &mut model, Some(&sender));
         assert!(
@@ -3511,7 +3712,12 @@ service b { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "
 
         // The engine's `Stopped` finally lands: the stop edge consumes the pending restart
         // exactly once and re-arms onto the current cor recipe.
-        let action = on_stop_edge("a", &rs.cor, &mut rs.pending_restart, &mut rs.pending_drop);
+        let action = on_stop_edge(
+            "a",
+            &mut rs.cor,
+            &mut rs.pending_restart,
+            &mut rs.pending_drop,
+        );
         assert!(
             matches!(action, EdgeAction::StartFrom(_)),
             "a pending restart yields StartFrom at the edge",
