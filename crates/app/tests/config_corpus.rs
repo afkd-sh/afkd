@@ -365,6 +365,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::EmptySandbox { .. } => "EmptySandbox",
         ConfigError::DuplicateConst { .. } => "DuplicateConst",
         ConfigError::UndefinedConst { .. } => "UndefinedConst",
+        ConfigError::UndefinedEnv { .. } => "UndefinedEnv",
         ConfigError::ConstCycle { .. } => "ConstCycle",
         ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
         ConfigError::ConstMissingValue { .. } => "ConstMissingValue",

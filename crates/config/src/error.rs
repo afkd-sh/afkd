@@ -599,6 +599,18 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// A `@{env:NAME}` reference named an environment variable that is unset or
+    /// empty (ADR-0056). A hard load error, never an empty interpolation: the
+    /// reference exists to carry credentials, and a silently-empty credential
+    /// authenticates as nobody at the first poll instead of failing at `validate`.
+    #[error("environment variable `{name}` is not set (line {line})")]
+    UndefinedEnv {
+        /// The variable name written inside `@{env:…}`.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+    },
+
     /// A set of `const`s reference each other (or one references itself) with no
     /// fixpoint (ADR-0051). Reported once — naming the cycle members — rather
     /// than looping forever. Raised by [`crate::consts`].
@@ -798,6 +810,7 @@ impl ConfigError {
                 second_line: line, ..
             }
             | ConfigError::UndefinedConst { line, .. }
+            | ConfigError::UndefinedEnv { line, .. }
             | ConfigError::ConstCycle { line, .. }
             | ConfigError::ConstNotScalar { line, .. }
             | ConfigError::ConstMissingValue { line, .. }
@@ -960,6 +973,9 @@ impl ConfigError {
                 second_line,
             } => format!("const `{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UndefinedConst { name, .. } => format!("undefined const `{name}`"),
+            ConfigError::UndefinedEnv { name, .. } => {
+                format!("environment variable `{name}` is not set")
+            }
             ConfigError::ConstCycle { names, .. } => {
                 format!("const cycle: {}", names.join(" -> "))
             }
@@ -1096,6 +1112,9 @@ impl ConfigError {
                 .to_string(),
             ConfigError::DuplicateConst { .. } => "rename or remove one".to_string(),
             ConfigError::UndefinedConst { .. } => did_you_mean(),
+            ConfigError::UndefinedEnv { name, .. } => {
+                format!("export `{name}`, or run afkd under e.g. `sops exec-env`")
+            }
             ConfigError::ConstCycle { .. } => "break the loop".to_string(),
             ConfigError::ConstNotScalar { .. } => {
                 "splice a list with a bare `@NAME` in a list position".to_string()

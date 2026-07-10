@@ -27,6 +27,16 @@
 //! resulting atoms are re-parsed by the same downstream typed reader, so "type
 //! preserved" falls out for free — there is no typed const store.
 //!
+//! One reference names the environment rather than a const: `@{env:NAME}`
+//! (ADR-0056). It resolves through the injected [`EnvLookup`], never `std::env`
+//! directly, so the pass stays a pure function of the tree plus one declared
+//! input. An unset **or empty** variable is a [`ConfigError::UndefinedEnv`], not
+//! an empty interpolation — a credential that failed to load must fault at
+//! `validate`, not authenticate as nobody at the first poll. There is no
+//! `$VAR` form and there will not be: `$` in a config value belongs to the shell
+//! that runs a `run_cmd` and to the agent that reads a `prompt`, both of which
+//! expand it long after this pass has finished.
+//!
 //! Two entry points share the core, mirroring [`crate::resolve`]'s two load
 //! paths: [`resolve`] (first fault, the run path) and [`resolve_collecting`]
 //! (gather all, behind `validate`). Both mutate the tree in place; the run path
@@ -36,6 +46,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::env::EnvLookup;
 use crate::error::ConfigError;
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::RawConfig;
@@ -47,8 +58,8 @@ use crate::suggest;
 /// run path). Phase order — duplicate → cycle → undefined/not-scalar — is the
 /// discovery order [`resolve_collecting`] appends in, so the first collected
 /// finding is the first fault a short-circuiting walk would hit.
-pub(crate) fn resolve(raw: &mut RawConfig) -> Result<(), ConfigError> {
-    match resolve_collecting(raw).into_iter().next() {
+pub(crate) fn resolve(raw: &mut RawConfig, env: &dyn EnvLookup) -> Result<(), ConfigError> {
+    match resolve_collecting(raw, env).into_iter().next() {
         Some(finding) => Err(finding.error),
         None => Ok(()),
     }
@@ -58,7 +69,7 @@ pub(crate) fn resolve(raw: &mut RawConfig) -> Result<(), ConfigError> {
 /// [`Finding`] located at the file the reference (or const) lives in. Best-effort:
 /// an unresolved reference is left literal so the walk continues and the semantic
 /// pass can co-report its own findings.
-pub(crate) fn resolve_collecting(raw: &mut RawConfig) -> Vec<Finding> {
+pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Vec<Finding> {
     let mut errors: Vec<Finding> = Vec::new();
 
     // Phase 1: collect + dedup.
@@ -67,12 +78,13 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig) -> Vec<Finding> {
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
 
     // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
-    let (resolved, cyclic) = resolve_defs(&defs, &names, &mut errors);
+    let (resolved, cyclic) = resolve_defs(&defs, &names, env, &mut errors);
 
     // Phase 3: substitute the merged tree.
     let mut resolver = MapResolver {
         resolved: &resolved,
         cyclic: &cyclic,
+        env,
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
 
@@ -135,6 +147,7 @@ fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, C
 fn resolve_defs(
     defs: &HashMap<String, ConstDef>,
     names: &[&str],
+    env: &dyn EnvLookup,
     errors: &mut Vec<Finding>,
 ) -> (HashMap<String, Vec<String>>, HashSet<String>) {
     let mut resolver = DefResolver {
@@ -142,6 +155,7 @@ fn resolve_defs(
         resolved: HashMap::new(),
         stack: Vec::new(),
         cyclic: HashSet::new(),
+        env,
     };
     // Resolving is memoized and order-independent, so simply touching every name
     // fully populates the map (a name a later const depends on resolves on demand).
@@ -151,14 +165,36 @@ fn resolve_defs(
     (resolver.resolved, resolver.cyclic)
 }
 
+/// The `@{env:…}` prefix marking a reference to the environment rather than to a
+/// const. A const name may not contain `:` (the grammar's `expect_name`), so the
+/// two namespaces cannot collide.
+const ENV_PREFIX: &str = "env:";
+
 /// The outcome of looking a const name up during substitution.
 enum Lookup {
     /// The name resolves to these `@`-free atoms.
     Found(Vec<String>),
     /// No const of this name exists.
     Undefined,
+    /// An `@{env:NAME}` reference whose variable is unset or empty. Distinct from
+    /// [`Lookup::Undefined`] so the fault names the environment, not a typo'd const.
+    UndefinedEnv(String),
     /// The name is part of an already-reported reference cycle.
     Cycle,
+}
+
+/// Resolve `name` as an environment reference when it carries the [`ENV_PREFIX`].
+/// Returns `None` for a plain const name, leaving the caller's own lookup to run.
+///
+/// The value is a **scalar** always: an environment variable is one string, never
+/// an atom list, so `@{env:X}` interpolates and a bare `@env:X` is not even a
+/// whole-atom reference (`as_ref_name` rejects the `:`).
+fn env_lookup(name: &str, env: &dyn EnvLookup) -> Option<Lookup> {
+    let var = name.strip_prefix(ENV_PREFIX)?;
+    Some(match env.get(var) {
+        Some(value) => Lookup::Found(vec![value]),
+        None => Lookup::UndefinedEnv(var.to_string()),
+    })
 }
 
 /// The lookup seam the substitution primitives call to resolve a referenced
@@ -176,10 +212,14 @@ trait Resolver {
 struct MapResolver<'a> {
     resolved: &'a HashMap<String, Vec<String>>,
     cyclic: &'a HashSet<String>,
+    env: &'a dyn EnvLookup,
 }
 
 impl Resolver for MapResolver<'_> {
     fn lookup(&mut self, name: &str, _names: &[&str], _errors: &mut Vec<Finding>) -> Lookup {
+        if let Some(found) = env_lookup(name, self.env) {
+            return found;
+        }
         if self.cyclic.contains(name) {
             return Lookup::Cycle;
         }
@@ -200,6 +240,7 @@ struct DefResolver<'a> {
     stack: Vec<String>,
     /// Names found to be part of a cycle (reported once, then left literal).
     cyclic: HashSet<String>,
+    env: &'a dyn EnvLookup,
 }
 
 impl DefResolver<'_> {
@@ -207,6 +248,11 @@ impl DefResolver<'_> {
     /// already on the resolution stack closes a [`ConfigError::ConstCycle`] naming
     /// every member from the first occurrence onward.
     fn ensure(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+        // An env reference is a leaf: it names no const, so it can neither be
+        // memoized under a const name nor take part in a cycle. Answer it first.
+        if let Some(found) = env_lookup(name, self.env) {
+            return found;
+        }
         if let Some(atoms) = self.resolved.get(name) {
             return Lookup::Found(atoms.clone());
         }
@@ -278,6 +324,10 @@ fn splice_atoms(
                     errors.push(undefined_finding(name, names, site));
                     out.push(atom.clone()); // literal survival (best-effort)
                 }
+                Lookup::UndefinedEnv(var) => {
+                    errors.push(undefined_env_finding(&var, site));
+                    out.push(atom.clone());
+                }
                 Lookup::Cycle => out.push(atom.clone()),
             },
             None => out.push(interpolate(atom, resolver, names, site, errors)),
@@ -327,6 +377,7 @@ fn subst_scalar(
             }
             Lookup::Found(_) => errors.push(not_scalar_finding(name, site)),
             Lookup::Undefined => errors.push(undefined_finding(name, names, site)),
+            Lookup::UndefinedEnv(var) => errors.push(undefined_env_finding(&var, site)),
             Lookup::Cycle => {}
         }
         return;
@@ -379,6 +430,10 @@ fn interpolate(
                             errors.push(undefined_finding(&name, names, site));
                             push_literal_ref(&mut out, &name);
                         }
+                        Lookup::UndefinedEnv(var) => {
+                            errors.push(undefined_env_finding(&var, site));
+                            push_literal_ref(&mut out, &name);
+                        }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
                     }
                     i += 2 + rel + 1; // past the closing `}`
@@ -429,6 +484,19 @@ fn undefined_finding(name: &str, names: &[&str], site: &Site) -> Finding {
             name: name.to_string(),
             line: site.line,
             suggestion: suggest::nearest(name, names),
+        },
+    }
+}
+
+/// A finding for an `@{env:NAME}` whose variable is unset or empty. No
+/// did-you-mean: the candidate set would be the process environment, which is not
+/// ours to enumerate into a diagnostic.
+fn undefined_env_finding(var: &str, site: &Site) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::UndefinedEnv {
+            name: var.to_string(),
+            line: site.line,
         },
     }
 }
@@ -723,6 +791,20 @@ mod tests {
             .load_collecting()
     }
 
+    /// Load a single in-memory main file against a **pinned** environment, so the
+    /// test never depends on what the runner happened to export.
+    fn load_env(src: &str, vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let env: std::collections::HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .env(env)
+            .load()
+    }
+
     /// The first finding matching `pred`, or a panic naming the outcome.
     fn find(o: &LoadOutcome, pred: impl Fn(&ConfigError) -> bool) -> &Finding {
         o.errors
@@ -739,6 +821,160 @@ mod tests {
             .opt_scalar(key)
             .unwrap_or_else(|| panic!("no scalar `{key}`"))
             .to_string()
+    }
+
+    // --- @{env:NAME} environment references (ADR-0056) -------------------------
+
+    #[test]
+    fn an_env_reference_interpolates_into_a_settings_value() {
+        // The motivating case: a forge token named at its use site, never written down.
+        let cfg = load_env(
+            "service s { trigger gitea { repo \"a/b\"; token \"@{env:MY_GITEA_TOKEN}\" } \
+             run { run_cmd \"true\" } }",
+            &[("MY_GITEA_TOKEN", "pat-abc123")],
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "token"), "pat-abc123");
+    }
+
+    #[test]
+    fn different_services_can_name_different_variables() {
+        // Why this is a use-site reference and not one baked-in variable name: two
+        // services, two tokens, no coupling to a magic name in the gitea crate.
+        let cfg = load_env(
+            "service one { trigger gitea { repo \"o/1\"; token \"@{env:TOK_ONE}\" } \
+               run { run_cmd \"true\" } }\n\
+             service two { trigger gitea { repo \"o/2\"; token \"@{env:TOK_TWO}\" } \
+               run { run_cmd \"true\" } }",
+            &[("TOK_ONE", "first"), ("TOK_TWO", "second")],
+        )
+        .unwrap();
+        let tok = |i: usize| {
+            cfg.services[i]
+                .trigger
+                .settings
+                .opt_scalar("token")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            (tok(0), tok(1)),
+            ("first".to_string(), "second".to_string())
+        );
+    }
+
+    #[test]
+    fn an_unset_variable_is_a_hard_fault_not_an_empty_string() {
+        // The whole point: a missing credential fails at load, naming the variable.
+        // It must never interpolate to "" and authenticate as nobody at first poll.
+        let err = load_env(
+            "service s { trigger gitea { repo \"a/b\"; token \"@{env:ABSENT_TOKEN}\" } \
+             run { run_cmd \"true\" } }",
+            &[],
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UndefinedEnv { name, .. } => assert_eq!(name, "ABSENT_TOKEN"),
+            other => panic!("expected UndefinedEnv, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_variable_is_treated_as_unset() {
+        // `export TOK=` is the same mistake as forgetting to export it at all.
+        let err = load_env(
+            "service s { trigger gitea { repo \"a/b\"; token \"@{env:EMPTY_TOKEN}\" } \
+             run { run_cmd \"true\" } }",
+            &[("EMPTY_TOKEN", "")],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::UndefinedEnv { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn an_env_reference_composes_with_consts_and_surrounding_text() {
+        // `@{env:…}` is an ordinary interpolation: it may sit inside a const, and it
+        // may be glued to literal text and to other references.
+        let cfg = load_env(
+            "const HOST \"git.example.com\"\n\
+             const URL \"https://@{env:USER}@@{HOST}\"\n\
+             service s { trigger gitea { repo \"a/b\"; token \"t\"; base_url \"@{URL}\" } \
+             run { run_cmd \"true\" } }",
+            &[("USER", "bot")],
+        )
+        .unwrap();
+        // `@@{` is the escape for a literal `@{`, so HOST is NOT substituted here —
+        // the const's text is `https://bot@{HOST}` after the env interpolation.
+        assert_eq!(trigger_scalar(&cfg, "base_url"), "https://bot@{HOST}");
+    }
+
+    #[test]
+    fn an_env_reference_resolves_inside_a_const_definition() {
+        let cfg = load_env(
+            "const TOKEN \"@{env:MY_TOK}\"\n\
+             service s { trigger gitea { repo \"a/b\"; token \"@{TOKEN}\" } \
+             run { run_cmd \"true\" } }",
+            &[("MY_TOK", "via-const")],
+        )
+        .unwrap();
+        assert_eq!(trigger_scalar(&cfg, "token"), "via-const");
+    }
+
+    #[test]
+    fn a_dollar_variable_is_never_touched_by_this_pass() {
+        // The regression lock behind choosing `@{env:…}` over `$VAR`. `$AFKD_SCRATCH_DIR`
+        // does not exist at config-load time — it is minted per run — and `$TOK` in a
+        // run_cmd belongs to the shell, which expands it AFTER run_cmd narrates the
+        // command. Both must survive this pass byte-for-byte.
+        let cfg = load_env(
+            "service s { trigger interval { every 1h } \
+             run { run_cmd \"test -f $AFKD_SCRATCH_DIR/ok && curl -H $TOK\" } }",
+            &[],
+        )
+        .unwrap();
+        let Step::RunCmd { cmd, .. } = &cfg.services[0].on_trigger[0] else {
+            panic!(
+                "expected a run_cmd, got {:?}",
+                cfg.services[0].on_trigger[0]
+            );
+        };
+        assert_eq!(cmd, "test -f $AFKD_SCRATCH_DIR/ok && curl -H $TOK");
+    }
+
+    #[test]
+    fn an_env_reference_works_in_a_step_operand_and_a_sandbox_path() {
+        // Every stringly-typed leaf the const pass walks accepts it — there is no
+        // per-key allowlist. A sandbox bind path is the sharpest case: it must be
+        // absolute by the time bwrap sees it.
+        let cfg = load_env(
+            "sandbox box { network none; read_write \"@{env:WORKSPACE}/repo\" }\n\
+             service s { sandbox box; work_dir \"@{env:WORKSPACE}\"; \
+             trigger interval { every 1h } run { run_cmd \"true\" } }",
+            &[("WORKSPACE", "/srv/work")],
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].root.to_string_lossy(), "/srv/work");
+        assert!(
+            format!("{:?}", cfg.sandboxes[0]).contains("/srv/work/repo"),
+            "sandbox path should be expanded: {:?}",
+            cfg.sandboxes[0]
+        );
+    }
+
+    #[test]
+    fn an_unset_variable_reported_in_collecting_mode_names_the_variable() {
+        let outcome = ConfigLoader::builder()
+            .loader(MemoryLoader::new().with(
+                "afkd.conf",
+                "service s { trigger gitea { repo \"a/b\"; token \"@{env:NOPE}\" } \
+                 run { run_cmd \"true\" } }",
+            ))
+            .root("afkd.conf")
+            .env(std::collections::HashMap::new())
+            .load_collecting();
+        let f = find(&outcome, |e| matches!(e, ConfigError::UndefinedEnv { .. }));
+        assert!(f.error.card_message().contains("NOPE"), "{:?}", f.error);
+        assert!(f.error.fix_note().contains("NOPE"), "{:?}", f.error);
     }
 
     // --- @NAME scalar, type preserved -----------------------------------------

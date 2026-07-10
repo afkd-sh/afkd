@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::env::{EnvLookup, ProcessEnv};
 use crate::error::ConfigError;
 use crate::grammar::{self, Item};
 use crate::lexer::lex;
@@ -36,6 +37,7 @@ impl ConfigLoader {
             loader: None,
             root: None,
             max_depth: DEFAULT_MAX_DEPTH,
+            env: None,
         }
     }
 }
@@ -46,6 +48,7 @@ pub struct ConfigLoaderBuilder {
     loader: Option<Box<dyn SourceLoader>>,
     root: Option<PathBuf>,
     max_depth: usize,
+    env: Option<Box<dyn EnvLookup>>,
 }
 
 impl ConfigLoaderBuilder {
@@ -65,6 +68,14 @@ impl ConfigLoaderBuilder {
     /// Cap include nesting depth.
     pub fn max_depth(mut self, depth: usize) -> Self {
         self.max_depth = depth;
+        self
+    }
+
+    /// Resolve `@{env:NAME}` references against `env` instead of the live process
+    /// environment (ADR-0056). A `HashMap<String, String>` is an [`EnvLookup`], so
+    /// a test can pin a config's meaning to an explicit set of names.
+    pub fn env(mut self, env: impl EnvLookup + 'static) -> Self {
+        self.env = Some(Box::new(env));
         self
     }
 
@@ -95,6 +106,11 @@ impl ConfigLoaderBuilder {
             Some(boxed) => boxed.as_ref(),
             None => &fs,
         };
+        let process_env = ProcessEnv;
+        let env: &dyn EnvLookup = match &self.env {
+            Some(boxed) => boxed.as_ref(),
+            None => &process_env,
+        };
         let root = self.root.unwrap_or_else(|| PathBuf::from("afkd.conf"));
 
         let mut walk = Walk {
@@ -107,7 +123,7 @@ impl ConfigLoaderBuilder {
         // Resolve `const` references across the merged tree (ADR-0051) before the
         // semantic pass lowers it — the first-`Err` path returns the first const
         // fault (duplicate → cycle → undefined/not-scalar) before `validate` runs.
-        crate::consts::resolve(&mut walk.raw)?;
+        crate::consts::resolve(&mut walk.raw, env)?;
         validate::validate(walk.raw)
     }
 
@@ -128,6 +144,11 @@ impl ConfigLoaderBuilder {
         let loader: &dyn SourceLoader = match &self.loader {
             Some(boxed) => boxed.as_ref(),
             None => &fs,
+        };
+        let process_env = ProcessEnv;
+        let env: &dyn EnvLookup = match &self.env {
+            Some(boxed) => boxed.as_ref(),
+            None => &process_env,
         };
         let root = self.root.unwrap_or_else(|| PathBuf::from("afkd.conf"));
 
@@ -161,7 +182,7 @@ impl ConfigLoaderBuilder {
         // unresolved reference is left literal so the semantic pass still runs and
         // co-reports its own findings alongside the const ones.
         walk.errors
-            .extend(crate::consts::resolve_collecting(&mut walk.raw));
+            .extend(crate::consts::resolve_collecting(&mut walk.raw, env));
 
         // Append the semantic findings after the parse ones (source order: parse then
         // semantic). The config lowers only when BOTH phases were clean.

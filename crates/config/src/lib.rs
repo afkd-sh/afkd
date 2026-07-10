@@ -42,6 +42,7 @@ pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
 
 mod consts;
 mod cursor;
+mod env;
 mod error;
 mod grammar;
 mod lexer;
@@ -57,6 +58,7 @@ mod triggers;
 mod validate;
 mod warning;
 
+pub use env::{EnvLookup, ProcessEnv};
 pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
