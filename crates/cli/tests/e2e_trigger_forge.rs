@@ -412,6 +412,11 @@ fn gitea_in_worktree_ask_parks_the_issue() {
 const OURS: &str = "5f0000010000000000000001";
 const RIVAL: &str = "5f0000000000000000000002";
 
+/// The served card's `shortLink` — the id in its `trello.com/c/<…>` URL. Every run
+/// namespace is named from this, never from the card's `id` (`CARD` here); the two
+/// are deliberately distinct so a regression that names from the id cannot pass.
+const SHORT_LINK: &str = "9Ywonlbz";
+
 /// The base config for a trello-triggered service rooted at `dir`, pointing the
 /// factory's client at the loopback `forge` via the new `base_url` seam. The
 /// `board` URL's `/b/BID/` segment is what `derive_board_id` reduces to `BID`.
@@ -464,7 +469,7 @@ fn trello_forge_reread(reread_body: &str) -> Loopback {
         )
         .get(
             "/lists/L1/cards",
-            r#"[{"id":"CARD","name":"Fix","desc":"do it"}]"#,
+            &format!(r#"[{{"id":"CARD","name":"Fix","desc":"do it","shortLink":"{SHORT_LINK}"}}]"#),
         )
         .post(
             "/cards/CARD/actions/comments",
@@ -574,6 +579,109 @@ fn trello_lost_claim_releases_and_does_not_fire() {
     assert!(
         !dir.path().join(DONE).exists(),
         "a lost claim never fires, so the marker stays absent"
+    );
+}
+
+/// Naming: every namespace a claimed card mints is named from the card's **short
+/// link** (the id in its `trello.com/c/<…>` URL), never from the internal
+/// `id` (`CARD`) — while `TRELLO_CARD_ID`, the handle the API and the agent skills key
+/// on, keeps carrying that canonical id.
+///
+/// The run name is minted once, at one site, and feeds several namespaces. Observed here
+/// through the real binary:
+///   - the per-run scratch dir `<root>/.afkd/runs/worker/<stamp>-card-9Ywonlbz-1/`,
+///   - its `run.log` (the dir the log sits in *is* the name),
+///   - the `RunToken`, read back as the branch `in_worktree` cuts — the run itself
+///     reports it, via `git rev-parse` inside the copy, into the real checkout.
+///
+/// And the other half of the split, which must *not* follow the name:
+///   - `$TRELLO_CARD_ID` in the run environment, which stays the canonical card `id`.
+///
+/// Needs a git repo for `in_worktree` to cut a copy from `HEAD`; skips loudly when
+/// `git` is absent, like `e2e_worktree`. Spawns directly with a generous budget for
+/// the same fixed ~10 s claim settle as `trello_poll_claims_an_eligible_card_and_runs_it`.
+#[test]
+fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
+    if !git_available() {
+        eprintln!("SKIP e2e_trigger_forge: `git` not found on PATH (the afkd-trello naming unit tests remain the proof).");
+        return;
+    }
+    let forge = trello_forge_won();
+    let dir = dir_with_config("placeholder");
+    let root = dir.path().display().to_string();
+    // The worktree copy is the cwd inside the block, so the branch it reports is
+    // redirected back out to the real checkout by absolute path.
+    let body = format!(
+        r#"if run_cmd "test ! -f done.marker" {{
+             run_cmd "echo $TRELLO_CARD_ID > card-id.txt"
+             in_worktree HEAD {{ run_cmd "git rev-parse --abbrev-ref HEAD > {root}/branch.txt" }}
+             run_cmd "touch done.marker"
+           }}"#
+    );
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        trello_config(dir.path(), &forge, "", &body),
+    )
+    .expect("write trello config");
+    git_init_repo(dir.path());
+
+    let (child, pty) = spawn_run(dir.path());
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(20));
+    pty.write_all(b"q");
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        fired,
+        "the won claim never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The env keeps the canonical card id; the names do not.
+    assert_eq!(read_trimmed(dir.path(), "card-id.txt"), "CARD");
+
+    // The worktree branch `afkd/run/<token>`, as the run itself saw it.
+    let branch = read_trimmed(dir.path(), "branch.txt");
+    let expected_suffix = format!("-card-{SHORT_LINK}-1");
+    assert!(
+        branch.starts_with("afkd/run/") && branch.ends_with(&expected_suffix),
+        "the worktree branch is named from the short link, got {branch:?}"
+    );
+    assert!(
+        !branch.contains("card-CARD"),
+        "the worktree branch must not be named from the internal card id: {branch:?}"
+    );
+
+    // The scratch dir the token also names, holding the attempt's `run.log`.
+    let logs = run_logs(dir.path(), "worker");
+    assert!(
+        !logs.is_empty(),
+        "the claimed attempt left no `run.log` under `.afkd/runs/worker/`"
+    );
+    // Existential, never positional: the trigger keeps polling, so a later attempt may
+    // have minted a run dir of its own (its guarded body does no work).
+    let names: Vec<String> = logs
+        .iter()
+        .map(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .expect("`run.log` sits inside an attempt dir")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with(&expected_suffix)),
+        "no attempt dir is named from the short link: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.contains("card-CARD")),
+        "an attempt dir was named from the internal card id: {names:?}"
+    );
+    // The branch and the scratch dir come from the one `RunToken`, so they agree.
+    assert!(
+        names.iter().any(|n| branch == format!("afkd/run/{n}")),
+        "branch {branch:?} names the same run as one of the attempt dirs {names:?}"
     );
 }
 

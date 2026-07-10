@@ -411,12 +411,13 @@ impl TrelloTrigger {
         n: u32,
     ) -> Signal {
         // Mint the §5 run name (`…-card-<id>-<attempt>`) once, shared by the dir and the
-        // run token; the card id is slugified for a filesystem-safe path component.
+        // run token; the card's short link — the id in its URL, not the internal one — is
+        // slugified for a filesystem-safe path component.
         let name = run_name(
             self.naming_clock.now_local(),
             &RunKind::Unit {
                 kind: RUN_KIND,
-                id: sanitize(&card.id),
+                id: sanitize(&card.short_link),
                 attempt: n,
             },
             |candidate| self.scratch_root.join(candidate).exists(),
@@ -1087,6 +1088,7 @@ mod tests {
     fn task_text_is_title_or_title_blank_line_body() {
         let titled = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "  ".into(),
             checklists: Vec::new(),
@@ -1095,6 +1097,7 @@ mod tests {
         assert_eq!(task_text(&titled), "Fix");
         let full = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1358,6 +1361,7 @@ mod tests {
     fn brief_text_appends_feedback_after_description() {
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1422,6 +1426,7 @@ mod tests {
         // exact literal from `brief_text_appends_feedback_after_description`).
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1453,6 +1458,7 @@ mod tests {
         // heading. The "new" set is exactly `feedback_comments`.
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1488,6 +1494,7 @@ mod tests {
         // `**human:** …`, so the back-and-forth reads coherently.
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1524,6 +1531,7 @@ mod tests {
         // Claim/attempt/ran control markers are bookkeeping, never shown.
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1587,6 +1595,7 @@ mod tests {
         // comment as new, and none of the raw markers.
         let card = Card {
             id: "1".into(),
+            short_link: "sl-1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -1865,6 +1874,7 @@ mod tests {
         Unit {
             card: Card {
                 id: id.into(),
+                short_link: format!("sl-{id}"),
                 title: "T".into(),
                 description: "B".into(),
                 checklists: Vec::new(),
@@ -2074,6 +2084,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -2090,10 +2101,17 @@ mod tests {
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
             "Fix\n\ndo x"
         );
-        // Credentials + card id + scratch location reach the run environment.
+        // The two halves of the split: the run environment carries the canonical card
+        // id (the one the API and the agent skills key on), while the run's name — and
+        // so its scratch dir — carries the short link.
         assert_eq!(
             base.extra_env.get(ENV_CARD_ID).map(String::as_str),
             Some("card1")
+        );
+        let dir_name = base.scratch_dir.file_name().unwrap().to_str().unwrap();
+        assert!(
+            dir_name.contains("-card-sl-card1-"),
+            "scratch dir {dir_name} is named from the short link"
         );
         assert_eq!(
             base.extra_env.get(ENV_API_KEY).map(String::as_str),
@@ -2119,6 +2137,14 @@ mod tests {
     fn a_run_mints_the_grammar_name_and_its_run_log() {
         // ADR-0050 §3/§5: a card attempt mints `<yymmdd>-<hhmmss>-card-<id>-<attempt>`
         // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a sibling).
+        // The `<id>` segment is the card's SHORT LINK — the id in its `trello.com/c/<…>`
+        // URL — not the internal 24-hex id.
+        //
+        // That name is also the `RunToken` asserted below — the sole input to
+        // `afkd_system::worktree::branch_for`/`dir_for`, so it names the branch an
+        // `in_worktree` run cuts. The end-to-end witness for that fourth consumer is
+        // `trello_names_run_dir_and_worktree_branch_from_the_short_link`
+        // (`crates/cli/tests/e2e_trigger_forge.rs`), which cuts a real git branch.
         let tmp = TempDir::new().unwrap();
         let scratch_root = tmp.path().join("scratch");
         std::fs::create_dir_all(&scratch_root).unwrap();
@@ -2147,7 +2173,8 @@ mod tests {
         .with_run_log(Some(Arc::clone(&tee)));
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
-            id: "6a4dd5de".into(),
+            id: "6a4dd5de1234abcd5678ef90".into(),
+            short_link: "9Ywonlbz".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -2156,7 +2183,7 @@ mod tests {
 
         trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
 
-        let dir = scratch_root.join("260708-065212-card-6a4dd5de-1");
+        let dir = scratch_root.join("260708-065212-card-9Ywonlbz-1");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
         assert!(
             dir.join("run.log").is_file(),
@@ -2164,9 +2191,17 @@ mod tests {
         );
         // The log is no longer a sibling of the run dir.
         assert!(!scratch_root
-            .join("260708-065212-card-6a4dd5de-1.log")
+            .join("260708-065212-card-9Ywonlbz-1.log")
+            .exists());
+        // Nothing is ever named from the internal 24-hex id.
+        assert!(!scratch_root
+            .join("260708-065212-card-6a4dd5de1234abcd5678ef90-1")
             .exists());
         assert_eq!(runner.seen()[0].scratch_dir, dir);
+        assert_eq!(
+            runner.seen()[0].run_token.as_str(),
+            "260708-065212-card-9Ywonlbz-1"
+        );
     }
 
     #[test]
@@ -2178,6 +2213,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix".into(),
             description: "do x".into(),
             checklists: Vec::new(),
@@ -2354,6 +2390,7 @@ mod tests {
         h.board.add_list("Review");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2387,6 +2424,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Ship it".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2410,6 +2448,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Old card".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2433,6 +2472,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2456,6 +2496,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2481,6 +2522,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "Fix the bug".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2511,6 +2553,7 @@ mod tests {
         h.board.fail("add member");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2546,6 +2589,7 @@ mod tests {
         h.board.fail("move card");
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),
@@ -2597,6 +2641,7 @@ mod tests {
         let unit = Unit {
             card: Card {
                 id: "card1".into(),
+                short_link: "sl-card1".into(),
                 title: "Ship it".into(),
                 description: "B".into(),
                 checklists: Vec::new(),
@@ -2757,6 +2802,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let card = Card {
             id: "card1".into(),
+            short_link: "sl-card1".into(),
             title: "T".into(),
             description: "B".into(),
             checklists: Vec::new(),

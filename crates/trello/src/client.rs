@@ -503,6 +503,10 @@ pub fn parse_created_id(stage: &'static str, body: &str) -> Result<String, Board
 }
 
 /// Parse a list's `cards` array into [`Card`]s (`name` → title, `desc` → body).
+///
+/// `shortLink` arrives for free in Trello's default card fields (the `list_cards`
+/// fetch passes no `fields=`). A missing, non-string, or empty one falls back to
+/// the card's `id`, so [`Card::short_link`] is always a usable name component.
 pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
     let value = decode(stage, body)?;
     let array = value
@@ -511,8 +515,14 @@ pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardEr
     Ok(array
         .iter()
         .filter_map(|c| {
+            let id = c.get("id")?.as_str()?.to_string();
             Some(Card {
-                id: c.get("id")?.as_str()?.to_string(),
+                short_link: c
+                    .get("shortLink")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| id.clone(), str::to_string),
+                id,
                 title: c.get("name")?.as_str().unwrap_or("").to_string(),
                 description: c
                     .get("desc")
@@ -1668,12 +1678,30 @@ mod tests {
     }
 
     #[test]
+    fn parse_cards_lifts_short_link() {
+        // `shortLink` becomes `Card.short_link` — the handle a run is named after.
+        // A key that is absent, empty, or not a string falls back to the card's `id`,
+        // so the naming site never has to defend against an empty path component.
+        let body = r#"[{"id":"c1","name":"Linked","shortLink":"9Ywonlbz"},
+                       {"id":"c2","name":"Absent"},
+                       {"id":"c3","name":"Empty","shortLink":""},
+                       {"id":"c4","name":"Junk","shortLink":7}]"#;
+        let cards = parse_cards("list cards", body).unwrap();
+        assert_eq!(cards[0].short_link, "9Ywonlbz");
+        assert_eq!(cards[1].short_link, "c2");
+        assert_eq!(cards[2].short_link, "c3");
+        assert_eq!(cards[3].short_link, "c4");
+    }
+
+    #[test]
     fn list_cards_sends_no_fields_param() {
         // The regression lock behind the intake gate costing nothing: `list_cards`
         // passes no `fields=`, so Trello returns its DEFAULT card fields — which
-        // include `idMembers`. Narrowing the fetch with a `fields=` param for some
-        // future need would silently drop `idMembers` and make `require_member`
-        // match no card at all, so the two params it does send are pinned too.
+        // include `idMembers` and `shortLink`. Narrowing the fetch with a `fields=`
+        // param for some future need would silently drop `idMembers` and make
+        // `require_member` match no card at all, and drop `shortLink` so every run
+        // fell back to being named from the internal id; so the two params it does
+        // send are pinned too.
         let stub = Stub::serve(ok_json("[]"));
         let client = stub.client("k", "t");
         client.list_cards("L9").unwrap();

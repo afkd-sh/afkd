@@ -21,7 +21,8 @@ pub enum RunKind {
     Unit {
         /// The per-trigger constant label (`issue`/`pr`/`mr`/`card`).
         kind: &'static str,
-        /// The issue/pr/mr number or the trello card id.
+        /// The issue/pr/mr number, or the trello card's short link (the id in its
+        /// `trello.com/c/<shortLink>` URL, not the internal 24-hex one).
         id: String,
         /// The 1-based retry counter within one claim.
         attempt: u32,
@@ -125,11 +126,11 @@ mod tests {
                 at(6, 52, 12, 0),
                 &RunKind::Unit {
                     kind: "card",
-                    id: "6a4dd5de".into(),
+                    id: "9Ywonlbz".into(),
                     attempt: 1
                 }
             ),
-            "260708-065212-card-6a4dd5de-1"
+            "260708-065212-card-9Ywonlbz-1"
         );
         // A second attempt lands its 1-based counter in the attempt slot.
         assert_eq!(
@@ -164,11 +165,11 @@ mod tests {
                 at(6, 52, 12, 503),
                 &RunKind::Unit {
                     kind: "card",
-                    id: "6a4dd5de".into(),
+                    id: "9Ywonlbz".into(),
                     attempt: 1
                 }
             ),
-            "260708-065212-503-card-6a4dd5de-1"
+            "260708-065212-503-card-9Ywonlbz-1"
         );
     }
 

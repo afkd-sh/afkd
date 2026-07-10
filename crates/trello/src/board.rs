@@ -23,6 +23,10 @@ use crate::settings::{ListPosition, MemberRef};
 pub struct Card {
     /// The card's stable identity on the board.
     pub id: String,
+    /// The id from the card's URL (`trello.com/c/<shortLink>`): the human-facing
+    /// handle a run is named after. [`parse_cards`](crate::client::parse_cards)
+    /// falls back to `id` when the board supplies none, so this is never empty.
+    pub short_link: String,
     /// The card's short title (the first line of the task text).
     pub title: String,
     /// The card's longer description (the task-text body; empty when absent).
@@ -509,6 +513,8 @@ mod mock {
                 .filter_map(|id| {
                     cards.get(id).filter(|c| !c.archived).map(|c| Card {
                         id: id.clone(),
+                        // Mirrors the parser's fallback: a mock card's short link is its id.
+                        short_link: id.clone(),
                         title: c.title.clone(),
                         description: c.description.clone(),
                         checklists: c.checklists.clone(),
