@@ -1017,3 +1017,156 @@ fn narrow_terminal_hides_the_runs_and_errors_columns() {
         "graceful quit exits 0"
     );
 }
+
+/// The per-service **log view** (ADR-0027), observed on a real terminal: pressing `l` on
+/// the selected row flips the dashboard into the log view — a titled `afkd › svc …` pane
+/// with the log-view key legend (`[f] follow`, `scroll`, `top/bot`) in its footer, chrome
+/// the list never shows. A second `l` toggles back to the list (whose `Service` column
+/// header the log view lacks). This drives `shell.rs::draw_log` / `render_log` and the
+/// `is_log_view` redraw dispatch — plus `interactive.rs`'s `LogToggle` intent path — end
+/// to end, where before only the pure `log_view` layer was unit-tested.
+#[test]
+fn interactive_log_view_opens_and_renders_the_service_log() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    // Arm the row first (the list is up, `svc` selected at row 0) so the `l` lands on a
+    // rendered, selected service rather than racing the first frame.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `l` opens the log view: its footer legend (`[f] follow`) is unique to this pane, and
+    // the title bar reads `afkd › svc`. An unfired service has an empty log, but the pane
+    // chrome renders regardless.
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("[f] follow")),
+        "the log view never rendered its `afkd › svc` title + `[f] follow` footer; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // `l` again toggles back to the list — the `Service` column header returns and the
+    // log-view footer is gone.
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Service")
+            && !s.contains("[f] follow")),
+        "the log view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
+/// The per-service **info/detail view** (ADR-0030), observed on a real terminal: pressing
+/// `i` on the selected row flips the dashboard into the detail pane — the labelled rows
+/// (`Total run time`, `Diagnostics (swallowed)`) that only this view surfaces, under an
+/// `afkd › svc` title. A second `i` toggles back to the list. This drives
+/// `shell.rs::draw_info` / `render_info` and the `is_info_view` dispatch — plus
+/// `interactive.rs`'s `InfoToggle` intent path — end to end.
+#[test]
+fn interactive_info_view_opens_and_renders_the_service_detail() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `i` opens the info view: `Total run time` + `Diagnostics (swallowed)` are detail rows
+    // the list never renders.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("Total run time")
+            && s.contains("Diagnostics (swallowed)")),
+        "the info view never rendered its detail rows; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `i` again toggles back to the list.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s.contains("Service")
+            && !s.contains("Total run time")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(out.status.code(), Some(0), "graceful quit exits 0");
+}
+
+/// A config that **builds to Refused** (ADR-0011 §5): a service declares an `in_sandbox`
+/// scope but no confinement backend is available, so the run is refused *before it
+/// starts* rather than run unconfined. The child is spawned with a `PATH` that excludes
+/// `bwrap`, so `bwrap_available()` is false and `build_first` returns `FirstBuild::Refused`.
+/// The dashboard pins the refusal flash (there is no live supervisor to drain, so the
+/// header sits `Stopped`), and `q` exits **failure (1)** — proving the refusal short-circuit
+/// (`interactive.rs`'s `FirstBuild::Refused` arm, the `handle.is_none()` return, and the
+/// `Outcome::Failure` map) end to end, not merely at unit level.
+#[test]
+fn interactive_refused_config_shows_the_refusal_and_quits_failure() {
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none }
+        service refused_svc {
+          trigger interval { every 1h }
+          on_trigger { in_sandbox locked { run_cmd "true" } }
+        }
+        "#,
+    );
+
+    // An empty dir as the whole `PATH`: the binary is spawned by absolute path (so it still
+    // launches), but `bwrap` resolves nowhere, forcing the fail-closed refusal.
+    let empty_path = tempfile::TempDir::new().expect("tempdir for an empty PATH");
+    let tui = spawn_captured_with_env(
+        dir.path(),
+        &["-i"],
+        &[("PATH", &empty_path.path().display().to_string())],
+    );
+
+    // The refusal is pinned to the footer flash; its opening clause is stable and short
+    // enough to survive the 100-col frame.
+    assert!(
+        tui.wait_until(RENDER_BUDGET, |s| s
+            .contains("sandbox isolation required but unavailable")),
+        "the refusal flash never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `q` exits at once (no supervisor to drain) with the failure code — a refused config
+    // never runs.
+    tui.send(b"q");
+    let out = tui.wait_exit(RENDER_BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a refused config quits failure (1); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -1788,6 +1788,98 @@ mod http_tests {
         let _ = stub.captured();
     }
 
+    /// A reply that promises more body bytes (`Content-Length`) than it sends, then closes
+    /// the socket: reading it to a string hits a premature EOF. Drives the `body` decode
+    /// arm the ordinary `ok_json` shape (an exact length) never reaches.
+    fn truncated_body() -> String {
+        // Declare 64 body bytes but send only one, then the stub thread drops the stream
+        // (EOF). `into_string()` reads to the promised length, sees the socket close early,
+        // and returns an `io::Error` — mapped to `GiteaError::Decode`.
+        "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nContent-Type: application/json\r\n\r\n{"
+            .to_string()
+    }
+
+    /// A bare `500` with no body — a forge fault mid-request, distinct from the `404`
+    /// eligibility miss above. Drives the `?`-propagation early-return of the three
+    /// GET-then-parse methods (`label_id`/`list_issue_comments`/`list_pull_reviews`).
+    fn server_error() -> &'static str {
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+    }
+
+    #[test]
+    fn a_truncated_body_maps_to_a_decode_error() {
+        // `body` reads the response text BEFORE any parse, so the premature EOF surfaces as
+        // `Decode` tagged with the request's stage — not a `Status`/`Transport`.
+        let stub = Stub::serve(truncated_body());
+        let client = stub.client("t");
+        let err = client.current_user().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Decode {
+                    stage: "current user",
+                    ..
+                }
+            ),
+            "a truncated body must map to a staged Decode error, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn label_id_propagates_a_forge_error() {
+        let stub = Stub::serve(server_error());
+        let client = stub.client("t");
+        let err = client.label_id(&repo(), "afkd/claimed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Status {
+                    stage: "list labels",
+                    status: 500
+                }
+            ),
+            "a 500 on the labels GET must propagate out of label_id, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn list_issue_comments_propagates_a_forge_error() {
+        let stub = Stub::serve(server_error());
+        let client = stub.client("t");
+        let err = client.list_issue_comments(&repo(), 5).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Status {
+                    stage: "list comments",
+                    status: 500
+                }
+            ),
+            "a 500 on the comments GET must propagate out of list_issue_comments, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn list_pull_reviews_propagates_a_forge_error() {
+        let stub = Stub::serve(server_error());
+        let client = stub.client("t");
+        let err = client.list_pull_reviews(&repo(), 5).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Status {
+                    stage: "list reviews",
+                    status: 500
+                }
+            ),
+            "a 500 on the reviews GET must propagate out of list_pull_reviews, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
     #[test]
     fn transport_error_reason_never_carries_the_token() {
         // A transport failure must not fold the token into the logged error. Point

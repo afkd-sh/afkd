@@ -1364,6 +1364,24 @@ mod parse_tests {
     }
 
     #[test]
+    fn parse_issues_reads_a_bare_string_label() {
+        // GitHub's REST issues carry labels as `{ "name": … }` objects, but
+        // `value_to_label_name` also accepts a bare string (the shape some search/expand
+        // responses use); a label that is neither is dropped rather than faulting the parse.
+        let body = r#"[
+            {"number":4,"title":"Fix","body":"do it","state":"open",
+             "labels":["afkd/ready", 7],
+             "assignees":[]}
+        ]"#;
+        let issues = parse_issues("list issues", body).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert!(
+            issues[0].has_label("afkd/ready"),
+            "a bare-string label resolves to its own text"
+        );
+    }
+
+    #[test]
     fn parse_pulls_reads_head_branch_and_author() {
         let body = r#"[{"number":12,"title":"PR","body":"","head":{"ref":"feature/x"},
                         "user":{"login":"bot"}}]"#;
@@ -1763,6 +1781,80 @@ mod http_tests {
                 status: 404
             }
         ));
+        let _ = stub.captured();
+    }
+
+    /// A reply that promises more body bytes (`Content-Length`) than it sends, then closes
+    /// the socket: reading it to a string hits a premature EOF. Drives the `body` decode
+    /// arm the ordinary `ok_json` shape (an exact length) never reaches.
+    fn truncated_body() -> String {
+        // Declare 64 body bytes but send only one, then the stub thread drops the stream
+        // (EOF). `into_string()` reads to the promised length, sees the socket close early,
+        // and returns an `io::Error` — mapped to `GithubError::Decode`.
+        "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nContent-Type: application/json\r\n\r\n{"
+            .to_string()
+    }
+
+    /// A bare `500` with no body — a forge fault mid-request, distinct from the `404`
+    /// eligibility miss above. Drives the `?`-propagation early-return of the two
+    /// GET-then-parse methods (`list_issue_comments`/`list_pull_reviews`).
+    fn server_error() -> &'static str {
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+    }
+
+    #[test]
+    fn a_truncated_body_maps_to_a_decode_error() {
+        // `body` reads the response text BEFORE any parse, so the premature EOF surfaces as
+        // `Decode` tagged with the request's stage — not a `Status`/`Transport`.
+        let stub = Stub::serve(truncated_body());
+        let client = stub.client("t");
+        let err = client.current_user().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GithubError::Decode {
+                    stage: "current user",
+                    ..
+                }
+            ),
+            "a truncated body must map to a staged Decode error, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn list_issue_comments_propagates_a_forge_error() {
+        let stub = Stub::serve(server_error());
+        let client = stub.client("t");
+        let err = client.list_issue_comments(&repo(), 5).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GithubError::Status {
+                    stage: "list comments",
+                    status: 500
+                }
+            ),
+            "a 500 on the comments GET must propagate out of list_issue_comments, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn list_pull_reviews_propagates_a_forge_error() {
+        let stub = Stub::serve(server_error());
+        let client = stub.client("t");
+        let err = client.list_pull_reviews(&repo(), 5).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GithubError::Status {
+                    stage: "list reviews",
+                    status: 500
+                }
+            ),
+            "a 500 on the reviews GET must propagate out of list_pull_reviews, got {err:?}"
+        );
         let _ = stub.captured();
     }
 
