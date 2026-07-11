@@ -301,13 +301,13 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 
 **Exit codes:** `0` success · `1` failure (config, bootstrap, or runtime) ·
 `2` usage error · `3` host not ready (`doctor`) · `75` clean restart requested
-(`afkd_quit_and_restart` drained; `EX_TEMPFAIL` — bring it back up) ·
+(`afkd_quit_and_restart` drained; `EX_TEMPFAIL`, bring it back up) ·
 `130` forced shutdown.
 
 ### Run on a server
 
-A bare `afkd` is already headless — no TTY, structured logs to stdout, signal
-handled: **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
+A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
+handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
 the config. A per-home lock (`~/.afkd/afkd.lock`, pid-stamped) refuses a second
 instance; `afkd status` prints what it's doing from `~/.afkd/afkd.status.json`.
 

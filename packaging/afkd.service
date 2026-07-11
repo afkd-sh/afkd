@@ -1,69 +1,39 @@
-# afkd — systemd service (reference template).
-#
-# This is a template, not a drop-in: copy it to /etc/systemd/system/afkd.service
-# and edit the marked lines for your host. It encodes afkd's process contract
-# (restart-exit code, SIGHUP reload, drain-before-kill) so you don't have to
-# reverse-engineer it — keep it in sync with the binary when you upgrade.
-#
-#   sudo useradd --system --create-home --home-dir /var/lib/afkd afkd
-#   sudo cp packaging/afkd.service /etc/systemd/system/afkd.service
-#   # edit User=/EnvironmentFile= below, drop your config at ~afkd/.afkd/afkd.conf
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now afkd
-#
-# Observe:  journalctl -u afkd -f -o cat | jq .   (with LOG_FORMAT=json below)
-# Reload:   sudo systemctl reload afkd            (SIGHUP → hot config reload)
-# Status:   sudo -u afkd afkd status
+# Reference template. Copy to /etc/systemd/system/afkd.service, edit the marked
+# lines, then: systemctl daemon-reload && systemctl enable --now afkd
+# Reload config: systemctl reload afkd    Logs: journalctl -u afkd -f -o cat | jq .
 
 [Unit]
-Description=afkd — self-running AI agent supervisor
+Description=afkd, self-running AI agent supervisor
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 
-# --- edit these for your host ---------------------------------------------
+# Edit for your host. HOME holds .afkd/; put secrets (API keys, tokens) in the
+# EnvironmentFile, not the committed config.
 User=afkd
 Group=afkd
-# HOME must point at the dir that holds .afkd/ (config, lock, status, journal).
 Environment=HOME=/var/lib/afkd
-# API keys / forge tokens go here — NOT in the committed config. 0600, owned by User=.
 EnvironmentFile=-/etc/afkd/afkd.env
-# --------------------------------------------------------------------------
 
-# Structured logs to stdout; journald captures them. Drop this for the
-# human-readable console format.
-Environment=AFKD_LOG_FORMAT=json
-ExecStart=/usr/local/bin/afkd --log-format ${AFKD_LOG_FORMAT}
-
-# SIGHUP → hot-reload the config (ADR-0028 cold reload). `systemctl reload afkd`.
+ExecStart=/usr/local/bin/afkd --log-format json
 ExecReload=/bin/kill -HUP $MAINPID
 
-# afkd exits 75 (EX_TEMPFAIL) after a clean `afkd_quit_and_restart` drain —
-# treat that as "come back up", but let a real crash back off normally.
+# Exit 75 is a clean restart request; respawn it, back off real crashes.
 Restart=on-failure
 RestartForceExitStatus=75
 RestartSec=2
 
-# SIGTERM starts a graceful drain: in-flight agents finish before exit. Give
-# them room — a long agent turn can run minutes. Raise if your agents run long;
-# after this, systemd SIGKILLs.
-KillSignal=SIGTERM
+# SIGTERM drains in-flight agents; raise if yours run long.
 TimeoutStopSec=300
 
-# --- hardening / containment ----------------------------------------------
-# afkd already confines each *agent* via bwrap; these cap the *supervisor*.
-# Loosen anything that breaks your workflows (e.g. ReadWritePaths for work_dirs).
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=false
 ReadWritePaths=/var/lib/afkd
 PrivateTmp=true
-# Stop a runaway agent fan-out from eating the box (tune to your hardware).
 # MemoryMax=8G
 # CPUQuota=400%
-# TasksMax=512
 
 [Install]
 WantedBy=multi-user.target
