@@ -1030,23 +1030,37 @@ fn strip_marker(text: &str) -> &str {
 }
 
 /// The human-feedback delta to deliver this run: comments posted strictly after
-/// the newest prior `[afkd-ran]` watermark, with afkd's own comments dropped
-/// (control markers **and** the agent's own `[afkd-note]` replies, so a reply
-/// from round N never re-enters round N+1 as fresh feedback), returned
-/// oldest-first so a multi-comment review thread reads chronologically in the
-/// brief (the real board returns comment actions newest-first). With no prior
-/// watermark, all human comments are kept (first run).
+/// the run's boundary, with afkd's own comments dropped (control markers **and**
+/// the agent's own `[afkd-note]` replies, so a reply from round N never re-enters
+/// round N+1 as fresh feedback), returned oldest-first so a multi-comment review
+/// thread reads chronologically in the brief (the real board returns comment
+/// actions newest-first).
+///
+/// The boundary is two-tier. When a prior `[afkd-ran]` watermark exists it wins
+/// (the dev path's during-run-straggler pin). When it does not — the
+/// `discuss_with` grooming path posts no `[afkd-ran]`, and a groomed card
+/// promoted to the dev list has none yet either — the boundary falls back to
+/// afkd's newest `[afkd-note]`, so a groomed thread's settled Q&A reads as
+/// earlier conversation and only what a human added after afkd's last note is
+/// new. The fallback is note-only on purpose: the claim/attempt **control
+/// markers** (including *this* run's own claim, already posted and read back into
+/// `comments` by the time this is called) are per-run bookkeeping and must not
+/// move the line — anchoring to them would mask every real human comment. With
+/// neither a watermark nor a note, all human comments are kept (true first sight).
 ///
 /// Driven solely by `Comment.posted_at` and marker identity — no local clock.
-/// Correctness of "exclude this run's own marker" is structural: this is called
-/// at claim time, before the run posts its own `[afkd-ran]` at release, so the
-/// run's own marker is never present in `comments` here.
 fn feedback_comments(comments: &[Comment]) -> Vec<Comment> {
-    let watermark = watermark_of(comments);
+    let boundary = watermark_of(comments).or_else(|| {
+        comments
+            .iter()
+            .filter(|c| is_note(&c.text))
+            .map(|c| c.posted_at)
+            .max()
+    });
     let mut kept: Vec<Comment> = comments
         .iter()
         .filter(|c| !is_afkd(&c.text))
-        .filter(|c| watermark.is_none_or(|w| c.posted_at > w))
+        .filter(|c| boundary.is_none_or(|b| c.posted_at > b))
         .cloned()
         .collect();
     kept.sort_by_key(|c| c.posted_at);
@@ -1512,6 +1526,92 @@ mod tests {
         let fb = feedback_comments(&comments);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["first note", "second note"]);
+    }
+
+    #[test]
+    fn feedback_no_watermark_measures_from_last_note() {
+        // A groomed card carries an `[afkd-note]` but no `[afkd-ran]` (the
+        // `discuss_with` path posts none). With no watermark the boundary falls
+        // back to afkd's newest note, so the human comment before the note is
+        // earlier conversation and only the one after it is new.
+        let comments = [
+            comment("h1", "initial ask", 100),
+            note("n1", "here is my read", 150),
+            comment("h2", "actually reconsider X", 300),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["actually reconsider X"]);
+    }
+
+    #[test]
+    fn feedback_control_markers_do_not_move_no_watermark_boundary() {
+        // With no watermark the boundary is afkd's newest NOTE,
+        // never a control marker. The dev service posts its claim before reading
+        // the thread back, so this run's own claim sits in `comments` at delta
+        // time; anchoring the boundary to it (the naive `is_afkd`-max) would push
+        // the line past every real comment and mask them all. The note (150), not
+        // the claim (1000), is the line, so the post-note human is still new.
+        let comments = [
+            comment("h1", "grooming question", 100),
+            note("n1", "grooming answer", 150),
+            comment("h2", "promoted, one tweak", 200),
+            comment("claim1", &claim_text("me"), 1000),
+        ];
+        let fb = feedback_comments(&comments);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["promoted, one tweak"]);
+
+        // Usual promoted case: nothing added after the last grooming note, so the
+        // delta is empty — no flood of settled Q&A, even with the fresh claim.
+        let settled = [
+            comment("h1", "grooming question", 100),
+            note("n1", "grooming answer", 150),
+            comment("claim1", &claim_text("me"), 1000),
+        ];
+        assert!(feedback_comments(&settled).is_empty());
+    }
+
+    #[test]
+    fn brief_no_watermark_puts_grooming_qa_in_earlier() {
+        // A groomed-then-promoted card (a human ask, an
+        // afkd note, this run's claim, then one post-note human) with no
+        // `[afkd-ran]`. The grooming Q&A renders under `## Earlier conversation`
+        // and only the post-note human under `## New comments`.
+        let card = Card {
+            id: "1".into(),
+            short_link: "sl-1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+        };
+        let comments = [
+            comment("h1", "please use approach B", 100),
+            note("n1", "sounds good, going with B", 150),
+            comment("claim1", &claim_text("me"), 180),
+            comment("h2", "one more thing before you start", 200),
+        ];
+        let brief = brief_text(&card, &comments);
+        let earlier = brief
+            .find("## Earlier conversation")
+            .expect("prior heading");
+        let new = brief.find("## New comments").expect("new heading");
+        assert!(earlier < new, "earlier precedes new: {brief:?}");
+        // The grooming Q&A (human ask + afkd note) is earlier conversation.
+        let ask_at = brief.find("please use approach B").expect("ask shown");
+        let note_at = brief.find("sounds good, going with B").expect("note shown");
+        assert!(
+            earlier < ask_at && ask_at < new && earlier < note_at && note_at < new,
+            "grooming Q&A is earlier: {brief:?}"
+        );
+        // Only the post-note human is new.
+        let fresh_at = brief
+            .find("one more thing before you start")
+            .expect("post-note human shown");
+        assert!(new < fresh_at, "post-note human is new: {brief:?}");
+        // The claim control marker is bookkeeping, never rendered.
+        assert!(!brief.contains(CLAIM_MARKER), "no claim marker: {brief:?}");
     }
 
     #[test]
