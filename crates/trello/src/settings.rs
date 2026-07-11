@@ -119,6 +119,11 @@ pub struct BoardConfig {
     /// head of `pick_from`. Unset (the default) claims the head card and resolves
     /// nothing.
     pub require_member: Option<MemberRef>,
+    /// The label intake gate: the label mirror of [`require_member`](Self::require_member).
+    /// When set, only cards carrying a label whose **name** exactly equals this are
+    /// eligible to claim; unset (the default) applies no label filter. Composes with
+    /// `require_member` (both must hold) and `discuss_with`.
+    pub require_label: Option<String>,
     /// The comment-driven grooming gate: when set, a card is claimed only if its
     /// tail — the comments after afkd's own last comment — carries a comment from an
     /// allowed author. Unset (the default) leaves the claim path byte-for-byte as it
@@ -151,6 +156,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("token", &redact(&self.token))
             .field("pick_from", &self.pick_from)
             .field("require_member", &self.require_member)
+            .field("require_label", &self.require_label)
             .field("discuss_with", &self.discuss_with)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
@@ -170,6 +176,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "token",
     "pick_from",
     "require_member",
+    "require_label",
     "discuss_with",
     "max_attempts",
     "poll_interval",
@@ -217,6 +224,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .unwrap_or_default()
             .to_string(),
         require_member: parse_require_member(settings)?,
+        require_label: parse_require_label(settings)?,
         discuss_with: parse_discuss_with(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
@@ -366,6 +374,19 @@ fn parse_require_member(settings: &SettingsTree) -> Result<Option<MemberRef>, Se
         return Ok(None);
     }
     Ok(Some(member_ref(settings.scalar("require_member")?)))
+}
+
+/// Parse the optional `require_label` intake gate: the label mirror of
+/// [`parse_require_member`]. An absent key is `None` (no label filter — today's
+/// behaviour); a present but valueless one (`require_label`, or `require_label { … }`)
+/// faults on its own key/line via [`SettingsTree::scalar`], rather than reading as
+/// absent (which would silently claim any card — the opposite of the operator's ask).
+/// The operand is a single label **name**, matched by name against the card's labels.
+fn parse_require_label(settings: &SettingsTree) -> Result<Option<String>, SettingsError> {
+    if !settings.has("require_label") {
+        return Ok(None);
+    }
+    Ok(Some(settings.scalar("require_label")?.to_string()))
 }
 
 /// Parse the optional `discuss_with` grooming gate off the trigger block. An absent
@@ -678,6 +699,35 @@ mod tests {
             let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
                 .unwrap_err();
             assert_eq!(err.key, "require_member");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("single value"), "{}", err.problem);
+        }
+    }
+
+    #[test]
+    fn require_label_parses_a_name() {
+        // The label intake gate reads a single label name off the trigger block. An
+        // absent key leaves the gate unset — no label filter, today's behaviour.
+        let labelled = board_config(&SettingsTree::from_entries(
+            [creds(), vec![scalar("require_label", "Redo")]].concat(),
+        ))
+        .expect("valid");
+        assert_eq!(labelled.require_label, Some("Redo".to_string()));
+
+        let ungated = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert_eq!(ungated.require_label, None);
+    }
+
+    #[test]
+    fn require_label_without_a_name_faults() {
+        // A valueless `require_label` names no label. It must fault on its own key and
+        // line rather than read as an absent gate (which would silently claim any card
+        // — the opposite of what the operator asked for). A block carries no name
+        // either, and faults the same way. Mirrors `require_member_without_a_name_faults`.
+        for entry in [flag("require_label"), block("require_label", vec![])] {
+            let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .unwrap_err();
+            assert_eq!(err.key, "require_label");
             assert_eq!(err.line, 3);
             assert!(err.problem.contains("single value"), "{}", err.problem);
         }

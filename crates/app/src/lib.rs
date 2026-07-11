@@ -3004,6 +3004,34 @@ mod tests {
     }
 
     #[test]
+    fn trello_require_label_reads_bare_and_quoted_name() {
+        // The label intake gate's name is spelled bare or quoted and parses to the
+        // same string — the settings tree carries no quoting. Proven through the REAL
+        // grammar for the same reason as `require_member`: a hand-built `SettingsTree`
+        // could not tell the bare spelling from the quoted one.
+        let gate = |operand: &str| {
+            let cfg = load_src(&format!(
+                r#"
+                service board {{
+                  trigger trello {{
+                    board "https://trello.com/b/X/y"
+                    api_key "k"
+                    token "t"
+                    require_label {operand}
+                  }}
+                  on_trigger {{ run_cmd "a" }}
+                }}
+                "#
+            ));
+            afkd_trello::board_config(&cfg.services[0].trigger.settings)
+                .expect("valid")
+                .require_label
+        };
+        assert_eq!(gate("Redo"), Some("Redo".to_string()));
+        assert_eq!(gate("\"Redo\""), Some("Redo".to_string()));
+    }
+
+    #[test]
     fn trello_discuss_with_reads_a_bare_word_and_a_member_list() {
         // The grooming gate's operand shape — the reserved single word `anyone`
         // versus a multi-name allow-list — only differs at the grammar level (one

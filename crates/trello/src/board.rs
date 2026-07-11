@@ -38,6 +38,9 @@ pub struct Card {
     /// The ids of the members on the card, in board order. Read by the
     /// `require_member` intake gate and by nothing else.
     pub members: Vec<String>,
+    /// The card's label names, in board order. Read by the `require_label` intake
+    /// gate and by nothing else.
+    pub labels: Vec<String>,
 }
 
 /// One checklist on a card: a named group of check items.
@@ -293,6 +296,7 @@ mod mock {
         description: String,
         checklists: Vec<Checklist>,
         members: Vec<String>,
+        labels: Vec<String>,
         comments: Vec<Comment>,
         complete: bool,
         archived: bool,
@@ -438,6 +442,16 @@ mod mock {
                 .push(member_id.to_string());
         }
 
+        /// Seed a label name onto a card, as the board reports it in the card's
+        /// `labels` array — what the `require_label` intake gate filters on.
+        pub fn seed_card_label(&self, card: &str, label_name: &str) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .labels
+                .push(label_name.to_string());
+        }
+
         /// Seed a member of the *board* (not of a card), so a
         /// [`MemberRef::Username`] resolves to `id`.
         pub fn seed_board_member(&self, username: &str, id: &str) {
@@ -556,6 +570,7 @@ mod mock {
                         description: c.description.clone(),
                         checklists: c.checklists.clone(),
                         members: c.members.clone(),
+                        labels: c.labels.clone(),
                     })
                 })
                 .collect())
@@ -792,6 +807,20 @@ mod mock {
         );
         // A card nobody is on carries no members, not a missing field.
         assert!(cards[1].members.is_empty());
+    }
+
+    #[test]
+    fn seed_card_label_surfaces_in_list_cards() {
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_card("src", "c2", "two", "");
+        board.seed_card_label("c1", "Redo");
+        board.seed_card_label("c1", "Bug");
+        let cards = board.list_cards("src").unwrap();
+        assert_eq!(cards[0].labels, vec!["Redo".to_string(), "Bug".to_string()]);
+        // A card with no labels carries an empty vec, not a missing field.
+        assert!(cards[1].labels.is_empty());
     }
 
     #[test]

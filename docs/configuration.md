@@ -401,6 +401,7 @@ the provider layer.
 | `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
 | `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
+| `require_label` | `<name>` | only claim cards carrying the named label; default unset (no label filter) |
 | `discuss_with`  | `anyone \| <member>…` | claim a card only when an allowed author has commented since afkd last did; default unset (today's behavior) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`                          |
@@ -427,8 +428,11 @@ or archive the card as work starts, finishes, or fails.
 **Intake.** By default the poll claims the card at the head of `pick_from`. With
 `require_member` set, it claims the **first eligible** card instead — the first
 one the named member is already on — so an unassigned card at the top of the list
-does not block the ones under it. The gate is evaluated at claim time only, and it
-is not the claim lock.
+does not block the ones under it. `require_label` is the label mirror: it claims
+only cards carrying a label of that exact name, and composes with `require_member`
+(both must hold), so a grooming service and an implementer can share one list — the
+implementer building only the labelled cards. The gate is evaluated at claim time
+only, and it is not the claim lock.
 
 **Grooming.** With `discuss_with` set, a card is claimed only when its **tail** —
 the comments posted after afkd's own last comment on that card — carries a comment

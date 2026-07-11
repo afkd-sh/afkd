@@ -555,6 +555,7 @@ pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardEr
                     .to_string(),
                 checklists: parse_checklists(c),
                 members: parse_members_field(c),
+                labels: parse_labels_field(c),
             })
         })
         .collect())
@@ -570,6 +571,25 @@ pub fn parse_members_field(card: &Value) -> Vec<String> {
         .map(|a| {
             a.iter()
                 .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parse a card object's `labels` array into label names. Like `idMembers`, the
+/// full `labels` array (id/name/color) arrives for free in Trello's default card
+/// fields (the `list_cards` fetch passes no `fields=`), so the `require_label` gate
+/// costs no extra request. An absent or non-array field yields an empty vec, and a
+/// colour-only label — one whose `name` is missing, empty, or not a string — is
+/// skipped rather than matched. Never panics.
+pub fn parse_labels_field(card: &Value) -> Vec<String> {
+    card.get("labels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str))
+                .filter(|name| !name.is_empty())
                 .map(str::to_string)
                 .collect()
         })
@@ -1780,6 +1800,24 @@ mod tests {
         assert!(cards[2].members.is_empty());
         // A non-string element is skipped, not coerced.
         assert_eq!(cards[3].members, vec!["m3".to_string()]);
+    }
+
+    #[test]
+    fn parse_cards_lifts_labels() {
+        // The `labels` array's names become `Card.labels`, in board order — the
+        // field the `require_label` gate filters on. An absent key and a non-array
+        // field both read as "no labels"; a colour-only label (missing, empty, or
+        // non-string `name`) is skipped rather than matched, and never panics.
+        let body = r#"[{"id":"c1","name":"Two","labels":[{"id":"l1","name":"Redo","color":"green"},{"id":"l2","name":"Bug","color":"red"}]},
+                       {"id":"c2","name":"None"},
+                       {"id":"c3","name":"Junk","labels":"nope"},
+                       {"id":"c4","name":"ColourOnly","labels":[{"id":"l3","color":"blue"},{"id":"l4","name":"","color":"black"},{"id":"l5","name":"Kept"}]}]"#;
+        let cards = parse_cards("list cards", body).unwrap();
+        assert_eq!(cards[0].labels, vec!["Redo".to_string(), "Bug".to_string()]);
+        assert!(cards[1].labels.is_empty());
+        assert!(cards[2].labels.is_empty());
+        // The nameless and empty-name labels are skipped; only the named one survives.
+        assert_eq!(cards[3].labels, vec!["Kept".to_string()]);
     }
 
     #[test]
