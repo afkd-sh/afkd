@@ -410,6 +410,7 @@ the provider layer.
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
 | `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
 | `require_label` | `<name>` | only claim cards carrying the named label; default unset (no label filter) |
+| `without_label` | `<name>…` | never claim cards carrying any of these labels (deny mirror of `require_label`, deny wins); default unset |
 | `discuss_with`  | `anyone \| <member>…` | claim a card on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`; a range `2m..3m` jitters (see [Durations](#durations)) |
@@ -440,8 +441,12 @@ one the named member is already on — so an unassigned card at the top of the l
 does not block the ones under it. `require_label` is the label mirror: it claims
 only cards carrying a label of that exact name, and composes with `require_member`
 (both must hold), so a grooming service and an implementer can share one list — the
-implementer building only the labelled cards. The gate is evaluated at claim time
-only, and it is not the claim lock.
+implementer building only the labelled cards. `without_label` is the negative gate —
+a card carrying any of the named labels is left in place (a lighter opt-out than
+unassigning or moving lists), and it accepts one or many labels; **deny wins** over
+`require_label`, so a card carrying both a required and an excluded label is skipped.
+The gate is evaluated at claim time only, and it is not the claim lock (see
+`spec/trigger-trello.md`).
 
 **Grooming.** With `discuss_with` set, a card is claimed on **first sight** — afkd
 has never commented on it, so a freshly-assigned card with a description and **no

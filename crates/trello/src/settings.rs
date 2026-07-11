@@ -132,6 +132,12 @@ pub struct BoardConfig {
     /// eligible to claim; unset (the default) applies no label filter. Composes with
     /// `require_member` (both must hold) and `discuss_with`.
     pub require_label: Option<String>,
+    /// The negative label intake gate: the deny mirror of [`require_label`](Self::require_label).
+    /// When non-empty, a card carrying a label whose **name** exactly equals *any* of
+    /// these is never claimed; an empty vec (the default) applies no exclusion. Accepts
+    /// one or many labels. Composes with the other gates, and **deny wins**: a card
+    /// carrying both a required and an excluded label is skipped.
+    pub without_label: Vec<String>,
     /// The comment-driven grooming gate: when set, a card is claimed only if its
     /// tail — the comments after afkd's own last comment — carries a comment from an
     /// allowed author. Unset (the default) leaves the claim path byte-for-byte as it
@@ -166,6 +172,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("pick_from", &self.pick_from)
             .field("require_member", &self.require_member)
             .field("require_label", &self.require_label)
+            .field("without_label", &self.without_label)
             .field("discuss_with", &self.discuss_with)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
@@ -186,6 +193,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "pick_from",
     "require_member",
     "require_label",
+    "without_label",
     "discuss_with",
     "max_attempts",
     "poll_interval",
@@ -235,6 +243,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .to_string(),
         require_member: parse_require_member(settings)?,
         require_label: parse_require_label(settings)?,
+        without_label: parse_without_label(settings)?,
         discuss_with: parse_discuss_with(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration_spec(
@@ -419,6 +428,29 @@ fn parse_require_label(settings: &SettingsTree) -> Result<Option<String>, Settin
         return Ok(None);
     }
     Ok(Some(settings.scalar("require_label")?.to_string()))
+}
+
+/// Parse the optional `without_label` negative intake gate: the deny mirror of
+/// [`parse_require_label`], accepting one or many labels. An absent key is an empty
+/// vec (no exclusion — today's behaviour). A present but valueless one
+/// (`without_label`, or `without_label { … }`) excludes nothing and faults on its own
+/// key/line, mirroring [`parse_discuss_with`], rather than reading as absent. The
+/// operands are label **names**, each matched by name against the card's labels.
+fn parse_without_label(settings: &SettingsTree) -> Result<Vec<String>, SettingsError> {
+    if !settings.has("without_label") {
+        return Ok(Vec::new());
+    }
+    // `list` normalizes a single operand (Scalar) and many (List) alike; a
+    // valueless key yields an empty list, which is the fault below.
+    let labels = settings.list("without_label");
+    if labels.is_empty() {
+        return Err(SettingsError {
+            key: "without_label".to_string(),
+            line: settings.line_of("without_label"),
+            problem: "`without_label` expects one or more label names".to_string(),
+        });
+    }
+    Ok(labels)
 }
 
 /// Parse the optional `discuss_with` grooming gate off the trigger block. An absent
@@ -801,6 +833,39 @@ mod tests {
             assert_eq!(err.key, "require_label");
             assert_eq!(err.line, 3);
             assert!(err.problem.contains("single value"), "{}", err.problem);
+        }
+    }
+
+    #[test]
+    fn without_label_parses_one_or_many() {
+        // The negative gate accepts one label (a Scalar) or many (a List); an absent
+        // key is an empty vec — no exclusion. Mirrors `discuss_with`'s list shape.
+        let parsed = |entry: SettingsEntry| {
+            board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .expect("valid")
+                .without_label
+        };
+        assert_eq!(parsed(scalar("without_label", "Hold")), vec!["Hold"]);
+        assert_eq!(
+            parsed(list("without_label", &["Hold", "WIP"])),
+            vec!["Hold", "WIP"]
+        );
+
+        let ungated = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert!(ungated.without_label.is_empty());
+    }
+
+    #[test]
+    fn without_label_valueless_faults() {
+        // A valueless `without_label` (a bare flag, or block-only) names no label. It
+        // must fault on its own key/line rather than read as an absent gate, mirroring
+        // `discuss_with_valueless_faults`.
+        for entry in [flag("without_label"), block("without_label", vec![])] {
+            let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .unwrap_err();
+            assert_eq!(err.key, "without_label");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("label"), "{}", err.problem);
         }
     }
 

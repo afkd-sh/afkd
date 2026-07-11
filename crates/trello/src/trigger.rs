@@ -146,6 +146,11 @@ pub struct TrelloTrigger {
     /// name against `Card.labels` directly — no board resolve. Unset applies no
     /// label filter.
     require_label: Option<String>,
+    /// The negative label intake gate (the deny mirror of `require_label`): when
+    /// non-empty, a card carrying a label whose name equals *any* of these is never
+    /// claimed. Matched by name against `Card.labels` directly — no board resolve.
+    /// Empty applies no exclusion, and deny wins over `require_label`.
+    without_label: Vec<String>,
     /// The comment-driven grooming gate: when set, a card is claimed only if its
     /// tail (the comments after afkd's own last comment) carries a comment from an
     /// allowed author, and every turn ends with afkd as the last speaker (the
@@ -211,6 +216,7 @@ impl TrelloTrigger {
             pick_from: cfg.pick_from.clone(),
             require_member: cfg.require_member.clone(),
             require_label: cfg.require_label.clone(),
+            without_label: cfg.without_label.clone(),
             discuss_with: cfg.discuss_with.clone(),
             poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
@@ -324,6 +330,13 @@ impl TrelloTrigger {
                 if !card.members.contains(member_id) {
                     continue;
                 }
+            }
+            // The negative label gate reads `card.labels` directly (no board resolve),
+            // like `require_label`. Deny first: a card carrying any excluded label is
+            // skipped regardless of the other gates — so deny wins over `require_label`
+            // falls out of the shared continue-on-miss, with no explicit precedence branch.
+            if self.without_label.iter().any(|l| card.labels.contains(l)) {
+                continue;
             }
             // The label gate is matched by name against the card's labels directly —
             // no board resolve (labels are already carried by name), so it adds no
@@ -1339,6 +1352,7 @@ mod tests {
             pick_from: "Up for Grabs".into(),
             require_member: None,
             require_label: None,
+            without_label: Vec::new(),
             discuss_with: None,
             max_attempts,
             poll_interval: DurationSpec::Fixed(Duration::from_secs(10)),
@@ -2293,6 +2307,70 @@ mod tests {
             "the gate label should be cleared, saw {:?}",
             card.labels,
         );
+    }
+
+    // --- The `without_label` negative intake gate ---
+
+    #[test]
+    fn without_label_skips_a_carrying_card() {
+        // The deny mirror of `require_label`: the head card carries the excluded label
+        // and is scanned past; the first clean card under it is claimed. The skipped
+        // card is never commented on (the gate runs before the claim post).
+        let cfg = BoardConfig {
+            without_label: vec!["Hold".into()],
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_label("card1", "Hold");
+        h.board.add_card("Up for Grabs", "card2", "Second", "Body");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card2");
+        assert!(h.board.comments_on("card1").is_empty());
+    }
+
+    #[test]
+    fn without_label_wins_over_require_label() {
+        let cfg = BoardConfig {
+            require_label: Some("Redo".into()),
+            without_label: vec!["Hold".into()],
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "both");
+        h.board.seed_card_label("both", "Redo");
+        h.board.seed_card_label("both", "Hold");
+        h.board.add_card("Up for Grabs", "redo-only", "R", "Body");
+        h.board.seed_card_label("redo-only", "Redo");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "redo-only");
+        assert!(h.board.comments_on("both").is_empty());
+    }
+
+    #[test]
+    fn without_label_excludes_any_of_many() {
+        // The gate accepts many labels and excludes a card carrying *any* of them: a
+        // card labelled "WIP" is skipped, and the clean card under it is claimed.
+        let cfg = BoardConfig {
+            without_label: vec!["Hold".into(), "WIP".into()],
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "wip");
+        h.board.seed_card_label("wip", "WIP");
+        h.board.add_card("Up for Grabs", "clean", "C", "Body");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "clean");
+        assert!(h.board.comments_on("wip").is_empty());
     }
 
     // --- The `discuss_with` grooming gate ---
