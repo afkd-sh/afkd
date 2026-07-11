@@ -695,13 +695,6 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
         for key in ["read_only", "read_write"] {
             for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
                 for path in entry_atoms(entry.value.as_ref()) {
-                    // A `$`-bearing bind cannot be checked absolute at load: its
-                    // final form is unknown until the fire expands it. Defer the
-                    // absolute check to run time (afkd-sandbox `compose`, ADR-0057
-                    // Seam 2); a literal relative bind still faults here.
-                    if path.contains('$') {
-                        continue;
-                    }
                     if !Path::new(path).is_absolute() {
                         errors.push(Finding {
                             file: sb.file.clone(),
@@ -734,13 +727,6 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
 fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Finding>) {
     for svc in services {
         if let Some(line) = svc.work_dir_line {
-            // A `$`-bearing `work_dir` cannot be checked absolute at load: its
-            // final form is unknown until the fire expands it. Defer the absolute
-            // check to run time (`ServiceRunner::context_for`, ADR-0057 Seam 2); a
-            // literal relative `work_dir` (including `.`) still faults here.
-            if svc.root.to_string_lossy().contains('$') {
-                continue;
-            }
             if !svc.root.is_absolute() {
                 errors.push(Finding {
                     file: svc.file.clone(),
@@ -1890,35 +1876,6 @@ mod tests {
         // path is unaffected).
         let cfg = load(r#"service s { root "/srv/app"; trigger interval { } }"#).unwrap();
         assert_eq!(cfg.services.len(), 1);
-    }
-
-    #[test]
-    fn a_var_bearing_work_dir_defers_the_absolute_check_to_run_time() {
-        // ADR-0057 Seam 2: a `$`-bearing `work_dir` cannot be checked absolute at
-        // load (its final form is unknown until the fire expands it), so the
-        // load-time absolute invariant is deferred to run time. It loads clean here;
-        // `ServiceRunner::context_for` enforces absoluteness after expansion.
-        let cfg =
-            load(r#"service s { work_dir "$WORKROOT/build"; trigger interval { } }"#).unwrap();
-        assert_eq!(cfg.services.len(), 1);
-        // A `${…}`-braced form defers the same way.
-        let cfg =
-            load(r#"service s { work_dir "${WORKROOT}/build"; trigger interval { } }"#).unwrap();
-        assert_eq!(cfg.services.len(), 1);
-    }
-
-    #[test]
-    fn a_var_bearing_sandbox_bind_defers_the_absolute_check_to_run_time() {
-        // ADR-0057 Seam 2: a `$`-bearing `read_write`/`read_only` bind defers its
-        // absolute check to run time (afkd-sandbox `compose`), so it loads clean.
-        let cfg = load(
-            r#"
-            sandbox scratch { network none; read_write "$AFKD_SCRATCH_DIR"; read_only "$HOME/lib" }
-            workflow w { in_sandbox scratch { run_cmd "true" } }
-            "#,
-        )
-        .unwrap();
-        assert_eq!(cfg.sandboxes.len(), 1);
     }
 
     #[test]

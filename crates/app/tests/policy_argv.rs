@@ -44,7 +44,7 @@ fn stack(entries: &[(&str, SettingsValue)]) -> SandboxStack {
 /// Panics if the stack is empty (composes to unsandboxed) — the callers that want
 /// that case check `compose` directly.
 fn argv(stack: &SandboxStack, dirs: &SpawnDirs) -> Vec<String> {
-    let resolved = compose(stack, dirs, |_| None)
+    let resolved = compose(stack, dirs)
         .expect("well-formed policy")
         .expect("a non-empty stack composes to a policy");
     BwrapConfiner
@@ -67,8 +67,7 @@ fn no_dirs() -> SpawnDirs {
 #[test]
 fn an_empty_stack_composes_to_unsandboxed_none() {
     // No sandbox anywhere ⇒ compose yields None (the spawn is unconfined).
-    let composed =
-        compose(&SandboxStack(vec![]), &no_dirs(), |_| None).expect("empty is well-formed");
+    let composed = compose(&SandboxStack(vec![]), &no_dirs()).expect("empty is well-formed");
     assert!(composed.is_none(), "an empty stack is unsandboxed");
 }
 

@@ -123,55 +123,6 @@ splice applies to an agent's `skills @CODE_SKILLS`.
 
 ---
 
-## Run-time `$VAR` in path operands
-
-The `@{…}` references above resolve **once, at config-load time**. A separate
-sigil, `$VAR` / `${VAR}`, resolves **per fire, at run time**, in the
-path-operand values of the filesystem steps — `path_exists` / `is_file` /
-`is_dir` / `create_dir` / `delete_file` / `delete_dir` — in `prompt_file`, in a
-service's `work_dir`, and in the sandbox `read_only` / `read_write` bind paths.
-This is what lets a step (or a working dir, or a bind) name a value that does not
-exist until the run starts, above all the per-run scratch dir:
-
-```conf
-run {
-  # $AFKD_SCRATCH_DIR is minted per fire, so it can only expand at run time.
-  if is_file "$AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
-}
-```
-
-- **Where the value comes from.** A variable resolves to whatever a child
-  spawned by the service would see: the service's `env { }` bindings and the
-  afkd-injected run vars (`AFKD_SCRATCH_DIR`, and the trigger vars like
-  `TRELLO_CARD_ID` / `GITEA_ISSUE_NUMBER`) **layered over the process
-  environment**, with the service env winning a name clash.
-- **Undefined is a hard fault.** A named-but-unset variable (`$AFKD_SCRATH_DIR`,
-  a typo) **faults the step**, naming the variable — it never silently resolves
-  to a path somewhere wrong. The fault reads with the same `[RUN]` / `[ERR]`
-  narration any failed predicate emits.
-- **Grammar.** `$NAME` matches a greedy `[A-Za-z_][A-Za-z0-9_]*`; `${NAME}`
-  delimits the same name so it can abut a following name character (`${A}B`).
-  `$$` is a literal `$`, and a `$` not followed by a name-start character (`$5`,
-  a trailing `$`) stays literal.
-- **It composes with `@{…}`.** The two sigils run in different phases and never
-  collide, so one value may use both: `is_file "@{env:BASE}/$AFKD_SCRATCH_DIR/x"`
-  resolves `@{env:BASE}` at load and `$AFKD_SCRATCH_DIR` at run.
-
-- **`work_dir` and sandbox binds are absolute-checked at run time when they use
-  a `$VAR`.** A literal `work_dir` / bind path is still checked absolute at load,
-  but a `$`-bearing one cannot be — its final form is unknown until the fire — so
-  that check moves to run time: after expansion the result must be absolute, else
-  the fire faults (an unexpanded/relative bind would otherwise be joined onto `/`
-  and silently no-op under confinement). `$AFKD_SCRATCH_DIR` is derived *from*
-  `work_dir`, so using it *in* `work_dir` is a self-reference that faults cleanly;
-  using it in a bind is fine (the scratch dir is minted before the bind expands).
-
-`run_cmd` and `prompt` are **not** expanded by afkd — their `$VAR` stays the
-shell's / agent's, expanded after the command is narrated (which is what keeps a
-`$TOKEN` out of the `[RUN]` log line). See ADR-0057.
-
----
-
 ## Service block
 
 A service is the unit of supervision. Recognized keys (any other is rejected):
@@ -580,13 +531,9 @@ it. One requirement remains:
 
   ```conf
   run_agent fixer { prompt """… run the gitea skill's ask action if unclear …""" }
-  if is_file "$AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
+  if run_cmd "test -f $AFKD_SCRATCH_DIR/needs-input" { fail "parked: awaiting a human reply" }
   # reviewer / commit / PR steps below never run when the agent asked
   ```
-
-  `is_file` expands `$AFKD_SCRATCH_DIR` at run time (see
-  [Run-time `$VAR` in path operands](#run-time-var-in-path-operands)), so the
-  gate is a native predicate — no shelled-out `run_cmd "test -f …"`.
 
   The `fail` aborts the run; the trigger reclassifies that fault into the park. A
   single-step workflow (the ask is the last thing) needs no guard — the run simply
@@ -804,11 +751,6 @@ Notes:
   policy block here is rejected.
 - `in_worktree` takes a revision directly: `in_worktree origin/main { … }`. There
   is no `from` keyword and no bare `worktree` step.
-- The **path operand** of the six filesystem steps (`path_exists` / `is_file` /
-  `is_dir` / `create_dir` / `delete_file` / `delete_dir`) and of `prompt_file`
-  expands `$VAR` / `${VAR}` at **run time** — see
-  [Run-time `$VAR` in path operands](#run-time-var-in-path-operands). An undefined
-  variable faults the step.
 - `run_cmd "<cmd>"` takes an optional same-line prop bag: `{ timeout <duration> }`
   bounds an awaited command, and `{ detached <bool> }` (see below) launches it in
   the background. The two are **mutually exclusive**.
@@ -990,15 +932,12 @@ step. On Linux the backend is Bubblewrap (`bwrap`). Recognized keys:
 | Key          | Value                                  | Notes                                  |
 |--------------|----------------------------------------|----------------------------------------|
 | `network`    | one of `none`, `loopback`, `host`      | secure default is `none` when unset    |
-| `read_only`  | one or more absolute paths             | bound read-only; may use a run-time `$VAR` (see below) |
-| `read_write` | one or more absolute paths             | bound read-write; may use a run-time `$VAR` (see below) |
+| `read_only`  | one or more absolute paths             | bound read-only                        |
+| `read_write` | one or more absolute paths             | bound read-write                       |
 
-Paths must be **absolute** — a literal relative path is rejected at load. A bind
-path may use a run-time `$VAR` / `${VAR}` (e.g. `read_write "$AFKD_SCRATCH_DIR"`,
-see [Run-time `$VAR` in path operands](#run-time-var-in-path-operands)); it is
-checked absolute *after* expansion, at the fire, and an undefined variable faults
-the spawn. Policies compose by a **meet** algebra: nesting or attaching more only
-ever tightens the ceiling, never loosens it.
+Paths must be **absolute** — relative paths are rejected. Policies compose by a
+**meet** algebra: nesting or attaching more only ever tightens the ceiling, never
+loosens it.
 
 ```conf
 sandbox repo_only {

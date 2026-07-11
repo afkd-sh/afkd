@@ -15,11 +15,7 @@
 //!   *already-composed, already-validated* [`ResolvedPolicy`] into their launcher.
 //! - **pure** — no I/O, no process, no network. [`compose`] is a total function of
 //!   its inputs, so the runtime spawn chokepoint (`afkd-system`) and the offline
-//!   `validate` path (ADR-0010) share exactly one definition of the law. [`compose`]
-//!   takes an **injected** env `lookup` so a `$`-bearing bind path expands per fire
-//!   (ADR-0057 Seam 2) — still a pure function of its inputs, mirroring how
-//!   `resolve_path_expanded` factors the pure `expand_run_vars` out of ambient
-//!   state; [`validate`] passes **no** lookup and stays genuinely env-free.
+//!   `validate` path (ADR-0010) share exactly one definition of the law.
 //!
 //! ## The invariant (ADR-0011 §2)
 //!
@@ -51,14 +47,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use afkd_config::SettingsTree;
-use afkd_engine::context::expand_run_vars;
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
-
-/// An injected run-time env lookup for `$VAR` expansion in sandbox bind paths
-/// (ADR-0057 Seam 2): `Some(lookup)` at the spawn chokepoint expands `$`-bearing
-/// binds against the child-visible env; `None` on the offline [`validate`] path
-/// reads binds verbatim (a `$`-bearing bind is opaque without a fire).
-type BindLookup<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
 
 // Re-export the OS-free confinement data types the port deals in, so a backend
 // depending on `afkd-sandbox` gets them (and the moved [`Confiner`] port) from
@@ -275,41 +264,28 @@ pub trait Confiner: Send + Sync {
 ///   this case: with no sandbox there is nothing to deny, so nothing to re-grant.
 /// - Otherwise `Ok(Some(rp))` with the composed network + fs.
 ///
-/// Pure — no I/O, no process, no network (the `lookup` is injected, not ambient) —
-/// so the runtime chokepoint and the offline ADR-0010 `validate` share one
-/// definition of the law.
-///
-/// `lookup` supplies the child-visible run-time env so a `$`-bearing bind path
-/// expands per fire (ADR-0057 Seam 2), then requires the result absolute; a
-/// `$`-free bind (the norm) is trusted from its load-time absolute check and
-/// passes through byte-for-byte, so every literal-path caller is unaffected. The
-/// offline [`validate`] path injects **no** lookup and does not expand.
+/// Pure — no I/O, no process, no network — so the runtime chokepoint and the
+/// offline ADR-0010 `validate` share one definition of the law.
 ///
 /// # Errors
 ///
 /// Returns a [`PolicyError`] (offline, load-time) if any attachment declares an
-/// unknown key (including the removed `enforcement`, §5) or a bad `network` value;
-/// at spawn time, also if a `$`-bearing bind names an undefined variable or expands
-/// to a relative path (ADR-0057 Seam 2).
+/// unknown key (including the removed `enforcement`, §5) or a bad `network` value.
 pub fn compose(
     stack: &SandboxStack,
     dirs: &SpawnDirs,
-    lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<ResolvedPolicy>, PolicyError> {
     // Empty stack ⇒ unsandboxed. No meet, no forcing (ADR-0011 §2).
     if stack.0.is_empty() {
         return Ok(None);
     }
 
-    // Validate + lift each attachment to its per-axis contribution, expanding
-    // `$`-bearing binds against the child-visible env (ADR-0057 Seam 2).
-    // (Validation is the same intent check [`validate`] exposes offline — shared,
-    // one law; `validate` passes `None` and skips the expansion.)
-    let expand: &dyn Fn(&str) -> Option<String> = &lookup;
+    // Validate + lift each attachment to its per-axis contribution. (Validation
+    // is the same intent check [`validate`] exposes offline — shared, one law.)
     let levels: Vec<LevelPolicy> = stack
         .0
         .iter()
-        .map(|p| LevelPolicy::lift(p.policy(), Some(expand)))
+        .map(|p| LevelPolicy::validate(p.policy()))
         .collect::<Result<_, _>>()?;
 
     let network = meet_network(&levels);
@@ -339,18 +315,12 @@ pub fn compose(
 /// An **empty** stack is trivially well-formed (`Ok(())`): no sandbox anywhere
 /// ⇒ nothing to validate (it composes to unsandboxed).
 ///
-/// Injects **no** env lookup (`None`): a `$`-bearing bind is opaque without a fire,
-/// so this path reads binds verbatim and does not absolute-check them (ADR-0057
-/// Seam 2 deferred that check to run time). Feeding a `None`-lookup expansion here
-/// would instead re-fault a `$`-bearing bind at load (undefined var), re-introducing
-/// exactly the load-time fault the config layer just deferred.
-///
 /// # Errors
 ///
 /// Returns the first [`PolicyError`] any attachment raises (offline, load-time).
 pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
     for attachment in &stack.0 {
-        LevelPolicy::lift(attachment.policy(), None)?;
+        LevelPolicy::validate(attachment.policy())?;
     }
     Ok(())
 }
@@ -369,17 +339,8 @@ struct LevelPolicy {
 }
 
 impl LevelPolicy {
-    /// Validate an attachment's opaque tree and lift it (ADR-0011 §4), expanding
-    /// `$`-bearing bind paths against `expand` when a run-time env lookup is
-    /// injected (ADR-0057 Seam 2).
-    ///
-    /// - `expand == Some(lookup)` (the [`compose`] spawn path): each `$`-bearing
-    ///   `read_only`/`read_write` entry is expanded and required absolute; a
-    ///   `$`-free entry passes through verbatim (already load-checked absolute).
-    /// - `expand == None` (the offline [`validate`] path): binds are read verbatim
-    ///   with no expansion and no absolute check — a `$`-bearing bind is opaque
-    ///   without a fire (its absolute check was deferred from load to run time).
-    fn lift(tree: &SettingsTree, expand: BindLookup) -> Result<Self, PolicyError> {
+    /// Validate an attachment's opaque tree and lift it (ADR-0011 §4).
+    fn validate(tree: &SettingsTree) -> Result<Self, PolicyError> {
         // Unknown keys (incl. the removed `enforcement`, §5) are a load-time fault.
         tree.reject_unknown(ALLOWED_KEYS)
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
@@ -393,8 +354,8 @@ impl LevelPolicy {
         // fs: gather the level's read_only/read_write declarations in source
         // order. A level is SET on fs iff it declared ≥1 line; within the level
         // the most-specific declared prefix wins, which `resolve_level_fs` folds.
-        let ro = expand_binds(tree, KEY_READ_ONLY, expand)?;
-        let rw = expand_binds(tree, KEY_READ_WRITE, expand)?;
+        let ro = string_list(tree, KEY_READ_ONLY)?;
+        let rw = string_list(tree, KEY_READ_WRITE)?;
         let fs = if ro.is_empty() && rw.is_empty() {
             None
         } else {
@@ -403,58 +364,6 @@ impl LevelPolicy {
 
         Ok(Self { network, fs })
     }
-}
-
-/// Read a bind list (`read_only`/`read_write`) and, when a run-time env lookup is
-/// injected, expand each `$`-bearing entry per fire and require the result absolute
-/// (ADR-0057 Seam 2). A `$`-free entry passes through byte-for-byte — it was already
-/// checked absolute at load, so literal-path composition is unchanged.
-///
-/// With `expand == None` (the offline [`validate`] path) the list is read verbatim:
-/// no expansion, no absolute check. A `$`-bearing bind is opaque without a fire, and
-/// re-checking it here would re-introduce exactly the load-time fault the config
-/// layer deferred.
-///
-/// # Errors
-///
-/// With a lookup, a `$`-bearing entry naming an undefined variable (or malformed
-/// `${…}`) and an entry that expands to a **relative** path both fault as a
-/// [`PolicyError`] citing the key's declared source line.
-fn expand_binds(
-    tree: &SettingsTree,
-    key: &str,
-    expand: BindLookup,
-) -> Result<Vec<String>, PolicyError> {
-    let raw = string_list(tree, key)?;
-    let Some(lookup) = expand else {
-        return Ok(raw);
-    };
-    // The key's declared line stamps any expansion fault at the right source spot.
-    let line = tree
-        .entries()
-        .iter()
-        .find(|e| e.key == key)
-        .map_or(0, |e| e.line);
-    let mut out = Vec::with_capacity(raw.len());
-    for path in raw {
-        // `$`-free binds are trusted from the load-time absolute check.
-        if !path.contains('$') {
-            out.push(path);
-            continue;
-        }
-        let expanded = expand_run_vars(&path, lookup).map_err(|msg| PolicyError::new(msg, line))?;
-        if !Path::new(&expanded).is_absolute() {
-            return Err(PolicyError::new(
-                format!(
-                    "sandbox bind `{key} \"{path}\"` expanded to the relative path \
-                     `{expanded}`; a bind path must be absolute"
-                ),
-                line,
-            ));
-        }
-        out.push(expanded);
-    }
-    Ok(out)
 }
 
 /// Read a key's scalar value + line, or `None` if the key is absent. Errors if the
@@ -681,14 +590,14 @@ mod tests {
 
     /// Compose a stack of attachments with no structural dirs, expecting success.
     fn compose_ok(levels: Vec<SandboxPolicy>) -> ResolvedPolicy {
-        compose(&SandboxStack(levels), &SpawnDirs::default(), |_| None)
+        compose(&SandboxStack(levels), &SpawnDirs::default())
             .expect("valid policy")
             .expect("non-empty stack ⇒ Some")
     }
 
     /// Compose a stack with the given structural dirs, expecting success.
     fn compose_with_dirs(levels: Vec<SandboxPolicy>, dirs: SpawnDirs) -> ResolvedPolicy {
-        compose(&SandboxStack(levels), &dirs, |_| None)
+        compose(&SandboxStack(levels), &dirs)
             .expect("valid policy")
             .expect("non-empty stack ⇒ Some")
     }
@@ -701,15 +610,13 @@ mod tests {
 
     #[test]
     fn empty_stack_is_unsandboxed_none() {
-        let composed =
-            compose(&SandboxStack::default(), &SpawnDirs::default(), |_| None).expect("ok");
+        let composed = compose(&SandboxStack::default(), &SpawnDirs::default()).expect("ok");
         assert_eq!(composed, None);
         // Even with structural dirs present, an empty stack is unconfined: there is
         // no sandbox to re-grant the dirs into.
         let composed = compose(
             &SandboxStack::default(),
             &SpawnDirs::new(Some(PathBuf::from("/work")), Vec::new()),
-            |_| None,
         )
         .expect("ok");
         assert_eq!(composed, None);
@@ -959,7 +866,7 @@ mod tests {
             granted.iter().map(PathBuf::from).collect(),
         )
         .with_carveouts(carveouts.iter().map(PathBuf::from).collect());
-        compose(&SandboxStack(levels), &dirs, |_| None)
+        compose(&SandboxStack(levels), &dirs)
             .expect("valid policy")
             .expect("non-empty stack ⇒ Some")
     }
@@ -1092,7 +999,6 @@ mod tests {
         let err = compose(
             &SandboxStack(vec![attach(vec![("netwrok", scalar("none"), 7)])]),
             &SpawnDirs::default(),
-            |_| None,
         )
         .expect_err("unknown key");
         assert!(
@@ -1115,7 +1021,6 @@ mod tests {
         let err = compose(
             &SandboxStack(vec![attach(vec![("enforcement", scalar("required"), 3)])]),
             &SpawnDirs::default(),
-            |_| None,
         )
         .expect_err("enforcement is unknown");
         assert!(
@@ -1131,7 +1036,6 @@ mod tests {
         let err = compose(
             &SandboxStack(vec![attach(vec![("network", scalar("vpn"), 4)])]),
             &SpawnDirs::default(),
-            |_| None,
         )
         .expect_err("bad network");
         assert!(
@@ -1152,8 +1056,8 @@ mod tests {
             value: None,
             block: None,
         }]));
-        let err = compose(&SandboxStack(vec![bad]), &SpawnDirs::default(), |_| None)
-            .expect_err("non-string path");
+        let err =
+            compose(&SandboxStack(vec![bad]), &SpawnDirs::default()).expect_err("non-string path");
         assert!(
             err.message().contains("expects one or more path values"),
             "{}",
@@ -1168,7 +1072,6 @@ mod tests {
         let err = compose(
             &SandboxStack(vec![attach(vec![("network", list(&["a", "b"]), 8)])]),
             &SpawnDirs::default(),
-            |_| None,
         )
         .expect_err("network must be scalar");
         assert!(
@@ -1177,89 +1080,6 @@ mod tests {
             err.message()
         );
         assert_eq!(err.line(), 8);
-    }
-
-    // --- run-time $VAR bind expansion (ADR-0057 Seam 2) --------------------
-
-    #[test]
-    fn a_var_bearing_bind_expands_and_binds_the_resolved_path() {
-        // At the spawn chokepoint `compose` expands a `$`-bearing bind against the
-        // injected child-visible env, so the resolved fs grant carries the REAL
-        // per-run path — the point of the seam (bwrap binds absolute paths only).
-        let stack = SandboxStack(vec![attach(vec![(
-            "read_write",
-            scalar("$SCRATCH/sub"),
-            5,
-        )])]);
-        let resolved = compose(&stack, &SpawnDirs::default(), |name: &str| {
-            (name == "SCRATCH").then(|| "/real/scratch".to_string())
-        })
-        .expect("valid policy")
-        .expect("non-empty stack ⇒ Some");
-        assert_eq!(
-            resolved.fs,
-            vec![fs_entry("/real/scratch/sub", FsMode::ReadWrite)],
-            "the `$SCRATCH` bind must expand to the real path, not stay literal",
-        );
-    }
-
-    #[test]
-    fn a_var_free_bind_is_unaffected_by_the_lookup() {
-        // A `$`-free bind (the norm) is trusted from its load-time absolute check and
-        // passes through byte-for-byte even with a lookup present — zero behaviour
-        // change for every literal-path policy.
-        let stack = SandboxStack(vec![attach(vec![("read_only", scalar("/usr"), 3)])]);
-        let resolved = compose(&stack, &SpawnDirs::default(), |_| {
-            panic!("a `$`-free bind must never consult the lookup")
-        })
-        .expect("valid policy")
-        .expect("non-empty stack ⇒ Some");
-        assert_eq!(resolved.fs, vec![fs_entry("/usr", FsMode::ReadOnly)]);
-    }
-
-    #[test]
-    fn an_undefined_var_in_a_bind_faults_out_of_composition() {
-        // ADR-0057: an undefined variable is a hard fault (never a silent-empty /
-        // garbage bind), surfaced as a PolicyError at the key's declared line.
-        let stack = SandboxStack(vec![attach(vec![("read_write", scalar("$NOPE/x"), 9)])]);
-        let err = compose(&stack, &SpawnDirs::default(), |_| None).expect_err("undefined var");
-        assert!(
-            err.message().contains("undefined variable $NOPE"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 9);
-    }
-
-    #[test]
-    fn a_bind_expanding_to_a_relative_path_faults() {
-        // The deferred-from-load absolute check now runs AFTER expansion: a `$`-var
-        // resolving to a relative path faults out of composition (bwrap would join it
-        // onto `/` and silently no-op otherwise).
-        let stack = SandboxStack(vec![attach(vec![("read_write", scalar("$REL"), 4)])]);
-        let err = compose(&stack, &SpawnDirs::default(), |name: &str| {
-            (name == "REL").then(|| "rel/dir".to_string())
-        })
-        .expect_err("relative after expansion");
-        assert!(
-            err.message().contains("must be absolute"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 4);
-    }
-
-    #[test]
-    fn offline_validate_reads_a_var_bearing_bind_verbatim() {
-        // Decision #4: `validate` injects NO lookup, so a `$`-bearing bind is opaque —
-        // no expansion, no absolute check. It must NOT re-fault the deferred bind at
-        // load (that would undo the config-layer deferral).
-        let stack = SandboxStack(vec![attach(vec![(
-            "read_write",
-            scalar("$AFKD_SCRATCH_DIR/x"),
-            7,
-        )])]);
-        validate(&stack).expect("a `$`-bearing bind is opaque offline, not a load fault");
     }
 
     #[test]

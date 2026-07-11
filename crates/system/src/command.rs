@@ -697,69 +697,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn run_cmd_expands_a_var_bearing_sandbox_bind_to_the_resolved_path() {
-        // ADR-0057 Seam 2, AC #2: a sandbox `read_write "$AFKD_SCRATCH_DIR/sub"` binds
-        // the RESOLVED per-run path — at the spawn chokepoint `compose` expands the
-        // bind against the child-visible env (the same `ctx.extra_env` the spawn
-        // exports). FAILS before the fix (compose sees the literal `$AFKD_SCRATCH_DIR`).
-        let dir = TempDir::new().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
-        impl Confiner for Recorder {
-            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(policy.clone());
-                Ok(LaunchPlan::identity())
-            }
-        }
-        let process_groups =
-            ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
-        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
-
-        // A single-element stack binding a `$`-bearing scratch path read-write.
-        let stack = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "network".into(),
-                line: 1,
-                value: Some(SettingsValue::Scalar("none".into())),
-                block: None,
-            },
-            SettingsEntry {
-                key: "read_write".into(),
-                line: 2,
-                value: Some(SettingsValue::Scalar("$AFKD_SCRATCH_DIR/sub".into())),
-                block: None,
-            },
-        ]))]);
-
-        let mut ctx = ctx_in(&dir);
-        ctx.sandbox = stack;
-        // The per-run scratch dir the runner would have minted, exported as the child
-        // sees it: this is what `$AFKD_SCRATCH_DIR` resolves against at the chokepoint.
-        let scratch = dir.path().join("real-scratch");
-        ctx.extra_env.insert(
-            "AFKD_SCRATCH_DIR".into(),
-            scratch.to_string_lossy().into_owned(),
-        );
-        assert!(runner.run("true", &ctx).succeeded());
-
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(recorded.len(), 1);
-        let bound = recorded[0]
-            .fs
-            .iter()
-            .any(|(p, m)| p == &scratch.join("sub") && *m == afkd_sandbox::FsMode::ReadWrite);
-        assert!(
-            bound,
-            "the `$AFKD_SCRATCH_DIR/sub` bind must resolve to {:?} (read-write), got {:?}",
-            scratch.join("sub"),
-            recorded[0].fs,
-        );
-    }
-
     // ---- detached run_cmd (ADR-0040) ---------------------------------------
 
     /// Whether `pgid`'s process group is gone (the signal-0 probe: `ESRCH` ⇒ no

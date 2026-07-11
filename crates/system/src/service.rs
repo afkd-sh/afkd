@@ -21,11 +21,11 @@
 //! lives here, only the per-run setup the pure interpreter cannot do itself.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
-use afkd_engine::context::{expand_run_vars, RunContext, RunToken, ENV_SCRATCH_DIR};
+use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
 use afkd_engine::log::RunFileTee;
@@ -313,32 +313,7 @@ impl ServiceRunner {
     }
 
     /// Derive the per-run context for one fire from `base`, per the policy.
-    ///
-    /// Fallible because `work_dir` and the per-run scratch anchor now expand
-    /// run-time `$VAR` references per fire (ADR-0057 Seam 2): an undefined variable
-    /// or a `$`-bearing value that expands to a relative path is an `Err`, surfaced
-    /// as a [`Signal::Fault`] by `run_body` — never a silent no-op. A `$`-free
-    /// `work_dir`/scratch root (already load-checked absolute) is untouched.
-    fn context_for(&self, base: &RunContext) -> Result<RunContext, String> {
-        // The child-visible env for `work_dir` / scratch-anchor `$VAR` expansion:
-        // the resolved service `env` baseline wins over the wiring-injected base
-        // vars, over the process env — the same precedence a spawned child sees
-        // (`resolve_path_expanded`'s law). It deliberately EXCLUDES the not-yet-minted
-        // `AFKD_SCRATCH_DIR` (it is DERIVED from `work_dir`/scratch below), so a
-        // circular `$AFKD_SCRATCH_DIR` in `work_dir` faults cleanly instead of
-        // resolving to a half-built self-reference — and, when afkd itself runs nested
-        // under another afkd (its own env carries the parent's stale value), does NOT
-        // silently anchor the child at the parent's scratch. Every OTHER var resolves.
-        let lookup = |name: &str| {
-            if name == ENV_SCRATCH_DIR {
-                return None;
-            }
-            self.service_env
-                .get(name)
-                .cloned()
-                .or_else(|| base.extra_env.get(name).cloned())
-                .or_else(|| std::env::var(name).ok())
-        };
+    fn context_for(&self, base: &RunContext) -> RunContext {
         let mut ctx = match &self.scratch {
             ScratchPolicy::PerRunSubdir { manual } => {
                 // Mint the run name from the §5 grammar: the keyless case (no kind/id/
@@ -351,17 +326,11 @@ impl ServiceRunner {
                 } else {
                     RunKind::Interval
                 };
-                // Expand the per-run scratch anchor per fire BEFORE the collision
-                // probe and the token join (ADR-0057 Seam 2), so the probe stats the
-                // real anchor and `create_dir_all` materializes the real dir — keeping
-                // scratch / `run.log` / the exported `AFKD_SCRATCH_DIR` consistent with
-                // the (also-expanded) child cwd below.
-                let scratch_root = expand_dir(&base.scratch_dir, &lookup)?;
                 let name = run_name(self.naming_clock.now_local(), &kind, |candidate| {
-                    scratch_root.join(candidate).exists()
+                    base.scratch_dir.join(candidate).exists()
                 });
                 let token = RunToken::new(name);
-                let scratch = scratch_root.join(token.as_str());
+                let scratch = base.scratch_dir.join(token.as_str());
                 // The one effect this layer adds: make the per-run scratch area
                 // exist before the steps (and the agent) reference it.
                 // Best-effort: a failure surfaces later as a missing-file fault
@@ -394,12 +363,6 @@ impl ServiceRunner {
             // its context is used verbatim (unsandboxed at the base, ADR-0015 §3).
             ScratchPolicy::CallerPrepared => base.clone(),
         };
-        // Expand the child cwd per fire (ADR-0057 Seam 2), so every downstream
-        // consumer of `working_dir` — the `run_cmd` cwd, the bwrap-bound structural
-        // dir, the worker task, `resolve_path` anchoring — sees the resolved absolute
-        // path from this one seam. A `$`-free dir is already load-checked absolute and
-        // returns untouched. This is the last gate before the `AFKD_SCRATCH_DIR` insert.
-        ctx.working_dir = expand_dir(&ctx.working_dir, &lookup)?;
         // Merge the resolved service `env` baseline AFTER the match (ADR-0023, B1):
         // both scratch policies route through here, so applying it post-match reaches
         // the interval path AND the caller-prepared/Trello path — the exact services
@@ -432,7 +395,7 @@ impl ServiceRunner {
         // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
         // step lines land on every trigger, not just the caller-prepared one.
         ctx.narration = self.narration.clone();
-        Ok(ctx)
+        ctx
     }
 
     /// Open this run's [`RUN_LOG_FILE`] inside its scratch dir and install it into
@@ -464,26 +427,6 @@ impl Drop for TeeGuard<'_> {
     }
 }
 
-/// Expand run-time `$VAR`/`${NAME}` references in a `work_dir` / scratch-anchor path
-/// per fire (ADR-0057 Seam 2), reusing Seam 1's grammar via `expand_run_vars` with the
-/// child-visible `lookup`, then require the result absolute. A `$`-free path is trusted
-/// from its load-time absolute check and returned byte-identical (no expansion). A
-/// `$`-bearing path naming an undefined variable is a hard `Err` (naming it); one that
-/// expands to a relative path is a clear "must be absolute" `Err`.
-fn expand_dir(path: &Path, lookup: &impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    let raw = path.to_string_lossy();
-    if !raw.contains('$') {
-        return Ok(path.to_path_buf());
-    }
-    let expanded = expand_run_vars(&raw, lookup)?;
-    if !Path::new(&expanded).is_absolute() {
-        return Err(format!(
-            "path `{raw}` expanded to the relative path `{expanded}`; it must be absolute"
-        ));
-    }
-    Ok(PathBuf::from(expanded))
-}
-
 /// Resolve a binding list into its literal values (ADR-0023): each binding's value
 /// is taken verbatim. A later binding wins a name clash (intra-block duplicates are
 /// already a load-time fault).
@@ -509,15 +452,7 @@ impl StepsRunner for ServiceRunner {
         // registry, so an `init`/`cleanup` spawn is confined identically to an
         // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
         // inside the body (ADR-0015 §2/§3), never by a per-service seed.
-        // A `work_dir` / scratch-anchor `$VAR` that names an undefined variable or
-        // expands to a relative path faults the fire here (ADR-0057 Seam 2), riding
-        // the existing `Signal::Fault` channel — for `on_trigger` via `ReportingRunner`
-        // (`fire_failed`) and for `init`/`cleanup` via the supervisor's lifecycle fault
-        // arms — never a silent no-op / garbage bind.
-        let ctx = match self.context_for(base) {
-            Ok(ctx) => ctx,
-            Err(e) => return Signal::Fault(e),
-        };
+        let ctx = self.context_for(base);
         // Open this run's `run.log` inside its scratch dir and point the per-service tee
         // at it for the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on
         // the way out so an early return / panic still closes the handle. Only the keyless
@@ -742,7 +677,7 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             );
-            let ctx = runner.context_for(&base).unwrap();
+            let ctx = runner.context_for(&base);
             assert_eq!(
                 ctx.extra_env.get("SVC").map(String::as_str),
                 Some("base-val")
@@ -788,7 +723,7 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             );
-            let ctx = runner.context_for(&base).unwrap();
+            let ctx = runner.context_for(&base);
             assert_eq!(
                 ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
                 Some(ctx.scratch_dir.to_string_lossy().as_ref()),
@@ -822,7 +757,7 @@ mod tests {
             ScratchPolicy::CallerPrepared,
             LinePrefix::plain("svc"),
         );
-        let ctx = runner.context_for(&base).unwrap();
+        let ctx = runner.context_for(&base);
         assert_eq!(
             ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
             Some(ctx.scratch_dir.to_string_lossy().as_ref()),
@@ -831,120 +766,6 @@ mod tests {
             ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
             Some("/user/override"),
         );
-    }
-
-    /// Build a keyless (`PerRunSubdir`) runner over an empty body with the given
-    /// service `env`, for the `work_dir`/scratch expansion tests.
-    fn runner_with_env(dir: &TempDir, env: Vec<EnvBinding>) -> ServiceRunner {
-        ServiceRunner::with_scratch_policy(
-            Arc::new(MockWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Vec::new(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env,
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock())
-    }
-
-    #[test]
-    fn a_var_bearing_work_dir_expands_per_fire_to_the_resolved_absolute_dir() {
-        // ADR-0057 Seam 2 headline lock: a `$`-bearing `work_dir` (and the per-run
-        // scratch anchor) resolve per fire to the REAL absolute dir — what lets bwrap
-        // bind an absolute dir instead of joining a literal `$WORKROOT` path onto `/`
-        // and silently no-op'ing, and what keeps scratch / `run.log` /
-        // `AFKD_SCRATCH_DIR` pointing at the real dir. FAILS before the fix (both stay
-        // the literal `$WORKROOT/...`).
-        let dir = TempDir::new().unwrap();
-        let abs = dir.path();
-        // WORKROOT flows in through the service `env` baseline (child-visible).
-        let runner = runner_with_env(
-            &dir,
-            vec![EnvBinding {
-                name: "WORKROOT".into(),
-                value: abs.to_string_lossy().into_owned(),
-                line: 0,
-            }],
-        );
-        // A base whose `work_dir` + scratch anchor both carry the run-time var.
-        let base = RunContext::new(
-            "$WORKROOT/build",
-            "$WORKROOT/build/scratch",
-            RunToken::new("base"),
-        );
-
-        let ctx = runner.context_for(&base).unwrap();
-        assert_eq!(
-            ctx.working_dir,
-            abs.join("build"),
-            "the `$WORKROOT` work_dir must expand to the real absolute dir",
-        );
-        assert!(
-            ctx.scratch_dir.starts_with(abs.join("build/scratch")),
-            "the per-run scratch must sit under the EXPANDED anchor, got {:?}",
-            ctx.scratch_dir,
-        );
-        assert_eq!(
-            ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
-            Some(ctx.scratch_dir.to_string_lossy().as_ref()),
-            "AFKD_SCRATCH_DIR must be the real expanded scratch path, not a literal `$WORKROOT`",
-        );
-        // The real per-run scratch dir was materialized under the expanded anchor.
-        assert!(ctx.scratch_dir.exists());
-    }
-
-    #[test]
-    fn an_undefined_var_in_a_work_dir_faults_the_fire_with_a_clear_message() {
-        // ADR-0057: an undefined variable is a hard run-time fault naming it, surfaced
-        // as `Signal::Fault` (never a silent no-op). `NOPE` is unset in every scope.
-        let dir = TempDir::new().unwrap();
-        let runner = runner_with_env(&dir, Vec::new());
-        let base = RunContext::new("$NOPE/x", dir.path().join("scratch"), RunToken::new("base"));
-
-        let err = runner.context_for(&base).unwrap_err();
-        assert!(err.contains("$NOPE"), "{err}");
-        // The fault rides the existing `Signal::Fault` channel out of `run_body`.
-        assert_eq!(runner.run_body(&base, &[]), Signal::Fault(err));
-    }
-
-    #[test]
-    fn scratch_dir_self_reference_in_work_dir_faults_cleanly() {
-        // The circular case (a card defect, ADR-0057 Seam 2): `AFKD_SCRATCH_DIR` is
-        // DERIVED from `work_dir`, so it is undefined when `work_dir` expands — the
-        // lookup deliberately excludes it, so `$AFKD_SCRATCH_DIR` in a `work_dir`
-        // faults cleanly rather than resolving to a half-built self-reference.
-        let dir = TempDir::new().unwrap();
-        let runner = runner_with_env(&dir, Vec::new());
-        let base = RunContext::new(
-            "$AFKD_SCRATCH_DIR/x",
-            dir.path().join("scratch"),
-            RunToken::new("base"),
-        );
-        let err = runner.context_for(&base).unwrap_err();
-        assert!(err.contains("$AFKD_SCRATCH_DIR"), "{err}");
-    }
-
-    #[test]
-    fn a_work_dir_expanding_to_a_relative_path_faults() {
-        // A `$`-bearing `work_dir` whose var resolves to a relative path faults at run
-        // time (the deferred-from-load absolute check now runs after expansion).
-        let dir = TempDir::new().unwrap();
-        let runner = runner_with_env(
-            &dir,
-            vec![EnvBinding {
-                name: "REL".into(),
-                value: "rel/dir".into(),
-                line: 0,
-            }],
-        );
-        let base = RunContext::new("$REL", dir.path().join("scratch"), RunToken::new("base"));
-        let err = runner.context_for(&base).unwrap_err();
-        assert!(err.contains("must be absolute"), "{err}");
     }
 
     #[test]

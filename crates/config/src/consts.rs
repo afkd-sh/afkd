@@ -943,10 +943,10 @@ mod tests {
 
     #[test]
     fn an_env_reference_and_a_dollar_var_coexist_in_one_operand() {
-        // The two-phase composition (ADR-0056 load-time `@{env:…}` + ADR-0057
-        // run-time `$VAR`): a single path operand may mix both. This pass resolves
-        // `@{env:BASE}` and leaves `$AFKD_SCRATCH_DIR` byte-for-byte for the engine
-        // to expand per run.
+        // A single operand may mix both mechanisms: `@{env:BASE}` resolves at load,
+        // and `$AFKD_SCRATCH_DIR` survives byte-for-byte. afkd expands nothing in
+        // `$` (ADR-0057 reverted) — the literal `$AFKD_SCRATCH_DIR` is left for the
+        // downstream shell, so this operand's `$` half is untouched here.
         let cfg = load_env(
             "service s { trigger interval { every 1h } \
              run { is_file \"@{env:BASE}/$AFKD_SCRATCH_DIR/plan.ok\" } }",
