@@ -1,7 +1,7 @@
 ---
 name: trello
 description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *)
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
 requires-executables: [python3]
 ---
 
@@ -112,6 +112,43 @@ Both take `--card ID` to work a different card (overrides `$TRELLO_CARD_ID`).
 **Blast radius:** the board token is account-wide (ADR-0046 §A), so a
 `check_item.py --card` can tick items on **any** card the token reaches — use the
 override deliberately; the default (no flag) stays scoped to this run's card.
+
+## Labels
+
+A card's labels are the board-level flags on it (e.g. mark a groomed card `ready`,
+or clear that flag). Labels are defined at **board** level and add/remove operate
+on label **ids**, so start by listing the board's labels — this also flags the ones
+already on the active card:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/list_labels.py"`
+
+It prints one `id  color  name` line per board label, appending `[on card]` to the
+ones the active card carries. A board with no labels prints a single
+`no labels defined on board …` line and succeeds. Pass `--card ID` to resolve and
+flag against a different card.
+
+With an id from that output, add a label to the active card:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/add_label.py" "<LABEL-ID>"`
+
+or address it by name instead of id (resolved against the board's labels):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/add_label.py" --name "ready"`
+
+Remove a label the same way, by id or `--name`:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/remove_label.py" "<LABEL-ID>"`
+
+Both `add_label.py` and `remove_label.py` take exactly one of a label id or
+`--name`; a `--name` that matches no board label — or more than one — errors
+non-zero (pass `--color` to disambiguate a repeated name, or use the id). Adding a
+label the card already has, or removing one it does not, is a no-op success (it
+never duplicates and never errors). Both take `--card ID` to work a different card
+(overrides `$TRELLO_CARD_ID`).
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a `--card`
+override can flag or unflag **any** card the token reaches. The default (no flag)
+stays scoped to this run's card.
 
 ## Navigate the board
 

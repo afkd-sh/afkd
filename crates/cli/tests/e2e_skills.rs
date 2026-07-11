@@ -3209,3 +3209,462 @@ fn trello_check_item_non_2xx_fails() {
         stderr_of(&out)
     );
 }
+
+/// `list_labels.py` resolves the board from the card, GETs the board's labels, and
+/// prints each `id  color  name` line — flagging the ones on the active card with
+/// `[on card]`. Asserted by both GETs the loopback saw and the marked/unmarked
+/// lines on stdout.
+#[test]
+fn trello_list_labels_lists_board_labels_and_flags_card_ones() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":["L1"]}"#)
+        .get(
+            "/1/boards/BID/labels",
+            r#"[{"id":"L1","name":"ready","color":"green"},
+                {"id":"L2","name":"blocked","color":"red"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_labels.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let stdout = stdout_of(&out);
+    assert!(
+        stdout.contains("L1  green  ready  [on card]"),
+        "the on-card label is printed with id/color/name and flagged; stdout=\n{stdout}"
+    );
+    assert!(
+        stdout.contains("L2  red  blocked") && !stdout.contains("L2  red  blocked  [on card]"),
+        "the off-card label is printed but not flagged; stdout=\n{stdout}"
+    );
+    assert!(
+        forge.saw("GET", "/cards/CARD") && forge.saw("GET", "/boards/BID/labels"),
+        "the card and the board's labels were both read"
+    );
+}
+
+/// A board with no labels is success, not an error: `list_labels.py` prints a
+/// single `no labels defined on …` line and exits 0.
+#[test]
+fn trello_list_labels_empty_is_success() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .get("/1/boards/BID/labels", "[]")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/list_labels.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("no labels defined on board BID"),
+        "the empty case is a clean success line; stdout=\n{}",
+        stdout_of(&out)
+    );
+}
+
+/// `add_label.py L1` POSTs the id to the card's idLabels endpoint — asserted by the
+/// POST the loopback saw and the `value=L1` query on the captured request (the
+/// value rides the query, not the body, so it shows on `.target`, not `saw_body`).
+#[test]
+fn trello_add_label_by_id_posts_idlabels() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .post("/1/cards/CARD/idLabels", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/cards/CARD/idLabels"),
+        "the label id was POSTed to the card's idLabels endpoint"
+    );
+    let post = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/cards/CARD/idLabels"))
+        .expect("the POST request was captured");
+    assert!(
+        post.target.contains("value=L1"),
+        "the POST carries value=L1: {}",
+        post.target
+    );
+}
+
+/// `add_label.py --name ready` resolves the name against the board's labels to
+/// `L1`, then POSTs that id — asserted by the resolved `value=L1` on the POST.
+#[test]
+fn trello_add_label_by_name_resolves_and_posts() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .get(
+            "/1/boards/BID/labels",
+            r#"[{"id":"L1","name":"ready","color":"green"}]"#,
+        )
+        .post("/1/cards/CARD/idLabels", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--name", "ready"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let post = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "POST" && c.path().contains("/cards/CARD/idLabels"))
+        .expect("the POST request was captured");
+    assert!(
+        post.target.contains("value=L1"),
+        "--name ready resolved to L1: {}",
+        post.target
+    );
+}
+
+/// A `--name` that matches no board label errors non-zero with a clear message and
+/// issues no mutation.
+#[test]
+fn trello_add_label_unknown_name_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .get(
+            "/1/boards/BID/labels",
+            r#"[{"id":"L1","name":"ready","color":"green"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--name", "ghost"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "an unknown name must fail");
+    assert!(
+        stderr_of(&out).contains("ghost"),
+        "the error names the unknown label; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !forge.saw("POST", "/cards/CARD/idLabels"),
+        "an unresolved name issues no mutation"
+    );
+}
+
+/// A `--name` that matches more than one board label errors non-zero as ambiguous
+/// and issues no mutation.
+#[test]
+fn trello_add_label_ambiguous_name_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .get(
+            "/1/boards/BID/labels",
+            r#"[{"id":"L1","name":"ready","color":"green"},
+                {"id":"L2","name":"ready","color":"red"}]"#,
+        )
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--name", "ready"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "an ambiguous name must fail");
+    assert!(
+        stderr_of(&out).contains("ambiguous"),
+        "the error calls out the ambiguity; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !forge.saw("POST", "/cards/CARD/idLabels"),
+        "an ambiguous name issues no mutation"
+    );
+}
+
+/// Adding a label the card already carries is a no-op success — exit 0 with no
+/// POST, so it never duplicates.
+#[test]
+fn trello_add_label_already_present_is_noop() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":["L1"]}"#)
+        .post("/1/cards/CARD/idLabels", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        !forge.saw("POST", "/cards/CARD/idLabels"),
+        "an already-present label is not re-POSTed"
+    );
+}
+
+/// `remove_label.py L1` DELETEs the label from the card's idLabels endpoint —
+/// asserted by the DELETE (id in the path) the loopback saw.
+#[test]
+fn trello_remove_label_by_id_deletes() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":["L1"]}"#)
+        .delete("/1/cards/CARD/idLabels/L1", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/remove_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("DELETE", "/cards/CARD/idLabels/L1"),
+        "the label was DELETEd from the card's idLabels endpoint"
+    );
+}
+
+/// `remove_label.py --name ready` resolves the name to `L1`, then DELETEs it.
+#[test]
+fn trello_remove_label_by_name_resolves_and_deletes() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":["L1"]}"#)
+        .get(
+            "/1/boards/BID/labels",
+            r#"[{"id":"L1","name":"ready","color":"green"}]"#,
+        )
+        .delete("/1/cards/CARD/idLabels/L1", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/remove_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--name", "ready"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("DELETE", "/cards/CARD/idLabels/L1"),
+        "--name ready resolved to L1 and was DELETEd"
+    );
+}
+
+/// Removing a label the card does not carry is a no-op success — exit 0 with no
+/// DELETE.
+#[test]
+fn trello_remove_label_absent_is_noop() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .delete("/1/cards/CARD/idLabels/L1", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/remove_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        !forge.saw("DELETE", "/cards/CARD/idLabels"),
+        "an absent label is not DELETEd"
+    );
+}
+
+/// `add_label.py L1 --card OTHER` reads and POSTs against the OVERRIDE card, not
+/// `$TRELLO_CARD_ID` — pinning the `--card` > env precedence for the trio.
+#[test]
+fn trello_add_label_honours_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/OTHER", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .post("/1/cards/OTHER/idLabels", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1", "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("POST", "/cards/OTHER/idLabels"),
+        "the add targeted the --card override"
+    );
+    assert!(
+        !forge.saw("GET", "/cards/CARD") && !forge.saw("POST", "/cards/CARD/idLabels"),
+        "the env card id was not touched when --card overrides it"
+    );
+}
+
+/// A non-2xx on the mutating call exits non-zero (and never echoes the token) — the
+/// "real API failure" path shared by add/remove, pinned on `add_label.py`'s POST.
+#[test]
+fn trello_add_label_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID","idLabels":[]}"#)
+        .route("POST", "/1/cards/CARD/idLabels", 400, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/add_label.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L1"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 400 must fail the add");
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
