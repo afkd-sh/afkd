@@ -183,13 +183,21 @@ registry) is what maps a kind to a provider, so the **supported** set is exactly
 the registered kinds listed here — naming an unregistered kind is a config error
 (answered with a "did you mean …?" hint).
 
+### Durations
+
+On the repeating-wait keys `every` and `poll_interval`, a `<dur>..<dur>` range
+(e.g. `2m..3m`) picks a fresh duration in `[lo, hi]` on **each** cycle, so
+multiple service `instances` stop firing in lockstep. `lo < hi` is required (an
+equal or inverted range is a config error naming the key). A plain `<dur>` is a
+fixed duration, unchanged.
+
 ### `interval`
 
 Fires when a fixed duration elapses.
 
 | Key     | Value         | Notes                          |
 |---------|---------------|--------------------------------|
-| `every` | `<duration>`  | e.g. `every 1h`; absent ⇒ `1s` |
+| `every` | `<duration>`  | e.g. `every 1h`; a range `2m..3m` jitters (see [Durations](#durations)); absent ⇒ `1s` |
 
 **Cadence.** `every` is the **gap between** runs, not a firing rate: the next
 wait only begins after a run finishes, so runs are strictly serialized and never
@@ -404,7 +412,7 @@ the provider layer.
 | `require_label` | `<name>` | only claim cards carrying the named label; default unset (no label filter) |
 | `discuss_with`  | `anyone \| <member>…` | claim a card on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
-| `poll_interval` | `<duration>`         | default `10s`                          |
+| `poll_interval` | `<duration>`         | default `10s`; a range `2m..3m` jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
 | `on_done`       | `{ <actions> }`      | card-lifecycle actions when work finishes |
 | `on_fail`       | `{ <actions> }`      | card-lifecycle actions when work fails |
@@ -488,7 +496,7 @@ signal suffices.
 | `token`         | `"<token>"`       | personal access token                              |
 | `source_label`  | `"<label>"`       | optional label gate; alternative to assigning bot  |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`)         |
+| `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`); a range jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
@@ -609,7 +617,7 @@ shared forge abstraction (ADR-0041).
 | `token`         | `"<token>"`       | personal/project access token (`PRIVATE-TOKEN`)    |
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s`                                      |
+| `poll_interval` | `<duration>`      | default `30s`; a range jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |
@@ -680,7 +688,7 @@ stays in the provider layer. Independent of the Gitea provider (ADR-0041).
 | `token`         | `"<token>"`       | personal access token (`Authorization: Bearer`)    |
 | `source_label`  | `"<label>"`       | optional; restrict to issues carrying this label   |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
-| `poll_interval` | `<duration>`      | default `30s`                                      |
+| `poll_interval` | `<duration>`      | default `30s`; a range jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
 | `on_done`       | `{ <actions> }`   | issue-lifecycle actions when work finishes         |
 | `on_fail`       | `{ <actions> }`   | issue-lifecycle actions when work fails            |

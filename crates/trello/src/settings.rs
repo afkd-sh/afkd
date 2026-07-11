@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 
 use crate::client::TRELLO_BASE;
 
@@ -140,8 +140,9 @@ pub struct BoardConfig {
     pub discuss_with: Option<DiscussWith>,
     /// How many attempts are made per task; defaults to one.
     pub max_attempts: u32,
-    /// How often the board is polled; defaults to ten seconds.
-    pub poll_interval: Duration,
+    /// How often the board is polled; defaults to ten seconds. A `2m..3m` range is
+    /// re-sampled each poll so multiple instances stop polling in lockstep.
+    pub poll_interval: DurationSpec,
     /// Actions performed (in order) when work on a card begins.
     pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a card's work finishes successfully.
@@ -236,7 +237,10 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         require_label: parse_require_label(settings)?,
         discuss_with: parse_discuss_with(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
-        poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
+        poll_interval: settings.opt_duration_spec(
+            "poll_interval",
+            DurationSpec::Fixed(Duration::from_secs(10)),
+        )?,
         on_claim: parse_actions(settings.block("on_claim"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
@@ -874,7 +878,10 @@ mod tests {
         // The now-required creds are present; every *other* key defaults.
         let cfg = board_config(&SettingsTree::from_entries(creds())).expect("valid");
         assert_eq!(cfg.max_attempts, 1);
-        assert_eq!(cfg.poll_interval, Duration::from_secs(10));
+        assert_eq!(
+            cfg.poll_interval,
+            DurationSpec::Fixed(Duration::from_secs(10))
+        );
         assert!(cfg.on_claim.is_empty());
     }
 
@@ -893,7 +900,42 @@ mod tests {
         assert_eq!(cfg.api_key, "k");
         assert_eq!(cfg.pick_from, "Up for Grabs");
         assert_eq!(cfg.max_attempts, 2);
-        assert_eq!(cfg.poll_interval, Duration::from_secs(30));
+        assert_eq!(
+            cfg.poll_interval,
+            DurationSpec::Fixed(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn poll_interval_accepts_a_jitter_range() {
+        let cfg = board_config(&SettingsTree::from_entries(vec![
+            scalar("board", "https://trello.com/b/BID/x"),
+            scalar("api_key", "k"),
+            scalar("token", "t"),
+            scalar("pick_from", "Up for Grabs"),
+            scalar("poll_interval", "2m..3m"),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.poll_interval,
+            DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            }
+        );
+    }
+
+    #[test]
+    fn poll_interval_rejects_an_inverted_range() {
+        let err = board_config(&SettingsTree::from_entries(vec![
+            scalar("board", "https://trello.com/b/BID/x"),
+            scalar("api_key", "k"),
+            scalar("token", "t"),
+            scalar("pick_from", "Up for Grabs"),
+            scalar("poll_interval", "3m..2m"),
+        ]))
+        .expect_err("inverted range is rejected");
+        assert_eq!(err.key, "poll_interval");
     }
 
     #[test]

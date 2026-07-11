@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use afkd_config::{
     daily_config, hourly_config, monthly_config, none_config, watch_config, webhook_config, Agent,
-    ConfigError, ConfigWarning, EventKindToken, OrdinalDayToken, OrdinalToken, SettingsError,
-    SettingsSchema, SettingsTree,
+    ConfigError, ConfigWarning, DurationSpec, EventKindToken, OrdinalDayToken, OrdinalToken,
+    SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -319,16 +319,21 @@ fn claude_worker_factory(
     Ok((Box::new(worker), requirements, warnings))
 }
 
-/// The built-in interval trigger's factory: read `every` (defaulting when absent
-/// or malformed, matching the grammar's prior leniency) and build the trigger.
+/// The built-in interval trigger's factory: read `every` (a fixed duration or a
+/// `2m..3m` range sampled per cycle, defaulting when absent) and build the trigger.
+/// A malformed or out-of-bounds `every` is a config error, like every other
+/// duration key.
 fn interval_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let every = settings
-        .duration("every")
-        .unwrap_or(IntervalTrigger::DEFAULT_INTERVAL);
+        .opt_duration_spec(
+            "every",
+            DurationSpec::Fixed(IntervalTrigger::DEFAULT_INTERVAL),
+        )
+        .map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
         trigger: Arc::new(IntervalTrigger::new(every, base)),

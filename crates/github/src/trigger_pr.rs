@@ -19,8 +19,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
+use afkd_config::DurationSpec;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -55,7 +56,7 @@ pub struct GithubPrReviewTrigger {
     repo: Option<Repo>,
     /// Restrict to the bot's own PRs (the `author_me` flag).
     author_me: bool,
-    poll_interval: Duration,
+    poll_interval: DurationSpec,
     max_attempts: u32,
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -309,7 +310,12 @@ impl Trigger for GithubPrReviewTrigger {
         // Strictly serial: each poll claims at most one PR and runs it to
         // completion inline before the next `wait` (no fan-out).
         loop {
-            match wait_or_fire(&self.gate, clock, self.poll_interval, stop) {
+            match wait_or_fire(
+                &self.gate,
+                clock,
+                afkd_engine::jitter::sample(&self.poll_interval),
+                stop,
+            ) {
                 FireWait::Interrupted => break,
                 // A native poll tick or an operator `[t]` force-fire both poll now: a
                 // forced fire is an immediate poll (a unit runs iff one is eligible).
@@ -403,7 +409,7 @@ mod tests {
     use afkd_engine::clock::WaitOutcome;
     use std::collections::VecDeque;
     use std::sync::Mutex;
-    use std::time::{Instant, UNIX_EPOCH};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
     use tempfile::TempDir;
 
     struct StepClock {
@@ -460,7 +466,7 @@ mod tests {
             source_label: String::new(),
             author_me: true,
             max_attempts: 1,
-            poll_interval: Duration::from_secs(60),
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(60)),
             on_claim: vec![
                 LifecycleAction::AssignMe,
                 LifecycleAction::LabelAdd("afkd/claimed".into()),

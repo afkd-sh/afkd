@@ -43,6 +43,7 @@ pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
 mod canon;
 mod consts;
 mod cursor;
+mod duration;
 mod env;
 mod error;
 mod grammar;
@@ -60,6 +61,7 @@ mod validate;
 mod warning;
 
 pub use canon::{canonicalize_durations, SettingsSchema};
+pub use duration::{parse_duration_spec, DurationSpec};
 pub use env::{EnvLookup, ProcessEnv};
 pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};

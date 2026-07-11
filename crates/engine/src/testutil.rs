@@ -468,6 +468,11 @@ impl ParkSwitch {
 pub struct FakeClock {
     start: Instant,
     script: Mutex<VecDeque<Tick>>,
+    /// Every duration handed to [`Clock::wait`], in call order — the seam a
+    /// re-sampling test reads back to check a jittered interval varies. Since
+    /// [`Self::now`] is constant, the gap `IntervalTrigger` hands `wait` equals the
+    /// sampled `every`, so this *is* the sequence of sampled intervals.
+    waits: Mutex<Vec<Duration>>,
     /// The switch a [`Tick::Park`] worker blocks on instead of parking forever, so
     /// the owning test can release it at teardown. Only ever touched in the
     /// [`Tick::Park`] arm, which the many non-`Park` tests never reach — for them
@@ -484,6 +489,7 @@ impl FakeClock {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
+            waits: Mutex::new(Vec::new()),
             park: ParkSwitch::new(),
         }
     }
@@ -495,8 +501,15 @@ impl FakeClock {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
+            waits: Mutex::new(Vec::new()),
             park: switch,
         }
+    }
+
+    /// The durations handed to [`Clock::wait`] so far, in call order (see the
+    /// `waits` field).
+    pub fn waits(&self) -> Vec<Duration> {
+        self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
@@ -505,7 +518,11 @@ impl Clock for FakeClock {
         self.start
     }
 
-    fn wait(&self, _dur: Duration, stop: &StopToken) -> WaitOutcome {
+    fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
+        self.waits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(dur);
         let tick = {
             let mut script = self.script.lock().unwrap_or_else(|p| p.into_inner());
             script.pop_front().unwrap_or(Tick::UntilStop)

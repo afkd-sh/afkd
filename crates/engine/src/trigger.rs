@@ -12,6 +12,8 @@
 
 use std::time::Duration;
 
+use afkd_config::DurationSpec;
+
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fire::{FireGate, FireSlot};
@@ -99,7 +101,9 @@ pub fn wait_or_fire(
 /// run, but a forced fire runs once and leaves the pending deadline untouched, so the
 /// next scheduled run still lands on its original instant.
 pub struct IntervalTrigger {
-    every: Duration,
+    /// The interval between runs, re-sampled each cycle so a `2m..3m` range jitters
+    /// (a plain `Fixed` samples to the same value every time — the old behaviour).
+    every: DurationSpec,
     base: RunContext,
     /// The operator force-fire gate (`[t]`): a `request` wakes the wait to insert a run.
     gate: FireGate,
@@ -109,8 +113,10 @@ impl IntervalTrigger {
     /// The default interval used when the configuration names none.
     pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 
-    /// An interval trigger firing every `every`, building each run from `base`.
-    pub fn new(every: Duration, base: RunContext) -> Self {
+    /// An interval trigger firing every `every`, building each run from `base`. A
+    /// range spec re-samples the gap each cycle (jitter); a `Fixed` is the old
+    /// fixed cadence.
+    pub fn new(every: DurationSpec, base: RunContext) -> Self {
         Self {
             every,
             base,
@@ -120,7 +126,7 @@ impl IntervalTrigger {
 
     /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
     pub fn with_default_interval(base: RunContext) -> Self {
-        Self::new(Self::DEFAULT_INTERVAL, base)
+        Self::new(DurationSpec::Fixed(Self::DEFAULT_INTERVAL), base)
     }
 }
 
@@ -128,8 +134,9 @@ impl Trigger for IntervalTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         // Anchor the next run on an absolute deadline so a forced fire can insert a run
         // without shifting it: `Elapsed` re-anchors from the run (the "gap between runs"
-        // contract), `Fired` leaves the deadline where it was.
-        let mut deadline = clock.now() + self.every;
+        // contract), `Fired` leaves the deadline where it was. Each anchor re-samples
+        // `every`, so a `2m..3m` range draws a fresh gap per cycle (jitter).
+        let mut deadline = clock.now() + crate::jitter::sample(&self.every);
         loop {
             let gap = deadline.saturating_duration_since(clock.now());
             match wait_or_fire(&self.gate, clock, gap, stop) {
@@ -143,7 +150,7 @@ impl Trigger for IntervalTrigger {
                 // trigger already waits on.
                 FireWait::Elapsed => {
                     let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
-                    deadline = clock.now() + self.every;
+                    deadline = clock.now() + crate::jitter::sample(&self.every);
                 }
                 // The operator pressed `[t]`: run once **now**, but leave the deadline
                 // untouched so the pending scheduled run still lands on its instant — the
@@ -488,6 +495,52 @@ mod tests {
         trigger.drive(&runner, &clock, &stop);
 
         assert_eq!(runner.runs(), 0);
+    }
+
+    #[test]
+    fn a_range_every_resamples_the_gap_each_cycle() {
+        // A `2m..3m` interval re-samples the gap per cycle, so successive waits land
+        // in `[2m,3m]` and vary. `FakeClock::now` is constant, so each recorded wait
+        // is exactly the sampled `every` (initial anchor + one re-anchor per run).
+        let trigger = IntervalTrigger::new(
+            DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            },
+            base(),
+        );
+        let runner = CountingRunner::new();
+        // Enough elapsed ticks that all-equal draws are effectively impossible.
+        let mut ticks: Vec<Tick> = std::iter::repeat_n(Tick::Elapsed, 16).collect();
+        ticks.push(Tick::Interrupted);
+        let clock = FakeClock::new(ticks);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        let waits = clock.waits();
+        let lo = Duration::from_secs(120);
+        let hi = Duration::from_secs(180);
+        for w in &waits {
+            assert!((lo..=hi).contains(w), "sampled gap out of range: {w:?}");
+        }
+        let distinct = waits.iter().collect::<std::collections::HashSet<_>>().len();
+        assert!(distinct > 1, "gap never varied across cycles: {waits:?}");
+    }
+
+    #[test]
+    fn a_fixed_every_waits_the_same_gap_every_cycle() {
+        // A plain `3m` behaves exactly as before: every recorded wait is 3m.
+        let trigger = IntervalTrigger::new(DurationSpec::Fixed(Duration::from_secs(180)), base());
+        let runner = CountingRunner::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        for w in clock.waits() {
+            assert_eq!(w, Duration::from_secs(180));
+        }
     }
 
     // --- daily / hourly wall-clock triggers --------------------------------

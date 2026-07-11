@@ -19,8 +19,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
+use afkd_config::DurationSpec;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -74,7 +74,7 @@ pub struct GiteaIssueTrigger {
     client: Box<dyn GiteaClient>,
     target: Target,
     source_label: String,
-    poll_interval: Duration,
+    poll_interval: DurationSpec,
     max_attempts: u32,
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
@@ -451,7 +451,12 @@ impl Trigger for GiteaIssueTrigger {
         // completion inline before the next `wait`, so a service provably has one
         // live unit at a time and `drive` returns only once the loop breaks.
         loop {
-            match wait_or_fire(&self.gate, clock, self.poll_interval, stop) {
+            match wait_or_fire(
+                &self.gate,
+                clock,
+                afkd_engine::jitter::sample(&self.poll_interval),
+                stop,
+            ) {
                 FireWait::Interrupted => break,
                 // A native poll tick or an operator `[t]` force-fire both poll now: a
                 // forced fire is an immediate poll (a unit runs iff one is eligible).
@@ -496,7 +501,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
     // --- Test doubles (the engine's are private to its crate). ---
@@ -654,7 +659,7 @@ mod tests {
             source_label: "afkd/ready".into(),
             author_me: false,
             max_attempts,
-            poll_interval: Duration::from_secs(30),
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(30)),
             on_claim,
             on_done,
             on_fail,

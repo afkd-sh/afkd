@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use afkd_config::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
 
 /// A lifecycle action performed on an issue/PR at a moment in its life. The
 /// settings parser flattens an `on_*` block into a flat, ordered list of these.
@@ -54,7 +54,7 @@ pub struct GithubConfig {
     /// How many attempts are made per unit; defaults to one.
     pub max_attempts: u32,
     /// How often the forge is polled; defaults to thirty seconds.
-    pub poll_interval: Duration,
+    pub poll_interval: DurationSpec,
     /// Actions performed (in order) when work on a unit begins.
     pub on_claim: Vec<LifecycleAction>,
     /// Actions performed when a unit's work finishes successfully.
@@ -160,7 +160,10 @@ fn shared_config(settings: &SettingsTree) -> Result<GithubConfig, SettingsError>
         source_label: String::new(),
         author_me: false,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
-        poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(30))?,
+        poll_interval: settings.opt_duration_spec(
+            "poll_interval",
+            DurationSpec::Fixed(Duration::from_secs(30)),
+        )?,
         on_claim: parse_actions(settings.block("on_claim"))?,
         on_done: parse_actions(settings.block("on_done"))?,
         on_fail: parse_actions(settings.block("on_fail"))?,
@@ -297,7 +300,10 @@ mod tests {
         assert_eq!(cfg.repo, "acme/widgets");
         assert_eq!(cfg.source_label, "afkd/ready");
         assert_eq!(cfg.max_attempts, 2);
-        assert_eq!(cfg.poll_interval, Duration::from_secs(60));
+        assert_eq!(
+            cfg.poll_interval,
+            DurationSpec::Fixed(Duration::from_secs(60))
+        );
     }
 
     #[test]

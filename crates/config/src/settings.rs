@@ -21,6 +21,7 @@
 use std::time::Duration;
 
 use crate::cursor::parse_duration;
+use crate::duration::{parse_duration_spec, DurationSpec};
 use crate::suggest;
 
 /// An ordered settings block: entries in source order (order can be meaningful,
@@ -223,6 +224,59 @@ impl SettingsTree {
                 line: entry.line,
                 problem: format!("setting `{key}` expects a single duration value"),
             }),
+        }
+    }
+
+    /// A required setting parsed as a [`DurationSpec`]: a plain `30s`/`5m`/`1h`, or
+    /// a `2m..3m` range sampled per read (jittered intervals). A range is accepted
+    /// only on the keys read through this method (`every`, `poll_interval`) — a
+    /// plain-[`Self::duration`] key still rejects a range as "not a duration".
+    ///
+    /// A range whose bounds fail [`DurationSpec::bounds_ok`] (`lo == hi` or
+    /// `lo > hi`) is a [`SettingsError`] naming the key and line, so `validate`
+    /// surfaces it without ever sampling.
+    pub fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
+        let entry = self.require(key)?;
+        match &entry.value {
+            Some(SettingsValue::Scalar(s)) => {
+                let spec = parse_duration_spec(s).ok_or_else(|| SettingsError {
+                    key: key.to_string(),
+                    line: entry.line,
+                    problem: format!(
+                        "setting `{key}` is not a duration \
+                         (try `30s`, `5m`, `1h`, or a range `2m..3m`): `{s}`"
+                    ),
+                })?;
+                if spec.bounds_ok() {
+                    Ok(spec)
+                } else {
+                    Err(SettingsError {
+                        key: key.to_string(),
+                        line: entry.line,
+                        problem: format!("setting `{key}` range low must be below high: `{s}`"),
+                    })
+                }
+            }
+            _ => Err(SettingsError {
+                key: key.to_string(),
+                line: entry.line,
+                problem: format!("setting `{key}` expects a single duration value"),
+            }),
+        }
+    }
+
+    /// An optional [`DurationSpec`] setting: `default` when the key is absent, else
+    /// parsed by [`Self::duration_spec`] (erroring when present but unparseable or
+    /// out-of-bounds).
+    pub fn opt_duration_spec(
+        &self,
+        key: &str,
+        default: DurationSpec,
+    ) -> Result<DurationSpec, SettingsError> {
+        if self.has(key) {
+            self.duration_spec(key)
+        } else {
+            Ok(default)
         }
     }
 
@@ -586,6 +640,78 @@ mod tests {
             Duration::from_secs(30)
         );
         assert!(t.opt_duration("bad", default).is_err());
+    }
+
+    #[test]
+    fn settings_duration_spec_fixed_and_range() {
+        // A plain duration reads as `Fixed`; a range as `Range`.
+        let t = tree(vec![
+            ("fixed", Some(SettingsValue::Scalar("3m".into()))),
+            ("range", Some(SettingsValue::Scalar("2m..3m".into()))),
+        ]);
+        assert_eq!(
+            t.duration_spec("fixed").unwrap(),
+            DurationSpec::Fixed(Duration::from_secs(180))
+        );
+        assert_eq!(
+            t.duration_spec("range").unwrap(),
+            DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            }
+        );
+    }
+
+    #[test]
+    fn settings_duration_spec_bad_bounds_names_key_and_line() {
+        // `lo == hi` and `lo > hi` are both errors naming the key and its line;
+        // `validate` never samples, so the check is deterministic.
+        for (spelling, line) in [("2m..2m", 4), ("3m..2m", 9)] {
+            let t = SettingsTree::from_entries(vec![SettingsEntry {
+                key: "poll_interval".into(),
+                line,
+                value: Some(SettingsValue::Scalar(spelling.into())),
+                block: None,
+            }]);
+            let err = t.duration_spec("poll_interval").unwrap_err();
+            assert_eq!(err.key, "poll_interval");
+            assert_eq!(err.line, line);
+            assert!(err.problem.contains("low must be below high"), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn settings_duration_spec_typo_is_an_error() {
+        // A malformed value (bad end, non-scalar) is rejected like any duration typo.
+        let t = tree(vec![
+            ("bad", Some(SettingsValue::Scalar("2m..soon".into()))),
+            (
+                "listy",
+                Some(SettingsValue::List(vec!["2m".into(), "3m".into()])),
+            ),
+        ]);
+        assert!(t.duration_spec("bad").is_err());
+        assert!(t.duration_spec("listy").is_err());
+    }
+
+    #[test]
+    fn settings_opt_duration_spec_defaults_and_parses() {
+        // Absent ⇒ the default; present-valid ⇒ the parsed spec; present-invalid ⇒
+        // an error (the `duration_spec` bounds arm).
+        let t = tree(vec![
+            ("range", Some(SettingsValue::Scalar("2m..3m".into()))),
+            ("bad", Some(SettingsValue::Scalar("3m..2m".into()))),
+        ]);
+        let default = DurationSpec::Fixed(Duration::from_secs(10));
+        assert_eq!(t.opt_duration_spec("missing", default).unwrap(), default);
+        assert_eq!(
+            t.opt_duration_spec("range", default).unwrap(),
+            DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            }
+        );
+        assert!(t.opt_duration_spec("bad", default).is_err());
     }
 
     #[test]

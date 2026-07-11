@@ -15,6 +15,7 @@ mod common;
 
 use std::time::Duration;
 
+use afkd_config::DurationSpec;
 use afkd_engine::signal::Signal;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::Trigger;
@@ -61,7 +62,7 @@ fn cfg(
         source_label: "afkd/ready".into(),
         author_me: false,
         max_attempts,
-        poll_interval: Duration::from_millis(1),
+        poll_interval: DurationSpec::Fixed(Duration::from_millis(1)),
         on_claim,
         on_done,
         on_fail,

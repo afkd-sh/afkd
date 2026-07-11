@@ -2522,6 +2522,50 @@ mod tests {
     }
 
     #[test]
+    fn validate_accepts_a_jittered_every_and_rejects_a_bad_range() {
+        // A `2m..3m` range on `every` validates (it is sampled per cycle at run
+        // time, never at validate); an inverted/equal range is caught wire-time by
+        // the interval factory as an `InvalidSetting` naming the key.
+        let dir = std::env::temp_dir().join(format!("afkd-validate-jit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+
+        let good = dir.join("jitter-ok.conf");
+        std::fs::write(
+            &good,
+            r#"
+            service s {
+              root "/repo"
+              trigger interval { every "2m..3m" }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .expect("write config");
+        validate(&good).expect("a jittered `every` range validates");
+
+        let bad = dir.join("jitter-bad.conf");
+        std::fs::write(
+            &bad,
+            r#"
+            service s {
+              root "/repo"
+              trigger interval { every "2m..2m" }
+              on_trigger { run_cmd "true" }
+            }
+            "#,
+        )
+        .expect("write config");
+        let err = validate(&bad).expect_err("an equal-bounds range must fail validation");
+        assert!(
+            matches!(err, ConfigError::InvalidSetting { ref key, .. } if key == "every"),
+            "{err:?}"
+        );
+
+        let _ = std::fs::remove_file(&good);
+        let _ = std::fs::remove_file(&bad);
+    }
+
+    #[test]
     fn validate_report_carries_an_unknown_model_warning_stamped_with_the_path() {
         // A clean config whose only
         // wrinkle is an unrecognized `model` produces ZERO errors and exactly one

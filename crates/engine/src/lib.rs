@@ -95,6 +95,7 @@ pub mod fswatch;
 pub mod glob;
 pub mod interp;
 pub mod interrupt;
+pub mod jitter;
 pub mod log;
 pub mod logclock;
 pub mod narrate;

@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_config::DurationSpec;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -150,7 +151,8 @@ pub struct TrelloTrigger {
     /// allowed author, and every turn ends with afkd as the last speaker (the
     /// backstop). Unset leaves the claim path byte-for-byte as it was.
     discuss_with: Option<DiscussWith>,
-    poll_interval: Duration,
+    /// The board poll cadence; a range spec is re-sampled each poll (jitter).
+    poll_interval: DurationSpec,
     settle: Duration,
     claim_lifetime: Duration,
     max_attempts: u32,
@@ -733,7 +735,12 @@ impl Trigger for TrelloTrigger {
         // completion inline before the next `wait`, so a service provably has one
         // live unit at a time and `drive` returns only once the loop breaks.
         loop {
-            match wait_or_fire(&self.gate, clock, self.poll_interval, stop) {
+            match wait_or_fire(
+                &self.gate,
+                clock,
+                afkd_engine::jitter::sample(&self.poll_interval),
+                stop,
+            ) {
                 FireWait::Interrupted => break,
                 // A native poll tick or an operator `[t]` force-fire both poll now: a
                 // forced fire is an immediate poll (a card is claimed/run iff one is
@@ -1190,19 +1197,27 @@ mod tests {
     /// exhausted so a `drive` loop always terminates.
     struct StepClock {
         ticks: Mutex<VecDeque<WaitOutcome>>,
+        /// Every duration handed to `wait`, in call order — the seam the jitter
+        /// test reads back to check a range `poll_interval` re-samples per poll.
+        waits: Mutex<Vec<Duration>>,
     }
     impl StepClock {
         fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
             Self {
                 ticks: Mutex::new(ticks.into_iter().collect()),
+                waits: Mutex::new(Vec::new()),
             }
+        }
+        fn waits(&self) -> Vec<Duration> {
+            lock(&self.waits).clone()
         }
     }
     impl Clock for StepClock {
         fn now(&self) -> Instant {
             Instant::now()
         }
-        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+        fn wait(&self, dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            lock(&self.waits).push(dur);
             lock(&self.ticks)
                 .pop_front()
                 .unwrap_or(WaitOutcome::Interrupted)
@@ -1312,7 +1327,7 @@ mod tests {
             require_label: None,
             discuss_with: None,
             max_attempts,
-            poll_interval: Duration::from_secs(10),
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(10)),
             on_claim,
             on_done,
             on_fail,
@@ -2115,6 +2130,42 @@ mod tests {
             ["afkd: trello resolve member: no member named 'ghost'"; 2]
         );
         assert!(h.board.comments_on("card1").is_empty());
+    }
+
+    #[test]
+    fn drive_resamples_a_range_poll_interval_each_cycle() {
+        // A `2m..3m` poll_interval draws a fresh wait per cycle, so successive waits
+        // land in `[2m,3m]` and vary. The board is empty, so each poll returns
+        // without a settle wait — every recorded wait is a fresh poll_interval sample.
+        let cfg = BoardConfig {
+            poll_interval: DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            },
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        let runner = ScriptRunner::new([]);
+        // Enough elapsed cycles that all-equal draws are effectively impossible,
+        // then an interrupt ends the loop.
+        let mut ticks: Vec<WaitOutcome> = vec![WaitOutcome::Elapsed; 16];
+        ticks.push(WaitOutcome::Interrupted);
+        let clock = StepClock::new(ticks);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        let waits = clock.waits();
+        let lo = Duration::from_secs(120);
+        let hi = Duration::from_secs(180);
+        for w in &waits {
+            assert!(
+                (lo..=hi).contains(w),
+                "sampled poll gap out of range: {w:?}"
+            );
+        }
+        let distinct = waits.iter().collect::<std::collections::HashSet<_>>().len();
+        assert!(distinct > 1, "poll gap never varied: {waits:?}");
     }
 
     // --- The `require_label` intake gate ---
