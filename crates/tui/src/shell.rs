@@ -4433,4 +4433,33 @@ mod tests {
             "the would-be selected row carries no selection brightening while dormant"
         );
     }
+
+    #[test]
+    fn dormant_frame_draws_no_footer() {
+        // The footer/legend line goes dark in dormant mode. Awake, the last
+        // row carries the contextual footer text (the `[t] [s] [x] …` legend); after
+        // `go_dormant()` the same row paints entirely blank — the pointless key hints are gone.
+        let (w, h) = (100u16, 24u16);
+        let mut m = multi_service_model();
+
+        // Baseline: awake, the footer row is not blank.
+        let awake = render_list_buf(&m, w, h, true);
+        let awake_footer: String = (0..w)
+            .map(|x| glyph(awake.backend().buffer(), x, h - 1))
+            .collect();
+        assert!(
+            !awake_footer.trim().is_empty(),
+            "the footer paints when awake: {awake_footer:?}"
+        );
+
+        m.go_dormant();
+        let naked = render_list_buf(&m, w, h, true);
+        let naked_footer: String = (0..w)
+            .map(|x| glyph(naked.backend().buffer(), x, h - 1))
+            .collect();
+        assert!(
+            naked_footer.trim().is_empty(),
+            "the dormant frame draws a blank footer row: {naked_footer:?}"
+        );
+    }
 }

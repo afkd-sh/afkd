@@ -151,9 +151,11 @@ pub struct ListView {
     /// sitting in a service name or flash message — is never dressed up as a pressable key.
     pub footer_is_legend: bool,
     /// Whether the dashboard is **dormant** (idle "naked" mode): the shell suppresses the
-    /// selected-row highlight (the `> ` marker + bold/white emphasis) when set. The
-    /// [`selected`](Self::selected) index is **unchanged** — only whether it is painted
-    /// highlighted — so the contextual footer and the underlying selection stay live.
+    /// selected-row highlight (the `> ` marker + bold/white emphasis) when set, and
+    /// [`list_view`] blanks the [`footer`](Self::footer)/legend line too (its key hints are
+    /// pointless with no highlight and no interaction). The [`selected`](Self::selected) index
+    /// is **unchanged** — only whether it is painted highlighted — so the underlying selection
+    /// stays live and the real footer returns on the next paint after a wake.
     pub dormant: bool,
 }
 
@@ -286,7 +288,16 @@ pub fn list_view(
         Some(model.selected_index())
     };
 
-    let (footer, footer_is_legend) = footer(model, &rows, selected, now);
+    // Dormant "naked" mode also darkens the footer/legend: with no highlight and no
+    // interaction, the pressable-key hints are pointless, so emit an empty footer (the shell
+    // paints a blank row). `footer_is_legend` is `false` — there is no legend to whiten. The
+    // `footer()` helper is pure, so skipping it is a harmless short-circuit; the first keypress
+    // wakes the board and the next paint re-computes the real contextual footer.
+    let (footer, footer_is_legend) = if model.is_dormant() {
+        (String::new(), false)
+    } else {
+        footer(model, &rows, selected, now)
+    };
 
     ListView {
         header,
@@ -1853,25 +1864,40 @@ mod tests {
     #[test]
     fn dormant_carries_onto_the_view_but_preserves_the_selection() {
         // `go_dormant()` sets `view.dormant` so the shell
-        // suppresses the highlight, but — unlike quitting — the `selected` index is
-        // PRESERVED (D1: only whether it is *painted* highlighted changes, not which row is
-        // selected underneath, so the contextual footer stays live).
+        // suppresses the highlight AND `list_view` blanks the footer/legend line — but, unlike
+        // quitting, the `selected` index is PRESERVED (D1: only what is *painted* changes, not
+        // which row is selected underneath). The first keypress wakes the board and the real
+        // footer returns on the next paint.
         let mut m = model();
         let v = view(&m, m.started);
         assert!(!v.dormant, "a fresh model is awake");
         assert_eq!(v.selected, Some(0));
+        assert!(
+            !v.footer.is_empty(),
+            "the contextual footer is live while awake"
+        );
 
         m.go_dormant();
         let v = view(&m, m.started);
         assert!(v.dormant, "the view carries the dormant bit");
+        assert!(
+            v.footer.is_empty(),
+            "the footer/legend goes dark while dormant"
+        );
+        assert!(!v.footer_is_legend, "the blanked footer is not a legend");
         assert_eq!(
             v.selected,
             Some(0),
-            "the selection is preserved while dormant (only the highlight is dropped)"
+            "the selection is preserved while dormant (only the painting is dropped)"
         );
 
         m.wake();
-        assert!(!view(&m, m.started).dormant, "waking clears the bit");
+        let v = view(&m, m.started);
+        assert!(!v.dormant, "waking clears the bit");
+        assert!(
+            !v.footer.is_empty(),
+            "the footer returns on the next paint after a wake"
+        );
     }
 
     #[test]
