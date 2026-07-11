@@ -450,8 +450,18 @@ mod mock {
         }
 
         /// Seed a pre-existing comment on a card, posted `secs` seconds after the
-        /// epoch (the explicit post time the claim lock reasons about).
+        /// epoch (the explicit post time the claim lock reasons about), authored by
+        /// the generic `"seed"` identity — the common case for the claim-lock tests,
+        /// which do not reason about authorship.
         pub fn seed_comment(&self, card: &str, id: &str, text: &str, secs: u64) {
+            self.seed_comment_by(card, id, text, "seed", secs);
+        }
+
+        /// Seed a pre-existing comment authored by an explicit member id — what the
+        /// `discuss_with` tail gate keys its self/allowed decision on. Pass
+        /// [`SELF_ID`] to seed a comment afkd authored, or a board member id to seed
+        /// a human's.
+        pub fn seed_comment_by(&self, card: &str, id: &str, text: &str, author: &str, secs: u64) {
             lock(&self.cards)
                 .get_mut(card)
                 .expect("card exists")
@@ -459,7 +469,7 @@ mod mock {
                 .push(Comment {
                     id: id.to_string(),
                     text: text.to_string(),
-                    author: "seed".to_string(),
+                    author: author.to_string(),
                     posted_at: UNIX_EPOCH + Duration::from_secs(secs),
                 });
         }

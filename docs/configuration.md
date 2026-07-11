@@ -401,6 +401,7 @@ the provider layer.
 | `base_url`      | `"<url>"`            | API base; defaults to the public Trello API (a test seam) |
 | `pick_from`     | `"<list>"`           | list new cards are drawn from          |
 | `require_member` | `self \| "<username>"` | only claim cards this member is already on; default unset (the head card is claimed) |
+| `discuss_with`  | `anyone \| <member>…` | claim a card only when an allowed author has commented since afkd last did; default unset (today's behavior) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`                          |
 | `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
@@ -428,6 +429,21 @@ or archive the card as work starts, finishes, or fails.
 one the named member is already on — so an unassigned card at the top of the list
 does not block the ones under it. The gate is evaluated at claim time only, and it
 is not the claim lock.
+
+**Grooming.** With `discuss_with` set, a card is claimed only when its **tail** —
+the comments posted after afkd's own last comment on that card — carries a comment
+from an allowed author. `discuss_with anyone` allows any author but afkd itself;
+`discuss_with alice bob` allows only those named members (member refs, resolved the
+same `self`-or-username way as `require_member`, with `self` always excluded). This
+turns a card into a comment-driven back-and-forth in place, with no list moves: it
+**fires on first sight** (afkd has never commented), then **goes quiet** after afkd
+comments, and **re-fires** only when an allowed author comments again after afkd's
+last word — several human comments in one tail collapse into a single turn. The tail
+boundary is decided by comment **author**, not marker text, so a comment posted as
+afkd never re-fires the card. Omitting the key leaves the claim path unchanged;
+`anyone` is an explicit value, not the same as omitting it. Every turn ends with
+afkd as the last speaker: if the agent posts nothing, the engine posts one terse
+backstop comment so the card does not re-fire on the next poll.
 
 ```conf
 trigger trello {

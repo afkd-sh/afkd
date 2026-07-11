@@ -1,7 +1,7 @@
 ---
 name: trello
 description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *)
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *)
 requires-executables: [python3]
 ---
 
@@ -28,6 +28,35 @@ rejects it and exits non-zero.
 !`"${CLAUDE_PLUGIN_ROOT}/skills/trello/post_comment.py" "<REPLACE WITH YOUR COMMENT>"`
 
 Pass `--card ID` to post to a different card (overrides `$TRELLO_CARD_ID`).
+
+## Read and update the card description
+
+When you maintain your interpretation or plan inside the card **description** —
+under an `<!-- afkd -->` marker, leaving the human's original ask untouched — read
+the current description, edit only your marker region, then write the **whole**
+description back. First read it:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/read_description.py"`
+
+It prints the card's current `desc` verbatim (an empty description prints an empty
+line and succeeds). Splice your `<!-- afkd -->` block into that text — preserving
+everything else — write the result into `$AFKD_SCRATCH_DIR`, then set it back:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/set_description.py" --desc-file "$AFKD_SCRATCH_DIR/desc.md"`
+
+`set_description.py` **replaces** the whole description, so always write back the
+full text you read (original ask plus your edited region), never just your region.
+Its flags:
+
+- `--desc "text"` — the new description inline. Mutually exclusive with `--desc-file`.
+- `--desc-file PATH` — read the new description from a file (use this for a real,
+  multi-line body). One of `--desc` / `--desc-file` is **required**.
+- `--card ID` — read/write a different card (overrides `$TRELLO_CARD_ID`).
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a `--card`
+override can rewrite the description of **any** card the token reaches, and
+`set_description.py` overwrites the whole field — read first, splice, write back.
+The default (no flag) stays scoped to this run's card.
 
 ## File a new card
 

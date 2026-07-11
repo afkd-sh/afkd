@@ -37,8 +37,8 @@ pub mod trigger;
 pub use board::{BoardClient, BoardError, Card, Comment};
 pub use client::TrelloClient;
 pub use settings::{
-    board_config, derive_board_id, BoardConfig, LifecycleAction, ListPosition, MemberRef,
-    DURATION_KEYS,
+    board_config, derive_board_id, BoardConfig, DiscussWith, LifecycleAction, ListPosition,
+    MemberRef, DURATION_KEYS,
 };
 pub use trigger::TrelloTrigger;
 

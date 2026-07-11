@@ -2761,6 +2761,221 @@ fn trello_create_card_pos_top_rides_the_body() {
     );
 }
 
+/// `set_description.py` PUTs the new `desc` as a **JSON body**, with only the creds
+/// in the query string — the shape that keeps a multi-kilobyte description off the
+/// request line (Trello's edge 414s a query that long), mirroring create_card.py.
+/// Asserted by the desc in the captured body, an *exact* query string, and the
+/// token appearing in neither the body's query nor either stream.
+#[test]
+fn trello_set_description_puts_a_json_body_with_query_creds() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_description.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--desc", "the new body"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", r#""desc""#),
+        "the desc field travels in the JSON body; captured=\n{:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", "the new body"),
+        "the new description text travels in the body; captured=\n{:?}",
+        forge.captured()
+    );
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    assert_eq!(
+        put.target, "/1/cards/CARD?key=k&token=supersecret",
+        "the query carries the creds and nothing else (no desc on the request line)"
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// A ~10 KB `--desc-file` body PUTs successfully and arrives INTACT — the same
+/// regression lock on the HTTP 414 that `trello_create_card_large_desc_file_rides_the_body`
+/// holds for create: the description in the body (asserted on a marker at its tail,
+/// so a truncated transfer fails) and provably not on the request line.
+#[test]
+fn trello_set_description_large_desc_file_rides_the_body() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let scratch = tempfile::TempDir::new().expect("tempdir for the desc file");
+    let body_file = scratch.path().join("desc.md");
+    std::fs::write(
+        &body_file,
+        format!("{}END-OF-DESC-MARKER", "x".repeat(10_000)),
+    )
+    .expect("write the desc fixture");
+
+    let out = run_skill(
+        "trello/set_description.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--desc-file", body_file.to_str().expect("utf-8 desc path")],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", "END-OF-DESC-MARKER"),
+        "the description's tail arrived, so the whole body did"
+    );
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    assert!(
+        !put.target.contains("desc") && put.target.len() < 128,
+        "the description stays off the request line; target={}",
+        put.target
+    );
+}
+
+/// `read_description.py` GETs the card's `desc` field and prints it verbatim —
+/// asserted by the description text on stdout and the read request the loopback saw.
+#[test]
+fn trello_read_description_prints_the_desc() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"desc":"the current body"}"#)
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/read_description.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        stdout_of(&out).contains("the current body"),
+        "the current desc is printed; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        forge.saw("GET", "/1/cards/CARD"),
+        "the read targeted the card; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// Both description helpers honour `--card`, addressing the override rather than
+/// `$TRELLO_CARD_ID` — the account-wide-token blast radius the other helpers carry.
+#[test]
+fn trello_set_description_honours_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/OTHER", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_description.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--desc", "override body", "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("PUT", "/1/cards/OTHER"),
+        "the update targeted the --card override"
+    );
+    assert!(
+        !forge.saw("PUT", "/1/cards/CARD"),
+        "the env card id was not used when --card overrides it"
+    );
+}
+
+/// `set_description.py` requires exactly one description source: neither (argparse's
+/// required group) and both at once each fail before any network, mirroring
+/// `create_card.py`'s mutually-exclusive `--desc`/`--desc-file`.
+#[test]
+fn trello_set_description_rejects_missing_or_conflicting_desc_sources() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+        ("TRELLO_CARD_ID", "CARD"),
+    ];
+
+    let neither = run_skill("trello/set_description.py", bin.path(), &env, &[]);
+    assert_ne!(
+        neither.status.code(),
+        Some(0),
+        "a description source is required"
+    );
+    let both = run_skill(
+        "trello/set_description.py",
+        bin.path(),
+        &env,
+        &["--desc", "a", "--desc-file", "/tmp/x"],
+    );
+    assert_ne!(
+        both.status.code(),
+        Some(0),
+        "--desc and --desc-file are mutually exclusive"
+    );
+    assert!(
+        forge.captured().is_empty(),
+        "neither run reached the network; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
 /// `list_checklists.py` GETs the card's checklists and prints each grouped — one
 /// line per item carrying the checkItemId and its `[x]`/`[ ]` state — asserted by
 /// both item ids and their states on stdout and the read request the loopback saw.

@@ -3004,6 +3004,47 @@ mod tests {
     }
 
     #[test]
+    fn trello_discuss_with_reads_a_bare_word_and_a_member_list() {
+        // The grooming gate's operand shape — the reserved single word `anyone`
+        // versus a multi-name allow-list — only differs at the grammar level (one
+        // operand is a `Scalar`, several a `List`); a hand-built `SettingsTree` could
+        // not tell the two spellings apart. Proven through the REAL grammar, the only
+        // place parsed config text meets `afkd_trello::board_config`.
+        use afkd_trello::{DiscussWith, MemberRef};
+        let gate = |operand: &str| {
+            let cfg = load_src(&format!(
+                r#"
+                service board {{
+                  trigger trello {{
+                    board "https://trello.com/b/X/y"
+                    api_key "k"
+                    token "t"
+                    discuss_with {operand}
+                  }}
+                  on_trigger {{ run_cmd "a" }}
+                }}
+                "#
+            ));
+            afkd_trello::board_config(&cfg.services[0].trigger.settings)
+                .expect("valid")
+                .discuss_with
+        };
+        assert_eq!(gate("anyone"), Some(DiscussWith::Anyone));
+        assert_eq!(
+            gate("alice bob"),
+            Some(DiscussWith::Members(vec![
+                MemberRef::Username("alice".into()),
+                MemberRef::Username("bob".into()),
+            ]))
+        );
+        // `self` stays the reserved operand, even inside the allow-list.
+        assert_eq!(
+            gate("self"),
+            Some(DiscussWith::Members(vec![MemberRef::SelfMember]))
+        );
+    }
+
+    #[test]
     fn build_services_drives_both_interval_and_trello() {
         let cfg = load_src(
             r#"

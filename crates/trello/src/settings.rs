@@ -41,6 +41,25 @@ pub enum MemberRef {
     Username(String),
 }
 
+/// Whose comment drives a `discuss_with` grooming card: any non-afkd author, or a
+/// named allow-list of board members.
+///
+/// The reserved sole operand `anyone` selects any author but afkd's own — written
+/// bare (`discuss_with anyone`); by the time this parser sees the operand it is a
+/// [`SettingsValue::Scalar`]. A `discuss_with alice bob` names members the same
+/// [`MemberRef`] way `require_member` does (so `self` is a reserved operand there
+/// too, always excluded from the allow-list at gate time). A member whose username
+/// is literally `anyone` is therefore untargetable, the same tradeoff `self`
+/// carries — a mixed `discuss_with anyone alice` reads as two usernames, and the
+/// literal `anyone` will fail to resolve at poll time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscussWith {
+    /// Any comment not authored by afkd itself drives the card.
+    Anyone,
+    /// Only comments by these named board members drive the card.
+    Members(Vec<MemberRef>),
+}
+
 /// A lifecycle action performed on a task's card at a moment in its life.
 ///
 /// The settings parser flattens an `on_*` block into a flat, ordered list of
@@ -100,6 +119,12 @@ pub struct BoardConfig {
     /// head of `pick_from`. Unset (the default) claims the head card and resolves
     /// nothing.
     pub require_member: Option<MemberRef>,
+    /// The comment-driven grooming gate: when set, a card is claimed only if its
+    /// tail — the comments after afkd's own last comment — carries a comment from an
+    /// allowed author. Unset (the default) leaves the claim path byte-for-byte as it
+    /// was; [`Anyone`](DiscussWith::Anyone) is an explicit value, not the same as
+    /// omitting the key.
+    pub discuss_with: Option<DiscussWith>,
     /// How many attempts are made per task; defaults to one.
     pub max_attempts: u32,
     /// How often the board is polled; defaults to ten seconds.
@@ -126,6 +151,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("token", &redact(&self.token))
             .field("pick_from", &self.pick_from)
             .field("require_member", &self.require_member)
+            .field("discuss_with", &self.discuss_with)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
             .field("on_claim", &self.on_claim)
@@ -144,6 +170,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "token",
     "pick_from",
     "require_member",
+    "discuss_with",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -190,6 +217,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             .unwrap_or_default()
             .to_string(),
         require_member: parse_require_member(settings)?,
+        discuss_with: parse_discuss_with(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration("poll_interval", Duration::from_secs(10))?,
         on_claim: parse_actions(settings.block("on_claim"))?,
@@ -338,6 +366,36 @@ fn parse_require_member(settings: &SettingsTree) -> Result<Option<MemberRef>, Se
         return Ok(None);
     }
     Ok(Some(member_ref(settings.scalar("require_member")?)))
+}
+
+/// Parse the optional `discuss_with` grooming gate off the trigger block. An absent
+/// key is `None` — today's claim path, untouched. The sole reserved operand
+/// `anyone` yields [`DiscussWith::Anyone`]; any other operand list yields
+/// [`DiscussWith::Members`], each name read the same `self`-or-username way
+/// [`member_ref`] reads `require_member`. A present but valueless key (`discuss_with`,
+/// or `discuss_with { … }`) names no author and faults on its own key/line,
+/// mirroring [`parse_require_member`].
+fn parse_discuss_with(settings: &SettingsTree) -> Result<Option<DiscussWith>, SettingsError> {
+    if !settings.has("discuss_with") {
+        return Ok(None);
+    }
+    // `list` normalizes a single operand (Scalar) and many (List) alike; a
+    // valueless key yields an empty list, which is the fault below.
+    let ops = settings.list("discuss_with");
+    if ops.is_empty() {
+        return Err(SettingsError {
+            key: "discuss_with".to_string(),
+            line: settings.line_of("discuss_with"),
+            problem: "`discuss_with` expects `anyone` or a member list".to_string(),
+        });
+    }
+    if ops == ["anyone"] {
+        Ok(Some(DiscussWith::Anyone))
+    } else {
+        Ok(Some(DiscussWith::Members(
+            ops.iter().map(|s| member_ref(s)).collect(),
+        )))
+    }
 }
 
 /// The one `self`-or-username rule both `add_member` and `require_member` read
@@ -622,6 +680,75 @@ mod tests {
             assert_eq!(err.key, "require_member");
             assert_eq!(err.line, 3);
             assert!(err.problem.contains("single value"), "{}", err.problem);
+        }
+    }
+
+    /// A multi-operand entry (`discuss_with alice bob`): the grammar yields a
+    /// [`SettingsValue::List`] for two or more operands.
+    fn list(key: &str, items: &[&str]) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: Some(SettingsValue::List(
+                items.iter().map(|s| s.to_string()).collect(),
+            )),
+            block: None,
+        }
+    }
+
+    #[test]
+    fn discuss_with_parses_anyone_and_members() {
+        // `anyone` (a lone reserved operand) ⇒ Anyone; any other operand list ⇒
+        // Members, each name read the same `self`-or-username way `require_member`
+        // reads a member ref.
+        let parsed = |entry: SettingsEntry| {
+            board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .expect("valid")
+                .discuss_with
+        };
+        assert_eq!(
+            parsed(scalar("discuss_with", "anyone")),
+            Some(DiscussWith::Anyone)
+        );
+        assert_eq!(
+            parsed(list("discuss_with", &["alice", "bob"])),
+            Some(DiscussWith::Members(vec![
+                MemberRef::Username("alice".into()),
+                MemberRef::Username("bob".into()),
+            ]))
+        );
+        // A lone non-`anyone` operand is still a one-member allow-list.
+        assert_eq!(
+            parsed(scalar("discuss_with", "alice")),
+            Some(DiscussWith::Members(vec![MemberRef::Username(
+                "alice".into()
+            )]))
+        );
+        // `self` is the reserved operand `member_ref` recognizes.
+        assert_eq!(
+            parsed(scalar("discuss_with", "self")),
+            Some(DiscussWith::Members(vec![MemberRef::SelfMember]))
+        );
+    }
+
+    #[test]
+    fn discuss_with_absent_is_none() {
+        // Omitting the key leaves the gate unset — today's claim path, byte-for-byte.
+        let cfg = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert_eq!(cfg.discuss_with, None);
+    }
+
+    #[test]
+    fn discuss_with_valueless_faults() {
+        // A valueless `discuss_with` (a bare flag, or block-only) names no author.
+        // It must fault on its own key/line rather than read as an absent gate,
+        // mirroring `require_member`.
+        for entry in [flag("discuss_with"), block("discuss_with", vec![])] {
+            let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .unwrap_err();
+            assert_eq!(err.key, "discuss_with");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("anyone"), "{}", err.problem);
         }
     }
 

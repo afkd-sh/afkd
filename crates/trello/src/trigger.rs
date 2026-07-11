@@ -43,7 +43,7 @@ use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
-use crate::settings::{BoardConfig, LifecycleAction, ListPosition, MemberRef};
+use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
 
 /// Marker prefix on a claim comment (the lightweight lock).
 const CLAIM_MARKER: &str = "[afkd-claim]";
@@ -106,6 +106,29 @@ struct Unit {
     /// arrives mid-run falls strictly after it and reaches the next run rather
     /// than being silently swallowed by a run-end timestamp.
     delivered_upto: SystemTime,
+    /// afkd's own member id, taken from the posted claim's author. On the
+    /// `discuss_with` path it is the identity the backstop's "did afkd speak this
+    /// turn?" diff keys on (a new comment authored by this id). Harmless on the
+    /// non-`discuss_with` path, where the backstop never runs.
+    self_author: String,
+}
+
+/// The `discuss_with` gate resolved for one poll: afkd's own member id (the tail
+/// boundary), whether any author is allowed, and — when not — the allow-list of
+/// member ids. Resolved once and reused across the candidate scan.
+struct DiscussGate {
+    self_id: String,
+    anyone: bool,
+    allowed: HashSet<String>,
+}
+
+/// The outcome of a unit's attempts: a clean run, or exhaustion carrying the last
+/// fault reason so the `discuss_with` backstop can state why the run did not finish.
+enum RunOutcome {
+    /// An attempt returned `Proceed`/`Break`.
+    Clean,
+    /// Every attempt faulted; carries the last fault's reason.
+    Exhausted(String),
 }
 
 /// The card-board trigger.
@@ -117,6 +140,11 @@ pub struct TrelloTrigger {
     /// The intake gate: when set, only cards this member is already on are eligible
     /// to be claimed, and the first eligible card is taken rather than the head one.
     require_member: Option<MemberRef>,
+    /// The comment-driven grooming gate: when set, a card is claimed only if its
+    /// tail (the comments after afkd's own last comment) carries a comment from an
+    /// allowed author, and every turn ends with afkd as the last speaker (the
+    /// backstop). Unset leaves the claim path byte-for-byte as it was.
+    discuss_with: Option<DiscussWith>,
     poll_interval: Duration,
     settle: Duration,
     claim_lifetime: Duration,
@@ -175,6 +203,7 @@ impl TrelloTrigger {
             board_id: cfg.board_id.clone(),
             pick_from: cfg.pick_from.clone(),
             require_member: cfg.require_member.clone(),
+            discuss_with: cfg.discuss_with.clone(),
             poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
@@ -269,13 +298,33 @@ impl TrelloTrigger {
     ) -> Result<Option<Unit>, BoardError> {
         let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
         let cards = self.board.list_cards(&list_id)?;
-        let picked = match &self.require_member {
-            None => cards.into_iter().next(),
-            Some(who) => {
-                let member_id = self.board.resolve_member(&self.board_id, who)?;
-                cards.into_iter().find(|c| c.members.contains(&member_id))
-            }
+        // Resolve each gate's identities once per poll (never per card), exactly as
+        // `require_member` did: an unset gate resolves nothing and reads no comments,
+        // keeping the default path byte-for-byte unchanged.
+        let required_member = match &self.require_member {
+            None => None,
+            Some(who) => Some(self.board.resolve_member(&self.board_id, who)?),
         };
+        let discuss = self.resolve_discuss_gate()?;
+        // Selection is a compound filter: the first card that passes both the
+        // `require_member` eligibility test and the `discuss_with` tail-check. Because
+        // grooming does no list moves, gating only the head card would let one quiet
+        // card starve every card under it, so both gates scan rather than test the head.
+        let mut picked = None;
+        for card in cards {
+            if let Some(member_id) = &required_member {
+                if !card.members.contains(member_id) {
+                    continue;
+                }
+            }
+            if let Some(gate) = &discuss {
+                if !self.discuss_tail_passes(&card.id, gate)? {
+                    continue;
+                }
+            }
+            picked = Some(card);
+            break;
+        }
         let Some(card) = picked else {
             return Ok(None);
         };
@@ -283,6 +332,10 @@ impl TrelloTrigger {
         let claim = self
             .board
             .post_comment(&card.id, &claim_text(&self.owner))?;
+        // afkd's own member id, for the backstop's last-speaker diff (harmless off
+        // the `discuss_with` path). The claim is one afkd authored, so its author is
+        // exactly the self identity, with no extra `/members/me` round-trip.
+        let self_author = claim.author.clone();
         // Settle so a rival's earlier claim has time to be seen; a stop here
         // abandons the attempt and releases our claim.
         if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
@@ -330,6 +383,7 @@ impl TrelloTrigger {
                 claim_id: claim.id,
                 comments,
                 delivered_upto: delivered,
+                self_author,
             }))
         } else {
             if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
@@ -337,6 +391,61 @@ impl TrelloTrigger {
             }
             Ok(None)
         }
+    }
+
+    /// Resolve the `discuss_with` gate's identities once per poll: afkd's own member
+    /// id (the tail boundary), and — for a member allow-list — each named member
+    /// resolved to an id, with self always removed. `None` when the gate is unset (no
+    /// resolves, no comment reads: the default path is untouched). A member that does
+    /// not resolve propagates as a `BoardError`, logged and "claims nothing" exactly
+    /// like `require_member`'s unknown-username path.
+    fn resolve_discuss_gate(&self) -> Result<Option<DiscussGate>, BoardError> {
+        let Some(dw) = &self.discuss_with else {
+            return Ok(None);
+        };
+        let self_id = self
+            .board
+            .resolve_member(&self.board_id, &MemberRef::SelfMember)?;
+        let (anyone, mut allowed) = match dw {
+            DiscussWith::Anyone => (true, HashSet::new()),
+            DiscussWith::Members(refs) => {
+                let mut set = HashSet::new();
+                for who in refs {
+                    set.insert(self.board.resolve_member(&self.board_id, who)?);
+                }
+                (false, set)
+            }
+        };
+        // Self is never an allowed author, however it was named — afkd must not
+        // answer itself.
+        allowed.remove(&self_id);
+        Ok(Some(DiscussGate {
+            self_id,
+            anyone,
+            allowed,
+        }))
+    }
+
+    /// Whether card `card_id`'s tail carries a comment from an allowed author — the
+    /// `discuss_with` claim gate. The tail is the comments posted after afkd's own
+    /// last comment (keyed on `Comment.author`, so any comment afkd authored — a
+    /// control marker, an `[afkd-note]`, or the backstop — bounds it, independent of
+    /// marker text). First sight (afkd never commented) makes the whole thread the
+    /// tail, so a freshly-assigned card grooms without waiting. The whole tail is
+    /// scanned, not just the newest comment, so a disallowed author commenting after
+    /// an allowed one cannot mask the still-unanswered allowed comment.
+    fn discuss_tail_passes(&self, card_id: &str, gate: &DiscussGate) -> Result<bool, BoardError> {
+        let comments = self.board.card_comments(card_id)?;
+        let boundary = comments
+            .iter()
+            .filter(|c| c.author == gate.self_id)
+            .map(|c| c.posted_at)
+            .max();
+        Ok(comments.iter().any(|c| {
+            boundary.is_none_or(|b| c.posted_at > b)
+                && c.author != gate.self_id
+                && (gate.anyone || gate.allowed.contains(&c.author))
+        }))
     }
 
     /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
@@ -373,9 +482,10 @@ impl TrelloTrigger {
     /// The unit body: attempts until clean or exhausted, then the terminal
     /// lifecycle and lease release.
     fn run_unit_inner(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
-        let clean = self.run_attempts(runner, stop, unit);
+        let outcome = self.run_attempts(runner, stop, unit);
         // Terminal lifecycle: run the moment's actions; release the lease only
         // if they all succeeded (else leave the claim to age out).
+        let clean = matches!(outcome, RunOutcome::Clean);
         let actions = if clean { &self.on_done } else { &self.on_fail };
         if self.apply_actions(actions, &unit.card) {
             // Release the lease; narrate it only when the delete actually
@@ -385,42 +495,85 @@ impl TrelloTrigger {
                 Err(e) => self.log_board(&e),
             }
         }
-        // Post the durable high-water mark (clean or exhausted): it draws the
-        // line the next run's feedback delta is measured from. Crucially it
-        // carries `delivered_upto` — the boundary fixed at the claim read — not
-        // its own post time, so comments added *during this run* (after the read,
-        // before now) sit strictly after the line and are delivered next run.
-        // Never deleted. Best-effort — a post failure is logged and swallowed;
-        // the next run then re-delivers the same comments, which is safe.
-        if let Err(e) = self
-            .board
-            .post_comment(&unit.card.id, &ran_text(&self.owner, unit.delivered_upto))
-        {
-            self.log_board(&e);
+        match &self.discuss_with {
+            // Default path: post the durable high-water mark (clean or exhausted).
+            // It draws the line the next run's feedback delta is measured from.
+            // Crucially it carries `delivered_upto` — the boundary fixed at the claim
+            // read — not its own post time, so comments added *during this run* (after
+            // the read, before now) sit strictly after the line and are delivered next
+            // run. Never deleted. Best-effort — a post failure is logged and swallowed;
+            // the next run then re-delivers the same comments, which is safe.
+            None => {
+                if let Err(e) = self
+                    .board
+                    .post_comment(&unit.card.id, &ran_text(&self.owner, unit.delivered_upto))
+                {
+                    self.log_board(&e);
+                }
+            }
+            // Grooming path: no `[afkd-ran]` watermark — afkd's own last comment IS
+            // the tail boundary. The backstop instead guarantees afkd is the last
+            // speaker, so a silent turn cannot leave an allowed comment unanswered and
+            // re-fire every poll.
+            Some(_) => self.post_backstop_if_silent(unit, &outcome),
         }
     }
 
     /// Run up to `max_attempts` attempts, stopping on the first clean run. A
-    /// faulting attempt posts a marked comment. Returns whether a clean run was
-    /// reached.
+    /// faulting attempt posts a marked comment. Returns [`RunOutcome::Clean`] on the
+    /// first clean run, else [`RunOutcome::Exhausted`] carrying the last fault reason.
     fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> bool {
+    ) -> RunOutcome {
+        let mut last_reason = String::new();
         for n in 1..=self.max_attempts {
             match self.run_one_attempt(runner, stop, &unit.card, &unit.comments, n) {
-                Signal::Proceed | Signal::Break => return true,
+                Signal::Proceed | Signal::Break => return RunOutcome::Clean,
                 Signal::Fault(reason) => {
                     let text = attempt_text(n, self.max_attempts, &reason);
                     if let Err(e) = self.board.post_comment(&unit.card.id, &text) {
                         self.log_board(&e);
                     }
+                    last_reason = reason;
                 }
             }
         }
-        false
+        RunOutcome::Exhausted(last_reason)
+    }
+
+    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
+    /// Re-read the card's comments (the "after") and compare against the claim-time
+    /// snapshot (the "before"): if no comment authored by afkd this turn is new, the
+    /// agent said nothing, so post one backstop comment to reclaim last-speaker. The
+    /// diff keys on comment id + author (never timestamp/newest), so an attempt
+    /// marker afkd posted *does* count as speaking and a human straggler that landed
+    /// during the run does *not*. If the after-read fails, post anyway — a rare
+    /// redundant comment beats risking the re-fire loop.
+    fn post_backstop_if_silent(&self, unit: &Unit, outcome: &RunOutcome) {
+        let spoke = match self.board.card_comments(&unit.card.id) {
+            Ok(after) => {
+                let before_ids: HashSet<&str> =
+                    unit.comments.iter().map(|c| c.id.as_str()).collect();
+                after
+                    .iter()
+                    .any(|c| c.author == unit.self_author && !before_ids.contains(c.id.as_str()))
+            }
+            Err(e) => {
+                self.log_board(&e);
+                false
+            }
+        };
+        if !spoke {
+            if let Err(e) = self
+                .board
+                .post_comment(&unit.card.id, &backstop_text(outcome))
+            {
+                self.log_board(&e);
+            }
+        }
     }
 
     /// Prepare a fresh per-card-attempt scratch directory (task text + card id),
@@ -783,6 +936,18 @@ fn ran_text(owner: &str, upto: SystemTime) -> String {
     format!("{RAN_MARKER} owner={owner} upto={secs}")
 }
 
+/// The backstop comment posted at the end of a silent `discuss_with` turn. It
+/// carries the [`NOTE_MARKER`] so it is author=self *and* text-marked — the tail
+/// boundary counts it, and the feedback/brief machinery renders it as afkd's own
+/// reply rather than mistaking it for human feedback. A clean-but-silent turn
+/// states there was nothing to add; an exhausted run states why it did not finish.
+fn backstop_text(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::Clean => format!("{NOTE_MARKER} reviewed, nothing to add"),
+        RunOutcome::Exhausted(reason) => format!("{NOTE_MARKER} run did not complete: {reason}"),
+    }
+}
+
 /// Whether a comment is the run-end watermark marker.
 fn is_ran(text: &str) -> bool {
     text.trim_start().starts_with(RAN_MARKER)
@@ -1080,6 +1245,7 @@ mod tests {
             token: "t".into(),
             pick_from: "Up for Grabs".into(),
             require_member: None,
+            discuss_with: None,
             max_attempts,
             poll_interval: Duration::from_secs(10),
             on_claim,
@@ -1791,6 +1957,279 @@ mod tests {
         assert!(h.board.comments_on("card1").is_empty());
     }
 
+    // --- The `discuss_with` grooming gate ---
+
+    /// The base config with the grooming gate set to `dw` (and no `require_member`).
+    fn discuss_cfg(dw: DiscussWith) -> BoardConfig {
+        BoardConfig {
+            discuss_with: Some(dw),
+            ..cfg(1, vec![], vec![], vec![])
+        }
+    }
+
+    #[test]
+    fn discuss_anyone_fires_on_first_sight() {
+        // afkd has never commented, so the whole thread is the tail: a lone human
+        // comment (author != self) makes the freshly-assigned card groomable at once.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "h1", "please groom this", "human", 100);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn discuss_anyone_stays_quiet_after_afkd_then_refires() {
+        // With afkd's own comment newer than the human's, the tail is empty and the
+        // card is not re-claimed across repeated polls; a newer human comment reopens
+        // the tail and it fires again.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "h1", "first ask", "human", 100);
+        h.board.seed_comment_by(
+            "card1",
+            "a1",
+            &format!("{NOTE_MARKER} answered"),
+            SELF_ID,
+            200,
+        );
+        h.board.set_clock(1000);
+        // Only the firing poll reaches the settle wait; a skipped poll returns before it.
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+
+        assert!(h.trigger.poll(&clock, &stop).is_none(), "quiet poll 1");
+        assert!(h.trigger.poll(&clock, &stop).is_none(), "quiet poll 2");
+        // A newer allowed comment lands, after afkd's last word.
+        h.board
+            .seed_comment_by("card1", "h2", "one more thing", "human", 300);
+        let unit = h.trigger.poll(&clock, &stop).expect("refires");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn discuss_anyone_collapses_multiple_human_comments() {
+        // Two human comments in one tail are a single turn: one poll claims the card
+        // exactly once, and once afkd's claim (its own comment) bounds the tail the
+        // card goes quiet rather than re-firing per human comment.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "h1", "point one", "human", 100);
+        h.board
+            .seed_comment_by("card1", "h2", "point two", "human", 200);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+
+        let unit = h.trigger.poll(&clock, &stop).expect("claims once");
+        assert_eq!(unit.card.id, "card1");
+        // The claim afkd just posted (author self, t=1000) now bounds the tail, so a
+        // second poll collapses the two humans into the one turn already taken.
+        assert!(
+            h.trigger.poll(&clock, &stop).is_none(),
+            "both human comments were the one turn"
+        );
+    }
+
+    #[test]
+    fn discuss_whitelist_only_named_author_fires() {
+        // `discuss_with alice`: only alice's comment drives the card. bob's does not;
+        // alice's does; and bob-after-alice still fires (the whole tail is scanned,
+        // not just the newest comment).
+        let discuss_alice = || DiscussWith::Members(vec![MemberRef::Username("alice".into())]);
+        let harness = || {
+            let h = Harness::new(discuss_cfg(discuss_alice()), "me");
+            h.board.seed_board_member("alice", "ma");
+            h.board.seed_board_member("bob", "mb");
+            seed_source_card(&h.board, "card1");
+            h.board.set_clock(1000);
+            h
+        };
+        let clock = || StepClock::new([WaitOutcome::Elapsed]);
+
+        // bob alone: disallowed author ⇒ no claim.
+        let bob = harness();
+        bob.board
+            .seed_comment_by("card1", "b1", "bob says", "mb", 100);
+        assert!(
+            bob.trigger.poll(&clock(), &StopToken::new()).is_none(),
+            "a disallowed author does not fire the gate"
+        );
+
+        // alice alone: allowed author ⇒ claim.
+        let alice = harness();
+        alice
+            .board
+            .seed_comment_by("card1", "a1", "alice says", "ma", 100);
+        assert_eq!(
+            alice
+                .trigger
+                .poll(&clock(), &StopToken::new())
+                .expect("alice fires")
+                .card
+                .id,
+            "card1"
+        );
+
+        // bob after alice: alice's still-unanswered comment is found by scanning the
+        // whole tail, so bob's later comment does not mask it.
+        let both = harness();
+        both.board
+            .seed_comment_by("card1", "a1", "alice says", "ma", 100);
+        both.board
+            .seed_comment_by("card1", "b1", "bob says", "mb", 200);
+        assert_eq!(
+            both.trigger
+                .poll(&clock(), &StopToken::new())
+                .expect("bob-after-alice still fires")
+                .card
+                .id,
+            "card1"
+        );
+    }
+
+    #[test]
+    fn discuss_self_authored_comment_does_not_refire() {
+        // The tail boundary is decided by comment author, not marker text: a comment
+        // posted as self (here carrying NO afkd marker) still bounds the tail, so an
+        // older human comment behind it does not re-fire the card.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "h1", "earlier ask", "human", 100);
+        h.board
+            .seed_comment_by("card1", "self1", "a bare self comment", SELF_ID, 200);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        assert!(
+            h.trigger.poll(&clock, &StopToken::new()).is_none(),
+            "a self-authored comment bounds the tail even without a marker"
+        );
+    }
+
+    #[test]
+    fn discuss_gate_reads_nothing_when_unset() {
+        // Regression: with `discuss_with` unset the head card is still claimed and
+        // nothing is resolved (no self lookup, no per-candidate comment read) — the
+        // default path carries no added board traffic.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert_eq!(h.board.resolve_count(), 0);
+    }
+
+    #[test]
+    fn backstop_posts_when_agent_is_silent() {
+        // On the `discuss_with` path a turn where the agent posts nothing ends with
+        // exactly one engine backstop comment — authored by self, carrying the note
+        // marker — and NO `[afkd-ran]` watermark (that machinery is off this path).
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+
+        let comments = h.board.comments_on("card1");
+        let notes: Vec<&Comment> = comments.iter().filter(|c| is_note(&c.text)).collect();
+        assert_eq!(notes.len(), 1, "exactly one backstop comment: {comments:?}");
+        assert_eq!(notes[0].author, SELF_ID, "the backstop is authored by afkd");
+        assert!(
+            notes[0].text.contains("reviewed, nothing to add"),
+            "a clean silent turn's backstop: {}",
+            notes[0].text
+        );
+        assert!(
+            !comments.iter().any(|c| is_ran(&c.text)),
+            "no watermark is posted on the discuss path: {comments:?}"
+        );
+    }
+
+    /// A [`StepsRunner`] that posts, during the run, a self-authored `[afkd-note]`
+    /// reply AND a human straggler comment — the shape the backstop diff must read
+    /// as "afkd spoke" (its own note) without being fooled by the straggler.
+    struct PostingRunner {
+        board: Arc<MockBoard>,
+        card: String,
+    }
+    impl StepsRunner for PostingRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.board.seed_comment_by(
+                &self.card,
+                "agent-note",
+                &format!("{NOTE_MARKER} here is my reply"),
+                SELF_ID,
+                500,
+            );
+            // A human comment lands mid-run — a straggler the diff must not count as
+            // afkd speaking.
+            self.board
+                .seed_comment_by(&self.card, "straggler", "another thought", "human", 501);
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    #[test]
+    fn no_backstop_when_agent_posted_even_with_a_straggler() {
+        // The agent posted its own reply this turn, so no backstop is added — and a
+        // human straggler that landed during the run neither counts as afkd speaking
+        // nor draws a redundant backstop (the diff is id + author == self).
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = PostingRunner {
+            board: Arc::clone(&h.board),
+            card: "card1".into(),
+        };
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+
+        let comments = h.board.comments_on("card1");
+        let notes: Vec<&Comment> = comments.iter().filter(|c| is_note(&c.text)).collect();
+        // Only the agent's own note exists; the engine added none.
+        assert_eq!(notes.len(), 1, "no engine backstop was added: {comments:?}");
+        assert!(
+            notes[0].text.contains("here is my reply"),
+            "the surviving note is the agent's own: {}",
+            notes[0].text
+        );
+        assert!(
+            !comments.iter().any(|c| c.text.contains("nothing to add")),
+            "no redundant backstop text: {comments:?}"
+        );
+    }
+
+    #[test]
+    fn backstop_text_states_outcome() {
+        // A clean-but-silent turn says there was nothing to add; an exhausted run
+        // states the failure reason. Both carry the note marker so the tail boundary
+        // counts them and the brief renders them as afkd's own reply.
+        let clean = backstop_text(&RunOutcome::Clean);
+        assert!(clean.starts_with(NOTE_MARKER), "{clean}");
+        assert!(clean.contains("reviewed, nothing to add"), "{clean}");
+        let exhausted = backstop_text(&RunOutcome::Exhausted("compile failed".into()));
+        assert!(exhausted.starts_with(NOTE_MARKER), "{exhausted}");
+        assert!(exhausted.contains("compile failed"), "{exhausted}");
+    }
+
     #[test]
     fn a_stop_during_the_settle_wait_releases_the_claim_and_claims_nothing() {
         // The settle wait after posting a claim is stop-aware: a stop flipped while we wait
@@ -1969,6 +2408,7 @@ mod tests {
             claim_id: "myclaim".into(),
             comments: vec![],
             delivered_upto: UNIX_EPOCH,
+            self_author: SELF_ID.into(),
         }
     }
 
@@ -2772,6 +3212,7 @@ mod tests {
             claim_id: "myclaim".into(),
             comments: vec![],
             delivered_upto: UNIX_EPOCH,
+            self_author: SELF_ID.into(),
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit);
