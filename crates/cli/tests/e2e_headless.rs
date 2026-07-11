@@ -1,0 +1,153 @@
+//! End-to-end tests of the **headless** run path (a bare `afkd`, no `-i`): the
+//! server/daemon surface restored alongside the interactive dashboard.
+//!
+//! Every config uses the sentinel-guard idiom documented in `common`, so assertions
+//! are invariant to how many times a trigger fires before the signal lands.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+use common::*;
+
+/// The restart-request exit code the headless `afkd_quit_and_restart` maps to
+/// (ADR-0049) — kept in sync with `afkd_app::RESTART_EXIT_CODE`.
+const RESTART_EXIT_CODE: i32 = 75;
+
+/// A guarded interval service named `name` that touches `<name>.marker` exactly once.
+fn guarded_service(name: &str) -> String {
+    format!(
+        r#"service {name} {{
+             trigger interval {{ every 100ms }}
+             on_trigger {{
+               if run_cmd "test ! -f {name}.marker" {{ run_cmd "touch {name}.marker" }}
+             }}
+           }}"#
+    )
+}
+
+#[test]
+fn sighup_reloads_and_adds_a_new_service() {
+    // A live SIGHUP reload adds a service: start with service `a`, rewrite the config to
+    // ALSO define `b`, send SIGHUP, and prove `b` arms and fires (its marker appears) —
+    // the headless counterpart of the TUI's `Ctrl-R` reconcile. A final SIGINT drains
+    // cleanly (exit 0).
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+
+    // `a` runs first — its marker proves the supervisor is up.
+    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(a_fired, "service `a` must fire before the reload");
+
+    // Rewrite the config to add `b`, then SIGHUP to reload it in place.
+    write_sibling(
+        dir.path(),
+        "afkd.conf",
+        &format!("{}\n{}", guarded_service("a"), guarded_service("b")),
+    );
+    signal_child(&child, libc::SIGHUP);
+
+    // The reload inserts and starts `b`; its marker proves the new service armed.
+    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        b_fired,
+        "SIGHUP must add and start service `b`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
+    );
+}
+
+#[test]
+fn a_run_agent_streams_its_output_to_the_headless_console() {
+    // The headless console streams a `run_agent`'s decoded turn-by-turn output — the
+    // same activity the TUI log view shows (ADR-0058) — so a long agent run narrates its
+    // progress instead of sitting silent between `[RUN]` and `[OK]`. A PATH stub stands
+    // in for `claude`, emitting one assistant line then the terminal result envelope.
+    let dir = dir_with_config(
+        r#"agent fixer { worker claude }
+           service demo {
+             trigger interval { every 150ms }
+             run { run_agent fixer { prompt "fix the bug" } }
+           }"#,
+    );
+    // The stub `claude`: a `--version` answer for the readiness probe, then one streamed
+    // assistant text event and the terminal success envelope.
+    let stub = dir.path().join("stub");
+    std::fs::create_dir_all(&stub).expect("mk stub dir");
+    let claude = stub.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"STREAMED-AGENT-LINE\"}]}}'\n\
+         printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"num_turns\":1}'\n",
+    )
+    .expect("write stub claude");
+    let mut perms = std::fs::metadata(&claude).expect("stat stub").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&claude, perms).expect("chmod stub");
+
+    // Spawn headless with the stub leading `PATH` so `claude` resolves to it.
+    let path = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let child = std::process::Command::new(bin_path())
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn afkd");
+
+    // The stub writes no on-disk marker; the agent line on the console IS the signal, so
+    // give the fire a moment, then drain.
+    std::thread::sleep(Duration::from_secs(2));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STREAMED-AGENT-LINE"),
+        "the agent's streamed output must reach the headless console; stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
+}
+
+#[test]
+fn afkd_quit_and_restart_exits_the_restart_code_headless() {
+    // The `afkd_quit_and_restart` step (ADR-0049) on the headless path drains and exits
+    // the dedicated restart code (75) — it does NOT re-exec in place; the process manager
+    // owns the re-launch. No signal is needed: the step itself ends the run.
+    let dir = dir_with_config(
+        r#"service r {
+             trigger interval { every 100ms }
+             on_trigger {
+               if run_cmd "test ! -f fired.marker" {
+                 run_cmd "touch fired.marker"
+                 afkd_quit_and_restart
+               }
+             }
+           }"#,
+    );
+    let child = spawn_headless(dir.path(), &[]);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(RESTART_EXIT_CODE),
+        "afkd_quit_and_restart drains then exits the restart code; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

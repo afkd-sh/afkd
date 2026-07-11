@@ -145,8 +145,9 @@ fn help_word_is_treated_as_a_config_path() {
 
 #[test]
 fn help_long_flag_prints_usage_and_succeeds() {
-    // Running now requires `-i`, so the usage run line is `afkd -i [PATH]`; no bare
-    // `afkd [PATH] [options]` working-run line survives. Exit code stays 0.
+    // Running is the default action: the usage shows both a bare `afkd [PATH]` (headless)
+    // and `afkd -i [PATH]` (dashboard) run line; the old `[options]` form is gone. Exit
+    // code stays 0.
     cmd_in(&empty_dir())
         .arg("--help")
         .assert()
@@ -155,7 +156,7 @@ fn help_long_flag_prints_usage_and_succeeds() {
         .stdout(predicate::str::contains("afkd [PATH] [options]").not())
         .stdout(predicate::str::contains("afkd <command> [PATH]"))
         .stdout(predicate::str::contains("COMMANDS"))
-        .stdout(predicate::str::contains("Poll the backlog for tasks"))
+        .stdout(predicate::str::contains("Supervise the services"))
         .stdout(predicate::str::contains("EXAMPLES"));
 }
 
@@ -187,81 +188,221 @@ fn version_short_flag_prints_bare_version_and_succeeds() {
         .stdout(predicate::str::contains(VERSION));
 }
 
+/// Spawn a bare (headless) `afkd args…` against `home` — the server/daemon path (no
+/// `-i`, no PTY). `HOME` is pinned to `home` and `AFKD_HOME` cleared; stdin is null,
+/// stdout/stderr piped. The caller drives shutdown with [`kill_with`] and reaps via
+/// [`reap`].
+fn spawn_bare(home: &TempDir, args: &[&str]) -> std::process::Child {
+    StdCommand::new(bin_path())
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd")
+}
+
+/// Send `signum` to `child` — a best-effort `kill(2)` (e.g. `libc::SIGINT` /
+/// `libc::SIGTERM` to drain the headless supervisor).
+fn kill_with(child: &std::process::Child, signum: libc::c_int) {
+    // SAFETY: `kill` with the just-spawned child's pid and a valid signal number.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, signum);
+    }
+}
+
+/// Poll for `path` to exist, up to `budget`. Returns whether it appeared.
+fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if path.exists() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Wait for `child` to exit within `budget`, collecting its output; SIGKILL + panic
+/// if it does not, so a stuck supervisor fails loudly instead of hanging the suite.
+fn reap(child: std::process::Child, budget: Duration) -> std::process::Output {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(budget) {
+        Ok(res) => res.expect("collect child output"),
+        Err(_) => {
+            let _ = StdCommand::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .status();
+            panic!("afkd (pid {pid}) did not exit within {budget:?}");
+        }
+    }
+}
+
 #[test]
-fn bare_run_without_interactive_is_gated_and_starts_nothing() {
-    // Running requires `-i`. A bare `afkd` (even with a valid *service* config
-    // present) prints the usage hint to stderr and exits 2 — starting nothing, so the
-    // service's `on_trigger` marker never appears. The gate precedes the run.
+fn bare_run_supervises_headlessly_and_drains_on_sigint() {
+    // Running is the default action again: a bare `afkd` (no `-i`) supervises the
+    // services HEADLESSLY — the server/daemon path. The interval service fires and
+    // touches its marker; a SIGINT then drains the supervisor gracefully (exit 0).
     let home = home_with_config(
         r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
     );
-    cmd_with_home(&home)
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("running requires -i"))
-        .stderr(predicate::str::contains("afkd --help` for usage"));
+    let child = spawn_bare(&home, &[]);
+    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    kill_with(&child, libc::SIGINT);
+    let out = reap(child, Duration::from_secs(10));
     assert!(
-        !home.path().join("ran.marker").exists(),
-        "the gate must start no supervisor: nothing fired"
+        fired,
+        "the headless supervisor must fire the service; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGINT drains gracefully → exit 0"
     );
 }
 
 #[test]
-fn bare_run_with_empty_home_is_gated_before_bootstrap() {
-    // A bare `afkd` with an empty HOME still exits 2 with the
-    // hint — it does NOT fall through to the ConfigError exit-1 path, and it does NOT
-    // seed `~/.afkd/` (the gate fires before `bootstrap_home`).
+fn bare_run_drains_gracefully_on_sigterm() {
+    // Headless daemon hardening: SIGTERM (what `systemctl stop` sends) drains the
+    // supervisor gracefully, exactly like SIGINT — a stop is clean, not a hard kill.
+    let home = home_with_config(
+        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+    );
+    let child = spawn_bare(&home, &[]);
+    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    kill_with(&child, libc::SIGTERM);
+    let out = reap(child, Duration::from_secs(10));
+    assert!(
+        fired,
+        "the headless supervisor must fire before the stop; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGTERM drains gracefully → exit 0"
+    );
+}
+
+#[test]
+fn a_second_headless_run_on_the_same_config_refuses() {
+    // Headless daemon hardening (single-instance lock): two supervisors on one config
+    // would double-fire every trigger and race for the same claim label, so the second
+    // refuses (exit 1) with the single-instance message while the first keeps running.
+    let home = home_with_config(
+        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+    );
+    let first = spawn_bare(&home, &[]);
+    // Wait until the first has acquired the lock and started supervising (a fire lands).
+    let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    // The second must refuse immediately rather than start a rival supervisor.
+    let second = spawn_bare(&home, &[]);
+    let second_out = reap(second, Duration::from_secs(10));
+    kill_with(&first, libc::SIGINT);
+    let first_out = reap(first, Duration::from_secs(10));
+    assert!(
+        fired,
+        "the first supervisor ran; stderr=\n{}",
+        String::from_utf8_lossy(&first_out.stderr)
+    );
+    assert_eq!(
+        second_out.status.code(),
+        Some(1),
+        "the second refuses: exit 1"
+    );
+    assert!(
+        String::from_utf8_lossy(&second_out.stderr).contains("already supervising"),
+        "the second names the conflict; stderr=\n{}",
+        String::from_utf8_lossy(&second_out.stderr)
+    );
+    assert_eq!(
+        first_out.status.code(),
+        Some(0),
+        "the first still drained cleanly on SIGINT"
+    );
+}
+
+#[test]
+fn bare_run_bootstraps_home_then_supervises() {
+    // A bare `afkd` with an EMPTY home now bootstraps `~/.afkd/` (ADR-0020) and then
+    // supervises the seeded `welcome` service headlessly; a SIGINT drains it (exit 0).
     let home = empty_home();
-    cmd_with_home(&home)
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("running requires -i"));
+    let child = spawn_bare(&home, &[]);
+    // Bootstrap seeds the default config before the supervisor arms.
+    let seeded = wait_path(
+        &home.path().join(".afkd").join("afkd.conf"),
+        Duration::from_secs(10),
+    );
+    kill_with(&child, libc::SIGINT);
+    let out = reap(child, Duration::from_secs(10));
     assert!(
-        !home.path().join(".afkd").exists(),
-        "the gate must precede bootstrap: no `~/.afkd/` seeded"
+        seeded,
+        "a bare run seeds ~/.afkd/afkd.conf; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGINT drains the seeded run → exit 0"
     );
 }
 
 #[test]
-fn path_run_without_interactive_is_gated_with_exit_2() {
-    // `afkd <path>` without `-i` is gated the same as the bare run — exit 2 + hint,
-    // whatever the file is (the gate precedes any load).
-    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
-    cmd_in(&dir)
-        .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
-        .arg("other.conf")
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("running requires -i"));
+fn path_run_supervises_the_named_config_headlessly() {
+    // `afkd <path>` (no `-i`) supervises the NAMED config headlessly (ADR-0018): the
+    // service fires, then a SIGINT drains it (exit 0).
+    let dir = dir_with(&[(
+        "other.conf",
+        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+    )]);
+    let child = spawn_bare(&dir, &["other.conf"]);
+    let fired = wait_path(&dir.path().join("ran.marker"), Duration::from_secs(10));
+    kill_with(&child, libc::SIGINT);
+    let out = reap(child, Duration::from_secs(10));
+    assert!(
+        fired,
+        "the named-config run fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
 
 #[test]
-fn run_alias_without_interactive_is_gated_with_hint_and_deprecation() {
-    // `afkd run` without `-i` behaves like the bare run (exit 2 + hint, nothing
-    // started) and *additionally* still emits the `run` deprecation line to stderr (the
-    // alias notice precedes the gate).
-    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
-        .arg("run")
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("running requires -i"))
-        .stderr(predicate::str::contains("`run` is deprecated"));
+fn run_alias_headless_still_deprecates_and_refuses_no_service() {
+    // `afkd run` (the deprecated alias) runs headlessly now; a workflow-only config has
+    // no runnable service, so it prints the deprecation line AND the no-service refusal
+    // and exits 1 — the run returns before any supervisor blocks.
+    let home = home_with_config(r#"workflow w { run_cmd "true" }"#);
+    let child = spawn_bare(&home, &["run"]);
+    let out = reap(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("`run` is deprecated"), "{err}");
+    assert!(err.contains("No runnable service"), "{err}");
 }
 
 #[test]
-fn run_alias_with_path_without_interactive_is_gated() {
-    // `afkd run <path>` without `-i` is also gated — exit 2 + hint + deprecation.
-    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
-    cmd_in(&dir)
-        .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
-        .arg("run")
-        .arg("other.conf")
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("running requires -i"))
-        .stderr(predicate::str::contains("`run` is deprecated"));
+fn run_alias_with_path_headless_deprecates_and_refuses_no_service() {
+    // `afkd run <path>` (no `-i`): deprecation + no-service refusal on a workflow-only
+    // named config, exit 1 (the gate for `-i` is gone — running is the default).
+    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
+    let child = spawn_bare(&dir, &["run", "other.conf"]);
+    let out = reap(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("`run` is deprecated"), "{err}");
+    assert!(err.contains("No runnable service"), "{err}");
 }
 
 #[test]

@@ -28,11 +28,10 @@ pub enum Route {
     /// `run` alias. Takes the same optional positional `PATH` as `validate`/
     /// `doctor` (`None` ⇒ the default `afkd.conf`) plus the `-i`/`--interactive`
     /// flag (ADR-0024). The parser stays a pure classifier: it records `interactive`
-    /// but does not gate on it. Dispatch **requires** `-i` to actually run now that the
-    /// headless streaming mode is removed — a run without `-i` prints a usage hint and
-    /// exits 2, starting nothing. The flag composes with the positional in any order
-    /// and is valid with the implicit run and the `run` alias, but is unrecognized with
-    /// `validate`/`doctor`.
+    /// but does not gate on it. Dispatch runs either way — `-i` selects the interactive
+    /// TUI dashboard, its absence the headless (console) supervisor (the server/daemon
+    /// path). The flag composes with the positional in any order and is valid with the
+    /// implicit run and the `run` alias, but is unrecognized with `validate`/`doctor`.
     Run {
         /// The optional positional config path.
         path: Option<String>,

@@ -83,6 +83,9 @@ pub use confinement::{
 mod interactive;
 pub use interactive::run_interactive;
 
+mod headless;
+pub use headless::run_headless;
+
 pub use afkd_config;
 pub use afkd_engine::worker;
 
@@ -1630,21 +1633,24 @@ fn build_service(
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
     // SAME `Arc` sink minted above plus the service's rendered prefix bytes, so an
-    // agent's child stdout/stderr streams into the very ring the `run_cmd` path uses,
-    // byte-aligned. `Some` only in the interactive front-end (`sink_for` is `Some`
-    // only under `-i`); a `None` sink ⇒ the worker drains its pipes as before.
-    let captured_output = sink_for.as_ref().map(|_| afkd_engine::log::CapturedOutput {
+    // agent's decoded turn-by-turn output streams into the very ring the `run_cmd` path
+    // uses, byte-aligned. Built **unconditionally** (both branches, like `narration`
+    // below): the interactive front-end streams it into the TUI log view, and the
+    // console (`None`-sink) run streams it to the `[name]`-prefixed `StdioSink` — so a
+    // headless `run_agent` narrates its progress live instead of sitting silent from
+    // `[RUN]` to `[OK]` (ADR-0058). The hermetic `validate`/`doctor` build constructs
+    // and drops it without ever firing, so the unconditional `Some` is inert there.
+    let captured_output = Some(afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
     });
 
     // The per-service NARRATION channel (the service-log overhaul) — the same `Arc`
-    // sink plus the service's prefix, built **unconditionally** (both branches). Unlike
-    // `captured_output` (interactive-only, so the `None`-sink build never echoes agent
-    // child output), narration is wired on BOTH branches: the stamped sink is the console
-    // `StdioSink` on the `None`-sink build and the capturing `ChannelLogSink`
-    // interactive, so the interpreter's tagged step lines would reach the console and do
-    // reach the scrollback under the TUI alike.
+    // sink plus the service's prefix, built **unconditionally** (both branches), like
+    // `captured_output` above: the stamped sink is the console `StdioSink` on the
+    // `None`-sink build and the capturing `ChannelLogSink` interactive, so the
+    // interpreter's tagged step lines reach the console under a bare `afkd` and the
+    // scrollback under the TUI alike.
     let narration = afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
@@ -1712,9 +1718,10 @@ fn build_service(
     let runner = runner
         .with_sink(Arc::clone(&sink))
         // Stamp the per-fire captured-output payload so a `run_agent` worker streams
-        // its child output into the same scrollback as `run_cmd` (ADR-0027). A `None`
-        // sink ⇒ no streaming, but the streamed lines that do flow share the same
-        // timestamp-prefixed sink (only the inner `StdioSink` bytes are unchanged).
+        // its decoded output into the same scrollback/console stream as `run_cmd`
+        // (ADR-0027/0058) — on both surfaces, so a headless agent run is not silent.
+        // The streamed lines share the same timestamp-prefixed sink (only the inner
+        // `StdioSink` bytes are unchanged).
         .with_worker_capture(captured_output)
         // Stamp the per-service narration channel (the service-log overhaul), shared
         // with the worktree adapter, so the interpreter's tagged step start/result
@@ -1981,7 +1988,21 @@ pub enum Outcome {
         /// The original process argv (including `argv[0]`), stashed at startup.
         argv: Vec<OsString>,
     },
+    /// The `afkd_quit_and_restart` step ran on the **headless** run path: the
+    /// supervisor drained and the process exits with [`RESTART_EXIT_CODE`], leaving
+    /// the re-launch to the process manager (systemd `Restart=on-failure`,
+    /// ADR-0049). Unlike [`Restart`](Outcome::Restart), the process does **not**
+    /// re-exec itself — headless has no TTY to hand back to, and a supervisor that
+    /// re-launches us is strictly more robust than execing ourselves.
+    RestartExit,
 }
+
+/// The exit code a headless [`Outcome::RestartExit`] maps to (ADR-0049): a
+/// dedicated, non-zero code so `Restart=on-failure` re-launches on it (and on a
+/// genuine crash) while a clean `systemctl stop` (SIGTERM → graceful → exit 0)
+/// stays stopped. `75` is `EX_TEMPFAIL` ("temporary failure; retry"), which reads
+/// as "bring me back" to an operator scanning `systemctl status`.
+pub const RESTART_EXIT_CODE: u8 = 75;
 
 impl Outcome {
     /// The numeric process exit code this outcome maps to.
@@ -1998,8 +2019,98 @@ impl Outcome {
             // `exit_code`, so this arm is unreachable in practice — mapped to 1 so a
             // hypothetical un-intercepted restart is a visible failure, not a silent 0.
             Outcome::Restart { .. } => 1,
+            // Headless restart: a dedicated code the process manager re-launches on
+            // (ADR-0049) — never confused with a clean shutdown (0) or a crash (1).
+            Outcome::RestartExit => RESTART_EXIT_CODE,
         }
     }
+}
+
+/// A held single-instance lock: an advisory exclusive lock on a per-config lock
+/// file, released when this guard is dropped (or the process exits and its fds
+/// close). The `File` is kept solely to hold the lock — never read or written.
+///
+/// The lock keys on the config path, so two `afkd` processes supervising the
+/// **same** config conflict (the second refuses), while two supervising
+/// different configs coexist. It guards the headless daemon path in particular:
+/// unattended on a server there is no visible TUI to reveal that a supervisor is
+/// already running, and two supervisors would double-fire every interval trigger
+/// and race for the same forge claim label.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: std::fs::File,
+    path: PathBuf,
+}
+
+impl InstanceLock {
+    /// The lock file this guard holds (for a diagnostic message).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Why an [`InstanceLock`] could not be acquired.
+#[derive(Debug)]
+pub enum InstanceLockError {
+    /// Another `afkd` already holds the lock for this config — a supervisor is
+    /// already running against it. Carries the lock path for the operator message.
+    AlreadyRunning(PathBuf),
+    /// The lock file could not be created or locked (a permissions / I/O fault).
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for InstanceLockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstanceLockError::AlreadyRunning(path) => write!(
+                f,
+                "another afkd is already supervising this config (lock held on {}); \
+                 stop it first, or run a different config",
+                path.display()
+            ),
+            InstanceLockError::Io(err) => {
+                write!(f, "could not acquire the single-instance lock: {err}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for InstanceLockError {}
+
+/// Acquire the single-instance lock for `config_path` (ADR — headless daemon
+/// hardening). Locks a dedicated `<config_path>.lock` sidecar rather than the
+/// config file itself, so an editor that saves the config via write-new-then-
+/// rename (changing the config's inode) cannot break mutual exclusion — the lock
+/// file's inode is stable. The advisory lock is `flock`-based on Unix; a stale
+/// lock from a crashed process is released by the kernel when that process's fds
+/// closed, so there is nothing to clean up on the next start.
+///
+/// Returns the held [`InstanceLock`] (keep it alive for the run), or
+/// [`InstanceLockError::AlreadyRunning`] when another supervisor holds it.
+pub fn acquire_instance_lock(config_path: &Path) -> Result<InstanceLock, InstanceLockError> {
+    let lock_path = lock_path_for(config_path);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(InstanceLockError::Io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(InstanceLock {
+            _file: file,
+            path: lock_path,
+        }),
+        Err(std::fs::TryLockError::WouldBlock) => Err(InstanceLockError::AlreadyRunning(lock_path)),
+        Err(std::fs::TryLockError::Error(err)) => Err(InstanceLockError::Io(err)),
+    }
+}
+
+/// The lock-file path for a config path: the config path with a `.lock` suffix
+/// appended to its file name (so `~/.afkd/afkd.conf` → `~/.afkd/afkd.conf.lock`).
+fn lock_path_for(config_path: &Path) -> PathBuf {
+    let mut name = config_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    config_path.with_file_name(name)
 }
 
 /// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
@@ -2900,6 +3011,10 @@ mod tests {
         assert_eq!(Outcome::Usage.exit_code(), 2);
         assert_eq!(Outcome::NotReady.exit_code(), 3);
         assert_eq!(Outcome::Interrupted.exit_code(), 130);
+        // The headless restart exits a dedicated code (ADR-0049) so the process
+        // manager re-launches on it but not on a clean stop (0).
+        assert_eq!(Outcome::RestartExit.exit_code(), RESTART_EXIT_CODE);
+        assert_eq!(RESTART_EXIT_CODE, 75);
     }
 
     #[test]
@@ -2943,6 +3058,45 @@ mod tests {
             argv: vec![OsString::from("afkd")],
         };
         assert_eq!(restart.exit_code(), 1);
+    }
+
+    #[test]
+    fn instance_lock_path_appends_dot_lock_to_the_config_name() {
+        // The lock sidecar sits beside the config with a `.lock` suffix — a stable path
+        // that an editor's write-new-then-rename of the config cannot move.
+        assert_eq!(
+            lock_path_for(Path::new("/home/u/.afkd/afkd.conf")),
+            PathBuf::from("/home/u/.afkd/afkd.conf.lock")
+        );
+    }
+
+    #[test]
+    fn instance_lock_is_exclusive_per_config_and_released_on_drop() {
+        // The first acquire holds the lock; a second on the SAME config refuses with
+        // `AlreadyRunning` (naming the lock path); dropping the first frees it so a later
+        // acquire succeeds again. Different configs never contend.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let config = dir.path().join("afkd.conf");
+        std::fs::write(&config, "workflow w { run_cmd \"true\" }").expect("write config");
+
+        let first = acquire_instance_lock(&config).expect("first acquires");
+        assert_eq!(first.path(), config.with_extension("conf.lock"));
+
+        match acquire_instance_lock(&config) {
+            Err(InstanceLockError::AlreadyRunning(path)) => {
+                assert_eq!(path, config.with_extension("conf.lock"));
+            }
+            other => panic!("a second acquire on the same config must refuse: {other:?}"),
+        }
+
+        // A different config is independent — it acquires while the first is still held.
+        let other_config = dir.path().join("other.conf");
+        std::fs::write(&other_config, "workflow w { run_cmd \"true\" }").expect("write");
+        let _other = acquire_instance_lock(&other_config).expect("distinct config acquires");
+
+        // Releasing the first frees its lock for a fresh acquire.
+        drop(first);
+        let _reacquired = acquire_instance_lock(&config).expect("re-acquires after release");
     }
 
     #[test]

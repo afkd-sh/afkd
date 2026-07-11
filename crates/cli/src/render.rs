@@ -5,7 +5,7 @@
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    ValidationReport,
+    ServiceDescription, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
@@ -69,7 +69,11 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "USAGE")?;
     writeln!(
         out,
-        "  afkd -i [PATH]           Poll the backlog for tasks in the live TUI dashboard."
+        "  afkd [PATH]              Supervise the services (headless; the server/daemon path)."
+    )?;
+    writeln!(
+        out,
+        "  afkd -i [PATH]           Supervise in the live TUI dashboard."
     )?;
     writeln!(
         out,
@@ -96,7 +100,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "-i, --interactive",
-        "Required to run — the live TUI dashboard.",
+        "Attach the live TUI dashboard instead of console output.",
         ITEM_WIDTH,
     )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
@@ -106,8 +110,14 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "EXAMPLES")?;
     row(
         out,
+        "afkd",
+        "Supervise the services headlessly (a server / systemd unit).",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
         "afkd -i",
-        "Carry out the next task in the live TUI dashboard.",
+        "Supervise in the live TUI dashboard.",
         EXAMPLE_WIDTH,
     )?;
     row(
@@ -173,19 +183,24 @@ pub fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
-/// The two-line stderr hint when a run is attempted without `-i`. Running requires
-/// the interactive dashboard now that the headless streaming mode has been removed;
-/// a bare `afkd` (or `afkd <path>`, or the `run` alias) without `-i` prints this and
-/// exits 2 (`Outcome::Usage`), starting nothing.
-pub fn run_requires_interactive() {
-    eprintln!("{}", run_requires_interactive_hint());
+/// One descriptive line per configured service (name, trigger kind, working
+/// location), written to stdout on the headless run path before supervision starts.
+pub fn service_plan(services: &[ServiceDescription]) {
+    for svc in services {
+        println!("{}", service_plan_line(svc));
+    }
 }
 
-/// The exact hint text, split out so a unit test can pin it without capturing process
-/// stderr (mirrors the [`run_alias_deprecation_notice`] seam).
-pub(crate) fn run_requires_interactive_hint() -> &'static str {
-    "afkd: running requires -i — the headless mode isn't ready yet.\n\
-     Run `afkd -i` to run in interactive mode, or `afkd --help` for usage."
+/// The descriptive line for a single service (name, trigger kind, working
+/// location). Split from [`service_plan`] so its exact text is assertable without
+/// capturing process stdout.
+pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
+    format!(
+        "{} - {} trigger, in {}",
+        svc.name,
+        svc.trigger_kind,
+        svc.working_location.display()
+    )
 }
 
 /// Render the full `validate` report, on the "notices to stderr, verdict to stdout"
@@ -1003,13 +1018,14 @@ mod tests {
         assert!(text.starts_with("afkd 0.1.0\n"));
         assert!(text.contains(TAGLINE));
         assert!(text.contains("USAGE"));
-        // Running now requires `-i`: the run line shows `afkd -i`, and no bare `afkd`
-        // is presented as a working run.
+        // Running is the default action: a bare `afkd [PATH]` supervises headlessly and
+        // `afkd -i [PATH]` attaches the dashboard. The old `[options]` run line is gone.
+        assert!(text.contains("afkd [PATH]"));
         assert!(text.contains("afkd -i [PATH]"));
         assert!(!text.contains("afkd [PATH] [options]"));
         assert!(text.contains("afkd <command> [PATH]"));
         assert!(text.contains("COMMANDS"));
-        assert!(text.contains("Poll the backlog for tasks"));
+        assert!(text.contains("Supervise the services"));
         assert!(text.contains("OPTIONS"));
         assert!(text.contains("-h, --help"));
         assert!(text.contains("Print the version."));
@@ -1557,18 +1573,16 @@ mod tests {
 
     #[test]
     fn the_stderr_notice_entry_points_emit_without_faulting() {
-        // The bare-stderr notices (`refusal`/`no_service`/`run_alias_deprecation`/
-        // `run_requires_interactive`) are the operator-facing lines main.rs prints on
-        // its refusal/usage paths. Drive each so its body is not dead; the exact
-        // wording is pinned by the `_notice`/`_hint` helpers above and end-to-end in
-        // the CLI integration tests. Each writes the string its helper composed.
+        // The bare-stderr notices (`refusal`/`no_service`/`run_alias_deprecation`) are
+        // the operator-facing lines main.rs prints on its refusal/usage paths. Drive
+        // each so its body is not dead; the exact wording is pinned by the `_notice`
+        // helper above and end-to-end in the CLI integration tests. Each writes the
+        // string its helper composed.
         refusal(&["--frob".to_string(), "bar".to_string()]);
         no_service();
         run_alias_deprecation();
-        run_requires_interactive();
-        // The composed strings the notices print are stable and non-empty.
+        // The composed string the notice prints is stable and non-empty.
         assert!(run_alias_deprecation_notice().contains("deprecated"));
-        assert!(run_requires_interactive_hint().contains("requires -i"));
     }
 
     // --- the unified `validate` findings card (errors + warnings) --------------
@@ -1922,11 +1936,19 @@ mod tests {
     }
 
     #[test]
-    fn run_requires_interactive_hint_matches_the_card_verbatim() {
-        assert_eq!(
-            run_requires_interactive_hint(),
-            "afkd: running requires -i — the headless mode isn't ready yet.\n\
-             Run `afkd -i` to run in interactive mode, or `afkd --help` for usage."
+    fn service_plan_line_uses_a_plain_hyphen() {
+        // The per-service stdout line separates name from trigger with a plain hyphen,
+        // not an em dash (the UI-string sweep).
+        let svc = ServiceDescription {
+            name: "welcome".to_string(),
+            trigger_kind: "interval".to_string(),
+            working_location: std::path::PathBuf::from("/repo"),
+        };
+        let line = service_plan_line(&svc);
+        assert_eq!(line, "welcome - interval trigger, in /repo");
+        assert!(
+            !line.contains('—'),
+            "no em dash in the service line: {line:?}"
         );
     }
 }

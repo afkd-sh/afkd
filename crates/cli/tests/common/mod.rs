@@ -416,6 +416,59 @@ pub fn run_subcommand(dir: &Path, sub: &str) -> Output {
         .expect("run afkd subcommand")
 }
 
+/// Send `signum` to `child` — a best-effort `kill(2)`. Used to drive the **headless**
+/// supervisor's shutdown (`libc::SIGINT`/`libc::SIGTERM` → graceful drain, a second
+/// → forced) and its config reload (`libc::SIGHUP`). The pid comes straight from the
+/// just-spawned `Child`.
+pub fn signal_child(child: &Child, signum: libc::c_int) {
+    // SAFETY: `kill` with a live child pid and a valid signal number.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, signum);
+    }
+}
+
+/// Spawn a **headless** `afkd args…` (no `-i`, no PTY) with `HOME` pinned to `dir`
+/// and `AFKD_HOME` cleared — the server/daemon path. stdin is null; stdout/stderr
+/// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
+/// [`signal_child`] and reaps via [`wait_or_kill`].
+pub fn spawn_headless(dir: &Path, args: &[&str]) -> Child {
+    Command::new(bin_path())
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env_remove("AFKD_HOME")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn afkd (headless)")
+}
+
+/// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
+/// supervisor), wait until `sentinel` appears — proving a fire completed its
+/// observable work — then send `signum` (SIGINT/SIGTERM) to drain it and collect the
+/// output. The console counterpart to [`run_observing_pty`]. Panics if the sentinel
+/// never appears within ten seconds.
+pub fn run_observing_headless(
+    dir: &Path,
+    args: &[&str],
+    sentinel: &str,
+    signum: libc::c_int,
+) -> Output {
+    let child = spawn_headless(dir, args);
+    let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
+    // The first SIGINT/SIGTERM begins the graceful drain (ADR-0026); the supervisor
+    // drains and `run_headless` returns Graceful → exit 0.
+    signal_child(&child, signum);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        appeared,
+        "sentinel `{sentinel}` never appeared; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
 /// Poll for `path` to exist, up to `budget`. Returns whether it appeared.
 pub fn wait_for(path: &Path, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;

@@ -72,7 +72,7 @@ pub use logclock::SystemLogClock;
 pub use prefix::{drain_capturing, pump_prefixed, pump_to_sink, source_prefix, LinePrefix};
 pub use readiness::{probe_host, ProbeFinding, ProbeOutcome, ReadinessReport, PROBE_TIMEOUT};
 pub use service::{ServiceDef, ServiceRunner};
-pub use signals::SignalListener;
+pub use signals::{Reload, SignalListener};
 pub use subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 pub use wallclock::SystemWallClock;
 pub use webhook::{WebhookRegistration, WebhookRegistry};

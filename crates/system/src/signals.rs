@@ -1,44 +1,88 @@
-//! The real [`SignalSource`] adapter: SIGINT delivery via `signal-hook`.
+//! The real [`SignalSource`] adapter: shutdown (SIGINT/SIGTERM) and reload
+//! (SIGHUP) delivery via `signal-hook`.
 //!
-//! A background thread owns the `signal-hook` iterator and forwards each SIGINT
-//! onto a channel; [`SignalSource::next_interrupt`] blocks on the channel. The
-//! supervisor reads the first interrupt (graceful) and then, on a watcher
-//! thread, the second (forced) — so distinguishing first-vs-second is simply
-//! reading the source twice.
+//! A background thread owns the `signal-hook` iterator and routes each signal:
+//! **SIGINT** and **SIGTERM** both forward one [`Interrupt`] onto the interrupt
+//! channel ([`SignalSource::next_interrupt`] blocks on it), so the supervisor's
+//! shutdown machine drains on either — a `systemctl stop` (SIGTERM) gets the
+//! same graceful drain as a `Ctrl-C` (SIGINT). Reading the source twice
+//! distinguishes the first interrupt (graceful) from the second (forced).
+//! **SIGHUP** forwards a [`Reload`] onto a separate, *coalescing* channel
+//! ([`SignalListener::next_reload`]) so a headless daemon can re-read its config
+//! without a restart (ADR-0028's cold reload, driven by a signal instead of the
+//! TUI's `Ctrl-R`). A surface that never reads the reload channel (the TUI)
+//! simply ignores SIGHUP; the bounded channel keeps at most one pending reload
+//! so an unread flood cannot grow unboundedly.
 
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Mutex;
 use std::thread;
 
 use afkd_engine::interrupt::{Interrupt, SignalSource};
-use signal_hook::consts::SIGINT;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-/// A [`SignalSource`] delivering process SIGINTs, one per call.
+/// A single reload request delivered by [`SignalListener::next_reload`] (one
+/// SIGHUP, coalesced). The headless run loop re-reads and reconciles its config
+/// on each; the interactive dashboard never reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reload;
+
+/// A [`SignalSource`] delivering process shutdown interrupts (SIGINT/SIGTERM),
+/// one per call, plus coalesced reload requests (SIGHUP) on a side channel.
 pub struct SignalListener {
     rx: Mutex<Receiver<Interrupt>>,
+    reload_rx: Mutex<Receiver<Reload>>,
 }
 
 impl SignalListener {
-    /// Install the SIGINT handler and start forwarding interrupts.
+    /// Install the shutdown (SIGINT/SIGTERM) and reload (SIGHUP) handlers and
+    /// start forwarding.
     ///
     /// The handler thread lives for the process's lifetime; while it is
-    /// installed, SIGINT no longer terminates the process by default, so a
-    /// second interrupt is observed (and escalated) by the supervisor rather
-    /// than killing the parent outright.
+    /// installed, none of these signals take their default disposition, so a
+    /// second SIGINT/SIGTERM is observed (and escalated) by the supervisor
+    /// rather than killing the parent outright, and a SIGHUP reloads rather than
+    /// terminating.
     pub fn install() -> std::io::Result<Self> {
-        let mut signals = Signals::new([SIGINT])?;
+        let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
         let (tx, rx) = mpsc::channel();
+        // Reload is edge-coalescing: N SIGHUPs between two `next_reload` reads
+        // collapse to (at most) one pending reload. A bounded depth-1 channel
+        // with a dropping `try_send` gives exactly that, and caps memory when the
+        // reload channel is never read (the TUI ignores SIGHUP).
+        let (reload_tx, reload_rx): (SyncSender<Reload>, Receiver<Reload>) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("afkd-signals".into())
             .spawn(move || {
-                for _ in signals.forever() {
-                    if tx.send(Interrupt).is_err() {
-                        break; // receiver dropped: nothing left to notify.
+                for signal in signals.forever() {
+                    match signal {
+                        SIGHUP => {
+                            // Drop on a full (already-pending) channel — coalesce.
+                            let _ = reload_tx.try_send(Reload);
+                        }
+                        // SIGINT and SIGTERM both mean "shut down": one interrupt each.
+                        _ => {
+                            if tx.send(Interrupt).is_err() {
+                                break; // interrupt receiver dropped: nothing left to notify.
+                            }
+                        }
                     }
                 }
             })?;
-        Ok(Self { rx: Mutex::new(rx) })
+        Ok(Self {
+            rx: Mutex::new(rx),
+            reload_rx: Mutex::new(reload_rx),
+        })
+    }
+
+    /// Block until the next reload request (SIGHUP) arrives. Coalesced: a burst
+    /// of SIGHUPs delivered while no reader was waiting yields a single reload.
+    /// Returns even if the forwarding thread has gone (fail toward "no reload"),
+    /// so a caller looping on this never blocks forever after teardown.
+    pub fn next_reload(&self) -> Reload {
+        let reload_rx = self.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
+        reload_rx.recv().unwrap_or(Reload)
     }
 }
 
@@ -66,6 +110,26 @@ mod tests {
         raise(Signal::SIGINT).expect("raise SIGINT");
         // Blocks only until the forwarding thread relays the signal.
         let _ = listener.next_interrupt();
+    }
+
+    /// SIGTERM is delivered as an interrupt too, so a `systemctl stop` drains the
+    /// supervisor gracefully rather than hard-killing it. Same override rule: the
+    /// installed listener owns SIGTERM's disposition, so raising it is safe.
+    #[test]
+    fn raised_sigterm_is_delivered_as_an_interrupt() {
+        let listener = SignalListener::install().expect("install");
+        raise(Signal::SIGTERM).expect("raise SIGTERM");
+        let _ = listener.next_interrupt();
+    }
+
+    /// SIGHUP is routed to the reload channel (not the interrupt channel), so a
+    /// headless daemon reloads its config on `kill -HUP` instead of terminating.
+    #[test]
+    fn raised_sighup_is_delivered_as_a_reload() {
+        let listener = SignalListener::install().expect("install");
+        raise(Signal::SIGHUP).expect("raise SIGHUP");
+        // Blocks only until the forwarding thread relays the reload.
+        let _ = listener.next_reload();
     }
 
     /// Dropping the listener drops the receiver; a subsequent SIGINT makes the
