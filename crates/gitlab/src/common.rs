@@ -207,10 +207,19 @@ pub fn claim_item(
         Ok(true)
     } else {
         // Lost the race: release our claim so the winner is undisturbed.
-        let _ = client.remove_label(project, kind, iid, CLAIMED_LABEL);
-        let _ = client.set_assignees(project, kind, iid, &[]);
+        release_claim(client, project, kind, iid);
         Ok(false)
     }
+}
+
+/// Release afkd's claim on an issue/MR: remove the `afkd::claimed` label (by name) and
+/// clear the assignees. Best-effort (a partial release is no worse than the leaked claim
+/// it undoes). Shared by the lost-race branch of [`claim_item`] and the startup
+/// stale-claim reaper (ADR-0059), which releases a crashed run's leftover claims so the
+/// unit is retried from the top.
+pub fn release_claim(client: &dyn GitlabClient, project: &Project, kind: ItemKind, iid: u64) {
+    let _ = client.remove_label(project, kind, iid, CLAIMED_LABEL);
+    let _ = client.set_assignees(project, kind, iid, &[]);
 }
 
 #[cfg(test)]

@@ -136,6 +136,15 @@ pub(crate) struct ServiceCtx {
     pub(crate) webhook_bind: bool,
 }
 
+/// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
+/// headless run path (where no journal is installed). The forge trigger factories hand
+/// this to each trigger so it records/releases/reaps its claimed units.
+fn claim_tracker(ctx: &ServiceCtx) -> Option<afkd_engine::claimjournal::ClaimTracker> {
+    crate::claims::current_claim_journal().map(|journal| {
+        afkd_engine::claimjournal::ClaimTracker::new(journal, ctx.service_name.clone())
+    })
+}
+
 /// The `kind → provider` map. The only vendor-aware place in the system;
 /// `config` and `engine` never learn a vendor exists.
 pub(crate) struct ProviderRegistry {
@@ -726,7 +735,9 @@ fn gitea_issue_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed issues.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -753,7 +764,9 @@ fn gitea_pr_review_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed PRs.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -781,7 +794,9 @@ fn gitlab_issue_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed issues.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -808,7 +823,9 @@ fn gitlab_mr_review_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed MRs.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -835,7 +852,9 @@ fn github_issue_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed issues.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -862,7 +881,9 @@ fn github_pr_review_trigger_factory(
             // mints its kind-bearing leaf names off the shared clock and opens each
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
-            .with_run_log(ctx.run_log.clone());
+            .with_run_log(ctx.run_log.clone())
+            // The claim journal (ADR-0059): record/release/reap claimed PRs.
+            .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,

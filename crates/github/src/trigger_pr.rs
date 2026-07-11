@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use afkd_config::DurationSpec;
+use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -35,8 +36,8 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 
 use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, panic_message, unit_key, unit_run_name, RunFileLog,
-    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
+    apply_actions, claim_issue, creds_env, panic_message, release_claim, unit_key, unit_run_name,
+    RunFileLog, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -73,6 +74,10 @@ pub struct GithubPrReviewTrigger {
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a unit runs iff one is eligible right then).
     gate: FireGate,
+    /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
+    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
+    /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
+    claim_journal: Option<ClaimTracker>,
 }
 
 /// The kind label this trigger stamps into a run name (ADR-0050 §5).
@@ -103,6 +108,7 @@ impl GithubPrReviewTrigger {
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
             gate: FireGate::new(),
+            claim_journal: None,
         }
     }
 
@@ -110,6 +116,38 @@ impl GithubPrReviewTrigger {
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.sink = sink;
         self
+    }
+
+    /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
+    /// at its first poll, releases a crashed previous run's leftover claims.
+    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
+        self.claim_journal = tracker;
+        self
+    }
+
+    /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
+    /// `unit_key` the journal remembers, remove the `afkd/claimed` label + unassign the
+    /// bot on the remote so the unit is retried from the top, then clear the journal
+    /// entry. Runs once at the top of `drive` (release-and-retry). Best-effort: a failed
+    /// release leaves the entry to retry on the next arm.
+    fn reap_stale_claims(&self, me: &str) {
+        let Some(tracker) = &self.claim_journal else {
+            return;
+        };
+        for key in tracker.in_flight() {
+            let Some((full_name, number)) = afkd_engine::claimjournal::split_unit_key(&key) else {
+                // An unparseable key cannot be released; drop it so it is not retried.
+                tracker.release(&key);
+                continue;
+            };
+            if let Some(repo) = Repo::parse(full_name) {
+                release_claim(&*self.client, &repo, number, me);
+                self.diagnose(&format!(
+                    "afkd: released a stale claim on {key} left by a previous run"
+                ));
+                tracker.release(&key);
+            }
+        }
     }
 
     /// Raise this trigger's own diagnostics as non-fire `service_error` signals.
@@ -188,6 +226,11 @@ impl GithubPrReviewTrigger {
                     {
                         self.log_err(&e);
                     }
+                    // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
+                    // mid-fire leaves a journal entry the next start releases + retries.
+                    if let Some(tracker) = &self.claim_journal {
+                        tracker.claim(&unit_key(&repo, pr.number));
+                    }
                     return Ok(Some(Unit {
                         repo,
                         number: pr.number,
@@ -214,6 +257,12 @@ impl GithubPrReviewTrigger {
                 "afkd: unit panicked during run/wind-down: {}",
                 panic_message(payload.as_ref())
             ));
+        }
+        // The fire completed (success, failure, or a caught panic): the process is no
+        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
+        // claim state remains on the remote is now intentional, not an abandoned claim.
+        if let Some(tracker) = &self.claim_journal {
+            tracker.release(&unit_key(&unit.repo, unit.number));
         }
     }
 
@@ -313,6 +362,9 @@ impl GithubPrReviewTrigger {
 impl Trigger for GithubPrReviewTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         let mut me: Option<String> = None;
+        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
+        // needs `me` and the network, so it rides the first successful poll tick, once.
+        let mut reaped = false;
         // Strictly serial: each poll claims at most one PR and runs it to
         // completion inline before the next `wait` (no fan-out).
         loop {
@@ -332,6 +384,13 @@ impl Trigger for GithubPrReviewTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
+                    // Release a crashed previous run's leftover claims once, before the
+                    // first real poll, so they are retried (ADR-0059). The journal's
+                    // frozen victim snapshot means this never touches a live claim.
+                    if !reaped {
+                        self.reap_stale_claims(&me);
+                        reaped = true;
+                    }
                     // Report the poll round-trip (PR list/fetch + the claim and its
                     // `on_claim` actions) as non-fire service-thread work so a polling tick
                     // feeds the activity sparkline. The fire and terminal lifecycle are

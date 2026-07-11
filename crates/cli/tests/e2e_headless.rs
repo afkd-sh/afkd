@@ -127,6 +127,93 @@ fn a_run_agent_streams_its_output_to_the_headless_console() {
 }
 
 #[test]
+fn afkd_status_reports_liveness_and_per_service_state() {
+    // ADR-0059: while a daemon runs, `afkd status` exits 0 and reports the running pid
+    // + per-service state; after it stops (lock free) it exits 1 and says "not running".
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait for a fire so the status snapshot has folded at least one.
+    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(fired, "service `a` must fire before we query status");
+
+    // `afkd status` against the SAME home reports the running daemon (exit 0).
+    let running = std::process::Command::new(bin_path())
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .arg("status")
+        .output()
+        .expect("run afkd status");
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    let stdout = String::from_utf8_lossy(&running.stdout);
+    assert_eq!(
+        running.status.code(),
+        Some(0),
+        "a running daemon → status exit 0"
+    );
+    assert!(
+        stdout.contains("running (pid"),
+        "status names the pid: {stdout}"
+    );
+    assert!(stdout.contains('a'), "status lists the service: {stdout}");
+    assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
+
+    // After the stop, the lock is free → status exits 1 (not running).
+    let stopped = std::process::Command::new(bin_path())
+        .env("HOME", dir.path())
+        .env_remove("AFKD_HOME")
+        .arg("status")
+        .output()
+        .expect("run afkd status");
+    assert_eq!(stopped.status.code(), Some(1), "no daemon → status exit 1");
+    assert!(
+        String::from_utf8_lossy(&stopped.stdout).contains("not running"),
+        "status says not running: {}",
+        String::from_utf8_lossy(&stopped.stdout)
+    );
+}
+
+#[test]
+fn log_format_json_emits_one_json_object_per_line() {
+    // ADR-0059: `--log-format=json` renders each service line as a JSON object on
+    // stdout with ts/service/stream/message fields.
+    let dir = dir_with_config(
+        r#"service demo {
+             trigger interval { every 150ms }
+             run { run_cmd "echo hello"; run_cmd "touch fired.marker" }
+           }"#,
+    );
+    let child = spawn_headless(dir.path(), &["--log-format=json"]);
+    // Wait for a real fire (a marker) rather than a blind sleep — first-run bootstrap
+    // makes timing unreliable — then let a few more lines flush before draining.
+    let fired = wait_for(&dir.path().join("fired.marker"), Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(200));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        fired,
+        "the service must fire in JSON mode; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // The child echo is a JSON object on stream stdout with a ts and the demo service.
+    let json_line = stdout
+        .lines()
+        .find(|l| l.starts_with('{') && l.contains(r#""message":"[echo] hello""#))
+        .unwrap_or_else(|| {
+            panic!(
+                "no echo JSON line; stdout ({} bytes)=\n{stdout}",
+                stdout.len()
+            )
+        });
+    assert!(json_line.contains(r#""service":"demo""#), "{json_line}");
+    assert!(json_line.contains(r#""stream":"stdout""#), "{json_line}");
+    assert!(json_line.contains(r#""ts":""#), "{json_line}");
+    assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
+}
+
+#[test]
 fn afkd_quit_and_restart_exits_the_restart_code_headless() {
     // The `afkd_quit_and_restart` step (ADR-0049) on the headless path drains and exits
     // the dedicated restart code (75) — it does NOT re-exec in place; the process manager

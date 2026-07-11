@@ -32,8 +32,9 @@ use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, RunState, Ser
 use crate::factories::BuiltinSchema;
 use crate::{
     behaves_the_same, build_first, build_reload, installed_binary_path, outcome_of, reconcile,
-    sandbox_registry, spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, Outcome, Reconcile,
-    ReloadBuild, SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
+    sandbox_registry, spark_style, uses_in_sandbox, ConfigOfRecord, FirstBuild, LogFormat, Outcome,
+    Reconcile, ReloadBuild, SinkFor, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND,
+    WATCH_KIND,
 };
 
 /// How often the shell redraws / polls for a key when idle.
@@ -144,57 +145,60 @@ pub fn run_interactive(config: Config, config_path: &Path) -> Result<Outcome, Co
     // validated + constructed this same config up front, so a construct fault is caught
     // before raw mode (removing the release-refactor obligation to thread an
     // already-built supervisor in here).
-    let (handle, running, control, mut reload_state) =
-        match build_first(&config, Some(&sink_for), Some(Arc::clone(&observer)))? {
-            FirstBuild::Ready {
+    let (handle, running, control, mut reload_state) = match build_first(
+        &config,
+        Some(&sink_for),
+        Some(Arc::clone(&observer)),
+        LogFormat::Console,
+    )? {
+        FirstBuild::Ready {
+            process_groups,
+            services,
+        } => {
+            // Retain one arm-recipe per service (clone) before the services move into the
+            // supervisor — the cold-reload config-of-record (ADR-0028).
+            let recipes: HashMap<String, SupervisedService> = services
+                .iter()
+                .map(|svc| (svc.name.clone(), svc.clone()))
+                .collect();
+            // The per-service control seam (ADR-0026): the supervisor owns the receiver;
+            // the app holds the sender to translate `s`/`x`/`r` intents into engine
+            // `ServiceControl`.
+            let (control_sender, control_rx) = control_channel();
+            let supervisor = Supervisor::new(services)
+                .with_reporter(Arc::clone(&observer))
+                .with_control(Some(control_rx));
+            let signals: Arc<dyn SignalSource + Send + Sync> =
+                Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+            let groups = Arc::clone(&process_groups);
+            // The supervisor blocks on its own thread; the shell render/input loop owns
+            // the main thread. A no-op notify keeps the supervisor's graceful-shutdown
+            // message off the alternate screen.
+            let handle = thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
+            let reload_state = ReloadState {
+                config_path,
                 process_groups,
-                services,
-            } => {
-                // Retain one arm-recipe per service (clone) before the services move into the
-                // supervisor — the cold-reload config-of-record (ADR-0028).
-                let recipes: HashMap<String, SupervisedService> = services
-                    .iter()
-                    .map(|svc| (svc.name.clone(), svc.clone()))
-                    .collect();
-                // The per-service control seam (ADR-0026): the supervisor owns the receiver;
-                // the app holds the sender to translate `s`/`x`/`r` intents into engine
-                // `ServiceControl`.
-                let (control_sender, control_rx) = control_channel();
-                let supervisor = Supervisor::new(services)
-                    .with_reporter(Arc::clone(&observer))
-                    .with_control(Some(control_rx));
-                let signals: Arc<dyn SignalSource + Send + Sync> =
-                    Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
-                let groups = Arc::clone(&process_groups);
-                // The supervisor blocks on its own thread; the shell render/input loop owns
-                // the main thread. A no-op notify keeps the supervisor's graceful-shutdown
-                // message off the alternate screen.
-                let handle =
-                    thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
-                let reload_state = ReloadState {
-                    config_path,
-                    process_groups,
-                    sink_for: &sink_for,
-                    reporter: Arc::clone(&observer),
-                    cor: ConfigOfRecord {
-                        config,
-                        recipes,
-                        ..Default::default()
-                    },
-                    pending_restart: HashSet::new(),
-                    pending_drop: HashSet::new(),
-                };
-                (Some(handle), true, Some(control_sender), Some(reload_state))
-            }
-            // A declared sandbox cannot be honored: show it inline and wait for a quit
-            // rather than tearing the dashboard down. There is no live supervisor, so the
-            // header reflects the genuinely-stopped state (RunState::Stopped).
-            FirstBuild::Refused(why) => {
-                model.pin_flash(why);
-                model.run_state = RunState::Stopped;
-                (None, false, None, None)
-            }
-        };
+                sink_for: &sink_for,
+                reporter: Arc::clone(&observer),
+                cor: ConfigOfRecord {
+                    config,
+                    recipes,
+                    ..Default::default()
+                },
+                pending_restart: HashSet::new(),
+                pending_drop: HashSet::new(),
+            };
+            (Some(handle), true, Some(control_sender), Some(reload_state))
+        }
+        // A declared sandbox cannot be honored: show it inline and wait for a quit
+        // rather than tearing the dashboard down. There is no live supervisor, so the
+        // header reflects the genuinely-stopped state (RunState::Stopped).
+        FirstBuild::Refused(why) => {
+            model.pin_flash(why);
+            model.run_state = RunState::Stopped;
+            (None, false, None, None)
+        }
+    };
 
     // NOTE: `sink_for` is deliberately NOT dropped here (ADR-0028): a reload must mint
     // capturing sinks for new/restarted services, so the log channel stays open for the
@@ -690,6 +694,7 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
         &rs.process_groups,
         Some(rs.sink_for),
         Some(Arc::clone(&rs.reporter)),
+        LogFormat::Console,
     );
     match build {
         // A malformed reload: keep last-good, surface the structured fault as a flash.
@@ -2217,7 +2222,7 @@ mod tests {
         let config = load_src(
             r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
-        match crate::build_first(&config, None, None).expect("builds") {
+        match crate::build_first(&config, None, None, LogFormat::Console).expect("builds") {
             FirstBuild::Ready { .. } => {}
             FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
@@ -2423,13 +2428,14 @@ mod tests {
         }
         let config = crate::load(&path).expect("config loads");
         let model = seed_dashboard(&config, &path);
-        let (process_groups, services) = match build_first(&config, None, None).expect("builds") {
-            FirstBuild::Ready {
-                process_groups,
-                services,
-            } => (process_groups, services),
-            FirstBuild::Refused(why) => panic!("fixture build refused: {why}"),
-        };
+        let (process_groups, services) =
+            match build_first(&config, None, None, LogFormat::Console).expect("builds") {
+                FirstBuild::Ready {
+                    process_groups,
+                    services,
+                } => (process_groups, services),
+                FirstBuild::Refused(why) => panic!("fixture build refused: {why}"),
+            };
         let recipes = services
             .iter()
             .map(|s| (s.name.clone(), s.clone()))

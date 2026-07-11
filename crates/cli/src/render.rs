@@ -5,7 +5,7 @@
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    ServiceDescription, ValidationReport,
+    ServiceDescription, StatusReport, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
@@ -94,6 +94,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Check this host can run the config, then report.",
         ITEM_WIDTH,
     )?;
+    row(
+        out,
+        "status",
+        "Report a running daemon's liveness and per-service state.",
+        ITEM_WIDTH,
+    )?;
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
@@ -101,6 +107,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "-i, --interactive",
         "Attach the live TUI dashboard instead of console output.",
+        ITEM_WIDTH,
+    )?;
+    row(
+        out,
+        "--log-format",
+        "Headless log stream: console (default) or json.",
         ITEM_WIDTH,
     )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
@@ -181,6 +193,15 @@ pub(crate) fn run_alias_deprecation_notice() -> &'static str {
 /// The run-mode refusal when no runnable service is configured.
 pub fn no_service() {
     eprintln!("No runnable service is configured.");
+}
+
+/// Print the `afkd status` report (ADR-0059): the header line to stdout, then one line
+/// per service. The whole report is composed in `afkd-app` (liveness + relative ages);
+/// the CLI only writes the lines, so a `status` piped to a file is plain.
+pub fn status_report(report: &StatusReport) {
+    for line in &report.lines {
+        println!("{line}");
+    }
 }
 
 /// One descriptive line per configured service (name, trigger kind, working

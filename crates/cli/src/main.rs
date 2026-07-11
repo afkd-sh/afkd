@@ -88,6 +88,7 @@ fn run() -> Result<Outcome> {
             path,
             interactive,
             deprecated_alias,
+            json,
         } => {
             // ADR-0029: the bare invocation and the hidden `run` alias share this
             // arm; the alias prints one stderr deprecation line and is otherwise
@@ -97,11 +98,36 @@ fn run() -> Result<Outcome> {
             }
             // Running is the default action: `-i` selects the interactive TUI
             // dashboard, its absence the headless (console) supervisor — the
-            // server/daemon path. Both load config; `run_mode` chooses the backend.
-            run_mode(path, interactive)
+            // server/daemon path. `--log-format=json` (headless only) chooses the
+            // structured stream. Both load config; `run_mode` chooses the backend.
+            let format = if json {
+                afkd_app::LogFormat::Json
+            } else {
+                afkd_app::LogFormat::Console
+            };
+            run_mode(path, interactive, format)
         }
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
+        Route::Status => status_mode(),
+    }
+}
+
+/// The status mode (ADR-0059): read the per-home status snapshot and the run-lock,
+/// then print liveness + per-service state. A read-only diagnostic like
+/// `validate`/`doctor` — it never loads config or bootstraps. Exit 0 when a daemon is
+/// running, 1 when none is (so a scripted `afkd status && …` gates on liveness).
+fn status_mode() -> Result<Outcome> {
+    let snapshot = afkd_app::status_file_path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    let pid = afkd_app::running_instance_pid();
+    let report = afkd_app::render_status(snapshot.as_deref(), pid, afkd_app::now_ms());
+    render::status_report(&report);
+    if report.running {
+        Ok(Outcome::Success)
+    } else {
+        Ok(Outcome::Failure)
     }
 }
 
@@ -190,7 +216,11 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 /// `~/.afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
-fn run_mode(path: Option<String>, interactive: bool) -> Result<Outcome> {
+fn run_mode(
+    path: Option<String>,
+    interactive: bool,
+    format: afkd_app::LogFormat,
+) -> Result<Outcome> {
     // ADR-0020 §3: seed `~/.afkd/` (config template + bundled skills) BEFORE
     // resolving/loading — the run only (validate/doctor are read-only diagnostics and
     // do NOT bootstrap). It runs unconditionally, even when an explicit `[PATH]` is
@@ -247,12 +277,15 @@ fn run_mode(path: Option<String>, interactive: bool) -> Result<Outcome> {
                 // exit 130.
                 return Ok(afkd_app::run_interactive(config, &path)?);
             }
-            // The headless (console) supervisor — the server/daemon path. Print the
-            // `[name]`-prefixed service plan, then hand off: a first SIGINT/SIGTERM
-            // drains gracefully -> Success; a second forces -> exit 130; a SIGHUP
-            // reloads the config; `afkd_quit_and_restart` exits the restart code.
-            render::service_plan(&services);
-            Ok(afkd_app::run_headless(config, &path)?)
+            // The headless (console or JSON) supervisor — the server/daemon path. The
+            // plain-console form prints the `[name]`-prefixed service plan first; JSON
+            // suppresses it (the stream must be pure JSON). Then hand off: a first
+            // SIGINT/SIGTERM drains gracefully -> Success; a second forces -> exit 130;
+            // a SIGHUP reloads the config; `afkd_quit_and_restart` exits the restart code.
+            if matches!(format, afkd_app::LogFormat::Console) {
+                render::service_plan(&services);
+            }
+            Ok(afkd_app::run_headless(config, &path, format)?)
         }
     }
 }

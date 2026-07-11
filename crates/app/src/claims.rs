@@ -1,0 +1,201 @@
+//! The file-backed claim journal (ADR-0059): the effectful
+//! [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) adapter a headless run
+//! installs, persisting the in-flight forge `unit_key`s to
+//! `~/.afkd/afkd.claims.json` so a crash mid-fire is recoverable.
+//!
+//! **Crash-victim snapshot.** On construction the journal loads the persisted set and
+//! *freezes a copy* as the crash victims — the units a previous run left claimed but
+//! never released. [`in_flight`](FileClaimJournal::in_flight) returns from that frozen
+//! snapshot (minus anything since reaped), never the live set, so a claim made *this*
+//! run is never reported as a victim — a config reload can rebuild a trigger and its
+//! reap will still not touch a currently-running claim.
+//!
+//! **Process-global.** A run installs one journal for the whole process (via
+//! [`set_claim_journal`]); the vendor forge factories read it ([`current_claim_journal`])
+//! and hand it to each trigger. This mirrors the run-lock's process-singleton nature —
+//! the per-home journal, like the per-home lock, has exactly one writer.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use afkd_engine::claimjournal::ClaimJournal;
+
+/// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
+/// interactive / `validate` / `doctor` paths, so those never journal or reap.
+static CLAIM_JOURNAL: OnceLock<Arc<dyn ClaimJournal>> = OnceLock::new();
+
+/// Install the process claim journal (idempotent; a second install is ignored). Called
+/// once by `run_headless` before the services are built.
+pub fn set_claim_journal(journal: Arc<dyn ClaimJournal>) {
+    let _ = CLAIM_JOURNAL.set(journal);
+}
+
+/// The installed process claim journal, if any — read by the forge trigger factories
+/// to wire each trigger's claim/release/reap. `None` off the headless run path.
+pub(crate) fn current_claim_journal() -> Option<Arc<dyn ClaimJournal>> {
+    CLAIM_JOURNAL.get().cloned()
+}
+
+/// A file-backed [`ClaimJournal`] persisting to a per-home JSON file.
+#[derive(Debug)]
+pub struct FileClaimJournal {
+    path: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+/// The journal's mutable state: the `live` in-flight set (updated as claims come and
+/// go) and the frozen `victims` snapshot taken at construction (drained as reaped).
+#[derive(Debug)]
+struct Inner {
+    /// The current in-flight keys per owner — persisted; the source of truth for the
+    /// next start's victim snapshot.
+    live: BTreeMap<String, BTreeSet<String>>,
+    /// The crash victims: a copy of `live` at construction, minus anything reaped since.
+    /// Never grows — `claim` does not touch it, so this-run claims are never victims.
+    victims: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl FileClaimJournal {
+    /// Load (or start empty) the journal at `path`, freezing the loaded set as the
+    /// crash-victim snapshot. A missing/garbled file is an empty journal (a first run,
+    /// or a corrupt file we decline to trust) — never a fault.
+    pub fn load(path: PathBuf) -> Self {
+        let live = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| parse(&s))
+            .unwrap_or_default();
+        let victims = live.clone();
+        Self {
+            path,
+            inner: Mutex::new(Inner { live, victims }),
+        }
+    }
+
+    /// Persist the live set to `path` atomically (temp + rename), best-effort.
+    fn flush(&self, live: &BTreeMap<String, BTreeSet<String>>) {
+        let json = serialize(live);
+        let tmp = self.path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+impl ClaimJournal for FileClaimJournal {
+    fn claim(&self, owner: &str, key: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .live
+            .entry(owner.to_string())
+            .or_default()
+            .insert(key.to_string());
+        let live = inner.live.clone();
+        drop(inner);
+        self.flush(&live);
+    }
+
+    fn release(&self, owner: &str, key: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(keys) = inner.live.get_mut(owner) {
+            keys.remove(key);
+            if keys.is_empty() {
+                inner.live.remove(owner);
+            }
+        }
+        // Also drop it from the victim snapshot: a reaped (or normally-completed) unit
+        // must not be reaped again on a later re-arm.
+        if let Some(keys) = inner.victims.get_mut(owner) {
+            keys.remove(key);
+            if keys.is_empty() {
+                inner.victims.remove(owner);
+            }
+        }
+        let live = inner.live.clone();
+        drop(inner);
+        self.flush(&live);
+    }
+
+    fn in_flight(&self, owner: &str) -> Vec<String> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .victims
+            .get(owner)
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Serialize the journal map to `{ "<owner>": ["<key>", …], … }`.
+fn serialize(map: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let obj: serde_json::Map<String, serde_json::Value> = map
+        .iter()
+        .map(|(owner, keys)| {
+            let arr: Vec<serde_json::Value> = keys
+                .iter()
+                .map(|k| serde_json::Value::from(k.clone()))
+                .collect();
+            (owner.clone(), serde_json::Value::from(arr))
+        })
+        .collect();
+    serde_json::Value::Object(obj).to_string()
+}
+
+/// Parse a journal map from JSON (`None` on any structural fault, treated as empty).
+fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    let value: serde_json::Value = serde_json::from_str(s).ok()?;
+    let obj = value.as_object()?;
+    let mut map = BTreeMap::new();
+    for (owner, keys) in obj {
+        let set: BTreeSet<String> = keys
+            .as_array()?
+            .iter()
+            .filter_map(|k| k.as_str().map(ToString::to_string))
+            .collect();
+        map.insert(owner.clone(), set);
+    }
+    Some(map)
+}
+
+/// The path the file journal persists to, `~/.afkd/afkd.claims.json` — a thin wrapper
+/// over [`crate::claim_journal_path`] so `run_headless` names it in one place.
+pub(crate) fn journal_path() -> Option<PathBuf> {
+    crate::claim_journal_path().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_returns_the_frozen_startup_victims_not_this_run_claims() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("afkd.claims.json");
+        // Seed a previous run's leftover: `svc` was mid-fire on `r#1` when it crashed.
+        std::fs::write(&path, r#"{"svc":["acme/r#1"]}"#).expect("seed");
+
+        let journal = FileClaimJournal::load(path.clone());
+        // A claim made THIS run is live but not a victim.
+        journal.claim("svc", "acme/r#2");
+        let victims = journal.in_flight("svc");
+        assert_eq!(
+            victims,
+            vec!["acme/r#1".to_string()],
+            "only the crash victim"
+        );
+
+        // Releasing the victim (reaped) drops it from the snapshot; the live claim stays.
+        journal.release("svc", "acme/r#1");
+        assert!(journal.in_flight("svc").is_empty(), "victim reaped");
+        // The live set persisted still holds the this-run claim.
+        let reloaded = FileClaimJournal::load(path);
+        assert_eq!(reloaded.in_flight("svc"), vec!["acme/r#2".to_string()]);
+    }
+
+    #[test]
+    fn a_missing_journal_is_empty_not_a_fault() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let journal = FileClaimJournal::load(dir.path().join("nope.json"));
+        assert!(journal.in_flight("svc").is_empty());
+    }
+}

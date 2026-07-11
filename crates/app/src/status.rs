@@ -1,0 +1,468 @@
+//! The per-home status snapshot (ADR-0059): a running headless daemon folds its
+//! [`Reporter`](afkd_engine::report::Reporter) events into a small per-service model
+//! and writes it, atomically, to `~/.afkd/afkd.status.json` on each event. `afkd
+//! status` reads that snapshot (plus the run-lock for liveness) and renders it.
+//!
+//! Times are stored as **epoch milliseconds**, so the reader computes *relative*
+//! ages ("up 2h14m", "last fire 8s ago") with no calendar library — relative ages
+//! are what a status view actually wants, and they need no zone handling. The write
+//! is best-effort: a status-file fault never disturbs the run (the snapshot is an
+//! observability side-channel, not run state).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Milliseconds since the Unix epoch, or 0 if the clock is before it (never, in
+/// practice). The one wall-clock read the snapshot needs; also the "now" the
+/// `afkd status` reader passes to [`render_status`] for relative ages.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The last completed fire of a service, for the status view.
+#[derive(Debug, Clone)]
+struct LastFire {
+    /// When the fire finished (epoch ms).
+    at_ms: u64,
+    /// `"ok"` or `"failed"`.
+    outcome: &'static str,
+    /// The engine-measured fire duration, in milliseconds.
+    duration_ms: u64,
+}
+
+/// One service's folded runtime state.
+#[derive(Debug, Clone, Default)]
+struct ServiceState {
+    /// The lifecycle state: `starting` / `idle` / `busy` / `stopping` / `stopped` /
+    /// `crashed`. Folded from the arm/fire/pause/crash events.
+    state: String,
+    /// Completed (successful) fires.
+    fires: u64,
+    /// Faulted fires.
+    failures: u64,
+    /// afkd-side (non-fire) diagnostics — poll/claim/lifecycle errors.
+    errors: u64,
+    /// The last step breadcrumb entered inside the current fire (cleared at fire end).
+    breadcrumb: Option<String>,
+    /// The most recent fault/crash reason.
+    last_error: Option<String>,
+    /// The last completed fire.
+    last_fire: Option<LastFire>,
+    /// Cumulative agent usage folded from `agent_finished`.
+    tokens: u64,
+    turns: u64,
+    cost: f64,
+}
+
+/// The folded, serializable status of a running daemon.
+#[derive(Debug)]
+struct StatusModel {
+    pid: u32,
+    config_path: String,
+    started_ms: u64,
+    updated_ms: u64,
+    /// Per-service state, name-ordered so the rendered output is stable.
+    services: BTreeMap<String, ServiceState>,
+}
+
+impl StatusModel {
+    fn new(pid: u32, config_path: &Path, service_names: &[String]) -> Self {
+        let now = now_ms();
+        let services = service_names
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    ServiceState {
+                        state: "starting".to_string(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        Self {
+            pid,
+            config_path: config_path.display().to_string(),
+            started_ms: now,
+            updated_ms: now,
+            services,
+        }
+    }
+
+    /// Mutate the named service's state, creating it if a reload added it after seed.
+    fn service_mut(&mut self, name: &str) -> &mut ServiceState {
+        self.services.entry(name.to_string()).or_default()
+    }
+
+    /// Serialize to the on-disk JSON document.
+    fn to_json(&self) -> String {
+        let services: Vec<serde_json::Value> = self
+            .services
+            .iter()
+            .map(|(name, s)| {
+                let last_fire = s.last_fire.as_ref().map(|lf| {
+                    serde_json::json!({
+                        "at_ms": lf.at_ms,
+                        "outcome": lf.outcome,
+                        "duration_ms": lf.duration_ms,
+                    })
+                });
+                serde_json::json!({
+                    "name": name,
+                    "state": s.state,
+                    "fires": s.fires,
+                    "failures": s.failures,
+                    "errors": s.errors,
+                    "breadcrumb": s.breadcrumb,
+                    "last_error": s.last_error,
+                    "last_fire": last_fire,
+                    "tokens": s.tokens,
+                    "turns": s.turns,
+                    "cost": s.cost,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "pid": self.pid,
+            "config_path": self.config_path,
+            "started_ms": self.started_ms,
+            "updated_ms": self.updated_ms,
+            "services": services,
+        })
+        .to_string()
+    }
+}
+
+/// A live status handle a headless run holds: the snapshot model plus the file it
+/// writes on each fold. Cheap to `update` — one `Mutex`, one atomic file write.
+#[derive(Debug)]
+pub struct StatusHandle {
+    path: PathBuf,
+    model: Mutex<StatusModel>,
+}
+
+impl StatusHandle {
+    /// Seed the snapshot for a run with `service_names` and write the initial file.
+    /// `path` is `~/.afkd/afkd.status.json` (ADR-0059).
+    pub fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
+        let handle = Self {
+            model: Mutex::new(StatusModel::new(
+                std::process::id(),
+                config_path,
+                service_names,
+            )),
+            path,
+        };
+        handle.flush();
+        handle
+    }
+
+    /// Fold one change into the model, stamp `updated`, and rewrite the file.
+    fn update(&self, f: impl FnOnce(&mut StatusModel)) {
+        {
+            let mut model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut model);
+            model.updated_ms = now_ms();
+        }
+        self.flush();
+    }
+
+    /// Write the current model to `path` atomically (temp file + rename), best-effort.
+    fn flush(&self) {
+        let json = {
+            let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+            model.to_json()
+        };
+        let tmp = self.path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+
+    // --- the folds, one per meaningful Reporter event -----------------------
+
+    /// The service armed (`init` succeeded, trigger about to poll): now idle.
+    pub fn armed(&self, service: &str) {
+        self.update(|m| m.service_mut(service).state = "idle".to_string());
+    }
+
+    /// A fire began: mark the service busy and clear any stale step breadcrumb.
+    pub fn fire_started(&self, service: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            s.state = "busy".to_string();
+            s.breadcrumb = None;
+        });
+    }
+
+    /// A breadcrumb-worthy step was entered inside the current fire.
+    pub fn step_entered(&self, service: &str, breadcrumb: &str) {
+        self.update(|m| m.service_mut(service).breadcrumb = Some(breadcrumb.to_string()));
+    }
+
+    /// A fire finished successfully: count it, record the last fire, return to idle.
+    pub fn fire_ok(&self, service: &str, duration_ms: u64) {
+        self.update(|m| {
+            let now = now_ms();
+            let s = m.service_mut(service);
+            s.fires += 1;
+            s.state = "idle".to_string();
+            s.breadcrumb = None;
+            s.last_fire = Some(LastFire {
+                at_ms: now,
+                outcome: "ok",
+                duration_ms,
+            });
+        });
+    }
+
+    /// A fire faulted: count the failure, record the reason + last fire, return to idle.
+    pub fn fire_failed(&self, service: &str, reason: &str, duration_ms: u64) {
+        self.update(|m| {
+            let now = now_ms();
+            let s = m.service_mut(service);
+            s.failures += 1;
+            s.state = "idle".to_string();
+            s.breadcrumb = None;
+            s.last_error = Some(reason.to_string());
+            s.last_fire = Some(LastFire {
+                at_ms: now,
+                outcome: "failed",
+                duration_ms,
+            });
+        });
+    }
+
+    /// An agent run finished: accumulate its confirmed turns/tokens/cost.
+    pub fn agent_finished(
+        &self,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
+    ) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            s.turns += turns.unwrap_or(0) as u64;
+            s.tokens += tokens.unwrap_or(0);
+            s.cost += cost.unwrap_or(0.0);
+        });
+    }
+
+    /// An afkd-side (non-fire) diagnostic — poll/claim/lifecycle error.
+    pub fn service_error(&self, service: &str, reason: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            s.errors += 1;
+            s.last_error = Some(reason.to_string());
+        });
+    }
+
+    /// The service exited involuntarily (its `init` faulted): mark it crashed.
+    pub fn crashed(&self, service: &str, reason: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            s.state = "crashed".to_string();
+            s.last_error = Some(reason.to_string());
+        });
+    }
+
+    /// A control pause/resume: mark the service stopped (paused) or idle (resumed).
+    pub fn paused(&self, service: &str, paused: bool) {
+        self.update(|m| {
+            m.service_mut(service).state = if paused { "stopped" } else { "idle" }.to_string();
+        });
+    }
+
+    /// A graceful-drain stop is transitioning this running service to stopping.
+    pub fn stopping(&self, service: &str) {
+        self.update(|m| m.service_mut(service).state = "stopping".to_string());
+    }
+}
+
+// --- the read side: `afkd status` -----------------------------------------
+
+/// A one-line-per-service rendering of a status snapshot, plus the header, for the
+/// `afkd status` command. Built from the on-disk JSON + a liveness verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusReport {
+    /// The lines to print (header first, then one per service). Rendering-agnostic so
+    /// the CLI owns the terminal and this stays unit-testable.
+    pub lines: Vec<String>,
+    /// Whether a daemon is currently running (the run-lock is held).
+    pub running: bool,
+}
+
+/// Render a [`StatusReport`] from the status-file JSON (`snapshot`, `None` if the file
+/// is missing) and the live pid (`Some` iff a daemon holds the run-lock). `now_ms` is
+/// injected so the relative ages are testable. Never fails: a missing/garbled file
+/// still yields a truthful "not running / no snapshot" report.
+pub fn render_status(
+    snapshot: Option<&str>,
+    running_pid: Option<u32>,
+    now_ms: u64,
+) -> StatusReport {
+    let running = running_pid.is_some();
+    let value = snapshot.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+
+    let mut lines = Vec::new();
+    match (&value, running_pid) {
+        (Some(v), Some(pid)) => {
+            let up = now_ms.saturating_sub(v["started_ms"].as_u64().unwrap_or(now_ms));
+            lines.push(format!(
+                "afkd: running (pid {pid}, up {})",
+                human_duration(up)
+            ));
+        }
+        (Some(v), None) => {
+            let ago = now_ms.saturating_sub(v["updated_ms"].as_u64().unwrap_or(now_ms));
+            lines.push(format!(
+                "afkd: not running (last seen {} ago)",
+                human_duration(ago)
+            ));
+        }
+        (None, Some(pid)) => {
+            lines.push(format!("afkd: running (pid {pid}); no status snapshot yet"))
+        }
+        (None, None) => lines.push("afkd: not running".to_string()),
+    }
+
+    if let Some(v) = &value {
+        if let Some(services) = v["services"].as_array() {
+            for s in services {
+                lines.push(render_service_line(s, now_ms));
+            }
+        }
+    }
+
+    StatusReport { lines, running }
+}
+
+/// One aligned status line for a service value.
+fn render_service_line(s: &serde_json::Value, now_ms: u64) -> String {
+    let name = s["name"].as_str().unwrap_or("?");
+    let state = s["state"].as_str().unwrap_or("?");
+    let fires = s["fires"].as_u64().unwrap_or(0);
+    let failures = s["failures"].as_u64().unwrap_or(0);
+    let cost = s["cost"].as_f64().unwrap_or(0.0);
+
+    let mut line = format!("  {name:<20} {state:<9} fires {fires}  fail {failures}");
+    if cost > 0.0 {
+        line.push_str(&format!("  ${cost:.2}"));
+    }
+    // A busy service shows what step it is on; an idle one shows how long since its
+    // last fire.
+    if state == "busy" {
+        if let Some(crumb) = s["breadcrumb"].as_str() {
+            line.push_str(&format!("  [{crumb}]"));
+        }
+    } else if let Some(lf) = s["last_fire"].as_object() {
+        let ago = now_ms.saturating_sub(lf.get("at_ms").and_then(|v| v.as_u64()).unwrap_or(now_ms));
+        let outcome = lf.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
+        line.push_str(&format!("  last {outcome} {} ago", human_duration(ago)));
+    }
+    line
+}
+
+/// A compact human duration from milliseconds: `2h14m`, `3m08s`, `12s`, `450ms`.
+fn human_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs == 0 {
+        return format!("{ms}ms");
+    }
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if h > 0 {
+        format!("{h}h{m:02}m")
+    } else if m > 0 {
+        format!("{m}m{s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_tracks_fires_failures_and_state() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("afkd.status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["s".to_string()],
+        );
+        handle.armed("s");
+        handle.fire_started("s");
+        handle.step_entered("s", "in_worktree");
+        handle.fire_ok("s", 1200);
+        handle.fire_started("s");
+        handle.fire_failed("s", "boom", 300);
+        handle.agent_finished("s", Some(3), Some(1000), Some(1.25));
+
+        let json = std::fs::read_to_string(&path).expect("status written");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        let svc = &v["services"][0];
+        assert_eq!(svc["name"], "s");
+        assert_eq!(svc["fires"], 1);
+        assert_eq!(svc["failures"], 1);
+        assert_eq!(svc["state"], "idle");
+        assert_eq!(svc["turns"], 3);
+        assert_eq!(svc["tokens"], 1000);
+        assert_eq!(svc["last_fire"]["outcome"], "failed");
+    }
+
+    #[test]
+    fn render_reports_running_with_uptime_and_services() {
+        let snapshot = r#"{"pid":4123,"config_path":"/h/.afkd/afkd.conf",
+            "started_ms":1000,"updated_ms":5000,
+            "services":[{"name":"stlkr2","state":"busy","fires":12,"failures":1,"errors":0,
+              "breadcrumb":"run_agent","last_error":null,"last_fire":null,
+              "tokens":0,"turns":0,"cost":18.4}]}"#;
+        let report = render_status(Some(snapshot), Some(4123), 1000 + 2 * 3600 * 1000);
+        assert!(report.running);
+        assert!(
+            report.lines[0].contains("running (pid 4123, up 2h00m)"),
+            "{:?}",
+            report.lines
+        );
+        assert!(report.lines[1].contains("stlkr2"));
+        assert!(report.lines[1].contains("busy"));
+        assert!(report.lines[1].contains("[run_agent]"));
+        assert!(report.lines[1].contains("$18.40"));
+    }
+
+    #[test]
+    fn render_reports_not_running_when_lock_is_free() {
+        let snapshot =
+            r#"{"pid":9,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
+        let report = render_status(Some(snapshot), None, 61_000);
+        assert!(!report.running);
+        assert!(
+            report.lines[0].contains("not running"),
+            "{:?}",
+            report.lines
+        );
+        assert!(report.lines[0].contains("last seen"), "{:?}", report.lines);
+    }
+
+    #[test]
+    fn render_handles_a_missing_snapshot() {
+        assert!(render_status(None, None, 0).lines[0].contains("not running"));
+        assert!(render_status(None, Some(7), 0).lines[0].contains("no status snapshot"));
+    }
+
+    #[test]
+    fn human_duration_is_compact() {
+        assert_eq!(human_duration(450), "450ms");
+        assert_eq!(human_duration(12_000), "12s");
+        assert_eq!(human_duration(188_000), "3m08s");
+        assert_eq!(human_duration(8_040_000), "2h14m");
+    }
+}

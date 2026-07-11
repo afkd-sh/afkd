@@ -39,9 +39,10 @@ use afkd_system::{ChildProcessGroups, SignalListener};
 
 use crate::factories::BuiltinSchema;
 use crate::interactive::InterruptInbox;
+use crate::status::StatusHandle;
 use crate::{
     acquire_instance_lock, behaves_the_same, build_first, build_reload, outcome_of, reconcile,
-    ConfigOfRecord, FirstBuild, Outcome, ReloadBuild,
+    status_file_path, ConfigOfRecord, FirstBuild, LogFormat, Outcome, ReloadBuild,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -61,18 +62,23 @@ enum Wake {
 /// the wake loop until it drains. A first SIGINT/SIGTERM drains gracefully
 /// (`Outcome::Success`); a second forces (`Outcome::Interrupted`, exit 130); the
 /// `afkd_quit_and_restart` step exits [`RESTART_EXIT_CODE`](crate::RESTART_EXIT_CODE).
-pub fn run_headless(config: Config, config_path: &Path) -> Result<Outcome, ConfigError> {
+pub fn run_headless(
+    config: Config,
+    config_path: &Path,
+    format: LogFormat,
+) -> Result<Outcome, ConfigError> {
     // coverage: Category-A effectful exclusion — this body needs a live supervisor
     // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`) and real
     // process signals, so it is not hermetically testable. The liftable logic is in
     // the shared `build_first`/`reconcile`/`outcome_of` seams (unit-tested); the
     // `cli` e2e suite covers the headless run path end-to-end.
 
-    // Single-instance guard (headless daemon hardening): refuse to start a second
-    // supervisor against the same config — unattended on a server there is no TUI to
-    // reveal the first, and two supervisors would double-fire every trigger and race
-    // for the same forge claim label. Held for the whole run (released on return).
-    let _lock = match acquire_instance_lock(config_path) {
+    // Single-instance guard (headless daemon hardening, ADR-0058/0059): refuse to
+    // start a second supervisor in this afkd home — unattended on a server there is no
+    // TUI to reveal the first, two would double-fire every trigger and race the same
+    // forge claim, and the per-home status snapshot + claim journal assume one writer.
+    // Held for the whole run (the `flock` releases on return, or on a crash).
+    let _lock = match acquire_instance_lock() {
         Ok(lock) => lock,
         Err(err) => {
             eprintln!("afkd: {err}");
@@ -104,6 +110,15 @@ pub fn run_headless(config: Config, config_path: &Path) -> Result<Outcome, Confi
         });
     }
 
+    // Install the per-home claim journal (ADR-0059) BEFORE building services: the forge
+    // trigger factories read it (via `current_claim_journal`) and wire each trigger's
+    // claim/release/reap. It snapshots the previous run's leftover claims as crash
+    // victims, which each forge trigger releases on the remote at its first poll
+    // (release-and-retry). A home-path fault degrades to no journal (no reaping).
+    if let Some(path) = crate::claims::journal_path() {
+        crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
+    }
+
     // The headless reporter tracks the running set (for reload reconciliation) and
     // latches the `afkd_quit_and_restart` request, raising the inbox to drain.
     let reporter = Arc::new(HeadlessReporter::new(Arc::clone(&inbox)));
@@ -117,6 +132,7 @@ pub fn run_headless(config: Config, config_path: &Path) -> Result<Outcome, Confi
         &config,
         None,
         Some(Arc::clone(&reporter) as Arc<dyn Reporter>),
+        format,
     )? {
         FirstBuild::Ready {
             process_groups,
@@ -141,6 +157,19 @@ pub fn run_headless(config: Config, config_path: &Path) -> Result<Outcome, Confi
     // reporter, for deferred reload re-arms) holds the sender.
     let (control_sender, control_rx) = control_channel();
     reporter.set_control(control_sender.clone());
+
+    // Attach the per-home status snapshot (ADR-0059), seeded with the service list so
+    // `afkd status` can report per-service state from the first event. A home-path fault
+    // degrades to no status file rather than failing the run (it is observability, not
+    // run state).
+    if let Ok(status_path) = status_file_path() {
+        let names: Vec<String> = recipes.keys().cloned().collect();
+        reporter.set_status(Arc::new(StatusHandle::new(
+            status_path,
+            config_path,
+            &names,
+        )));
+    }
 
     let supervisor = Supervisor::new(services)
         .with_reporter(Arc::clone(&reporter) as Arc<dyn Reporter>)
@@ -203,6 +232,7 @@ pub fn run_headless(config: Config, config_path: &Path) -> Result<Outcome, Confi
             &control_sender,
             &reporter,
             &mut cor,
+            format,
         );
     }
 
@@ -236,12 +266,14 @@ fn headless_reload(
     control: &ControlSender,
     reporter: &Arc<HeadlessReporter>,
     cor: &mut ConfigOfRecord,
+    format: LogFormat,
 ) {
     let build = build_reload(
         config_path,
         process_groups,
         None,
         Some(Arc::clone(reporter) as Arc<dyn Reporter>),
+        format,
     );
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
@@ -354,6 +386,10 @@ struct HeadlessReporter {
     /// The control sender, set once the supervisor is built, so a deferred re-arm can
     /// reach it. `OnceLock` because the reporter is constructed before the sender exists.
     control: OnceLock<ControlSender>,
+    /// The per-home status snapshot (ADR-0059), set once the service list is known (so
+    /// it can be seeded). `None`-equivalent (unset) if the home could not be resolved —
+    /// the run proceeds without a status file rather than faulting.
+    status: OnceLock<Arc<StatusHandle>>,
 }
 
 impl HeadlessReporter {
@@ -364,6 +400,7 @@ impl HeadlessReporter {
             restart: AtomicBool::new(false),
             inbox,
             control: OnceLock::new(),
+            status: OnceLock::new(),
         }
     }
 
@@ -371,6 +408,16 @@ impl HeadlessReporter {
     /// is ignored).
     fn set_control(&self, control: ControlSender) {
         let _ = self.control.set(control);
+    }
+
+    /// Attach the status snapshot once the service list is known (idempotent).
+    fn set_status(&self, status: Arc<StatusHandle>) {
+        let _ = self.status.set(status);
+    }
+
+    /// The status handle, if attached (folds are no-ops before it is set / when absent).
+    fn status(&self) -> Option<&Arc<StatusHandle>> {
+        self.status.get()
     }
 
     /// A snapshot of the currently-running service names, for reload reconciliation.
@@ -401,6 +448,9 @@ impl Reporter for HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(service.to_string());
+        if let Some(status) = self.status() {
+            status.armed(service);
+        }
     }
 
     fn service_paused(&self, service: &str, paused: bool) {
@@ -430,28 +480,67 @@ impl Reporter for HeadlessReporter {
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(service.to_string());
         }
+        if let Some(status) = self.status() {
+            status.paused(service, paused);
+        }
     }
 
-    fn service_stopping(&self, _service: &str) {}
-    fn fire_started(&self, _service: &str) {}
-    fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-    fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-    fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+    fn service_stopping(&self, service: &str) {
+        if let Some(status) = self.status() {
+            status.stopping(service);
+        }
+    }
+
+    fn fire_started(&self, service: &str) {
+        if let Some(status) = self.status() {
+            status.fire_started(service);
+        }
+    }
+
+    fn step_entered(&self, service: &str, breadcrumb: &str) {
+        if let Some(status) = self.status() {
+            status.step_entered(service, breadcrumb);
+        }
+    }
+
+    fn fire_ok(&self, service: &str, elapsed: Duration) {
+        if let Some(status) = self.status() {
+            status.fire_ok(service, elapsed.as_millis() as u64);
+        }
+    }
+
+    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        if let Some(status) = self.status() {
+            status.fire_failed(service, reason, elapsed.as_millis() as u64);
+        }
+    }
+
     fn agent_finished(
         &self,
-        _service: &str,
-        _turns: Option<u32>,
-        _tokens: Option<u64>,
-        _cost: Option<f64>,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
     ) {
+        if let Some(status) = self.status() {
+            status.agent_finished(service, turns, tokens, cost);
+        }
     }
-    fn service_error(&self, _service: &str, _reason: &str) {}
 
-    fn service_crashed(&self, service: &str, _reason: &str) {
+    fn service_error(&self, service: &str, reason: &str) {
+        if let Some(status) = self.status() {
+            status.service_error(service, reason);
+        }
+    }
+
+    fn service_crashed(&self, service: &str, reason: &str) {
         self.running
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(service);
+        if let Some(status) = self.status() {
+            status.crashed(service, reason);
+        }
     }
 
     fn restart_requested(&self, _service: &str) {

@@ -96,6 +96,95 @@ pub fn stdio_sink() -> Arc<dyn LogSink> {
     Arc::new(StdioSink)
 }
 
+/// A structured sink (ADR-0059): emit **one JSON object per line** to real `stdout`,
+/// for `journald`/Loki ingestion under `afkd --log-format=json`. Every record —
+/// whatever the origin stream — goes to `stdout` so the output is a single
+/// newline-delimited JSON stream; the original stream is carried in the `stream`
+/// field. The record is `{"ts","service","stream","message"}`, where `ts` is a local
+/// ISO-8601 stamp read from the shared [`LogClock`], `service` is captured at
+/// construction (so a per-service sink tags every line), and `message` is the line
+/// with its trailing newline trimmed (the `[TAG]` narration marker stays inline;
+/// the `[service]` label is dropped upstream since it is a field here).
+///
+/// Best-effort like every sink: never blocks, never panics; a write error is dropped.
+pub struct JsonSink {
+    service: String,
+    clock: Arc<dyn LogClock>,
+}
+
+impl JsonSink {
+    /// A JSON sink tagging every emitted line with `service`, stamping `ts` from `clock`.
+    pub fn new(service: impl Into<String>, clock: Arc<dyn LogClock>) -> Self {
+        Self {
+            service: service.into(),
+            clock,
+        }
+    }
+
+    /// Build the one-line JSON record (including its trailing `\n`) for `line` — the
+    /// pure formatter `write_line` emits, split out so the field layout and escaping
+    /// are unit-testable without capturing process stdout.
+    fn record(&self, stream: LogStream, line: &[u8]) -> String {
+        let t = self.clock.now_local();
+        // A full-year ISO-8601 local stamp to the millisecond (Loki/journald prefer it
+        // to the compact `yymmdd` console form): `2026-07-11T17:15:23.753`.
+        let ts = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
+            t.year, t.month, t.day, t.hour, t.minute, t.second, t.millis
+        );
+        let stream_str = match stream {
+            LogStream::Stdout => "stdout",
+            LogStream::Stderr => "stderr",
+        };
+        // Non-UTF-8 child bytes pass through lossily; drop exactly one trailing newline
+        // (the record is itself newline-delimited).
+        let msg = String::from_utf8_lossy(line);
+        let msg = msg.strip_suffix('\n').unwrap_or(&msg);
+        let mut out = String::with_capacity(msg.len() + self.service.len() + 64);
+        out.push_str("{\"ts\":\"");
+        out.push_str(&ts);
+        out.push_str("\",\"service\":");
+        push_json_string(&mut out, &self.service);
+        out.push_str(",\"stream\":\"");
+        out.push_str(stream_str);
+        out.push_str("\",\"message\":");
+        push_json_string(&mut out, msg);
+        out.push_str("}\n");
+        out
+    }
+}
+
+impl LogSink for JsonSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // Every record — whatever the origin stream — goes to stdout so the output is a
+        // single newline-delimited JSON stream (the origin rides the `stream` field).
+        let stdout = std::io::stdout();
+        let _ = stdout
+            .lock()
+            .write_all(self.record(stream, line).as_bytes());
+    }
+}
+
+/// Append `s` to `out` as a JSON string literal (surrounding quotes + minimal
+/// escaping): `"`, `\`, the C0 control chars, and the JSON-mandated short escapes.
+/// Enough to keep every log line valid JSON without pulling a serializer into the
+/// vendor-blind engine core.
+fn push_json_string(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 /// The boundary decorator that stamps every line with a `yymmdd hh:mm:ss.sss`
 /// timestamp (the card's log-timestamp feature).
 ///
@@ -417,6 +506,35 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0], (LogStream::Stdout, b"[svc] hello\n".to_vec()));
         assert_eq!(seen[1], (LogStream::Stderr, b"[svc] oops\n".to_vec()));
+    }
+
+    #[test]
+    fn json_record_carries_ts_service_stream_and_message() {
+        // A JSON record is one object with the four fields; `ts` is the full-year ISO-8601
+        // local stamp, `stream` reflects the origin, `message` has its trailing newline
+        // trimmed and keeps its inline `[TAG]`.
+        let sink = JsonSink::new("worker", Arc::new(FixedClock(fixed())));
+        let out = sink.record(LogStream::Stdout, b"[ OK ] run_cmd: true\n");
+        assert_eq!(
+            out,
+            "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"worker\",\
+             \"stream\":\"stdout\",\"message\":\"[ OK ] run_cmd: true\"}\n"
+        );
+        // The origin stream is carried, not remapped.
+        let err = sink.record(LogStream::Stderr, b"boom\n");
+        assert!(err.contains("\"stream\":\"stderr\""), "{err}");
+    }
+
+    #[test]
+    fn json_record_escapes_quotes_backslashes_and_controls() {
+        // The message escaper keeps the line valid JSON: quotes, backslashes, and control
+        // characters (a literal tab here) are escaped.
+        let sink = JsonSink::new("svc", Arc::new(FixedClock(fixed())));
+        let out = sink.record(LogStream::Stdout, b"say \"hi\"\tC:\\path\n");
+        assert!(
+            out.contains(r#""message":"say \"hi\"\tC:\\path""#),
+            "escaping wrong: {out}"
+        );
     }
 
     #[test]

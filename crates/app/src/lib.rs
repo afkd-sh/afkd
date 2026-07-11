@@ -86,6 +86,12 @@ pub use interactive::run_interactive;
 mod headless;
 pub use headless::run_headless;
 
+mod status;
+pub use status::{now_ms, render_status, StatusHandle, StatusReport};
+
+mod claims;
+pub use claims::{set_claim_journal, FileClaimJournal};
+
 pub use afkd_config;
 pub use afkd_engine::worker;
 
@@ -458,7 +464,7 @@ fn load_and_build(
     // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
     let process_groups = ChildProcessGroups::new();
     // Drive both validation layers and return the built services with the warnings.
-    let services = build_services(&config, &process_groups, None, None)?;
+    let services = build_services(&config, &process_groups, None, None, LogFormat::Console)?;
     Ok((services, warnings))
 }
 
@@ -597,6 +603,22 @@ pub fn plan_run(config: &Config) -> RunPlan {
 /// constructed and dropped without ever emitting.
 pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
 
+/// How a **headless** run renders each service's log line (ADR-0059). Chosen by the
+/// `--log-format` flag and threaded to the sink construction. Ignored on the two
+/// non-console builds: the interactive TUI captures into the dashboard (its
+/// `sink_for` factory wins), and the hermetic `validate`/`doctor` build never emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogFormat {
+    /// The human-readable console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg`
+    /// (the default) — the byte-for-byte console the `StdioSink` always produced.
+    #[default]
+    Console,
+    /// One JSON object per line on stdout — `{"ts","service","stream","message"}` —
+    /// for journald/Loki ingestion. The `[service]` label is dropped from the message
+    /// (it is a field); tags stay inline in `message`.
+    Json,
+}
+
 /// The first-build outcome (ADR-0028): the selected chokepoint paired with the
 /// constructed services (so the interactive front-end can retain a recipe map for cold
 /// reload), or a fail-closed refusal message.
@@ -624,6 +646,7 @@ pub(crate) fn build_first(
     config: &Config,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    format: LogFormat,
 ) -> Result<FirstBuild, ConfigError> {
     let process_groups = match select_confiner(config) {
         // No sandbox declared anywhere ⇒ the chokepoint needs no backend.
@@ -633,7 +656,7 @@ pub(crate) fn build_first(
         ConfinerSelection::Confiner(confiner) => ChildProcessGroups::with_confiner(confiner),
         ConfinerSelection::Refused(why) => return Ok(FirstBuild::Refused(why.message())),
     };
-    let services = build_services(config, &process_groups, sink_for, reporter)?;
+    let services = build_services(config, &process_groups, sink_for, reporter, format)?;
     Ok(FirstBuild::Ready {
         process_groups,
         services,
@@ -697,6 +720,7 @@ pub(crate) fn build_reload(
     process_groups: &Arc<ChildProcessGroups>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
     let config = load(path)?;
     match select_confiner(&config) {
@@ -711,7 +735,7 @@ pub(crate) fn build_reload(
         // or confinement that the installed confiner can enforce. Build through the
         // shared start-up path so the reload gate and the start-up gate cannot drift.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
-            let services = build_services(&config, process_groups, sink_for, reporter)?;
+            let services = build_services(&config, process_groups, sink_for, reporter, format)?;
             Ok(ReloadBuild::Ready { config, services })
         }
     }
@@ -1309,6 +1333,7 @@ fn build_services(
     process_groups: &Arc<ChildProcessGroups>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
@@ -1377,6 +1402,7 @@ fn build_services(
         name_width,
         sink_for,
         reporter,
+        format,
         // The one place the real system log clock is named (beside the trigger
         // providers' `SystemWallClock`): resolved once here, shared by every
         // service's stamping sink.
@@ -1427,6 +1453,11 @@ struct ConfigWiring<'a> {
     /// Binds the **same** `Arc<dyn Reporter>` the supervisor binds, so events land on the
     /// right card with no double-counting.
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
+    /// The headless log format (ADR-0059): `Console` (the default `[name]`-prefixed
+    /// stamped stream) or `Json` (one object per line). Consulted only on the
+    /// `None`-`sink_for` build — the TUI's capturing factory wins when present, and
+    /// the hermetic `validate`/`doctor` build never emits so the choice is inert.
+    format: LogFormat,
     /// The civil-time clock every service's log sink is stamped against (the
     /// `yymmdd hh:mm:ss.sss` log-timestamp feature). Built once at the composition
     /// root over the real [`SystemLogClock`] (system zone resolved once) and shared
@@ -1434,15 +1465,14 @@ struct ConfigWiring<'a> {
     stamp_clock: Arc<dyn afkd_engine::logclock::LogClock>,
 }
 
-/// The per-surface line prefix (ADR-0042): the **interactive** TUI path renders a
-/// truly empty prefix (the `[service]` segment is dropped — the view is per-service and
-/// its header carries the name), while the **non-interactive** (`None`-sink) path keeps
-/// the aligned `[service]` label padded to the config-wide `width`. That console path is
-/// now only reached by the hermetic `validate`/`doctor` build (constructed and dropped,
-/// never emitting). A small pure seam so the per-surface choice is unit-testable without
-/// exercising the whole `build_service`.
-fn service_prefix(interactive: bool, name: &str, width: usize) -> LinePrefix {
-    if interactive {
+/// The per-surface line prefix (ADR-0042/0059): the **TUI** and **JSON** paths render
+/// a truly empty prefix (the `[service]` segment is dropped — the TUI card header
+/// carries the name, and JSON carries it as a field), while the plain **console** path
+/// (and the hermetic `validate`/`doctor` build) keeps the aligned `[service]` label
+/// padded to the config-wide `width`. A small pure seam so the per-surface choice is
+/// unit-testable without exercising the whole `build_service`.
+fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePrefix {
+    if drop_service_label {
         LinePrefix::empty()
     } else {
         LinePrefix::aligned(name, width)
@@ -1467,6 +1497,7 @@ fn build_service(
         name_width,
         sink_for,
         reporter,
+        format,
         stamp_clock,
     } = shared;
     let kind = service.trigger.kind.clone();
@@ -1494,16 +1525,22 @@ fn build_service(
     //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator,
     //    byte-for-byte as before (the date + `[service]` label are unchanged). This
     //    branch is constructed by `validate`/`doctor` and dropped without emitting.
-    let interactive = sink_for.is_some();
-    // The per-run file-log tee (ADR-0050 §4, as amended) rides the **run** path — which,
-    // since ADR-0024 removed headless streaming, is the interactive path and nothing
-    // else. The tee IS the service sink: it fans each line raw to the TUI's
-    // `ChannelLogSink` (which stamps its own structured `StampTime`, so a shared outer
-    // `StampingSink` would double-stamp the ring) and a stamped copy to the current
-    // run's `run.log`. Its handle is threaded to both dir-mint families, which
-    // install/clear the file per fire. Only the hermetic `validate`/`doctor` build —
-    // constructed and dropped, never firing — runs tee-less, so it never touches the
-    // filesystem.
+    // Three build shapes, decoupled (ADR-0059 untangled the old `interactive` bool):
+    //  - `tui`     — the interactive capturing factory (`sink_for` is `Some`).
+    //  - `running` — an actual supervised run (interactive OR headless): the reporter
+    //    is bound only then, so `reporter.is_some()` is the run-vs-hermetic signal.
+    //    Drives webhook binding and (with `tui`) the run-log tee — NOT the surface.
+    //  - `json`    — the headless structured stream (`--log-format=json`).
+    let tui = sink_for.is_some();
+    let running = reporter.is_some();
+    let json = !tui && matches!(format, LogFormat::Json);
+    // The `[service]` label is dropped on the TUI (its card header carries the name)
+    // and on JSON (the name is a field); the plain console keeps the aligned label.
+    let drop_service_label = tui || json;
+    // The per-run file-log tee (ADR-0050 §4) rides the interactive path (its
+    // `ChannelLogSink` stamps its own structured `StampTime`, so an outer `StampingSink`
+    // would double-stamp; a stamped copy goes to the run's `run.log`). The two console
+    // shapes (plain + JSON) and the hermetic build run tee-less.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
@@ -1518,13 +1555,25 @@ fn build_service(
                 Some(tee),
             )
         }
-        None => (
-            Arc::new(afkd_engine::log::StampingSink::new(
-                Arc::clone(stamp_clock),
-                SupervisedService::stdio_sink(),
-            )),
-            None,
-        ),
+        // Headless / hermetic: JSON emits one object per line (its own `ts` field, so no
+        // outer `StampingSink`); Console keeps the `yymmdd hh:mm:ss.sss`-stamped
+        // `StdioSink`, byte-for-byte as before.
+        None => match format {
+            LogFormat::Json => (
+                Arc::new(afkd_engine::log::JsonSink::new(
+                    &service.name,
+                    Arc::clone(stamp_clock),
+                )),
+                None,
+            ),
+            LogFormat::Console => (
+                Arc::new(afkd_engine::log::StampingSink::new(
+                    Arc::clone(stamp_clock),
+                    SupervisedService::stdio_sink(),
+                )),
+                None,
+            ),
+        },
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
@@ -1549,10 +1598,12 @@ fn build_service(
         // `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
-        // A `webhook` trigger binds its shared server only on the actual run path
-        // (`interactive` = `sink_for.is_some()`); the hermetic `validate`/`doctor` build
-        // reaches here with `sink_for: None` and must not bind (ADR-0055).
-        webhook_bind: interactive,
+        // A `webhook` trigger binds its shared server only on an actual run —
+        // interactive OR headless (ADR-0055/0059). `running` (`reporter.is_some()`) is
+        // that signal; the hermetic `validate`/`doctor` build reaches here with no
+        // reporter and must not bind. (Previously keyed off `interactive`, which wrongly
+        // left a headless webhook trigger unbound.)
+        webhook_bind: running,
     };
     // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
@@ -1629,7 +1680,7 @@ fn build_service(
     // view is already per-service and the header carries the name, ADR-0042). The
     // `[source]`/narration tags survive either way — they are appended *after* this
     // prefix.
-    let prefix = service_prefix(interactive, &service.name, *name_width);
+    let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
     // SAME `Arc` sink minted above plus the service's rendered prefix bytes, so an
@@ -2026,16 +2077,18 @@ impl Outcome {
     }
 }
 
-/// A held single-instance lock: an advisory exclusive lock on a per-config lock
-/// file, released when this guard is dropped (or the process exits and its fds
-/// close). The `File` is kept solely to hold the lock — never read or written.
+/// A held single-instance lock: an advisory exclusive `flock` on the per-**home**
+/// run-lock file `~/.afkd/afkd.lock`, released when this guard is dropped (or the
+/// process exits and its fds close — so a crash releases it too). The file also
+/// carries the holder's **pid**, written on acquire, so a rival's refusal and
+/// `afkd status` can name the running process.
 ///
-/// The lock keys on the config path, so two `afkd` processes supervising the
-/// **same** config conflict (the second refuses), while two supervising
-/// different configs coexist. It guards the headless daemon path in particular:
-/// unattended on a server there is no visible TUI to reveal that a supervisor is
-/// already running, and two supervisors would double-fire every interval trigger
-/// and race for the same forge claim label.
+/// The lock keys on the afkd **home** (ADR-0059, per the operator's choice): only
+/// one `afkd` supervises a given `~/.afkd` at a time, whatever config it loads, so a
+/// second `afkd` in that home refuses. It guards the headless daemon path in
+/// particular: unattended there is no TUI to reveal a running supervisor, two would
+/// double-fire every trigger and race the same forge claim, and the per-home status
+/// snapshot + claim journal (ADR-0059) assume a single writer.
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: std::fs::File,
@@ -2052,9 +2105,18 @@ impl InstanceLock {
 /// Why an [`InstanceLock`] could not be acquired.
 #[derive(Debug)]
 pub enum InstanceLockError {
-    /// Another `afkd` already holds the lock for this config — a supervisor is
-    /// already running against it. Carries the lock path for the operator message.
-    AlreadyRunning(PathBuf),
+    /// Another `afkd` already holds the home run-lock — a supervisor is already
+    /// running in this home. Carries the lock path and the holder's pid (if it could
+    /// be read) for the operator message.
+    AlreadyRunning {
+        /// The run-lock path the rival holds.
+        path: PathBuf,
+        /// The holder's pid, read from the lock file (`None` if unreadable/blank).
+        pid: Option<u32>,
+    },
+    /// No home anchor is set (neither `$AFKD_HOME` nor `$HOME`), so the home run-lock
+    /// path cannot be formed.
+    HomeUnset,
     /// The lock file could not be created or locked (a permissions / I/O fault).
     Io(std::io::Error),
 }
@@ -2062,11 +2124,21 @@ pub enum InstanceLockError {
 impl std::fmt::Display for InstanceLockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InstanceLockError::AlreadyRunning(path) => write!(
+            InstanceLockError::AlreadyRunning { path, pid } => {
+                let who = match pid {
+                    Some(pid) => format!(" (pid {pid})"),
+                    None => String::new(),
+                };
+                write!(
+                    f,
+                    "another afkd is already running in this home{who} (lock held on {}); \
+                     stop it first",
+                    path.display()
+                )
+            }
+            InstanceLockError::HomeUnset => write!(
                 f,
-                "another afkd is already supervising this config (lock held on {}); \
-                 stop it first, or run a different config",
-                path.display()
+                "neither $AFKD_HOME nor $HOME is set; cannot locate the afkd home to lock"
             ),
             InstanceLockError::Io(err) => {
                 write!(f, "could not acquire the single-instance lock: {err}")
@@ -2077,40 +2149,98 @@ impl std::fmt::Display for InstanceLockError {
 
 impl std::error::Error for InstanceLockError {}
 
-/// Acquire the single-instance lock for `config_path` (ADR — headless daemon
-/// hardening). Locks a dedicated `<config_path>.lock` sidecar rather than the
-/// config file itself, so an editor that saves the config via write-new-then-
-/// rename (changing the config's inode) cannot break mutual exclusion — the lock
-/// file's inode is stable. The advisory lock is `flock`-based on Unix; a stale
-/// lock from a crashed process is released by the kernel when that process's fds
-/// closed, so there is nothing to clean up on the next start.
+/// Acquire the per-home single-instance run-lock (ADR-0058/0059). Locks
+/// `~/.afkd/afkd.lock` with an advisory `flock` held for the process lifetime, and
+/// writes this process's pid into it. A crash releases the `flock` (the kernel
+/// closes the fd), so there is nothing to clean up on the next start; the stale pid
+/// bytes are harmless (the `flock`, not the bytes, is the source of truth).
 ///
-/// Returns the held [`InstanceLock`] (keep it alive for the run), or
-/// [`InstanceLockError::AlreadyRunning`] when another supervisor holds it.
-pub fn acquire_instance_lock(config_path: &Path) -> Result<InstanceLock, InstanceLockError> {
-    let lock_path = lock_path_for(config_path);
+/// Returns the held [`InstanceLock`] (keep it alive for the whole run), or
+/// [`InstanceLockError::AlreadyRunning`] — carrying the running pid — when another
+/// `afkd` holds it.
+pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
+    let home = paths::afkd_home_dir().map_err(|_| InstanceLockError::HomeUnset)?;
+    acquire_instance_lock_at(&home)
+}
+
+/// The env-free core of [`acquire_instance_lock`]: lock `<home>/afkd.lock`. Split so
+/// the lock semantics are unit-testable against a temp home without mutating the
+/// process environment.
+fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockError> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(home).map_err(InstanceLockError::Io)?;
+    let lock_path = home.join(paths::RUN_LOCK_FILENAME);
     let file = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .write(true)
         .truncate(false)
         .open(&lock_path)
         .map_err(InstanceLockError::Io)?;
     match file.try_lock() {
-        Ok(()) => Ok(InstanceLock {
-            _file: file,
+        Ok(()) => {
+            // We hold the lock: stamp our pid so a rival's refusal and `afkd status`
+            // can name us. Truncate-then-write (best-effort — a write fault does not
+            // void the lock we already hold).
+            let _ = file.set_len(0);
+            let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
+            let _ = (&file).flush();
+            Ok(InstanceLock {
+                _file: file,
+                path: lock_path,
+            })
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(InstanceLockError::AlreadyRunning {
+            pid: read_lock_pid(&lock_path),
             path: lock_path,
         }),
-        Err(std::fs::TryLockError::WouldBlock) => Err(InstanceLockError::AlreadyRunning(lock_path)),
         Err(std::fs::TryLockError::Error(err)) => Err(InstanceLockError::Io(err)),
     }
 }
 
-/// The lock-file path for a config path: the config path with a `.lock` suffix
-/// appended to its file name (so `~/.afkd/afkd.conf` → `~/.afkd/afkd.conf.lock`).
-fn lock_path_for(config_path: &Path) -> PathBuf {
-    let mut name = config_path.file_name().unwrap_or_default().to_os_string();
-    name.push(".lock");
-    config_path.with_file_name(name)
+/// The pid of the `afkd` currently supervising this home, or `None` if none is
+/// running (ADR-0059) — the liveness probe `afkd status` uses. Opens the run-lock
+/// **non-destructively** and tries the `flock`: if it acquires (then immediately
+/// releases), no daemon holds it → `None`; if it would block, a daemon is live →
+/// `Some(pid)` read from the file. A missing lock file / unset home is also `None`.
+pub fn running_instance_pid() -> Option<u32> {
+    running_instance_pid_at(&paths::afkd_home_dir().ok()?)
+}
+
+/// The env-free core of [`running_instance_pid`]: probe `<home>/afkd.lock`.
+fn running_instance_pid_at(home: &Path) -> Option<u32> {
+    let lock_path = home.join(paths::RUN_LOCK_FILENAME);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&lock_path)
+        .ok()?;
+    match file.try_lock() {
+        // We got the lock ⇒ nobody holds it ⇒ not running. Release at once (drop).
+        Ok(()) => {
+            let _ = file.unlock();
+            None
+        }
+        // Contended ⇒ a live daemon holds it; read its stamped pid.
+        Err(std::fs::TryLockError::WouldBlock) => read_lock_pid(&lock_path),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
+/// Read the pid stamped in the run-lock file (best-effort; `None` on any fault or a
+/// blank/garbled file).
+fn read_lock_pid(lock_path: &Path) -> Option<u32> {
+    std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
+}
+
+/// The per-home status-snapshot path, `~/.afkd/afkd.status.json` (ADR-0059).
+pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
+    Ok(paths::afkd_home_dir()?.join(paths::STATUS_FILENAME))
+}
+
+/// The per-home claim-journal path, `~/.afkd/afkd.claims.json` (ADR-0059).
+pub fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
+    Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
 }
 
 /// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
@@ -2534,7 +2664,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
         let config = load(path).expect("the embedded config template parses");
         let process_groups = ChildProcessGroups::new();
-        build_services(&config, &process_groups, None, None)
+        build_services(&config, &process_groups, None, None, LogFormat::Console)
             .expect("the embedded config template constructs");
         validate(path).expect("the embedded config template validates through the public wrapper");
     }
@@ -2556,7 +2686,7 @@ mod tests {
             "the active config must run exactly the welcome service, got {names:?}"
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&config, &process_groups, None, None)
+        let services = build_services(&config, &process_groups, None, None, LogFormat::Console)
             .expect("the welcome service constructs");
         assert_eq!(
             services.len(),
@@ -3061,42 +3191,36 @@ mod tests {
     }
 
     #[test]
-    fn instance_lock_path_appends_dot_lock_to_the_config_name() {
-        // The lock sidecar sits beside the config with a `.lock` suffix — a stable path
-        // that an editor's write-new-then-rename of the config cannot move.
-        assert_eq!(
-            lock_path_for(Path::new("/home/u/.afkd/afkd.conf")),
-            PathBuf::from("/home/u/.afkd/afkd.conf.lock")
-        );
-    }
-
-    #[test]
-    fn instance_lock_is_exclusive_per_config_and_released_on_drop() {
-        // The first acquire holds the lock; a second on the SAME config refuses with
-        // `AlreadyRunning` (naming the lock path); dropping the first frees it so a later
-        // acquire succeeds again. Different configs never contend.
+    fn instance_lock_is_exclusive_per_home_carries_pid_and_releases_on_drop() {
+        // The first acquire holds the per-home lock and stamps its pid; a second in the
+        // SAME home refuses with `AlreadyRunning` (carrying the lock path + the running
+        // pid); a DIFFERENT home is independent; dropping the first frees it. Uses the
+        // env-free `_at` core so the test controls the home without touching `$HOME`.
         let dir = tempfile::TempDir::new().expect("tempdir");
-        let config = dir.path().join("afkd.conf");
-        std::fs::write(&config, "workflow w { run_cmd \"true\" }").expect("write config");
+        let home = dir.path().join("home-a");
+        let other_home = dir.path().join("home-b");
 
-        let first = acquire_instance_lock(&config).expect("first acquires");
-        assert_eq!(first.path(), config.with_extension("conf.lock"));
+        let first = acquire_instance_lock_at(&home).expect("first acquires");
+        assert_eq!(first.path(), home.join(paths::RUN_LOCK_FILENAME));
+        // The lock file carries our pid, and the liveness probe reports it.
+        assert_eq!(running_instance_pid_at(&home), Some(std::process::id()));
 
-        match acquire_instance_lock(&config) {
-            Err(InstanceLockError::AlreadyRunning(path)) => {
-                assert_eq!(path, config.with_extension("conf.lock"));
+        match acquire_instance_lock_at(&home) {
+            Err(InstanceLockError::AlreadyRunning { path, pid }) => {
+                assert_eq!(path, home.join(paths::RUN_LOCK_FILENAME));
+                assert_eq!(pid, Some(std::process::id()));
             }
-            other => panic!("a second acquire on the same config must refuse: {other:?}"),
+            other => panic!("a second acquire in the same home must refuse: {other:?}"),
         }
 
-        // A different config is independent — it acquires while the first is still held.
-        let other_config = dir.path().join("other.conf");
-        std::fs::write(&other_config, "workflow w { run_cmd \"true\" }").expect("write");
-        let _other = acquire_instance_lock(&other_config).expect("distinct config acquires");
+        // A different home is independent — it acquires while the first is still held.
+        let _other = acquire_instance_lock_at(&other_home).expect("distinct home acquires");
 
-        // Releasing the first frees its lock for a fresh acquire.
+        // Releasing the first frees its lock: the liveness probe now reports no holder,
+        // and a fresh acquire succeeds.
         drop(first);
-        let _reacquired = acquire_instance_lock(&config).expect("re-acquires after release");
+        assert_eq!(running_instance_pid_at(&home), None);
+        let _reacquired = acquire_instance_lock_at(&home).expect("re-acquires after release");
     }
 
     #[test]
@@ -3288,7 +3412,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid providers");
         // Both kinds are now wired through the same process-groups + supervisor seam.
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "tick");
@@ -3323,7 +3448,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("constructs");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("constructs");
 
         let confined = services.iter().find(|s| s.name == "confined").unwrap();
         // init: one outermost `in_sandbox locked`, the original inner `in_sandbox`
@@ -3382,7 +3508,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -3396,7 +3523,8 @@ mod tests {
             r#"service s { root "/r"; trigger gitea { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None) else {
+        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
+        else {
             panic!("expected a bad gitea setting to fail validation");
         };
         assert!(
@@ -3408,7 +3536,7 @@ mod tests {
         let pr = load_src(
             r#"service s { root "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&pr, &process_groups, None, None) else {
+        let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under gitea_pr_review");
         };
         assert!(
@@ -3471,7 +3599,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -3507,7 +3636,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("valid providers");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -3521,7 +3651,8 @@ mod tests {
             r#"service s { root "/r"; trigger gitlab { project "g/w" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None) else {
+        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
+        else {
             panic!("expected a bad gitlab setting to fail validation");
         };
         assert!(
@@ -3531,7 +3662,7 @@ mod tests {
         let mr = load_src(
             r#"service s { root "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&mr, &process_groups, None, None) else {
+        let Err(err) = build_services(&mr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under gitlab_mr_review");
         };
         assert!(
@@ -3548,7 +3679,8 @@ mod tests {
             r#"service s { root "/r"; trigger github { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None) else {
+        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
+        else {
             panic!("expected a bad github setting to fail validation");
         };
         assert!(
@@ -3558,7 +3690,7 @@ mod tests {
         let pr = load_src(
             r#"service s { root "/r"; trigger github_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&pr, &process_groups, None, None) else {
+        let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under github_pr_review");
         };
         assert!(
@@ -3988,8 +4120,8 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services =
-            build_services(&cfg, &process_groups, None, None).expect("valid wall-clock providers");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid wall-clock providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "report");
         assert_eq!(services[1].name, "sweep");
@@ -4002,7 +4134,7 @@ mod tests {
         let cfg =
             load_src(r#"service r { trigger daily { at "9:00" } on_trigger { run_cmd "true" } }"#);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a bad daily time to fail validation");
         };
         match err {
@@ -4021,7 +4153,7 @@ mod tests {
             r#"service r { trigger hourly { between "08:00" "20:00" } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a missing hourly `at` to fail validation");
         };
         assert!(
@@ -4043,8 +4175,8 @@ mod tests {
             }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services =
-            build_services(&cfg, &process_groups, None, None).expect("valid watch provider");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("valid watch provider");
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].name, "docs");
     }
@@ -4057,7 +4189,7 @@ mod tests {
             r#"service r { root "/tmp"; trigger watch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a bad watch event kind to fail validation");
         };
         assert!(
@@ -4073,7 +4205,7 @@ mod tests {
             r#"service r { root "/tmp"; trigger watch { debounce 1s } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a missing watch `paths` to fail validation");
         };
         assert!(
@@ -4091,7 +4223,7 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected an unknown-worker-kind error");
         };
         assert!(
@@ -4106,7 +4238,7 @@ mod tests {
         // computed from the registry's registered kinds (no dead `None`).
         let cfg = load_src(r#"service tick { trigger intervl { } }"#);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected an unknown-trigger-kind error");
         };
         match err {
@@ -4140,7 +4272,7 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected the override variant to fail provider validation");
         };
         match err {
@@ -4166,7 +4298,7 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        build_services(&cfg, &process_groups, None, None)
+        build_services(&cfg, &process_groups, None, None, LogFormat::Console)
             .expect("a valid override variant validates");
     }
 
@@ -4280,7 +4412,7 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        match build_services(&cfg, &process_groups, None, None) {
+        match build_services(&cfg, &process_groups, None, None, LogFormat::Console) {
             Err(ConfigError::InvalidSetting { kind, problem, .. }) => {
                 assert_eq!(kind, "sandbox");
                 assert!(
@@ -4299,7 +4431,8 @@ mod tests {
     fn gather_for(src: &str) -> Vec<HostRequirement> {
         let cfg = load_src(src);
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None).expect("constructs");
+        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
+            .expect("constructs");
         gather_host_requirements(&services)
     }
 
@@ -4489,7 +4622,7 @@ mod tests {
         );
         let cfg = load_src(&src);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("a malformed skill manifest must fail the build");
         };
         assert!(
@@ -4713,7 +4846,7 @@ from . import helper
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None) else {
+        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a bad-setting error");
         };
         match err {
@@ -5178,7 +5311,8 @@ from . import helper
             r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::new();
-        match build_reload(&path, &groups, None, None).expect("loads + builds") {
+        match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
+        {
             ReloadBuild::Ready { config, services } => {
                 assert_eq!(config.services.len(), 1);
                 assert_eq!(services.len(), 1);
@@ -5205,7 +5339,7 @@ from . import helper
             "#,
         );
         let groups = ChildProcessGroups::new(); // started without a confiner
-        let build = build_reload(&path, &groups, None, None).expect("loads");
+        let build = build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads");
         assert!(
             matches!(build, ReloadBuild::Refused(_)),
             "a reload that newly needs a confiner the chokepoint lacks must be refused"
@@ -5221,7 +5355,8 @@ from . import helper
             r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        match build_reload(&path, &groups, None, None).expect("loads + builds") {
+        match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
+        {
             ReloadBuild::Ready { .. } => {}
             ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
@@ -5244,7 +5379,7 @@ from . import helper
             "#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        let build = build_reload(&path, &groups, None, None).expect("loads");
+        let build = build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads");
         if bwrap_available() {
             assert!(
                 matches!(build, ReloadBuild::Ready { .. }),
@@ -5264,7 +5399,7 @@ from . import helper
         let groups = ChildProcessGroups::new();
         // `ReloadBuild` is not `Debug` (it carries built services), so match rather than
         // `expect_err`.
-        match build_reload(&path, &groups, None, None) {
+        match build_reload(&path, &groups, None, None, LogFormat::Console) {
             Err(ConfigError::UnknownKind { role, .. }) => assert_eq!(role, "trigger"),
             Err(other) => panic!("unexpected error kind: {other:?}"),
             Ok(_) => panic!("a malformed reload must surface a ConfigError, not build"),

@@ -74,6 +74,32 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(home.join(AFKD_HOME_SUBDIR).join(CONFIG_FILENAME))
 }
 
+/// afkd's per-user home directory, the absolute `<home>/.afkd` (ADR-0020 §2) — the
+/// anchor for the **per-home daemon runtime files**: the run lock (ADR-0058), the
+/// status snapshot, and the claim journal (ADR-0059). Resolves the same
+/// `$AFKD_HOME` > `$HOME` anchor as [`default_config_path`], so an unset home is the
+/// same structured [`DefaultConfigPathError::HomeUnset`]. These files are per-*home*,
+/// not per-config: only one afkd supervises a given home at a time (the run lock),
+/// so they never collide.
+pub fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
+    let home = home_dir().ok_or(DefaultConfigPathError::HomeUnset)?;
+    Ok(home.join(AFKD_HOME_SUBDIR))
+}
+
+/// The per-home run-lock filename, `~/.afkd/afkd.lock` (ADR-0058/0059): an advisory
+/// `flock` a headless run holds for its lifetime, carrying the holder's pid, so a
+/// second `afkd` in the same home refuses and `afkd status` can read liveness + pid.
+pub(crate) const RUN_LOCK_FILENAME: &str = "afkd.lock";
+
+/// The per-home status-snapshot filename, `~/.afkd/afkd.status.json` (ADR-0059): the
+/// running daemon's last-written per-service state, which `afkd status` renders.
+pub(crate) const STATUS_FILENAME: &str = "afkd.status.json";
+
+/// The per-home claim-journal filename, `~/.afkd/afkd.claims.json` (ADR-0059): the
+/// in-flight forge `unit_key`s a run is mid-fire on, so a crashed run's abandoned
+/// claims are released (unclaimed) on the next start.
+pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "afkd.claims.json";
+
 /// The freshly-installed afkd binary's path, `$HOME/.local/bin/afkd` (ADR-0049 §6.1)
 /// — the target the `afkd_quit_and_restart` re-exec `execve`s into.
 ///

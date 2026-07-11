@@ -204,12 +204,20 @@ pub fn claim_issue(
     if won_claim(&issue, me) {
         Ok(true)
     } else {
-        // Lost the race: release our claim so the winner is undisturbed. We remove
-        // only ourselves (assignment is additive), never all assignees.
-        let _ = client.remove_label(repo, index, CLAIMED_LABEL);
-        let _ = client.remove_assignees(repo, index, &[me.to_string()]);
+        // Lost the race: release our claim so the winner is undisturbed.
+        release_claim(client, repo, index, me);
         Ok(false)
     }
+}
+
+/// Release afkd's claim on an issue/PR: remove the `afkd/claimed` label and remove the
+/// bot from the assignees (only ourselves — assignment is additive, never an all-clear).
+/// Best-effort (a partial release is no worse than the leaked claim it undoes). Shared by
+/// the lost-race branch of [`claim_issue`] and the startup stale-claim reaper (ADR-0059),
+/// which releases a crashed run's leftover claims so the unit is retried from the top.
+pub fn release_claim(client: &dyn GithubClient, repo: &Repo, index: u64, me: &str) {
+    let _ = client.remove_label(repo, index, CLAIMED_LABEL);
+    let _ = client.remove_assignees(repo, index, &[me.to_string()]);
 }
 
 #[cfg(test)]

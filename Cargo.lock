@@ -40,6 +40,7 @@ dependencies = [
  "afkd-tui",
  "include_dir",
  "proptest",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

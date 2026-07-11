@@ -296,10 +296,11 @@ fn bare_run_drains_gracefully_on_sigterm() {
 }
 
 #[test]
-fn a_second_headless_run_on_the_same_config_refuses() {
-    // Headless daemon hardening (single-instance lock): two supervisors on one config
-    // would double-fire every trigger and race for the same claim label, so the second
-    // refuses (exit 1) with the single-instance message while the first keeps running.
+fn a_second_headless_run_in_the_same_home_refuses() {
+    // Headless daemon hardening (per-home single-instance lock, ADR-0059): two
+    // supervisors in one home would double-fire every trigger, race the same claim
+    // label, and clobber the shared status/journal, so the second refuses (exit 1) with
+    // the single-instance message + the running pid while the first keeps running.
     let home = home_with_config(
         r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
     );
@@ -322,7 +323,7 @@ fn a_second_headless_run_on_the_same_config_refuses() {
         "the second refuses: exit 1"
     );
     assert!(
-        String::from_utf8_lossy(&second_out.stderr).contains("already supervising"),
+        String::from_utf8_lossy(&second_out.stderr).contains("already running in this home"),
         "the second names the conflict; stderr=\n{}",
         String::from_utf8_lossy(&second_out.stderr)
     );

@@ -148,6 +148,62 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
     );
 }
 
+/// ADR-0059 — the stale-claim reaper, end-to-end through the headless binary. A
+/// previous run's crash left issue #7 claimed (a journal entry at
+/// `~/.afkd/afkd.claims.json`); on startup the gitea trigger releases it on the forge
+/// (remove `afkd/claimed` by id + clear assignees) so it is retried. The poll returns
+/// no *new* eligible issue, so the ONLY forge writes are the reap's.
+#[test]
+fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
+    // The forge: bot user, an empty eligible list (nothing new to claim), the claimed
+    // label id for the release, and the release routes for issue #7.
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get("/api/v1/repos/acme/widgets/issues", "[]")
+        .get(
+            "/api/v1/repos/acme/widgets/labels",
+            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+        )
+        .delete("/api/v1/repos/acme/widgets/issues/7/labels/1", "{}")
+        .patch("/api/v1/repos/acme/widgets/issues/7", "{}")
+        .start();
+    let dir = dir_for_gitea(&forge, "", GUARDED_BODY);
+
+    // Seed a crash victim: the service `worker` was mid-fire on `acme/widgets#7`.
+    write_sibling(
+        dir.path(),
+        "afkd.claims.json",
+        r#"{"worker":["acme/widgets#7"]}"#,
+    );
+
+    // Headless (the reaper only installs on the run path); the reap fires on the first
+    // poll. Wait for the release request, then drain.
+    let child = spawn_headless(dir.path(), &[]);
+    let released = forge.wait_saw(
+        "DELETE",
+        "/repos/acme/widgets/issues/7/labels/1",
+        Duration::from_secs(10),
+    );
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        released,
+        "the stale claim on #7 must be released on startup; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw_body("PATCH", "/issues/7", "assignees"),
+        "the reap also clears the assignees"
+    );
+    // The journal entry is cleared after the release (so it is not reaped again).
+    let journal = std::fs::read_to_string(dir.path().join(".afkd").join("afkd.claims.json"))
+        .unwrap_or_default();
+    assert!(
+        !journal.contains("widgets#7"),
+        "the reaped claim is cleared from the journal: {journal}"
+    );
+}
+
 /// The **vendor** half of ADR-0050 §4 (as amended): a `CallerPrepared` trigger's
 /// per-attempt `RunFileLog` finds a tee on the real run path too, so a claimed issue's
 /// attempt leaves a stamped `run.log` inside its attempt dir under

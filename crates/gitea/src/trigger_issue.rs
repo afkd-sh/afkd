@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::DurationSpec;
+use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -35,8 +36,8 @@ use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
 use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
     apply_actions, claim_issue, creds_env, has_new_human_comment, panic_message, park_issue,
-    unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO,
-    ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    release_claim, unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL,
+    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -101,6 +102,10 @@ pub struct GiteaIssueTrigger {
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a unit runs iff one is eligible right then).
     gate: FireGate,
+    /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
+    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
+    /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
+    claim_journal: Option<ClaimTracker>,
 }
 
 /// The kind label this trigger stamps into a run name (ADR-0050 §5).
@@ -147,6 +152,7 @@ impl GiteaIssueTrigger {
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
             gate: FireGate::new(),
+            claim_journal: None,
         }
     }
 
@@ -177,6 +183,38 @@ impl GiteaIssueTrigger {
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
+    }
+
+    /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
+    /// at its first poll, releases a crashed previous run's leftover claims.
+    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
+        self.claim_journal = tracker;
+        self
+    }
+
+    /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
+    /// `unit_key` the journal remembers, remove the `afkd/claimed` label + unassign on
+    /// the remote so the unit is retried from the top, then clear the journal entry.
+    /// Runs once at the top of `drive` (release-and-retry). Best-effort: a failed
+    /// release leaves the entry to retry on the next arm.
+    fn reap_stale_claims(&self) {
+        let Some(tracker) = &self.claim_journal else {
+            return;
+        };
+        for key in tracker.in_flight() {
+            let Some((full_name, number)) = afkd_engine::claimjournal::split_unit_key(&key) else {
+                // An unparseable key cannot be released; drop it so it is not retried.
+                tracker.release(&key);
+                continue;
+            };
+            if let Some(repo) = Repo::parse(full_name) {
+                release_claim(&*self.client, &repo, number);
+                self.diagnose(&format!(
+                    "afkd: released a stale claim on {key} left by a previous run"
+                ));
+                tracker.release(&key);
+            }
+        }
     }
 
     /// Surface one of the trigger's own diagnostics: a sink line plus a non-fire
@@ -281,6 +319,11 @@ impl GiteaIssueTrigger {
                     }
                     // First claim of this issue: on_claim runs now.
                     self.apply(&repo, issue.number, &self.on_claim, me);
+                    // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
+                    // mid-fire leaves a journal entry the next start releases + retries.
+                    if let Some(tracker) = &self.claim_journal {
+                        tracker.claim(&unit_key(&repo, issue.number));
+                    }
                     return Ok(Some(Unit {
                         repo,
                         number: issue.number,
@@ -319,6 +362,12 @@ impl GiteaIssueTrigger {
                 "afkd: unit panicked during run/wind-down: {}",
                 panic_message(payload.as_ref())
             ));
+        }
+        // The fire completed (success, failure, or a caught panic): the process is no
+        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
+        // claim state remains on the remote is now intentional, not an abandoned claim.
+        if let Some(tracker) = &self.claim_journal {
+            tracker.release(&unit_key(&unit.repo, unit.number));
         }
     }
 
@@ -454,6 +503,9 @@ impl Trigger for GiteaIssueTrigger {
         // The claim identity, resolved lazily once (so the factory stays
         // network-free and hermetic `validate` is preserved).
         let mut me: Option<String> = None;
+        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
+        // needs `me` and the network, so it rides the first successful poll tick, once.
+        let mut reaped = false;
         // Strictly serial: each poll claims at most one issue and runs it to
         // completion inline before the next `wait`, so a service provably has one
         // live unit at a time and `drive` returns only once the loop breaks.
@@ -474,6 +526,13 @@ impl Trigger for GiteaIssueTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
+                    // Release a crashed previous run's leftover claims once, before the
+                    // first real poll, so they are retried (ADR-0059). The journal's
+                    // frozen victim snapshot means this never touches a live claim.
+                    if !reaped {
+                        self.reap_stale_claims();
+                        reaped = true;
+                    }
                     // Report the poll round-trip (issue list/fetch + the claim and its
                     // `on_claim` actions) as non-fire service-thread work so a polling tick
                     // feeds the activity sparkline. The fire and terminal lifecycle are

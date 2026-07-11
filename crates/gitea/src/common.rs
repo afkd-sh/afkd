@@ -226,12 +226,21 @@ pub fn claim_issue(
         Ok(true)
     } else {
         // Lost the race: release our claim so the winner is undisturbed.
-        if let Some(id) = client.label_id(repo, CLAIMED_LABEL)? {
-            let _ = client.remove_label(repo, index, &id);
-        }
-        let _ = client.patch_assignees(repo, index, &[]);
+        release_claim(client, repo, index);
         Ok(false)
     }
+}
+
+/// Release afkd's claim on an issue/PR: remove the `afkd/claimed` label and clear the
+/// assignees. Best-effort (a partial release is no worse than the leaked claim it
+/// undoes). Shared by the lost-race branch of [`claim_issue`] and the startup
+/// stale-claim reaper (ADR-0059), which releases a crashed run's leftover claims so
+/// the unit is retried from the top.
+pub fn release_claim(client: &dyn GiteaClient, repo: &Repo, index: u64) {
+    if let Ok(Some(id)) = client.label_id(repo, CLAIMED_LABEL) {
+        let _ = client.remove_label(repo, index, &id);
+    }
+    let _ = client.patch_assignees(repo, index, &[]);
 }
 
 /// Park issue/PR `index` awaiting human input: add [`AWAITING_LABEL`], remove

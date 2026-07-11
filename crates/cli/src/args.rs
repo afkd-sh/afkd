@@ -41,6 +41,10 @@ pub enum Route {
         /// invocation and the alias produce an otherwise identical `Run`; this flag
         /// drives the one-line stderr deprecation notice for the alias only.
         deprecated_alias: bool,
+        /// Whether `--log-format=json` was given (ADR-0059): the headless run emits
+        /// one JSON object per line instead of the plain console stream. Ignored under
+        /// `-i` (the TUI captures its own log view).
+        json: bool,
     },
     /// Offline validation (ADR-0010): load + construct the config and report,
     /// without starting the supervisor. `None` ⇒ the default `afkd.conf`;
@@ -51,6 +55,10 @@ pub enum Route {
     /// the same optional positional `PATH` as `validate`. `None` ⇒ the default
     /// `afkd.conf`; `Some(path)` ⇒ the config at `path`.
     Doctor(Option<String>),
+    /// Query a running daemon's status (ADR-0059): read the per-home status snapshot
+    /// and the run-lock, and report liveness + per-service state. Takes no positional
+    /// (the snapshot is per-home, not per-config).
+    Status,
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.
     Unrecognized(Vec<String>),
@@ -66,6 +74,8 @@ enum Command {
     Validate,
     /// Host-readiness diagnosis (`doctor`).
     Doctor,
+    /// Running-daemon status query (`status`).
+    Status,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -92,6 +102,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // exact token so a misuse (the flag with `validate`/`doctor`) refuses with what
     // was typed.
     let mut interactive: Option<String> = None;
+    // The `--log-format` flag (ADR-0059), run-only like `-i`: `console` (default) or
+    // `json`. `seen` records its spelling for the `validate`/`doctor` misuse refusal;
+    // `json` is the resolved choice. An unknown value refuses with the offending token.
+    let mut log_format_seen: Option<String> = None;
+    let mut json = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
@@ -100,6 +115,19 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Short('V') | Long("version") => version = true,
             Short('i') => interactive = Some("-i".to_string()),
             Long("interactive") => interactive = Some("--interactive".to_string()),
+            Long("log-format") => {
+                log_format_seen = Some("--log-format".to_string());
+                // The flag's value (`--log-format json` or `--log-format=json`).
+                let value = parser
+                    .value()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match value.as_str() {
+                    "json" => json = true,
+                    "console" => json = false,
+                    other => unrecognized.push(format!("--log-format={other}")),
+                }
+            }
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 if !first_value_seen {
@@ -112,6 +140,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "run" => command = Some(Command::Run),
                         "validate" => command = Some(Command::Validate),
                         "doctor" => command = Some(Command::Doctor),
+                        "status" => command = Some(Command::Status),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -128,12 +157,27 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     // `-i`/`--interactive` is valid for the implicit run (no command word) and the
-    // hidden `run` alias (ADR-0024/0029); with `validate`/`doctor` it is
+    // hidden `run` alias (ADR-0024/0029); with `validate`/`doctor`/`status` it is
     // unrecognized input, refused with the exact spelling typed.
     let interactive_flag = interactive.is_some();
-    if matches!(command, Some(Command::Validate) | Some(Command::Doctor)) {
+    if matches!(
+        command,
+        Some(Command::Validate) | Some(Command::Doctor) | Some(Command::Status)
+    ) {
+        // `-i` and `--log-format` are run-only; with a read-only diagnostic they are
+        // unrecognized, refused with the exact spelling typed.
         if let Some(flag) = interactive {
             unrecognized.push(flag);
+        }
+        if let Some(flag) = log_format_seen {
+            unrecognized.push(flag);
+        }
+    }
+    // `status` takes no positional (the snapshot is per-home, not per-config): a value
+    // after it is a surplus refusal.
+    if matches!(command, Some(Command::Status)) {
+        if let Some(surplus) = positional.take() {
+            unrecognized.push(surplus);
         }
     }
 
@@ -155,15 +199,19 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             path: positional,
             interactive: interactive_flag,
             deprecated_alias: true,
+            json,
         }),
         None => Ok(Route::Run {
             path: positional,
             interactive: interactive_flag,
             deprecated_alias: false,
+            json,
         }),
         Some(Command::Validate) => Ok(Route::Validate(positional)),
         // `doctor` mirrors `validate`'s optional-PATH handling exactly.
         Some(Command::Doctor) => Ok(Route::Doctor(positional)),
+        // `status` carries no positional (surplus already refused above).
+        Some(Command::Status) => Ok(Route::Status),
     }
 }
 
@@ -186,7 +234,8 @@ mod tests {
             Route::Run {
                 path: None,
                 interactive: false,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
@@ -199,7 +248,8 @@ mod tests {
             Route::Run {
                 path: None,
                 interactive: false,
-                deprecated_alias: true
+                deprecated_alias: true,
+                json: false
             }
         );
     }
@@ -212,7 +262,8 @@ mod tests {
             Route::Run {
                 path: Some("other.conf".into()),
                 interactive: false,
-                deprecated_alias: true
+                deprecated_alias: true,
+                json: false
             }
         );
     }
@@ -225,7 +276,8 @@ mod tests {
             Route::Run {
                 path: None,
                 interactive: true,
-                deprecated_alias: true
+                deprecated_alias: true,
+                json: false
             }
         );
         assert_eq!(
@@ -233,7 +285,8 @@ mod tests {
             Route::Run {
                 path: None,
                 interactive: true,
-                deprecated_alias: true
+                deprecated_alias: true,
+                json: false
             }
         );
     }
@@ -245,6 +298,7 @@ mod tests {
             path: Some("other.conf".into()),
             interactive: true,
             deprecated_alias: true,
+            json: false,
         };
         assert_eq!(route(&["run", "-i", "other.conf"]), expected);
         assert_eq!(route(&["run", "other.conf", "-i"]), expected);
@@ -258,7 +312,8 @@ mod tests {
             Route::Run {
                 path: None,
                 interactive: true,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
@@ -269,6 +324,7 @@ mod tests {
             path: Some("other.conf".into()),
             interactive: true,
             deprecated_alias: false,
+            json: false,
         };
         assert_eq!(route(&["-i", "other.conf"]), expected);
         assert_eq!(route(&["other.conf", "-i"]), expected);
@@ -289,6 +345,62 @@ mod tests {
     }
 
     #[test]
+    fn log_format_json_sets_the_json_flag() {
+        // `--log-format=json` (and the space form) route the implicit run with `json:
+        // true`; `console` (or absence) is `json: false`. Composes with a PATH.
+        assert_eq!(
+            route(&["--log-format=json"]),
+            Route::Run {
+                path: None,
+                interactive: false,
+                deprecated_alias: false,
+                json: true
+            }
+        );
+        assert_eq!(
+            route(&["--log-format", "json", "other.conf"]),
+            Route::Run {
+                path: Some("other.conf".into()),
+                interactive: false,
+                deprecated_alias: false,
+                json: true
+            }
+        );
+        assert_eq!(
+            route(&["--log-format=console"]),
+            Route::Run {
+                path: None,
+                interactive: false,
+                deprecated_alias: false,
+                json: false
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_log_format_value_refuses() {
+        // An unrecognized `--log-format` value refuses with the offending token.
+        assert_eq!(
+            route(&["--log-format=xml"]),
+            Route::Unrecognized(vec!["--log-format=xml".into()])
+        );
+    }
+
+    #[test]
+    fn log_format_is_rejected_with_validate_and_doctor() {
+        // `--log-format` is run-only, like `-i`: with a read-only diagnostic it is
+        // unrecognized, refused with the flag name.
+        assert_eq!(
+            route(&["validate", "--log-format=json"]),
+            Route::Unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["doctor", "--log-format=console"]),
+            Route::Unrecognized(vec!["--log-format".into()])
+        );
+    }
+
+    #[test]
     fn validate_word_with_no_path_defaults() {
         assert_eq!(route(&["validate"]), Route::Validate(None));
     }
@@ -298,6 +410,22 @@ mod tests {
         assert_eq!(
             route(&["validate", "other.conf"]),
             Route::Validate(Some("other.conf".into()))
+        );
+    }
+
+    #[test]
+    fn status_word_routes_to_status() {
+        // ADR-0059: `status` queries a running daemon; it takes no positional.
+        assert_eq!(route(&["status"]), Route::Status);
+    }
+
+    #[test]
+    fn status_with_a_positional_is_unrecognized() {
+        // The status snapshot is per-home, not per-config — a value after `status` is a
+        // surplus refusal.
+        assert_eq!(
+            route(&["status", "x.conf"]),
+            Route::Unrecognized(vec!["x.conf".into()])
         );
     }
 
@@ -365,7 +493,8 @@ mod tests {
             Route::Run {
                 path: Some("other.conf".into()),
                 interactive: false,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
@@ -379,7 +508,8 @@ mod tests {
             Route::Run {
                 path: Some("./validate".into()),
                 interactive: false,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
@@ -430,7 +560,8 @@ mod tests {
             Route::Run {
                 path: Some("help".into()),
                 interactive: false,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
@@ -450,7 +581,8 @@ mod tests {
             Route::Run {
                 path: Some("frobnicate".into()),
                 interactive: false,
-                deprecated_alias: false
+                deprecated_alias: false,
+                json: false
             }
         );
     }
