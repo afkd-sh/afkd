@@ -403,7 +403,16 @@ impl ChildProcessGroups {
         // effective policy, then route per ADR-0011 §7. An empty stack composes to
         // `None`: the plan is identity and the Command is exactly what the spec
         // described — the unconfined path, byte-for-byte unchanged.
-        let plan = match compose(sandbox, &spec.spawn_dirs())
+        // The child-visible env for run-time `$VAR` expansion of a `$`-bearing bind
+        // (ADR-0057 Seam 2): `spec.env` (carrying `ctx.extra_env`) wins over the
+        // inherited process env, exactly the precedence a spawned child would see.
+        let lookup = |name: &str| {
+            spec.env
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        };
+        let plan = match compose(sandbox, &spec.spawn_dirs(), lookup)
             .map_err(|err| std::io::Error::other(err.to_string()))?
         {
             None => LaunchPlan::identity(),

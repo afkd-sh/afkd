@@ -253,7 +253,13 @@ fn probe_confinable(
 ) -> (ProbeOutcome, String) {
     // No structural dirs at probe time: this is a capability dry-run, not a real
     // spawn, so there is no working dir / scratch dir to fold in.
-    let composed = match compose(stack, &SpawnDirs::default()) {
+    // No fire at probe time, so a `$`-bearing bind can only resolve against the
+    // process env (ADR-0057 Seam 2). A truly-undefined run-time var surfaces as
+    // Indeterminate below — honest: a run-time var cannot be verified at doctor
+    // time. `$`-free binds (the norm) are unaffected.
+    let composed = match compose(stack, &SpawnDirs::default(), |name: &str| {
+        std::env::var(name).ok()
+    }) {
         Ok(composed) => composed,
         Err(err) => {
             return (

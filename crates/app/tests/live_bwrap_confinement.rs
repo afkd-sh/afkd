@@ -515,6 +515,68 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     wts.teardown(wt);
 }
 
+/// ADR-0057 Seam 2 — a `$`-bearing sandbox `read_write` bind expands at the
+/// production spawn chokepoint (`afkd_sandbox::compose`, fed the child-visible env
+/// the spawn carries) and binds a REAL directory under `bwrap`, so a confined
+/// process can write into it. An unexpanded / relative bind would be joined onto
+/// `/` and silently no-op (the "confined spawn needs absolute path" trap). This
+/// drives the run-time bind-expansion seam end to end through the real
+/// [`BwrapConfiner`]; it FAILS before the fix (the literal `$SANDBOX_RW` is not a
+/// real absolute bind, so the write is denied / lands nowhere on the host).
+#[test]
+fn confined_process_binds_a_var_bearing_read_write_path() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    let rw = tempfile::TempDir::new().expect("rw dir");
+
+    // The bind names a run-time var; the real dir arrives via the spawn's env, so
+    // `compose` resolves `$SANDBOX_RW` to the real absolute path at spawn time.
+    let stack = stack_of(vec![
+        ("network", scalar("none")),
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+        ("read_write", scalar("$SANDBOX_RW")),
+    ]);
+    let script = format!(
+        r#"
+        echo EXEC-OK
+        echo data > '{rw}/marker.txt' && echo RW-OK || echo RW-FAIL
+        "#,
+        rw = rw.path().display(),
+    );
+
+    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let spec = SpawnSpec::new("/bin/sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(work.path())
+        .envs([(
+            "SANDBOX_RW".to_string(),
+            rw.path().to_string_lossy().into_owned(),
+        )])
+        .stdio(SpawnStdio::PipedCapture);
+    let output = groups
+        .output_tracked("live-var-bind", &spec, &stack)
+        .expect("the confined child execs");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    assert!(
+        output.status.success(),
+        "confined sh must exit success; stdout=\n{stdout}"
+    );
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    assert!(
+        stdout.contains("RW-OK"),
+        "the `$SANDBOX_RW` bind was not writable — it must expand to a real \
+         absolute read-write bind at the chokepoint: {stdout}"
+    );
+    assert!(
+        rw.path().join("marker.txt").exists(),
+        "the write must land on the host dir the `$SANDBOX_RW` bind resolved to"
+    );
+}
+
 /// `network none` must isolate the net namespace: no connectivity, because the
 /// namespace is fresh and empty (only loopback). We read `/proc/net/dev` from the
 /// **private** `--proc` mount the backend always provides — it reflects the

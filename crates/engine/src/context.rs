@@ -7,7 +7,11 @@
 //! exception is [`RunContext::resolve_path_expanded`], which reads the process
 //! environment for run-time `$VAR` expansion (ADR-0057); the substitution grammar
 //! itself is factored into the pure, injected-lookup [`expand_run_vars`] so only
-//! that one thin method touches ambient state.
+//! that one thin method touches ambient state. `expand_run_vars` is `pub` because
+//! two sibling seams outside this crate inject their own child-visible lookup into
+//! the same grammar (ADR-0057 Seam 2): `afkd_sandbox::compose` (sandbox binds) and
+//! `ServiceRunner::context_for` (`work_dir` + scratch anchor). The lookup is
+//! always injected, so the function stays pure wherever it is called.
 //!
 //! It does **carry** the two fire-and-forget seam handles a step reaches the
 //! supervisor through — [`ReportHandle`] out (ADR-0024) and [`ControlHandle`] in
@@ -412,10 +416,14 @@ fn resolve_var(name: &str, lookup: &impl Fn(&str) -> Option<String>) -> Result<S
 /// - A `$` that is not `$$`, not `${`, and not followed by a name-start char
 ///   passes through as a **literal `$`** (`$5`, `price$`, a trailing `$`).
 ///
-/// `lookup` is injected, so this function reads no ambient state and is pure — the
-/// one env-touching seam is [`RunContext::resolve_path_expanded`]. `lookup`
-/// returning `None` for a named variable is a hard `Err` naming it.
-pub(crate) fn expand_run_vars(
+/// `lookup` is injected, so this function reads no ambient state and is pure — it
+/// is the shared grammar three run-time expansion seams reuse (ADR-0057): the
+/// path-operand seam [`RunContext::resolve_path_expanded`], the sandbox bind seam
+/// (`afkd_sandbox::compose`), and the `work_dir` + scratch-anchor seam
+/// (`ServiceRunner::context_for`). Each injects its own child-visible `lookup`;
+/// `expand_run_vars` itself still touches no ambient state. `lookup` returning
+/// `None` for a named variable is a hard `Err` naming it.
+pub fn expand_run_vars(
     raw: &str,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
