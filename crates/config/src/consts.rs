@@ -942,6 +942,27 @@ mod tests {
     }
 
     #[test]
+    fn an_env_reference_and_a_dollar_var_coexist_in_one_operand() {
+        // The two-phase composition (ADR-0056 load-time `@{env:…}` + ADR-0057
+        // run-time `$VAR`): a single path operand may mix both. This pass resolves
+        // `@{env:BASE}` and leaves `$AFKD_SCRATCH_DIR` byte-for-byte for the engine
+        // to expand per run.
+        let cfg = load_env(
+            "service s { trigger interval { every 1h } \
+             run { is_file \"@{env:BASE}/$AFKD_SCRATCH_DIR/plan.ok\" } }",
+            &[("BASE", "/base")],
+        )
+        .unwrap();
+        let Step::IsFile { path } = &cfg.services[0].on_trigger[0] else {
+            panic!(
+                "expected an is_file, got {:?}",
+                cfg.services[0].on_trigger[0]
+            );
+        };
+        assert_eq!(path, "/base/$AFKD_SCRATCH_DIR/plan.ok");
+    }
+
+    #[test]
     fn an_env_reference_works_in_a_step_operand_and_a_sandbox_path() {
         // Every stringly-typed leaf the const pass walks accepts it — there is no
         // per-key allowlist. A sandbox bind path is the sharpest case: it must be

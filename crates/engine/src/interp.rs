@@ -37,8 +37,8 @@ use crate::worktree::Worktrees;
 /// Resolve a step's [`Prompt`] to the text handed to the worker.
 ///
 /// - Inline text is handed to the worker verbatim.
-/// - A file prompt's path is anchored to the working dir (taken literally — no
-///   token rewriting), then read through the [`FileSystem`] seam; a file whose
+/// - A file prompt's path expands run-time `$VAR`/`${NAME}` (ADR-0057) and is then
+///   anchored to the working dir, then read through the [`FileSystem`] seam; a file whose
 ///   read **fails** (missing or unreadable) surfaces an `Err` naming the
 ///   resolved path, which the `run_agent` step turns into a fault — the step
 ///   does not run with an empty prompt. A successful read of an empty file is
@@ -56,7 +56,9 @@ pub fn resolve_prompt(
     match prompt {
         Prompt::Inline(text) => Ok(text.clone()),
         Prompt::File(raw) => {
-            let path = ctx.resolve_path(raw);
+            // An undefined `$VAR` in the path faults the read (→ `run_agent` fault),
+            // exactly as a missing file would — the step never runs on an empty prompt.
+            let path = ctx.resolve_path_expanded(raw)?;
             // Key on the read's `Err`, not on emptiness: a successful read of an
             // empty file flows through as `Ok("")`. Both missing and unreadable
             // fold through the one `map_err` — no branch on `io::ErrorKind`.
@@ -661,9 +663,15 @@ impl<'a> Interpreter<'a> {
                 // is absent, is not a file, or removal fails. `{ force true }` makes
                 // a *missing* target a no-op (the `rm -f` reading) — absence only;
                 // a removal error on an existing target still faults.
-                let resolved = ctx.resolve_path(path);
-                let force = props.bool("force").unwrap_or(false);
                 self.narrate(ctx, "RUN", &format!("delete_file {path}"));
+                let resolved = match ctx.resolve_path_expanded(path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
+                        return Flow::of(Signal::Fault(e));
+                    }
+                };
+                let force = props.bool("force").unwrap_or(false);
                 let start = self.clock.now();
                 // A directory is never a deletable file.
                 if self.fs.is_dir(&resolved) {
@@ -706,10 +714,16 @@ impl<'a> Interpreter<'a> {
                 // Bare = strict `rmdir` (ADR-0033 §6): faults on absent, non-empty,
                 // not-a-dir, or removal error. `recurse true` removes a non-empty
                 // tree; `force true` makes a missing target a no-op (absence only).
-                let resolved = ctx.resolve_path(path);
+                self.narrate(ctx, "RUN", &format!("delete_dir {path}"));
+                let resolved = match ctx.resolve_path_expanded(path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
+                        return Flow::of(Signal::Fault(e));
+                    }
+                };
                 let force = props.bool("force").unwrap_or(false);
                 let recurse = props.bool("recurse").unwrap_or(false);
-                self.narrate(ctx, "RUN", &format!("delete_dir {path}"));
                 let start = self.clock.now();
                 if !self.fs.exists(&resolved) {
                     return if force {
@@ -753,9 +767,15 @@ impl<'a> Interpreter<'a> {
                 // or `p` already exists. `create_parents true` = `mkdir -p` (creates
                 // parents, idempotent over an existing dir; an existing **file** at
                 // the path still faults — `create_dir_all` errors on a non-dir).
-                let resolved = ctx.resolve_path(path);
-                let create_parents = props.bool("create_parents").unwrap_or(false);
                 self.narrate(ctx, "RUN", &format!("create_dir {path}"));
+                let resolved = match ctx.resolve_path_expanded(path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
+                        return Flow::of(Signal::Fault(e));
+                    }
+                };
+                let create_parents = props.bool("create_parents").unwrap_or(false);
                 let start = self.clock.now();
                 let outcome = if create_parents {
                     self.fs.create_dir_all(&resolved)
@@ -1149,8 +1169,16 @@ impl<'a> Interpreter<'a> {
         fault: String,
         probe: impl FnOnce(&dyn FileSystem, &Path) -> bool,
     ) -> Flow {
-        let resolved = ctx.resolve_path(path);
+        // Narrate the literal operand (keeps `$VAR` in the log, no path noise), then
+        // expand-or-fault: an undefined var reads as a real step fault, not a shell miss.
         self.narrate(ctx, "RUN", &format!("{keyword} {path}"));
+        let resolved = match ctx.resolve_path_expanded(path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.narrate(ctx, "ERR", &format!("{keyword} {path} ({e})"));
+                return Flow::of(Signal::Fault(e));
+            }
+        };
         let start = self.clock.now();
         let holds = probe(self.fs, &resolved);
         let dur = self.clock.now().saturating_duration_since(start);
@@ -1350,6 +1378,29 @@ mod tests {
         fs.put("/work/empty.txt", "");
         let prompt = Prompt::File("empty.txt".into());
         assert_eq!(resolve_prompt(&prompt, &ctx(), &fs), Ok(String::new()));
+    }
+
+    #[test]
+    fn file_prompt_expands_run_var_before_reading() {
+        // `prompt_file "$AFKD_SCRATCH_DIR/p.txt"` resolves from the run's extra_env
+        // per fire (ADR-0057), then reads the expanded path.
+        let fs = MockFs::new();
+        fs.put("/scratch/run1/p.txt", "from scratch");
+        let mut c = ctx();
+        c.extra_env
+            .insert("AFKD_SCRATCH_DIR".into(), "/scratch/run1".into());
+        let prompt = Prompt::File("$AFKD_SCRATCH_DIR/p.txt".into());
+        assert_eq!(resolve_prompt(&prompt, &c, &fs), Ok("from scratch".into()));
+    }
+
+    #[test]
+    fn file_prompt_undefined_var_faults() {
+        // An undefined `$VAR` in the path faults the read (→ `run_agent` fault),
+        // exactly as a missing file would — never a silent empty prompt.
+        let fs = MockFs::new();
+        let prompt = Prompt::File("$AFKD_UNSET_PROMPT_VAR/p.txt".into());
+        let err = resolve_prompt(&prompt, &ctx(), &fs).expect_err("undefined var must fault");
+        assert_eq!(err, "undefined variable $AFKD_UNSET_PROMPT_VAR");
     }
 
     #[test]
@@ -2032,6 +2083,130 @@ mod tests {
             }]),
             Signal::Fault(_)
         ));
+    }
+
+    /// A context whose `extra_env` carries the per-run scratch dir, as
+    /// `ServiceRunner::context_for` injects it (ADR-0050 §5). The run-time `$VAR`
+    /// expansion tests drive path operands against this.
+    fn scratch_ctx() -> RunContext {
+        let mut c = ctx();
+        c.extra_env
+            .insert("AFKD_SCRATCH_DIR".into(), "/scratch/run1".into());
+        c
+    }
+
+    /// `is_file "$AFKD_SCRATCH_DIR/plan.ok"`
+    /// resolves against the per-run scratch dir (ADR-0057) — the concrete case the
+    /// `run_cmd "test -f ..."` workaround retires. The expanded, not literal, path
+    /// reaches the probe; a negative twin faults.
+    #[test]
+    fn is_file_expands_run_var_against_scratch_dir() {
+        let p = Parts::new();
+        p.fs.touch("/scratch/run1/plan.ok");
+        let step = Step::IsFile {
+            path: "$AFKD_SCRATCH_DIR/plan.ok".into(),
+        };
+        assert_eq!(p.interp().run(&[step], &scratch_ctx()), Signal::Proceed);
+        // The file at the *literal* path does not exist, proving the probe saw the
+        // expanded path.
+        assert!(!p
+            .fs
+            .exists(std::path::Path::new("/work/$AFKD_SCRATCH_DIR/plan.ok")));
+        // Negative twin: the expanded path is absent ⇒ fault.
+        let absent = Step::IsFile {
+            path: "$AFKD_SCRATCH_DIR/missing.ok".into(),
+        };
+        assert!(matches!(
+            p.interp().run(&[absent], &scratch_ctx()),
+            Signal::Fault(_)
+        ));
+    }
+
+    /// AC "undefined matches ADR": an undefined `$VAR` in a predicate operand faults
+    /// with the naming message, with `[RUN]` then `[ERR]` narration (a real step
+    /// fault, not a shelled-out command failure).
+    #[test]
+    fn is_file_undefined_var_faults_and_narrates() {
+        let p = Parts::new();
+        let step = Step::IsFile {
+            path: "$AFKD_MISSING_VAR/x".into(),
+        };
+        let signal = p.interp().run(std::slice::from_ref(&step), &ctx());
+        assert!(
+            matches!(&signal, Signal::Fault(e) if e == "undefined variable $AFKD_MISSING_VAR"),
+            "{signal:?}"
+        );
+        let lines = {
+            let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let narration = crate::log::CapturedOutput {
+                sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+                prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            };
+            let c = ctx().with_narration(Some(narration));
+            p.interp().run(&[step], &c);
+            let out = captured.lock().unwrap_or_else(|p| p.into_inner());
+            out.clone()
+        };
+        let joined = lines.join("\n");
+        // The `[RUN]` shows the literal operand; the `[ERR]` carries the reason.
+        assert!(joined.contains("RUN") && joined.contains("is_file $AFKD_MISSING_VAR/x"));
+        assert!(
+            joined.contains("undefined variable $AFKD_MISSING_VAR"),
+            "{joined}"
+        );
+    }
+
+    /// AC "every resolve_path caller covered": the three mutators — `delete_file`,
+    /// `delete_dir`, `create_dir` — each expand a `$VAR` operand before the fs op.
+    #[test]
+    fn mutators_expand_run_var_before_the_fs_op() {
+        // delete_file: the recorded delete target is the expanded path.
+        let p = Parts::new();
+        p.fs.touch("/scratch/run1/old.txt");
+        assert_eq!(
+            p.interp().run(
+                &[Step::DeleteFile {
+                    path: "$AFKD_SCRATCH_DIR/old.txt".into(),
+                    props: SettingsTree::default(),
+                }],
+                &scratch_ctx()
+            ),
+            Signal::Proceed
+        );
+        assert_eq!(
+            p.fs.deleted(),
+            vec![std::path::PathBuf::from("/scratch/run1/old.txt")]
+        );
+
+        // delete_dir: the expanded dir is removed (recorded as a delete via absence).
+        let p = Parts::new();
+        p.fs.mkdir("/scratch/run1/adir");
+        assert_eq!(
+            p.interp().run(
+                &[Step::DeleteDir {
+                    path: "$AFKD_SCRATCH_DIR/adir".into(),
+                    props: SettingsTree::default(),
+                }],
+                &scratch_ctx()
+            ),
+            Signal::Proceed
+        );
+        assert!(!p.fs.exists(std::path::Path::new("/scratch/run1/adir")));
+
+        // create_dir: the expanded dir is created (parent seeded).
+        let p = Parts::new();
+        p.fs.mkdir("/scratch/run1");
+        assert_eq!(
+            p.interp().run(
+                &[Step::CreateDir {
+                    path: "$AFKD_SCRATCH_DIR/fresh".into(),
+                    props: SettingsTree::default(),
+                }],
+                &scratch_ctx()
+            ),
+            Signal::Proceed
+        );
+        assert!(p.fs.is_dir(std::path::Path::new("/scratch/run1/fresh")));
     }
 
     /// The `delete_file` strict flip — bare delete of an absent target now

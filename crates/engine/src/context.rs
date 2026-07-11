@@ -3,7 +3,11 @@
 //! These are pure value transforms: this is a leaf module the seam traits sit
 //! above (ADR-0005 decision 8). Prompt *reading* (which needs the
 //! [`crate::filesystem::FileSystem`] seam) lives with the interpreter, not here,
-//! so this module performs no I/O and depends on no effectful seam.
+//! so this module performs no I/O and depends on no effectful seam. The lone
+//! exception is [`RunContext::resolve_path_expanded`], which reads the process
+//! environment for run-time `$VAR` expansion (ADR-0057); the substitution grammar
+//! itself is factored into the pure, injected-lookup [`expand_run_vars`] so only
+//! that one thin method touches ambient state.
 //!
 //! It does **carry** the two fire-and-forget seam handles a step reaches the
 //! supervisor through — [`ReportHandle`] out (ADR-0024) and [`ControlHandle`] in
@@ -352,6 +356,124 @@ impl RunContext {
             self.working_dir.join(path)
         }
     }
+
+    /// Resolve a **path operand**, expanding run-time `$VAR`/`${NAME}` references
+    /// (ADR-0057) before the pure [`Self::resolve_path`] anchoring.
+    ///
+    /// Variables resolve from [`Self::extra_env`] (the service `env {}` block plus
+    /// the afkd-injected run vars like `AFKD_SCRATCH_DIR`) layered over the process
+    /// environment, **`extra_env` winning** a name clash — "whatever the child would
+    /// see", mirroring `command.rs`'s `.envs(ctx.extra_env)` over the inherited env.
+    /// A *named* but undefined variable is a hard `Err` (a typo'd `$AFKD_SCRATH_DIR`
+    /// must not resolve somewhere wrong).
+    ///
+    /// This is the single seam through which path operands pick up run-time
+    /// expansion. The complete set of consumers routing through here is
+    /// `predicate_flow` (`path_exists`/`is_file`/`is_dir`), `delete_file`,
+    /// `delete_dir`, `create_dir`, and `resolve_prompt` (`prompt_file`); a new
+    /// path-operand step MUST call this, not [`Self::resolve_path`] directly.
+    pub fn resolve_path_expanded(&self, raw: &str) -> Result<PathBuf, String> {
+        let expanded = expand_run_vars(raw, |name| {
+            self.extra_env
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        })?;
+        Ok(self.resolve_path(&expanded))
+    }
+}
+
+/// True for a `$NAME` first character: `[A-Za-z_]`.
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+/// True for a `$NAME` continuation character: `[A-Za-z0-9_]`.
+fn is_name_continue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Look one variable up, turning an undefined *named* variable into a hard error
+/// that renders as `$NAME` (ADR-0057 decision 2 — no silent-empty).
+fn resolve_var(name: &str, lookup: &impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    lookup(name).ok_or_else(|| format!("undefined variable ${name}"))
+}
+
+/// Expand run-time `$VAR`/`${NAME}` references in a value string (ADR-0057).
+///
+/// A single left-to-right scan producing a new `String`; a value with no `$`
+/// short-circuits to an owned copy. The grammar mirrors sh closely enough to be
+/// unsurprising:
+///
+/// - `$NAME` — a greedy `[A-Za-z_][A-Za-z0-9_]*`, looked up via `lookup`.
+/// - `${NAME}` — the same name, delimited so it can abut a following name char
+///   (`${A}B`). An empty `${}` or an unterminated `${NAME` is a hard error.
+/// - `$$` — a literal `$` (mirrors the load-time `@@{` doubling convention).
+/// - A `$` that is not `$$`, not `${`, and not followed by a name-start char
+///   passes through as a **literal `$`** (`$5`, `price$`, a trailing `$`).
+///
+/// `lookup` is injected, so this function reads no ambient state and is pure — the
+/// one env-touching seam is [`RunContext::resolve_path_expanded`]. `lookup`
+/// returning `None` for a named variable is a hard `Err` naming it.
+pub(crate) fn expand_run_vars(
+    raw: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    // Fast path: no sigil, no work — hand back an owned copy unchanged.
+    if !raw.contains('$') {
+        return Ok(raw.to_string());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            // `$$` → a literal `$`.
+            Some('$') => {
+                chars.next();
+                out.push('$');
+            }
+            // `${NAME}` → the delimited name.
+            Some('{') => {
+                chars.next();
+                let mut name = String::new();
+                let mut closed = false;
+                for nc in chars.by_ref() {
+                    if nc == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(nc);
+                }
+                if !closed {
+                    return Err(format!("unterminated `${{` in `{raw}`"));
+                }
+                if name.is_empty() {
+                    return Err(format!("empty `${{}}` in `{raw}`"));
+                }
+                out.push_str(&resolve_var(&name, &lookup)?);
+            }
+            // `$NAME` → a greedy name, but only when a name-start char follows.
+            Some(&c0) if is_name_start(c0) => {
+                let mut name = String::new();
+                while let Some(&nc) = chars.peek() {
+                    if is_name_continue(nc) {
+                        name.push(nc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&resolve_var(&name, &lookup)?);
+            }
+            // A bare `$` (end of string, or before a non-name char) is literal.
+            _ => out.push('$'),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -515,5 +637,95 @@ mod tests {
         // The parent is untouched — pop-by-shadowing restores it when the child drops.
         assert_eq!(base.extra_env.get("SHADOW").unwrap(), "base");
         assert!(!base.extra_env.contains_key("NEW"));
+    }
+
+    /// A fixed lookup for the pure `expand_run_vars` grammar tests.
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "A" => Some("alpha".into()),
+            "B" => Some("beta".into()),
+            "AFKD_SCRATCH_DIR" => Some("/scratch/run".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn expand_run_vars_no_sigil_is_identity() {
+        assert_eq!(expand_run_vars("plan/ok.md", lookup).unwrap(), "plan/ok.md");
+        assert_eq!(expand_run_vars("", lookup).unwrap(), "");
+    }
+
+    #[test]
+    fn expand_run_vars_bare_and_braced_names() {
+        // `$NAME` greedy, `${NAME}` delimited, both looked up.
+        assert_eq!(expand_run_vars("$A", lookup).unwrap(), "alpha");
+        assert_eq!(expand_run_vars("${A}", lookup).unwrap(), "alpha");
+        // A glued path suffix ends the bare name at `/`.
+        assert_eq!(expand_run_vars("$A/x", lookup).unwrap(), "alpha/x");
+        // Braces let a name abut a following name-continue char.
+        assert_eq!(expand_run_vars("${A}B", lookup).unwrap(), "alphaB");
+        // Two vars in one string.
+        assert_eq!(expand_run_vars("$A-$B", lookup).unwrap(), "alpha-beta");
+        // The headline case.
+        assert_eq!(
+            expand_run_vars("$AFKD_SCRATCH_DIR/plan.ok", lookup).unwrap(),
+            "/scratch/run/plan.ok"
+        );
+    }
+
+    #[test]
+    fn expand_run_vars_literal_dollars() {
+        // `$$` collapses to one literal `$`.
+        assert_eq!(expand_run_vars("$$A", lookup).unwrap(), "$A");
+        // A `$` before a non-name-start char (or at end) stays literal.
+        assert_eq!(expand_run_vars("$5", lookup).unwrap(), "$5");
+        assert_eq!(expand_run_vars("price$", lookup).unwrap(), "price$");
+        assert_eq!(expand_run_vars("a$/b", lookup).unwrap(), "a$/b");
+    }
+
+    #[test]
+    fn expand_run_vars_undefined_is_a_hard_error() {
+        let err = expand_run_vars("$MISSING/x", lookup).unwrap_err();
+        assert_eq!(err, "undefined variable $MISSING");
+        let err = expand_run_vars("${MISSING}", lookup).unwrap_err();
+        assert_eq!(err, "undefined variable $MISSING");
+    }
+
+    #[test]
+    fn expand_run_vars_malformed_braces_error() {
+        assert!(expand_run_vars("${}", lookup)
+            .unwrap_err()
+            .contains("empty"));
+        assert!(expand_run_vars("${A", lookup)
+            .unwrap_err()
+            .contains("unterminated"));
+    }
+
+    #[test]
+    fn resolve_path_expanded_reads_extra_env_over_process_env() {
+        // `extra_env` carries the per-run vars; an absolute expansion passes through
+        // `resolve_path` unchanged, a relative one anchors to the working dir.
+        let mut c = ctx();
+        c.extra_env
+            .insert("AFKD_SCRATCH_DIR".into(), "/scratch/run".into());
+        assert_eq!(
+            c.resolve_path_expanded("$AFKD_SCRATCH_DIR/plan.ok")
+                .unwrap(),
+            Path::new("/scratch/run/plan.ok")
+        );
+        assert_eq!(
+            c.resolve_path_expanded("${AFKD_SCRATCH_DIR}/plan.ok")
+                .unwrap(),
+            Path::new("/scratch/run/plan.ok")
+        );
+    }
+
+    #[test]
+    fn resolve_path_expanded_faults_on_undefined() {
+        let c = ctx();
+        let err = c
+            .resolve_path_expanded("$AFKD_DEFINITELY_UNSET_VAR_XYZ/x")
+            .unwrap_err();
+        assert_eq!(err, "undefined variable $AFKD_DEFINITELY_UNSET_VAR_XYZ");
     }
 }
