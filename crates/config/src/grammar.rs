@@ -362,6 +362,12 @@ pub(crate) enum Item {
     /// concern, not the grammar's — mirroring how a `trigger`/`worker` kind is an
     /// opaque word the wiring layer routes on.
     SparklineStyle(SparklineStyleSetting),
+    /// A top-level `runs_dir <path>` directive: the process-global root under which
+    /// every service's run tree lives. Stored as the raw path atom + its line (see
+    /// [`RunsDirSetting`]); the value is const-substituted (`@{HOME}`) by the
+    /// post-merge pass, exactly like a `work_dir`, and resolved to a filesystem
+    /// anchor by the app.
+    RunsDir(RunsDirSetting),
     /// A top-level `const NAME value…` directive binding a name to a value
     /// (ADR-0051), the fourth non-definition directive beside `include` /
     /// `sparkline_style`. The value is the raw, pre-substitution atom run; a `const`
@@ -484,7 +490,14 @@ pub(crate) fn parse_recovering(tokens: &[Token]) -> (ParsedFile, Vec<ConfigError
 fn is_definition_keyword(word: &str) -> bool {
     matches!(
         word,
-        "agent" | "service" | "workflow" | "sandbox" | "include" | "sparkline_style" | "const"
+        "agent"
+            | "service"
+            | "workflow"
+            | "sandbox"
+            | "include"
+            | "sparkline_style"
+            | "runs_dir"
+            | "const"
     )
 }
 
@@ -769,6 +782,24 @@ impl<'t> Productions<'t> {
                         }))),
                         None => Err(ConfigError::UnexpectedTopLevel {
                             word: "sparkline_style".to_string(),
+                            line: tok.line,
+                        }),
+                    }
+                }
+                // The `runs_dir <path>` process-global root, the same one-keyword,
+                // one-scalar shape as `sparkline_style`. The value is read verbatim
+                // (bare or quoted) and left literal here — an `@{HOME}` reference is
+                // resolved by the post-merge substitution pass, like a `work_dir` — so
+                // only a *missing* operand faults, as `UnexpectedTopLevel`.
+                "runs_dir" => {
+                    self.cur.bump();
+                    match read_opt_value(&mut self.cur) {
+                        Some(value) => Ok(Some(Item::RunsDir(RunsDirSetting {
+                            value,
+                            line: tok.line,
+                        }))),
+                        None => Err(ConfigError::UnexpectedTopLevel {
+                            word: "runs_dir".to_string(),
                             line: tok.line,
                         }),
                     }

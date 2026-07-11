@@ -1157,3 +1157,91 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
         "no `<name>.log` sibling remains: {sibling:?}"
     );
 }
+
+/// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree —
+/// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with
+/// the exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the
+/// service's `work_dir/.afkd/runs`.
+#[test]
+fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
+    let home = tempfile::TempDir::new().expect("home dir");
+    let afkd = home.path().join(".afkd");
+    std::fs::create_dir_all(&afkd).expect("mk .afkd");
+    // The service working dir (an absolute path, the run's cwd) and the central runs
+    // root — three distinct trees so `work_dir/.afkd/runs` never coincides with the
+    // relocated root.
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("mk work");
+    let central = tempfile::TempDir::new().expect("central runs root");
+
+    // The child echoes its exported `AFKD_SCRATCH_DIR` into the work dir (so the test
+    // can read where scratch resolved) and drops a trace file into that scratch dir
+    // (proving the run can write its own dir under the relocated root).
+    let config = format!(
+        r#"
+        runs_dir "{runs}"
+
+        service worker {{
+          work_dir "{work}"
+          trigger interval {{ every 100ms }}
+          run {{
+            if run_cmd "test ! -f done.marker" {{
+              run_cmd "echo $AFKD_SCRATCH_DIR > {work}/scratch_path.txt"
+              run_cmd "echo trace > $AFKD_SCRATCH_DIR/trace.txt"
+              run_cmd "touch done.marker"
+            }}
+          }}
+        }}
+        "#,
+        runs = central.path().display(),
+        work = work.display(),
+    );
+    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+
+    let out = run_observing(home.path(), "work/done.marker");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The exported `AFKD_SCRATCH_DIR` points under `<runs_dir>/worker/`.
+    let scratch = PathBuf::from(read_trimmed(&work, "scratch_path.txt"));
+    let service_root = central.path().join("worker");
+    assert!(
+        scratch.starts_with(&service_root),
+        "AFKD_SCRATCH_DIR `{}` resolves under the relocated `{}`",
+        scratch.display(),
+        service_root.display()
+    );
+    // The run wrote its own trace into that scratch dir — the dir is real and writable.
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("trace.txt"))
+            .expect("the run wrote its trace into scratch")
+            .trim_end(),
+        "trace"
+    );
+
+    // The `run.log` lives under `<runs_dir>/worker/<run>/`, not the old anchor.
+    let has_run_log = std::fs::read_dir(&service_root)
+        .expect("the relocated service root exists")
+        .filter_map(Result::ok)
+        .any(|e| e.path().join("run.log").is_file());
+    assert!(
+        has_run_log,
+        "a `run.log` landed under the relocated `{}`",
+        service_root.display()
+    );
+
+    // Nothing was written under the service `work_dir/.afkd/runs` (nor the home
+    // default `.afkd/runs`) — the run tree moved wholesale.
+    assert!(
+        !work.join(".afkd").join("runs").exists(),
+        "no run tree under work_dir/.afkd/runs"
+    );
+    assert!(
+        !afkd.join("runs").exists(),
+        "no run tree under the home default .afkd/runs"
+    );
+}

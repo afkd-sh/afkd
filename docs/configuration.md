@@ -28,6 +28,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
 | `include "file"`    | pull in another config file (path relative to the includer)   |
 | `sparkline_style <style>` | the dashboard activity-sparkline glyph style           |
+| `runs_dir <path>`   | the central root every service's run tree lives under          |
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
 
 `sparkline_style` is a process-global directive taking one bare word —
@@ -43,6 +44,20 @@ opt-in for terminals with good Braille coverage; `ascii` (`.-+#`) is the fallbac
 for terminals with poor Unicode support. The value is a case-sensitive bare word
 (so `Block` or a quoted `"block"` is a config error), and declaring the directive
 more than once — in one file or across an `include` — is a hard error.
+
+`runs_dir` is a process-global directive naming the central root every service's run
+tree lives under:
+
+```conf
+runs_dir "/var/lib/afkd/runs"
+```
+
+Each fire's per-run directory — its `run.log` and scratch dir — is written under
+`<runs_dir>/<service>/<run-name>/`, so run traces collect in one place rather than
+scattering a `.afkd/runs/` dir across every service's `work_dir`. The path may be
+bare or quoted and honours `@{HOME}` expansion like a `work_dir`; when omitted it
+defaults to `<afkd-home>/.afkd/runs`. Declaring it more than once — in one file or
+across an `include` — is a hard error.
 
 ---
 

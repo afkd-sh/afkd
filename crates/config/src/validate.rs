@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use crate::error::ConfigError;
 use crate::grammar::RawService;
 use crate::model::{
-    Config, EnvBinding, LifecycleAction, LifecycleTarget, Sandbox, Service, SparklineStyleSetting,
-    Step, Workflow,
+    Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox, Service,
+    SparklineStyleSetting, Step, Workflow,
 };
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
@@ -161,6 +161,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
     let sparkline_style = collapse_sparkline_style(raw.sparkline_styles, &mut errors);
+    let runs_dir = collapse_runs_dir(raw.runs_dirs, &mut errors);
 
     // Warnings ride alongside: lower each recorded deprecated-key occurrence, add the
     // empty-workflow nudges, then the sandbox-widening warnings. On the first-`Err`
@@ -191,6 +192,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
             sparkline_style,
+            runs_dir,
         })
     } else {
         None
@@ -259,6 +261,30 @@ fn collapse_sparkline_style(
         errors.push(Finding {
             file: first.file.clone(),
             error: ConfigError::DuplicateSparklineStyle {
+                first_line: first.item.line,
+                second_line: second.item.line,
+            },
+        });
+    }
+    Some(first.item)
+}
+
+/// Collapse the encountered top-level `runs_dir` directives into the single
+/// process-global setting, mirroring [`collapse_sparkline_style`]: none ⇒ `None`,
+/// exactly one ⇒ that setting, two or more ⇒ a hard
+/// [`ConfigError::DuplicateRunsDir`] naming the first two source lines. The run root
+/// is a single global choice, so a second directive — in the same file or via an
+/// `include` — is a mistake, not a silent override.
+fn collapse_runs_dir(
+    dirs: Vec<Located<RunsDirSetting>>,
+    errors: &mut Vec<Finding>,
+) -> Option<RunsDirSetting> {
+    let mut iter = dirs.into_iter();
+    let first = iter.next()?;
+    if let Some(second) = iter.next() {
+        errors.push(Finding {
+            file: first.file.clone(),
+            error: ConfigError::DuplicateRunsDir {
                 first_line: first.item.line,
                 second_line: second.item.line,
             },
@@ -2350,6 +2376,84 @@ mod tests {
     fn unknown_sparkline_style_token_parses_opaquely() {
         let cfg = load("sparkline_style fancy\n").unwrap();
         assert_eq!(cfg.sparkline_style.unwrap().value, "fancy");
+    }
+
+    // ---- runs_dir: the process-global run-root directive ---------------------------
+
+    /// The `runs_dir` path is stored on `Config.runs_dir == Some({ value, line })`
+    /// carrying the path verbatim and the directive's source line; an omitted
+    /// directive leaves it `None` (the app resolves the home default).
+    #[test]
+    fn runs_dir_stores_the_path_and_line() {
+        let cfg = load("runs_dir \"/var/lib/afkd/runs\"\n").unwrap();
+        let sel = cfg.runs_dir.expect("the directive is stored as Some");
+        assert_eq!(sel.value, "/var/lib/afkd/runs");
+        assert_eq!(sel.line, 1, "the directive is on line 1");
+        // A directive below other content carries its actual line.
+        let cfg = load("workflow w { break }\nruns_dir \"/runs\"\n").unwrap();
+        assert_eq!(cfg.runs_dir.unwrap().line, 2);
+        // Omitted ⇒ None.
+        assert!(load("workflow w { break }\n").unwrap().runs_dir.is_none());
+    }
+
+    /// The value may be written bare or quoted — both spellings parse to the same
+    /// stored path, like every other top-level scalar directive.
+    #[test]
+    fn runs_dir_accepts_bare_or_quoted() {
+        let bare = load("runs_dir /srv/runs\n").unwrap();
+        let quoted = load("runs_dir \"/srv/runs\"\n").unwrap();
+        assert_eq!(bare.runs_dir.unwrap().value, "/srv/runs");
+        assert_eq!(quoted.runs_dir.unwrap().value, "/srv/runs");
+    }
+
+    /// A bare `runs_dir` with no value (newline/EOF) is the same `UnexpectedTopLevel`
+    /// grammar fault as a valueless `sparkline_style`, so no empty-value item reaches
+    /// the app.
+    #[test]
+    fn missing_runs_dir_value_is_rejected() {
+        for src in ["runs_dir\n", "runs_dir"] {
+            let err = load(src).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::UnexpectedTopLevel { ref word, .. } if word == "runs_dir"),
+                "expected UnexpectedTopLevel for {src:?}, got {err:?}"
+            );
+        }
+    }
+
+    /// Two directives — in one file, or one pulled in via an `include` — are a hard
+    /// `DuplicateRunsDir` naming the two source lines, not a silent override.
+    #[test]
+    fn duplicate_runs_dir_is_rejected() {
+        let err = load("runs_dir /a\nruns_dir /b\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateRunsDir {
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 2);
+            }
+            other => panic!("expected DuplicateRunsDir, got {other:?}"),
+        }
+        // The duplicate spans files: one in the root, one in an included file.
+        let loader = MemoryLoader::new()
+            .with("afkd.conf", "runs_dir /a\ninclude \"more.conf\"\n")
+            .with("more.conf", "runs_dir /b\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateRunsDir { .. }));
+    }
+
+    /// The value is const-substituted like a `work_dir`, so an `@{HOME}` reference is
+    /// resolved (not left literal) before the app anchors runs on it — the ordering
+    /// pin (substitution runs pre-collapse on the `RawConfig`).
+    #[test]
+    fn runs_dir_substitutes_const_references() {
+        let cfg = load("const HOME \"/home/x\"\nruns_dir \"@{HOME}/runs\"\n").unwrap();
+        assert_eq!(cfg.runs_dir.unwrap().value, "/home/x/runs");
     }
 
     // --- the collecting `validate` surface (`load_collecting`) ------------------

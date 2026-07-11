@@ -503,6 +503,21 @@ pub enum ConfigError {
         second_line: usize,
     },
 
+    /// The process-global top-level `runs_dir` directive was declared more than
+    /// once (in one file or across an `include`). A hard error rather than a silent
+    /// override — the run root is a single global choice — mirroring
+    /// [`Self::DuplicateSparklineStyle`].
+    #[error(
+        "duplicate runs_dir directive: first at line {first_line}, \
+         repeated at line {second_line}"
+    )]
+    DuplicateRunsDir {
+        /// Line of the first (kept) directive.
+        first_line: usize,
+        /// Line of the repeated directive.
+        second_line: usize,
+    },
+
     /// A top-level `sparkline_style` directive named a token no glyph style serves
     /// (e.g. `sparkline_style fancy`, or a mis-cased `Block`). Raised by the wiring
     /// layer (which owns the token↔style mapping), not the grammar: the config
@@ -802,6 +817,9 @@ impl ConfigError {
             | ConfigError::DuplicateSparklineStyle {
                 second_line: line, ..
             }
+            | ConfigError::DuplicateRunsDir {
+                second_line: line, ..
+            }
             | ConfigError::InvalidSparklineStyle { line, .. }
             | ConfigError::InvalidSetting { line, .. }
             | ConfigError::MissingRequiredBlock { line, .. }
@@ -957,6 +975,10 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!("sparkline_style set twice (lines {first_line} and {second_line})"),
+            ConfigError::DuplicateRunsDir {
+                first_line,
+                second_line,
+            } => format!("runs_dir set twice (lines {first_line} and {second_line})"),
             ConfigError::InvalidSparklineStyle { value, .. } => {
                 format!("unknown sparkline_style `{value}`")
             }
@@ -1100,6 +1122,7 @@ impl ConfigError {
             }
             ConfigError::UnclosedGuardParen { .. } => "add the matching `)`".to_string(),
             ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
+            ConfigError::DuplicateRunsDir { .. } => "keep one".to_string(),
             ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
@@ -1425,6 +1448,10 @@ mod tests {
             ConfigError::GuardBagInCompound { line: 1 },
             ConfigError::UnclosedGuardParen { line: 1 },
             ConfigError::DuplicateSparklineStyle {
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::DuplicateRunsDir {
                 first_line: 1,
                 second_line: 2,
             },

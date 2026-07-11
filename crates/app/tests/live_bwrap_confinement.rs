@@ -222,6 +222,82 @@ fn confined_process_execs_and_filesystem_is_enforced() {
     );
 }
 
+/// ADR-0050, live — the **relocated scratch dir grant**. A confined
+/// `run_cmd` now writes its `run.log` / scratch under the central `runs_dir`, which
+/// lives **outside** the bound `working_dir`. The command runner grants that per-run
+/// scratch dir read-write (as `RunContext::scratch_dir` → a `granted_dir`), so a
+/// confined run must be able to write into it — while a sibling dir that was *not*
+/// granted stays invisible. This drives the exact grant the runner composes (cwd RW
+/// structurally, scratch dir granted RW, everything else denied).
+#[test]
+fn confined_run_can_write_its_scratch_dir_outside_the_working_dir() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    // The per-run scratch dir, a sibling of the working dir (never inside it) — the
+    // relocated-runs layout. Granted read-write, exactly as the runner grants
+    // `ctx.scratch_dir`.
+    let scratch = tempfile::TempDir::new().expect("scratch dir");
+    // A sibling of the scratch dir that is NOT granted — a write here must be denied.
+    let ungranted = tempfile::TempDir::new().expect("ungranted dir");
+
+    let stack = stack_of(vec![
+        ("network", scalar("none")),
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+    ]);
+
+    let script = format!(
+        r#"
+        echo EXEC-OK
+        # The scratch dir (outside the working dir) is granted RW: writing its run.log
+        # must succeed.
+        ( echo trace > '{scratch}/run.log' ) 2>/dev/null && echo SCRATCH-OK || echo SCRATCH-FAIL
+        # A sibling that was not granted must be invisible/unwritable.
+        ( echo nope > '{ungranted}/leak.txt' ) 2>/dev/null && echo OUTSIDE-LEAK || echo OUTSIDE-DENIED
+        "#,
+        scratch = scratch.path().display(),
+        ungranted = ungranted.path().display(),
+    );
+
+    // Compose the spawn exactly as the command runner does: cwd = working dir, the
+    // scratch dir granted read-write (the ADR-0050 grant under test).
+    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let spec = SpawnSpec::new("/bin/sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(work.path())
+        .granted_dirs(vec![scratch.path().to_path_buf()])
+        .stdio(SpawnStdio::PipedCapture);
+    let output = groups
+        .output_tracked("live-scratch", &spec, &stack)
+        .expect("the confined child execs");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    assert!(
+        stdout.contains("SCRATCH-OK"),
+        "the granted scratch dir (outside work_dir) must be writable — the run's \
+         `run.log`/scratch lives there under `runs_dir`: {stdout}"
+    );
+    assert!(
+        stdout.contains("OUTSIDE-DENIED"),
+        "an un-granted sibling of the scratch dir must stay unwritable: {stdout}"
+    );
+
+    // The write really landed in the host scratch dir (the grant was effective).
+    assert_eq!(
+        std::fs::read_to_string(scratch.path().join("run.log"))
+            .expect("run.log written on the host")
+            .trim_end(),
+        "trace"
+    );
+    assert!(
+        !ungranted.path().join("leak.txt").exists(),
+        "the un-granted dir must not have been written on the host"
+    );
+}
+
 /// Make a tiny git repo with one commit on `main`; return its temp dir.
 fn init_repo() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("repo dir");

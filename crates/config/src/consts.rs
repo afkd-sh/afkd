@@ -587,6 +587,15 @@ fn substitute_tree(
         let file = sb.file.clone();
         walk_settings(&mut sb.policy, resolver, names, &file, errors);
     }
+    // The process-global `runs_dir` path (a single-value slot), substituted like a
+    // service `work_dir` so `@{HOME}/runs` resolves before validate collapses it.
+    for rd in &mut raw.runs_dirs {
+        let site = Site {
+            file: rd.file.clone(),
+            line: rd.item.line,
+        };
+        subst_scalar(&mut rd.item.value, resolver, names, &site, errors);
+    }
 }
 
 /// Recurse a settings tree, substituting every entry's value and descending into

@@ -188,11 +188,15 @@ config-side reuse, and let the shell do shell things.
 | `include "file"`          | splice another config file (relative to the includer)   |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
 | `sparkline_style <style>` | process-wide: the dashboard sparkline glyphs            |
+| `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
 
-`sparkline_style` is the **only** process-wide setting. It takes one bare word:
-`block` (the default, a Block Elements ramp), `braille` (higher resolution, needs
-good font coverage), or `ascii` (the fallback). Declaring it twice, anywhere in the
-include tree, is an error.
+`sparkline_style` and `runs_dir` are the process-wide settings. `sparkline_style`
+takes one bare word: `block` (the default, a Block Elements ramp), `braille` (higher
+resolution, needs good font coverage), or `ascii` (the fallback). `runs_dir` takes a
+path (bare or quoted, with `@{HOME}` expansion) naming the central root every
+service's `<service>/<run-name>/` run tree — its `run.log` and scratch — is written
+under; it defaults to `<afkd-home>/.afkd/runs`. Declaring either twice, anywhere in
+the include tree, is an error.
 
 ### `service`
 

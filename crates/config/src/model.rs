@@ -34,6 +34,13 @@ pub struct Config {
     /// TUI layer (`tui` depends on `config`, not the reverse). The wiring layer
     /// resolves this token to a style and faults on an unrecognized one.
     pub sparkline_style: Option<SparklineStyleSetting>,
+    /// The process-global root under which every service's run tree lives,
+    /// declared by the top-level `runs_dir <path>` directive; `None` (the
+    /// default) when omitted, in which case the app anchors runs on the afkd
+    /// home's `.afkd/runs`. The value is a raw path (bare or quoted), stored with
+    /// its source line and const-substituted (`@{HOME}`) like a `work_dir`; the
+    /// app resolves it to each service's `<runs_dir>/<service>` scratch root.
+    pub runs_dir: Option<RunsDirSetting>,
 }
 
 /// A parsed top-level `sparkline_style` directive: the raw style token as written
@@ -46,6 +53,18 @@ pub struct SparklineStyleSetting {
     /// unrecognized word the wiring layer rejects).
     pub value: String,
     /// Source line of the directive (for the invalid-value diagnostic).
+    pub line: usize,
+}
+
+/// A parsed top-level `runs_dir` directive: the raw path as written and its
+/// source line. The path is stored verbatim (bare or quoted) and const-substituted
+/// (`@{HOME}`) by the post-merge pass, exactly like a service `work_dir`; the app
+/// resolves it to each service's run-tree anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunsDirSetting {
+    /// The run-root path exactly as written (post-substitution once lowered).
+    pub value: String,
+    /// Source line of the directive (for the duplicate diagnostic).
     pub line: usize,
 }
 

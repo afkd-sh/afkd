@@ -64,6 +64,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "include",
             "const",
             "sparkline_style",
+            "runs_dir",
         ],
     ),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`, plus the two deprecated

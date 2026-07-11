@@ -360,6 +360,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UnclosedGuardParen { .. } => "UnclosedGuardParen",
         ConfigError::InvalidSetting { .. } => "InvalidSetting",
         ConfigError::DuplicateSparklineStyle { .. } => "DuplicateSparklineStyle",
+        ConfigError::DuplicateRunsDir { .. } => "DuplicateRunsDir",
         ConfigError::InvalidSparklineStyle { .. } => "InvalidSparklineStyle",
         ConfigError::MissingRequiredBlock { .. } => "MissingRequiredBlock",
         ConfigError::EmptySandbox { .. } => "EmptySandbox",

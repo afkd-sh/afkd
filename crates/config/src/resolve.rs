@@ -469,6 +469,10 @@ fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             file: file.to_path_buf(),
             item: sel,
         }),
+        Item::RunsDir(sel) => raw.runs_dirs.push(Located {
+            file: file.to_path_buf(),
+            item: sel,
+        }),
         Item::Const(c) => raw.consts.push(Located {
             file: file.to_path_buf(),
             item: c,

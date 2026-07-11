@@ -100,6 +100,19 @@ fn first_word(cmd: &str) -> &str {
     cmd.split_whitespace().next().unwrap_or("")
 }
 
+/// The structural dirs a `run_cmd`/detached spawn is granted read-write: the run's
+/// own scratch dir (ADR-0050 — its `run.log`/scratch now live under the central
+/// `runs_dir`, outside the bound `working_dir`, so a confined run needs it granted
+/// explicitly) plus any worktree backing-store dirs (ADR-0015 §5/§6). Mirrors the
+/// worker path's grant (`interp.rs`). Outside a worktree body the store is empty, so
+/// only the scratch dir is added. The chokepoint forces every granted dir read-write
+/// (`afkd_sandbox::force_structural_dirs`), and unconfined runs ignore the set.
+fn granted_dirs(ctx: &RunContext) -> Vec<std::path::PathBuf> {
+    let mut granted = vec![ctx.scratch_dir.clone()];
+    granted.extend(ctx.backing_store.read_write.iter().cloned());
+    granted
+}
+
 impl CommandRunner for ShellCommandRunner {
     fn run(&self, cmd: &str, ctx: &RunContext) -> CommandStatus {
         // The interpreter passes the command line through unchanged; we run the
@@ -111,16 +124,20 @@ impl CommandRunner for ShellCommandRunner {
         // `[name]` label on every line so concurrent services' output is
         // attributable; stdin stays inherited, so the only change from the old
         // inherited-stdio path is how output is presented.
-        // Inside a worktree body the run carries the copy's backing store
-        // (ADR-0015 §5/§6): grant its dirs read-write so a `run_cmd` git
-        // `add`/`commit` can reach the store, with the adapter's read-only
-        // carve-outs forced back to read-only. Outside a worktree body the store is
-        // empty and these add nothing.
+        // Grant the per-run scratch dir read-write (ADR-0050): the run's
+        // `run.log` / scratch live under the central `runs_dir`, which — unlike the
+        // old in-`work_dir` anchor — is not bound by `current_dir`, so a confined
+        // `run_cmd` needs it granted explicitly to reach its own run dir (the worker
+        // path already grants it). Inside a worktree body the run also carries the
+        // copy's backing store (ADR-0015 §5/§6): grant its dirs read-write so a
+        // `run_cmd` git `add`/`commit` can reach the store, with the adapter's
+        // read-only carve-outs forced back to read-only. Outside a worktree body the
+        // store is empty and only the scratch dir is added.
         let spec = SpawnSpec::new("/bin/sh")
             .arg("-c")
             .arg(cmd)
             .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.clone())
+            .granted_dirs(granted_dirs(ctx))
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
             .stdio(SpawnStdio::PipedStreaming);
@@ -260,7 +277,7 @@ impl CommandRunner for ShellCommandRunner {
             .arg("-c")
             .arg(cmd)
             .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.clone())
+            .granted_dirs(granted_dirs(ctx))
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
             .stdio(SpawnStdio::Inherit);
@@ -635,6 +652,46 @@ mod tests {
             mode("/repo/.git/config"),
             Some(afkd_sandbox::FsMode::ReadOnly),
             "config carve-out forced read-only: {fs:?}"
+        );
+    }
+
+    #[test]
+    fn run_cmd_grants_the_scratch_dir_read_write() {
+        use std::path::PathBuf;
+
+        // ADR-0050: the per-run scratch dir (`run.log`/scratch) now lives under the
+        // central `runs_dir`, outside the bound `working_dir`, so a confined `run_cmd`
+        // must have it granted read-write or it silently can't write its own run dir.
+        let dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
+        impl Confiner for Recorder {
+            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(policy.clone());
+                Ok(LaunchPlan::identity())
+            }
+        }
+        let process_groups =
+            ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
+        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
+
+        // A scratch dir that lives *outside* the working dir — the relocated-runs case.
+        let scratch = PathBuf::from("/central/runs/svc/run-1");
+        let mut ctx = RunContext::new(dir.path(), &scratch, RunToken::new("run-c"));
+        ctx.sandbox = sandboxed_stack();
+        assert!(runner.run("true", &ctx).succeeded());
+
+        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(recorded.len(), 1);
+        let fs = &recorded[0].fs;
+        let mode = fs.iter().find(|(p, _)| p == &scratch).map(|(_, m)| *m);
+        assert_eq!(
+            mode,
+            Some(afkd_sandbox::FsMode::ReadWrite),
+            "the per-run scratch dir is granted read-write: {fs:?}"
         );
     }
 

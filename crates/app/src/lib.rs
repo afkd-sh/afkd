@@ -126,12 +126,16 @@ pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 /// the spelling lives in one place rather than being repeated inline.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
 
-/// The relative per-run scratch subdir under the service **root** (ADR-0050 §2/§6b):
-/// the persistent `<root>/.afkd/runs/<service-name>/` anchor each fire's per-run dir
-/// (which holds its `run.log`) is created beneath — a named peer of
-/// `.afkd/worktrees/` (`WORKTREE_DIR`, ADR-0019), covered by the same `.afkd/` ignore
-/// line. Replaces the old ephemeral `temp_dir()/afkd/<service>` anchor so a finished
-/// run's workspace and transcript survive on disk.
+/// The `.afkd/runs` leaf appended to the *default* runs anchor (ADR-0050 §2/§6b): the
+/// persistent `<anchor>/.afkd/runs/<service-name>/` under which each fire's per-run dir
+/// (which holds its `run.log`) is created. The default anchor is the afkd home (so runs
+/// collect under `<home>/.afkd/runs/` rather than scattering across each service's
+/// `work_dir`); a top-level `runs_dir` directive overrides the whole base wholesale
+/// (used verbatim, without this leaf) — see [`runs_base`]. In the default case
+/// `.afkd/runs` is a named peer of `.afkd/worktrees/` (`WORKTREE_DIR`, ADR-0019),
+/// covered by the same `.afkd/` ignore line. Replaces the old ephemeral
+/// `temp_dir()/afkd/<service>` anchor so a finished run's workspace and transcript
+/// survive on disk.
 const RUNS_SUBDIR: &str = ".afkd/runs";
 
 /// The built-in interval trigger's kind (registered against
@@ -363,7 +367,7 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // credential-less `trigger trello { }`) surfaces. Each service is independent, so
     // one bad trigger does not mask another.
     for service in &config.services {
-        match build_service_trigger(&providers, service, &process_groups) {
+        match build_service_trigger(&providers, config, service, &process_groups) {
             // Stamp each trigger warning with the root config `path` (the factory left
             // `file` empty), exactly as the worker warnings are stamped above, so a
             // `monthly` overshoot renders a usable `path:line` (ADR-0048).
@@ -395,6 +399,7 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
 /// never-emitting context.
 fn build_service_trigger(
     providers: &ProviderRegistry,
+    config: &Config,
     service: &Service,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<Vec<ConfigWarning>, ConfigError> {
@@ -409,7 +414,7 @@ fn build_service_trigger(
         })?;
     let ctx = ServiceCtx {
         root: service.root.clone(),
-        scratch_root: scratch_root(service),
+        scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
         sink: SupervisedService::stdio_sink(),
         report: afkd_engine::report::ReportHandle::noop(),
@@ -1588,7 +1593,7 @@ fn build_service(
 
     let ctx = ServiceCtx {
         root: service.root.clone(),
-        scratch_root: scratch_root(service),
+        scratch_root: scratch_root(config, service),
         service_name: service.name.clone(),
         sink: Arc::clone(&sink),
         report,
@@ -1755,7 +1760,7 @@ fn build_service(
     // an `in_sandbox` scope inside a lifecycle body pushes its policy per the §2 rule.
     let lifecycle_base = RunContext::new(
         service.root.clone(),
-        scratch_root(service),
+        scratch_root(config, service),
         RunToken::new(format!("{}-lifecycle", service.name)),
     );
 
@@ -1829,14 +1834,36 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
     }
 }
 
-/// The per-service scratch root (the per-run/per-attempt subdir is created
-/// beneath it): `<root>/.afkd/runs/<service>` (ADR-0050 §2/§6b). Anchored on the
-/// service's declared `root` (`work_dir`) — **not** the disposable per-run worktree
-/// copy (§2) — so a finished run's scratch dir — `run.log` included — persists on
-/// disk to be inspected, and the per-service segment keeps two services sharing a
-/// `root` from colliding on an identical run name (§6b).
-fn scratch_root(service: &Service) -> std::path::PathBuf {
-    service.root.join(RUNS_SUBDIR).join(&service.name)
+/// The central base every service's run tree hangs under, before the per-service
+/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`home_dir()`) lives in
+/// [`scratch_root`], so this stays deterministically testable:
+/// 1. An explicit `runs_dir "<path>"` directive wins, used **verbatim** (already
+///    const-substituted, so `@{HOME}` is resolved) — every service's runs relocate
+///    wholesale under it.
+/// 2. Otherwise the afkd `home` anchor's `.afkd/runs` (the default): runs collect
+///    under one central `<home>/.afkd/runs/` instead of scattering across each
+///    service's `work_dir`.
+/// 3. With **no** home anchor (an explicit `[PATH]` config with `$HOME`/`$AFKD_HOME`
+///    unset — never hit on the default-config path, which faults `HomeUnset` first),
+///    fall back to the legacy `service_root/.afkd/runs` so runs stay functional.
+fn runs_base(config: &Config, home: Option<&Path>, service_root: &Path) -> PathBuf {
+    if let Some(setting) = &config.runs_dir {
+        PathBuf::from(&setting.value)
+    } else if let Some(home) = home {
+        home.join(RUNS_SUBDIR)
+    } else {
+        service_root.join(RUNS_SUBDIR)
+    }
+}
+
+/// The per-service scratch root (the per-run/per-attempt subdir is created beneath
+/// it): `<runs-base>/<service>` (ADR-0050 §2/§6b), where the base is the central,
+/// configurable [`runs_base`] — **not** the disposable per-run worktree copy (§2) —
+/// so a finished run's scratch dir — `run.log` included — persists on disk to be
+/// inspected, and the per-service segment keeps two services sharing a base from
+/// colliding on an identical run name (§6b).
+fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
+    runs_base(config, home_dir().as_deref(), &service.root).join(&service.name)
 }
 
 /// Assemble the skill-preparation config the engine resolves/stages/grants an
@@ -3039,28 +3066,60 @@ mod tests {
         );
     }
 
-    /// ADR-0050 §2/§6b: the per-service scratch anchor is the persistent
-    /// `<root>/.afkd/runs/<service>` (not `temp_dir()`), and two services sharing a
-    /// `root` get **distinct** `runs/<service>/` parents — the structural cross-service
-    /// isolation that keeps them from colliding on an identical run name.
+    /// ADR-0050 §2/§6b: with **no** `runs_dir` directive, [`runs_base`] anchors
+    /// on the afkd `home`'s `.afkd/runs`, so a service resolves to
+    /// `<home>/.afkd/runs/<service>` — the central default, not the service `work_dir`.
+    /// Pure over an explicit `home`, so no env is touched.
     #[test]
-    fn scratch_root_is_under_root_dot_afkd_runs_and_is_per_service() {
+    fn runs_base_defaults_to_home_dot_afkd_runs() {
+        let config = load_src("service alpha {\n  work_dir \"/srv/shared\"\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
+        let home = std::path::Path::new("/home/u");
+        let base = runs_base(&config, Some(home), &config.services[0].root);
+        assert_eq!(
+            base.join(&config.services[0].name),
+            std::path::Path::new("/home/u/.afkd/runs/alpha")
+        );
+    }
+
+    /// With no `runs_dir` **and** no home anchor (an explicit `[PATH]`
+    /// config with `$HOME`/`$AFKD_HOME` unset), [`runs_base`] falls back to the legacy
+    /// `service_root/.afkd/runs` so runs stay functional.
+    #[test]
+    fn runs_base_falls_back_to_service_root_without_home() {
+        let config = load_src("service alpha {\n  work_dir \"/srv/shared\"\n  trigger none\n  run { run_cmd \"true\" }\n}\n");
+        let base = runs_base(&config, None, &config.services[0].root);
+        assert_eq!(base, std::path::Path::new("/srv/shared/.afkd/runs"));
+    }
+
+    /// ADR-0050 §2/§6b: a `runs_dir "<path>"` directive relocates **every**
+    /// service's run tree wholesale under `<path>` (the value used verbatim, no
+    /// `.afkd/runs` leaf), and two services sharing a `work_dir` get **distinct**
+    /// `<path>/<service>/` parents — the structural cross-service isolation that keeps
+    /// them from colliding on an identical run name. The explicit base beats the home
+    /// anchor, so the passed `home` is irrelevant.
+    #[test]
+    fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
-            "service alpha {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n\
+            "runs_dir \"/central\"\n\
+             service alpha {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n\
              service beta {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n",
         );
+        let home = std::path::Path::new("/home/ignored");
         let alpha = &config.services[0];
         let beta = &config.services[1];
         assert_eq!(
-            scratch_root(alpha),
-            std::path::Path::new("/srv/shared/.afkd/runs/alpha")
+            runs_base(&config, Some(home), &alpha.root).join(&alpha.name),
+            std::path::Path::new("/central/alpha")
         );
         assert_eq!(
-            scratch_root(beta),
-            std::path::Path::new("/srv/shared/.afkd/runs/beta")
+            runs_base(&config, Some(home), &beta.root).join(&beta.name),
+            std::path::Path::new("/central/beta")
         );
-        // Same root, distinct per-service parents (§6b structural isolation).
-        assert_ne!(scratch_root(alpha), scratch_root(beta));
+        // Same base, distinct per-service parents (§6b structural isolation).
+        assert_ne!(
+            runs_base(&config, Some(home), &alpha.root).join(&alpha.name),
+            runs_base(&config, Some(home), &beta.root).join(&beta.name)
+        );
     }
 
     /// `spark_style` resolves each configured token to its style, defaults to
