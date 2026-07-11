@@ -976,6 +976,87 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
         .stdout(predicate::str::contains("✗ not ready"));
 }
 
+/// A controlled home whose config declares a `claude` agent naming the `tg` skill,
+/// but with **no** skill planted — the caller plants `tg` in whichever tier is under
+/// test (`skills` override or `skills_system` system) via [`plant_tg_skill`]. Rooted
+/// at the home so the skill resolves from `<home>/.afkd/<tier>/tg/`.
+fn home_declaring_tg_skill() -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"
+            agent a {{ worker claude {{ skills tg }} }}
+            service s {{
+              root "{root}"
+              trigger interval {{ }}
+              on_trigger {{ run_agent a {{ prompt "x" }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write default config");
+    home
+}
+
+/// Plant a skill `tg` under `<home>/.afkd/<tier>/tg/` declaring
+/// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
+/// written — `doctor` reads the declaration, no `.py` is needed. `tier` is the
+/// leaf `skills` (override, root 2) or `skills_system` (system, root 3).
+fn plant_tg_skill(home: &TempDir, tier: &str, exe: &str) {
+    let skill = home.path().join(".afkd").join(tier).join("tg");
+    std::fs::create_dir_all(&skill).expect("mk skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: tg\nrequires-executables: [{exe}]\n---\n"),
+    )
+    .expect("write SKILL.md");
+}
+
+#[test]
+fn doctor_resolves_a_skill_from_the_system_tier() {
+    // ADR-0062 §3 through the WHOLE binary: a skill planted ONLY in the system tier
+    // (`~/.afkd/skills_system`, search root 3) is resolved by `doctor` and its
+    // declared `python3` probed — proving root 3 is searched end-to-end. With both
+    // `claude` and `python3` stubbed the host is ready (exit 0).
+    let home = home_declaring_tg_skill();
+    plant_tg_skill(&home, "skills_system", "python3");
+    let bin = bin_dir_with_stubs(&["claude", "python3"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("python3"))
+        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+}
+
+#[test]
+fn doctor_override_tier_shadows_the_system_tier() {
+    // ADR-0062 §3 precedence through the binary: the SAME skill name in both tiers —
+    // system `tg` requires `python3`, override `tg` requires `git` — resolves from the
+    // OVERRIDE tier (root 2 beats root 3), so `doctor` probes `git`, NOT `python3`.
+    // A PATH holding `claude` + `git` (no `python3`) is therefore ready (exit 0);
+    // were the system copy resolved instead, the missing `python3` would fail it.
+    let home = home_declaring_tg_skill();
+    plant_tg_skill(&home, "skills_system", "python3");
+    plant_tg_skill(&home, "skills", "git");
+    let bin = bin_dir_with_stubs(&["claude", "git"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("afkd.conf: valid"))
+        .stdout(predicate::str::contains("git"))
+        .stdout(predicate::str::contains("python3").not())
+        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+}
+
 #[test]
 fn doctor_invalid_config_exits_1_without_probing() {
     // An invalid config short-circuits to the aligned findings card (exit 1) and is
@@ -1634,15 +1715,20 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
 
 #[test]
 fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
-    // ADR-0020 §3/§4: `afkd -i` against a temp `$HOME` with no pre-existing `~/.afkd`
-    // seeds the embedded config template and the bundled skill BEFORE loading (and
-    // before the TUI is ever entered). We pin HOME at a fresh temp dir (never the
-    // developer's real `$HOME`) and give no `[PATH]`, so the run bootstraps, then loads
-    // the just-seeded default config. We spawn it, wait for the files to appear, then
-    // kill it (deterministic; the seeding precedes any TUI/raw-mode attach).
+    // ADR-0020 §3/§4, ADR-0062 §3: `afkd -i` against a temp `$HOME` with no
+    // pre-existing `~/.afkd` seeds the embedded config template and reconciles the
+    // bundled skill into the SYSTEM tier BEFORE loading (and before the TUI is ever
+    // entered). We pin HOME at a fresh temp dir (never the developer's real `$HOME`)
+    // and give no `[PATH]`, so the run bootstraps, then loads the just-seeded default
+    // config. We spawn it, wait for the files to appear, then kill it (deterministic;
+    // the seeding precedes any TUI/raw-mode attach).
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
-    let skill = home.path().join(".afkd").join("skills").join("trello");
+    let skill = home
+        .path()
+        .join(".afkd")
+        .join("skills_system")
+        .join("trello");
     let helper = skill.join("post_comment.py");
     let reader = skill.join("list_comments.py");
     assert!(!conf.exists(), "the home starts fresh (no config)");
@@ -1695,10 +1781,15 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
     // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, `afkd -i`
     // (no `[PATH]`) bootstraps `<AFKD_HOME>/.afkd/...` then loads the seeded
     // default. We spawn, poll for the seeded files, then kill it (the seeding precedes
-    // any TUI attach). Output is nulled; we assert only on the on-disk seed.
+    // any TUI attach). Output is nulled; we assert only on the on-disk seed. The
+    // bundled skill is reconciled into the SYSTEM tier (ADR-0062 §3).
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
-    let skill = home.path().join(".afkd").join("skills").join("trello");
+    let skill = home
+        .path()
+        .join(".afkd")
+        .join("skills_system")
+        .join("trello");
     let helper = skill.join("post_comment.py");
     let reader = skill.join("list_comments.py");
     assert!(!conf.exists(), "the home starts fresh (no config)");

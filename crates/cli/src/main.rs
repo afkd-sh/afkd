@@ -221,7 +221,8 @@ fn run_mode(
     interactive: bool,
     format: afkd_app::LogFormat,
 ) -> Result<Outcome> {
-    // ADR-0020 §3: seed `~/.afkd/` (config template + bundled skills) BEFORE
+    // ADR-0020 §3 / ADR-0062 §3: seed `~/.afkd/` (config template + reconcile the
+    // afkd-owned system-skills tier) BEFORE
     // resolving/loading — the run only (validate/doctor are read-only diagnostics and
     // do NOT bootstrap). It runs unconditionally, even when an explicit `[PATH]` is
     // given: the bootstrap fills the home regardless of which file the run then loads.

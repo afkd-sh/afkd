@@ -67,7 +67,7 @@ pub use paths::{default_config_path, installed_binary_path, DefaultConfigPathErr
 // callers (`skill_prep_for`) and `mod tests` keep naming these three by bare name.
 // `CONFIG_FILENAME` is reached only from `paths` and `bootstrap`, so it is not
 // imported here.
-use paths::{home_dir, AFKD_HOME_SUBDIR, SKILLS_SUBDIR_LEAF};
+use paths::{home_dir, AFKD_HOME_SUBDIR, SKILLS_SUBDIR_LEAF, SKILLS_SYSTEM_SUBDIR_LEAF};
 
 mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
@@ -1871,16 +1871,21 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 /// precedence order) and the **`kind → staging-subdir` map** declared by each worker
 /// provider, injected into the interpreter the same way the sandbox registry is.
 ///
-/// The two roots are the ADR-0017 §5 spellings behind the call-site constants
-/// ([`PROJECT_SKILLS_SUBDIR`], [`SKILLS_SUBDIR_LEAF`]), resolved per service, in
-/// precedence order (a project-local skill of the same name shadows the user's):
+/// The three roots are the ADR-0017 §5 / ADR-0062 §3 spellings behind the call-site
+/// constants ([`PROJECT_SKILLS_SUBDIR`], [`SKILLS_SUBDIR_LEAF`],
+/// [`SKILLS_SYSTEM_SUBDIR_LEAF`]), resolved per service, in precedence order
+/// (project → override → system; an earlier root of the same name shadows a later):
 /// 1. `<service root>/.afkd/skills` — a project-local dir afkd *searches* (not
 ///    afkd-owned committed content — ADR-0019 §4).
-/// 2. `<home>/.afkd/skills` — the user's machine-local skills, where `<home>` is
-///    the [`home_dir`] anchor (`$AFKD_HOME` if set, else `$HOME`; ADR-0020 §9), now
-///    afkd-populated by the first-run bootstrap (ADR-0020 §3); the bundled skills
-///    reach the user here. Omitted if no home anchor is set, so resolution stays
-///    well-defined.
+/// 2. `<home>/.afkd/skills` — the user's **override** tier, machine-local, where
+///    `<home>` is the [`home_dir`] anchor (`$AFKD_HOME` if set, else `$HOME`;
+///    ADR-0020 §9). The bootstrap only ensures it exists; the user drops overrides
+///    here and they win over the system copy. Omitted if no home anchor is set.
+/// 3. `<home>/.afkd/skills_system` — the **afkd-owned** system tier (ADR-0062 §3):
+///    the bundled skills, reconciled to the binary's embed on every `run`
+///    (write-if-diff + prune + ownership marker). Lowest precedence, so an override
+///    in root 2 shadows the copy here; this is where the bundled skills reach the
+///    user. Home-anchored, so likewise omitted when no home anchor is set.
 ///
 /// The staging-subdir map reads each provider's standalone declaration (the
 /// ADR-0014 pattern): the claude provider declares a scratch-relative plugin dir
@@ -1893,7 +1898,12 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
     let mut roots: Vec<PathBuf> = vec![service.root.join(PROJECT_SKILLS_SUBDIR)];
     if let Some(home) = home_dir() {
-        roots.push(home.join(AFKD_HOME_SUBDIR).join(SKILLS_SUBDIR_LEAF));
+        let afkd_home = home.join(AFKD_HOME_SUBDIR);
+        // Root 2 (override) then root 3 (system): precedence project → override →
+        // system, so an override in `skills` shadows the reconciled `skills_system`
+        // copy (ADR-0062 §3). Both are home-anchored and omitted with no anchor.
+        roots.push(afkd_home.join(SKILLS_SUBDIR_LEAF));
+        roots.push(afkd_home.join(SKILLS_SYSTEM_SUBDIR_LEAF));
     }
     let mut staging_subdirs: HashMap<String, PathBuf> = HashMap::new();
     // The vendor providers' skill-staging declarations (ADR-0017 Revision §2): the
@@ -4005,11 +4015,11 @@ mod tests {
 
     #[test]
     fn skill_prep_resolves_a_bundled_skill_via_the_user_home_root() {
-        // ADR-0020 §6: with root 3 (exe-relative) gone, a bundled skill reaches the
-        // user through root 2 — `~/.afkd/skills` — which the first-run bootstrap
-        // populates. Drive the REAL `skill_prep_for` against a temp `$HOME` seeded
-        // with the real bundled `trello` tree under `~/.afkd/skills`, so this proves
-        // resolution finds it there (not beside the binary).
+        // ADR-0062 §3: the override tier `~/.afkd/skills` (root 2) resolves a skill
+        // planted there. Drive the REAL `skill_prep_for` against a temp `$HOME` with
+        // a `trello` tree under `~/.afkd/skills`, so this proves resolution finds an
+        // override there (not beside the binary). (Bootstrap no longer seeds root 2 —
+        // the bundled copy now lives in the system tier; see the `_system_tier` test.)
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let user_skill = tmp.path().join(".afkd").join("skills").join("trello");
@@ -4043,9 +4053,9 @@ mod tests {
     fn skill_prep_root_2_derives_from_afkd_home_when_set() {
         // ADR-0020 §9: root 2 (`<home>/.afkd/skills`) follows the `home_dir` anchor,
         // so when `$AFKD_HOME` is set it is `$AFKD_HOME/.afkd/skills` — the
-        // `$HOME`-less escape hatch reaches a bundled skill there. Seed the skill under
-        // an `$AFKD_HOME` temp dir, point `$HOME` at a DIFFERENT (unseeded) dir, and
-        // prove resolution finds it via the override.
+        // `$HOME`-less escape hatch reaches an override skill there. Plant the skill
+        // under an `$AFKD_HOME` temp dir, point `$HOME` at a DIFFERENT (unseeded) dir,
+        // and prove resolution finds it via the override tier.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let afkd_home = tempfile::tempdir().expect("tempdir");
         let other_home = tempfile::tempdir().expect("tempdir");
@@ -4113,6 +4123,63 @@ mod tests {
         assert_eq!(
             resolved[0].dir, project_skill,
             "project root (1) shadows the user root (2)"
+        );
+    }
+
+    #[test]
+    fn skill_prep_resolves_a_skill_from_the_system_tier() {
+        // ADR-0062 §3: a skill present ONLY in the system tier (`~/.afkd/skills_system`,
+        // root 3) resolves from there — proving root 3 is searched. Plant `tg` under
+        // the system tier and resolve it against a temp `$HOME` with nothing in the
+        // override tier.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sys_skill = tmp.path().join(".afkd").join("skills_system").join("tg");
+        std::fs::create_dir_all(&sys_skill).expect("seed system skill dir");
+        std::fs::write(sys_skill.join("SKILL.md"), "---\ndescription: d\n---\n").expect("write");
+
+        let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
+        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let prep = skill_prep_for(&cfg.services[0]);
+        let fs = afkd_system::RealFileSystem::new();
+        let resolved = prep.resolve(&["tg".into()], &fs);
+        restore_home(prior);
+
+        assert_eq!(
+            resolved.len(),
+            1,
+            "the system-tier skill resolves via root 3"
+        );
+        assert_eq!(resolved[0].dir, sys_skill);
+    }
+
+    #[test]
+    fn skill_prep_precedence_override_tier_shadows_system_tier() {
+        // ADR-0062 §3: an override in root 2 (`~/.afkd/skills`) always wins over the
+        // afkd-owned copy in root 3 (`~/.afkd/skills_system`). Plant the SAME skill
+        // name under both tiers and assert `skill_prep_for` resolves it from the
+        // OVERRIDE tier.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let afkd = tmp.path().join(".afkd");
+        let override_skill = afkd.join("skills").join("tg");
+        let system_skill = afkd.join("skills_system").join("tg");
+        for dir in [&override_skill, &system_skill] {
+            std::fs::create_dir_all(dir).expect("seed skill dir");
+            std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\n").expect("write");
+        }
+
+        let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
+        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let prep = skill_prep_for(&cfg.services[0]);
+        let fs = afkd_system::RealFileSystem::new();
+        let resolved = prep.resolve(&["tg".into()], &fs);
+        restore_home(prior);
+
+        assert_eq!(resolved.len(), 1, "the duplicated name resolves once");
+        assert_eq!(
+            resolved[0].dir, override_skill,
+            "the override tier (root 2) shadows the system tier (root 3)"
         );
     }
 
@@ -5114,42 +5181,92 @@ from . import helper
 
     use std::os::unix::fs::PermissionsExt;
 
-    /// The seeded `.afkd` paths beneath a bootstrapped home, for assertions.
-    fn afkd_paths(home: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    /// The seeded `.afkd` paths beneath a bootstrapped home, for assertions
+    /// (ADR-0062 §3: the override tier `skills/`, the afkd-owned system tier
+    /// `skills_system/`, and the marker at the system-tier root).
+    struct AfkdPaths {
+        afkd: PathBuf,
+        /// The user override tier `~/.afkd/skills` (only ensured to exist).
+        skills: PathBuf,
+        /// The afkd-owned system tier `~/.afkd/skills_system` (reconciled).
+        skills_system: PathBuf,
+        config: PathBuf,
+        /// The bundled `trello` skill under the SYSTEM tier (`skills_system/trello`).
+        sys_skill: PathBuf,
+        /// The ownership marker at the system-tier root.
+        marker: PathBuf,
+    }
+
+    fn afkd_paths(home: &Path) -> AfkdPaths {
         let afkd = home.join(".afkd");
         let skills = afkd.join("skills");
+        let skills_system = afkd.join("skills_system");
         let config = afkd.join("afkd.conf");
-        let skill = skills.join("trello");
-        (afkd, skills, config, skill)
+        let sys_skill = skills_system.join("trello");
+        let marker =
+            skills_system.join(".WARNING-afkd-will-override-all-changes-in-this-directory");
+        AfkdPaths {
+            afkd,
+            skills,
+            skills_system,
+            config,
+            sys_skill,
+            marker,
+        }
     }
 
     #[test]
-    fn bootstrap_into_fresh_home_seeds_tree_config_and_skill() {
-        // ADR-0020 §3: a fresh home gets the tree, the embedded config template, and
-        // every bundled skill written whole — with the helper script executable (§4).
+    fn bootstrap_into_fresh_home_seeds_tree_config_and_system_skills() {
+        // ADR-0062 §3: a fresh home gets the tree, the embedded config template, and
+        // the bundled skills reconciled into the SYSTEM tier — with the helper script
+        // executable (ADR-0020 §4), the marker dropped at the tier root, and the
+        // override tier (`skills/`) ensured-but-empty.
         let home = tempfile::TempDir::new().expect("tempdir");
         bootstrap_into(home.path()).expect("fresh bootstrap succeeds");
 
-        let (afkd, skills, config, skill) = afkd_paths(home.path());
-        assert!(afkd.is_dir(), "the ~/.afkd/ tree exists");
-        assert!(skills.is_dir(), "the ~/.afkd/skills/ tree exists");
+        let p = afkd_paths(home.path());
+        assert!(p.afkd.is_dir(), "the ~/.afkd/ tree exists");
+        assert!(
+            p.skills.is_dir(),
+            "the ~/.afkd/skills/ override tier exists"
+        );
+        assert!(
+            p.skills_system.is_dir(),
+            "the ~/.afkd/skills_system/ tier exists"
+        );
+        // The override tier is only ensured — never seeded — so it is empty.
+        assert_eq!(
+            std::fs::read_dir(&p.skills).expect("read skills/").count(),
+            0,
+            "the override tier is ensured-but-empty on a fresh home"
+        );
+        // The ownership marker is dropped at the system-tier root.
+        assert!(p.marker.is_file(), "the ownership marker was written");
 
         // The seeded config is the embedded template, and it parses + validates
         // (the same structural pass `validate` makes).
-        assert!(config.is_file(), "the config was seeded");
+        assert!(p.config.is_file(), "the config was seeded");
         assert_eq!(
-            std::fs::read_to_string(&config).expect("read config"),
+            std::fs::read_to_string(&p.config).expect("read config"),
             CONFIG_TEMPLATE,
             "the seeded config is the embedded template verbatim"
         );
-        validate(&config).expect("the seeded template validates");
+        validate(&p.config).expect("the seeded template validates");
 
-        // The bundled skill is written at directory granularity: its manifest and
-        // both helper scripts, with each helper carrying the executable bit (§4).
-        let manifest = skill.join("SKILL.md");
-        assert!(manifest.is_file(), "the skill manifest was seeded");
+        // Every bundled skill reaches the SYSTEM tier: assert on `trello`'s manifest
+        // and both helper scripts, each carrying the executable bit (§4).
+        for skill in bundled_skills() {
+            assert!(
+                p.skills_system
+                    .join(&skill.relpath)
+                    .join("SKILL.md")
+                    .is_file(),
+                "the {} skill was reconciled into the system tier",
+                skill.relpath.display()
+            );
+        }
         for helper_name in ["post_comment.py", "list_comments.py"] {
-            let helper = skill.join(helper_name);
+            let helper = p.sys_skill.join(helper_name);
             assert!(helper.is_file(), "the {helper_name} helper was seeded");
             let mode = std::fs::metadata(&helper)
                 .expect("helper metadata")
@@ -5163,16 +5280,97 @@ from . import helper
     }
 
     #[test]
-    fn bootstrap_into_is_idempotent() {
-        // ADR-0020 §3: a second bootstrap on the same home is a no-op and still Ok —
-        // every present file/dir is skipped, never re-written or errored on.
+    fn bootstrap_into_is_idempotent_and_rewrites_no_unchanged_system_file() {
+        // ADR-0062 §3: a second bootstrap on an unchanged binary is a no-op — the
+        // config/override tier are untouched and write-if-diff rewrites NO identical
+        // system file (proven by an unchanged mtime on `trello/SKILL.md`).
         let home = tempfile::TempDir::new().expect("tempdir");
         bootstrap_into(home.path()).expect("first bootstrap");
+
+        let p = afkd_paths(home.path());
+        let manifest = p.sys_skill.join("SKILL.md");
+        let mtime_before = std::fs::metadata(&manifest)
+            .expect("manifest metadata")
+            .modified()
+            .expect("mtime");
+
         bootstrap_into(home.path()).expect("second bootstrap is a no-op");
 
-        let (_afkd, _skills, config, skill) = afkd_paths(home.path());
-        assert!(config.is_file());
-        assert!(skill.join("SKILL.md").is_file());
+        assert!(p.config.is_file());
+        assert!(manifest.is_file());
+        let mtime_after = std::fs::metadata(&manifest)
+            .expect("manifest metadata")
+            .modified()
+            .expect("mtime");
+        assert_eq!(
+            mtime_before, mtime_after,
+            "write-if-diff must not rewrite an identical system file"
+        );
+    }
+
+    #[test]
+    fn bootstrap_reconciles_a_divergent_system_file_to_the_embed() {
+        // ADR-0062 §3 write-if-diff: a system-tier file whose bytes have diverged
+        // from the embed (as a changed binary would produce) is rewritten to match
+        // the embed on the next run.
+        let home = tempfile::TempDir::new().expect("tempdir");
+        bootstrap_into(home.path()).expect("first bootstrap");
+
+        let p = afkd_paths(home.path());
+        let manifest = p.sys_skill.join("SKILL.md");
+        let embed = std::fs::read(&manifest).expect("read reconciled manifest");
+        std::fs::write(&manifest, b"stale divergent bytes").expect("diverge the file");
+
+        bootstrap_into(home.path()).expect("reconcile over divergent bytes");
+        assert_eq!(
+            std::fs::read(&manifest).expect("read reconciled manifest"),
+            embed,
+            "a divergent system file is reconciled back to the embed bytes"
+        );
+    }
+
+    #[test]
+    fn bootstrap_prunes_stray_system_content_and_keeps_the_marker() {
+        // ADR-0062 §3 prune: content the embed no longer carries — a stray file and a
+        // whole stray skill dir (a removed bundled skill) — is deleted from the system
+        // tier, while a real bundled skill and the whitelisted marker survive.
+        let home = tempfile::TempDir::new().expect("tempdir");
+        bootstrap_into(home.path()).expect("first bootstrap");
+
+        let p = afkd_paths(home.path());
+        let stray_file = p.skills_system.join("stray.txt");
+        let ghost_skill = p.skills_system.join("ghost");
+        std::fs::write(&stray_file, "not in the embed").expect("plant stray file");
+        std::fs::create_dir_all(&ghost_skill).expect("mk ghost skill dir");
+        std::fs::write(ghost_skill.join("SKILL.md"), "---\ndescription: g\n---\n")
+            .expect("plant ghost skill");
+
+        bootstrap_into(home.path()).expect("reconcile prunes strays");
+        assert!(!stray_file.exists(), "the stray file is pruned");
+        assert!(
+            !ghost_skill.exists(),
+            "the stray skill dir is pruned (and emptied dirs removed)"
+        );
+        assert!(
+            p.sys_skill.join("SKILL.md").is_file(),
+            "a real bundled skill survives the prune"
+        );
+        assert!(p.marker.is_file(), "the marker is whitelisted from prune");
+    }
+
+    #[test]
+    fn bootstrap_restores_a_deleted_marker() {
+        // ADR-0062 §5: the ownership marker is rewritten on every run, so a deleted
+        // marker is restored on the next reconcile.
+        let home = tempfile::TempDir::new().expect("tempdir");
+        bootstrap_into(home.path()).expect("first bootstrap");
+
+        let p = afkd_paths(home.path());
+        assert!(p.marker.is_file(), "the marker exists after the first run");
+        std::fs::remove_file(&p.marker).expect("delete the marker");
+
+        bootstrap_into(home.path()).expect("reconcile restores the marker");
+        assert!(p.marker.is_file(), "the deleted marker is restored");
     }
 
     #[test]
@@ -5180,39 +5378,47 @@ from . import helper
         // ADR-0020 §3: a pre-existing config — even sentinel/edited content — is left
         // untouched (never clobbered on start).
         let home = tempfile::TempDir::new().expect("tempdir");
-        let (afkd, _skills, config, _skill) = afkd_paths(home.path());
-        std::fs::create_dir_all(&afkd).expect("mk .afkd");
+        let p = afkd_paths(home.path());
+        std::fs::create_dir_all(&p.afkd).expect("mk .afkd");
         let sentinel = "# my own edited config\n";
-        std::fs::write(&config, sentinel).expect("pre-write config");
+        std::fs::write(&p.config, sentinel).expect("pre-write config");
 
         bootstrap_into(home.path()).expect("bootstrap over an existing config");
         assert_eq!(
-            std::fs::read_to_string(&config).expect("read config"),
+            std::fs::read_to_string(&p.config).expect("read config"),
             sentinel,
             "the user's config is untouched"
         );
     }
 
     #[test]
-    fn bootstrap_never_overwrites_an_existing_skill_dir() {
-        // ADR-0020 §3: a pre-existing skill directory is left ENTIRELY untouched (no
-        // merge, no refresh) — a sentinel inside it survives and the bundled SKILL.md
-        // is NOT written over it (the skill dir is the unit of "missing").
+    fn bootstrap_never_writes_the_user_skills_tier() {
+        // ADR-0062 §3: bootstrap never seeds or overwrites the override tier
+        // (`~/.afkd/skills`). A user file planted there is byte-identical after a
+        // reconcile, and bootstrap adds nothing else under it (only the planted dir).
         let home = tempfile::TempDir::new().expect("tempdir");
-        let (_afkd, _skills, _config, skill) = afkd_paths(home.path());
-        std::fs::create_dir_all(&skill).expect("pre-create skill dir");
-        let sentinel = skill.join("MINE.txt");
+        let p = afkd_paths(home.path());
+        let mine = p.skills.join("mine");
+        std::fs::create_dir_all(&mine).expect("pre-create user skill dir");
+        let sentinel = mine.join("SKILL.md");
         std::fs::write(&sentinel, "do not touch").expect("pre-write sentinel");
 
-        bootstrap_into(home.path()).expect("bootstrap over an existing skill dir");
-        assert!(sentinel.is_file(), "the sentinel survives");
+        bootstrap_into(home.path()).expect("bootstrap over an existing user skill dir");
+        assert!(sentinel.is_file(), "the user's file survives");
         assert_eq!(
             std::fs::read_to_string(&sentinel).expect("read sentinel"),
-            "do not touch"
+            "do not touch",
+            "the user's override is byte-identical (never overwritten)"
         );
-        assert!(
-            !skill.join("SKILL.md").exists(),
-            "the bundled SKILL.md is NOT merged into the present skill dir"
+        // Bootstrap wrote nothing else under the override tier — only `mine/` exists.
+        let entries: Vec<_> = std::fs::read_dir(&p.skills)
+            .expect("read skills/")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("mine")],
+            "bootstrap adds nothing to the override tier: {entries:?}"
         );
     }
 

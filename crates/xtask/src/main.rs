@@ -149,7 +149,8 @@ fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
 ///   best-effort hint.
 ///
 /// The install is **binary-only** (ADR-0020 §6): the bundled skills reach the user
-/// through afkd's first-run bootstrap into `~/.afkd/skills`, not the installer.
+/// through afkd's first-run bootstrap, which reconciles them into the afkd-owned
+/// system tier `~/.afkd/skills_system` (ADR-0062 §3), not the installer.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
     source: &Path,

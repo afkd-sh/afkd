@@ -1245,3 +1245,61 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
         "no run tree under the home default .afkd/runs"
     );
 }
+
+/// The first-run bootstrap reconciles the afkd-owned system-skills tier on a real
+/// `run` (ADR-0062 §3), through `main.rs`'s `bootstrap_home`: after a graceful quit
+/// the bundled `trello` skill and the ownership marker exist under
+/// `~/.afkd/skills_system`, while the override tier `~/.afkd/skills` is present and a
+/// user file pre-planted there survives the run untouched (never seeded/overwritten).
+#[test]
+fn run_reconciles_the_system_skills_tier_and_spares_the_override() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    // Pre-plant a user override under `skills/` — bootstrap must never touch it.
+    let user_file = dir
+        .path()
+        .join(".afkd")
+        .join("skills")
+        .join("mine")
+        .join("SKILL.md");
+    std::fs::create_dir_all(user_file.parent().expect("has parent")).expect("mk user skill dir");
+    std::fs::write(&user_file, "do not touch").expect("write user override");
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let system = dir.path().join(".afkd").join("skills_system");
+    assert!(
+        system.join("trello").join("SKILL.md").is_file(),
+        "the bundled trello skill is reconciled into the system tier"
+    );
+    assert!(
+        system
+            .join(".WARNING-afkd-will-override-all-changes-in-this-directory")
+            .is_file(),
+        "the ownership marker exists at the system-tier root"
+    );
+
+    // The override tier is present and the user's file is byte-identical.
+    assert!(
+        dir.path().join(".afkd").join("skills").is_dir(),
+        "the override tier exists"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&user_file).expect("read user override"),
+        "do not touch",
+        "the user override survives the run untouched"
+    );
+}
