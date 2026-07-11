@@ -90,6 +90,14 @@ pub enum LifecycleAction {
     /// Remove a member from the card. The mirror of [`AddMember`], and idempotent
     /// the same way: detaching a member who is not on the card is a no-op.
     RemoveMember(MemberRef),
+    /// Remove a named label from the card (resolving the name on the board). The
+    /// mirror of [`AddLabel`]: names the label by its Trello **name**, not its id,
+    /// and is idempotent — detaching a label the card does not carry is a no-op,
+    /// and it never creates a label.
+    RemoveLabel {
+        /// The label's name on the board.
+        name: String,
+    },
 }
 
 /// A validated Trello trigger configuration, parsed from the generic settings
@@ -198,6 +206,7 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "archive",
     "move_to",
     "add_label",
+    "remove_label",
     "add_member",
     "remove_member",
 ];
@@ -276,6 +285,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "archive" => LifecycleAction::Archive,
             "move_to" => parse_move_to(entry)?,
             "add_label" => parse_add_label(entry)?,
+            "remove_label" => parse_remove_label(entry)?,
             "add_member" => parse_add_member(entry)?,
             "remove_member" => parse_remove_member(entry)?,
             other => {
@@ -330,6 +340,24 @@ fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsErr
             key: "add_label".to_string(),
             line: entry.line,
             problem: "`add_label` expects a label name".to_string(),
+        }),
+    }
+}
+
+/// Parse a `remove_label` entry into a [`LifecycleAction::RemoveLabel`].
+///
+/// The mirror of [`parse_add_label`]: the entry's own scalar value names the label
+/// (by name, not id): `remove_label "Problem"`. A non-scalar/missing value is a
+/// fault.
+fn parse_remove_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(name)) => {
+            Ok(LifecycleAction::RemoveLabel { name: name.clone() })
+        }
+        _ => Err(SettingsError {
+            key: "remove_label".to_string(),
+            line: entry.line,
+            problem: "`remove_label` expects a label name".to_string(),
         }),
     }
 }
@@ -572,6 +600,45 @@ mod tests {
         )]))
         .unwrap_err();
         assert_eq!(err.key, "add_label");
+        assert_eq!(err.line, 9);
+        assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    #[test]
+    fn remove_label_parses_into_the_action() {
+        // `on_claim { remove_label "Redo" }` parses to a single RemoveLabel action
+        // carrying the label name verbatim — the mirror of `add_label`.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block("on_claim", vec![scalar("remove_label", "Redo")])],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_claim,
+            vec![LifecycleAction::RemoveLabel {
+                name: "Redo".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn remove_label_without_a_name_faults() {
+        // A `remove_label` whose value is not a scalar (here: no value at all) has
+        // no label name, which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_claim",
+            vec![SettingsEntry {
+                key: "remove_label".into(),
+                line: 9,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "remove_label");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("label name"), "{}", err.problem);
     }

@@ -396,6 +396,38 @@ impl BoardClient for TrelloClient {
         body(stage, req.call()).map(|_| ())
     }
 
+    fn remove_label(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        label_name: &str,
+    ) -> Result<(), BoardError> {
+        let stage = "remove label";
+        // Resolve the label name against the board's existing labels. Unlike
+        // `add_label`, never create one — a name that is not on the board can't be
+        // on the card, so there is nothing to remove: a no-op success, no DELETE.
+        let existing = parse_labels(
+            stage,
+            &self.get(stage, &format!("/boards/{board_id}/labels"))?,
+        )?;
+        let Some((label_id, _)) = existing.into_iter().find(|(_, name)| name == label_name) else {
+            return Ok(());
+        };
+        // Detach the label from the card. The DELETE is idempotent server-side —
+        // Trello returns 200 whether or not the label was attached — so "on the
+        // board but not on the card" is also a no-op success, mirroring
+        // `remove_member`'s DELETE.
+        let req = self
+            .agent
+            .delete(&format!(
+                "{}/cards/{card_id}/idLabels/{label_id}",
+                self.base
+            ))
+            .query("key", &self.key)
+            .query("token", &self.token);
+        body(stage, req.call()).map(|_| ())
+    }
+
     fn add_member(
         &self,
         board_id: &str,
@@ -1158,6 +1190,49 @@ mod tests {
             "query: {:?}",
             reqs[2].query()
         );
+    }
+
+    #[test]
+    fn remove_label_resolves_and_deletes() {
+        // The label exists on the board: two requests — GET the board's labels, then
+        // DELETE the resolved id off the card's idLabels. The mirror of `add_label`'s
+        // resolve, DELETE-side instead of POST.
+        let labels = r#"[{"id":"lbl9","name":"Redo","color":null}]"#;
+        let stub = Stub::serve_seq(vec![ok_json_close(labels), ok_json_close("{}")]);
+        let client = stub.client("k", "t");
+
+        client.remove_label("BID", "CARD", "Redo").unwrap();
+
+        let reqs = stub.captured_seq(2);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/labels");
+        assert_eq!(reqs[1].method, "DELETE");
+        assert_eq!(reqs[1].path(), "/cards/CARD/idLabels/lbl9");
+        assert!(
+            reqs[1].has_query("key", "k"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+        assert!(
+            reqs[1].has_query("token", "t"),
+            "query: {:?}",
+            reqs[1].query()
+        );
+    }
+
+    #[test]
+    fn remove_label_absent_label_is_a_no_op() {
+        // No board label carries the name ⇒ it can't be on the card: a no-op success
+        // with exactly one request (the GET, no DELETE) — and it never creates a
+        // label, unlike `add_label`.
+        let stub = Stub::serve_seq(vec![ok_json_close("[]")]);
+        let client = stub.client("k", "t");
+
+        client.remove_label("BID", "CARD", "Redo").unwrap();
+
+        let reqs = stub.captured_seq(1);
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].path(), "/boards/BID/labels");
     }
 
     #[test]

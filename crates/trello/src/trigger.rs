@@ -689,6 +689,9 @@ impl TrelloTrigger {
             LifecycleAction::AddLabel { name } => {
                 self.board.add_label(&self.board_id, &card.id, name)?;
             }
+            LifecycleAction::RemoveLabel { name } => {
+                self.board.remove_label(&self.board_id, &card.id, name)?;
+            }
             LifecycleAction::AddMember(member) => {
                 self.board.add_member(&self.board_id, &card.id, member)?;
             }
@@ -841,6 +844,9 @@ fn action_line(action: &LifecycleAction, card: &Card) -> String {
         }
         LifecycleAction::AddLabel { name } => {
             format!("{ACTION_TAG} adding label \"{name}\" to card \"{title}\"")
+        }
+        LifecycleAction::RemoveLabel { name } => {
+            format!("{ACTION_TAG} removing label \"{name}\" from card \"{title}\"")
         }
         LifecycleAction::AddMember(member) => {
             let who = member_word(member);
@@ -1264,6 +1270,12 @@ mod tests {
 
     fn add_label(name: &str) -> LifecycleAction {
         LifecycleAction::AddLabel {
+            name: name.to_string(),
+        }
+    }
+
+    fn remove_label(name: &str) -> LifecycleAction {
+        LifecycleAction::RemoveLabel {
             name: name.to_string(),
         }
     }
@@ -2170,6 +2182,45 @@ mod tests {
         assert_eq!(unit.card.id, "both");
         assert!(h.board.comments_on("label-only").is_empty());
         assert!(h.board.comments_on("member-only").is_empty());
+    }
+
+    #[test]
+    fn on_claim_remove_label_clears_the_gate_label() {
+        // The headline round-trip: a service gated by `require_label "Redo"` whose
+        // `on_claim { remove_label "Redo" }` clears the ready flag on pick, so the
+        // card must be re-marked ready before it builds again. The claim lands on
+        // the labelled card, the removal is recorded, and the label is gone from
+        // the board's view of the card afterward.
+        let cfg = BoardConfig {
+            require_label: Some("Redo".into()),
+            ..cfg(1, vec![remove_label("Redo")], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_label("card1", "Redo");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert!(
+            h.board.actions().iter().any(
+                |a| matches!(a, Action::RemoveLabel { card, label } if card == "card1" && label == "Redo")
+            ),
+            "on_claim must remove the gate label, saw {:?}",
+            h.board.actions(),
+        );
+        // The board no longer reports the card carrying the gate label.
+        let cards = h.board.list_cards("Up for Grabs").unwrap();
+        let card = cards
+            .iter()
+            .find(|c| c.id == "card1")
+            .expect("card present");
+        assert!(
+            !card.labels.iter().any(|l| l == "Redo"),
+            "the gate label should be cleared, saw {:?}",
+            card.labels,
+        );
     }
 
     // --- The `discuss_with` grooming gate ---
@@ -3321,6 +3372,33 @@ mod tests {
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
         assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("Problem"));
+        assert!(outs[0].contains("Fix the bug"));
+        assert!(h.events().is_empty());
+    }
+
+    #[test]
+    fn remove_label_logs_friendly_line() {
+        // A successful remove_label narrates one tagged line naming the label and
+        // the card title, on Stdout, with no error signal — the mirror of
+        // `add_label_logs_friendly_line`.
+        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let card = Card {
+            id: "card1".into(),
+            short_link: "sl-card1".into(),
+            title: "Fix the bug".into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+            labels: Vec::new(),
+        };
+
+        assert!(h.trigger.apply_actions(&[remove_label("Problem")], &card));
+
+        let outs = stdout_lines(&h);
+        assert_eq!(outs.len(), 1);
+        assert!(outs[0].starts_with(ACTION_TAG));
+        assert!(outs[0].contains("removing label"));
         assert!(outs[0].contains("Problem"));
         assert!(outs[0].contains("Fix the bug"));
         assert!(h.events().is_empty());

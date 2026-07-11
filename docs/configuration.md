@@ -417,6 +417,7 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `mark_complete`                     | mark the card complete                  |
 | `archive`                           | archive the card                        |
 | `add_label "<name>"`                | add a named label to the card           |
+| `remove_label "<name>"`             | remove a named label from the card; idempotent (removing a label not on the card is a no-op) |
 | `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
 | `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
 

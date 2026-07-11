@@ -179,6 +179,19 @@ pub trait BoardClient: Send + Sync {
     /// exist). Idempotent: attaching an already-attached label is a no-op.
     fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError>;
 
+    /// Detach the label named `label_name` from card `card_id`, resolving the name
+    /// against board `board_id`. The mirror of
+    /// [`add_label`](BoardClient::add_label) and idempotent the same way: removing
+    /// a label the card does not carry is a no-op, and — unlike `add_label` — it
+    /// never creates the label (a name that is not on the board simply has nothing
+    /// to remove).
+    fn remove_label(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        label_name: &str,
+    ) -> Result<(), BoardError>;
+
     /// Add `member` to card `card_id`, resolving a
     /// [`Username`](MemberRef::Username) against board `board_id` and
     /// [`SelfMember`](MemberRef::SelfMember) to the member the client's
@@ -248,6 +261,14 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     }
     fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError> {
         (**self).add_label(board_id, card_id, label_name)
+    }
+    fn remove_label(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        label_name: &str,
+    ) -> Result<(), BoardError> {
+        (**self).remove_label(board_id, card_id, label_name)
     }
     fn add_member(
         &self,
@@ -332,6 +353,13 @@ mod mock {
         /// A named label was added to a card.
         AddLabel {
             /// The card the label was added to.
+            card: String,
+            /// The label name.
+            label: String,
+        },
+        /// A named label was removed from a card.
+        RemoveLabel {
+            /// The card the label was removed from.
             card: String,
             /// The label name.
             label: String,
@@ -670,6 +698,26 @@ mod mock {
             Ok(())
         }
 
+        fn remove_label(
+            &self,
+            _board_id: &str,
+            card_id: &str,
+            label_name: &str,
+        ) -> Result<(), BoardError> {
+            self.guard("remove label")?;
+            // Unlike `add_label` (record-only), detach the label too, so a
+            // `require_label` + `remove_label` round-trip observes the change
+            // through `list_cards`.
+            if let Some(card) = lock(&self.cards).get_mut(card_id) {
+                card.labels.retain(|l| l != label_name);
+            }
+            lock(&self.actions).push(Action::RemoveLabel {
+                card: card_id.to_string(),
+                label: label_name.to_string(),
+            });
+            Ok(())
+        }
+
         fn add_member(
             &self,
             _board_id: &str,
@@ -932,6 +980,47 @@ mod mock {
     }
 
     #[test]
+    fn remove_label_records_and_detaches() {
+        // Unlike `add_label` (record-only), the mock actually detaches the label,
+        // so a seeded label is gone from `list_cards` afterward — the round-trip a
+        // `require_label` + `remove_label` config observes.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.seed_card_label("c1", "Redo");
+        board.remove_label("BID", "c1", "Redo").unwrap();
+        assert_eq!(
+            board.actions(),
+            vec![Action::RemoveLabel {
+                card: "c1".into(),
+                label: "Redo".into(),
+            }]
+        );
+        assert!(
+            board.list_cards("src").unwrap()[0].labels.is_empty(),
+            "the label should be detached from the card"
+        );
+    }
+
+    #[test]
+    fn remove_label_absent_label_is_a_no_op_success() {
+        // Removing a label the card never carried records the action but leaves the
+        // (empty) label set unchanged — the idempotent no-op success.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.remove_label("BID", "c1", "Redo").unwrap();
+        assert_eq!(
+            board.actions(),
+            vec![Action::RemoveLabel {
+                card: "c1".into(),
+                label: "Redo".into(),
+            }]
+        );
+        assert!(board.list_cards("src").unwrap()[0].labels.is_empty());
+    }
+
+    #[test]
     fn add_member_records_the_action() {
         let board = MockBoard::new();
         board.add_list("src");
@@ -994,6 +1083,7 @@ mod mock {
             "archive card",
             "complete card",
             "add label",
+            "remove label",
             "add member",
             "remove member",
             "resolve member",
@@ -1011,6 +1101,7 @@ mod mock {
                 "archive card" => board.archive_card("c1").err(),
                 "complete card" => board.complete_card("c1").err(),
                 "add label" => board.add_label("b", "c1", "x").err(),
+                "remove label" => board.remove_label("b", "c1", "x").err(),
                 "add member" => board.add_member("b", "c1", &MemberRef::SelfMember).err(),
                 "remove member" => board.remove_member("b", "c1", &MemberRef::SelfMember).err(),
                 "resolve member" => board.resolve_member("b", &MemberRef::SelfMember).err(),
@@ -1092,6 +1183,7 @@ mod board_error_tests {
         board.complete_card("c1").unwrap();
         board.archive_card("c1").unwrap();
         board.add_label("b", "c1", "Problem").unwrap();
+        board.remove_label("b", "c1", "Problem").unwrap();
         board
             .add_member("b", "c1", &MemberRef::Username("marisa".into()))
             .unwrap();
@@ -1111,6 +1203,9 @@ mod board_error_tests {
             .any(|a| matches!(a, Action::Complete(c) if c == "c1")));
         assert!(board.actions().iter().any(
             |a| matches!(a, Action::AddLabel { card, label } if card == "c1" && label == "Problem")
+        ));
+        assert!(board.actions().iter().any(
+            |a| matches!(a, Action::RemoveLabel { card, label } if card == "c1" && label == "Problem")
         ));
         assert!(board.actions().iter().any(|a| matches!(
             a,
