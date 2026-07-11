@@ -501,14 +501,31 @@ impl TrelloTrigger {
             // Crucially it carries `delivered_upto` — the boundary fixed at the claim
             // read — not its own post time, so comments added *during this run* (after
             // the read, before now) sit strictly after the line and are delivered next
-            // run. Never deleted. Best-effort — a post failure is logged and swallowed;
-            // the next run then re-delivers the same comments, which is safe.
+            // run. Best-effort — a post failure is logged and swallowed; the next run
+            // then re-delivers the same comments, which is safe.
+            //
+            // Post new, then prune priors: at most one `[afkd-ran]` survives on a card,
+            // always the newest. The priors come from `unit.comments` (the claim-read
+            // snapshot) — since `[afkd-ran]` is posted only here, under the claim lock,
+            // every pre-existing marker is in that set and the just-posted one is not,
+            // so we never delete our own fresh marker. Pruning is gated on the post
+            // succeeding (never zero markers at any instant) and is itself best-effort:
+            // a failed delete leaves an extra stale marker, which is harmless because
+            // `watermark_of` maxes over whatever markers remain and the newest always
+            // carries the highest boundary.
             None => {
-                if let Err(e) = self
+                match self
                     .board
                     .post_comment(&unit.card.id, &ran_text(&self.owner, unit.delivered_upto))
                 {
-                    self.log_board(&e);
+                    Ok(_) => {
+                        for prior in unit.comments.iter().filter(|c| is_ran(&c.text)) {
+                            if let Err(e) = self.board.delete_comment(&unit.card.id, &prior.id) {
+                                self.log_board(&e);
+                            }
+                        }
+                    }
+                    Err(e) => self.log_board(&e),
                 }
             }
             // Grooming path: no `[afkd-ran]` watermark — afkd's own last comment IS
@@ -2670,6 +2687,92 @@ mod tests {
         assert!(!comments.iter().any(|c| c.id == "myclaim"));
         // The watermark carries a parseable delivery boundary (the `upto=` stamp).
         assert!(comments.iter().any(|c| ran_upto(&c.text).is_some()));
+    }
+
+    #[test]
+    fn run_unit_keeps_single_ran_marker() {
+        // Prior `[afkd-ran]` markers from earlier runs are pruned once the fresh
+        // marker is posted: exactly one survives — the newest — and the delivery
+        // boundary it carries is byte-for-byte what the full stack computed.
+        let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        // Two prior watermarks from earlier runs, at ascending boundaries, seeded on
+        // the board with the same ids they carry in the claim-read snapshot below.
+        let prior0 = Comment {
+            id: "ran-old0".into(),
+            text: ran_text("me", UNIX_EPOCH + Duration::from_secs(10)),
+            author: SELF_ID.into(),
+            posted_at: UNIX_EPOCH + Duration::from_secs(10),
+        };
+        let prior1 = Comment {
+            id: "ran-old1".into(),
+            text: ran_text("me", UNIX_EPOCH + Duration::from_secs(20)),
+            author: SELF_ID.into(),
+            posted_at: UNIX_EPOCH + Duration::from_secs(20),
+        };
+        h.board.seed_comment("card1", &prior0.id, &prior0.text, 10);
+        h.board.seed_comment("card1", &prior1.id, &prior1.text, 20);
+
+        // A unit whose claim-read snapshot carries those priors; the boundary is the
+        // max over them (what `delivered_upto` resolves to on a real read).
+        let mut unit = claimed_unit("card1");
+        unit.comments = vec![prior0, prior1];
+        unit.delivered_upto = UNIX_EPOCH + Duration::from_secs(20);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
+
+        let comments = h.board.comments_on("card1");
+        let survivors: Vec<Comment> = comments
+            .iter()
+            .filter(|c| is_ran(&c.text))
+            .cloned()
+            .collect();
+        // Exactly one marker, and it is the freshly posted one — the priors are gone.
+        assert_eq!(survivors.len(), 1);
+        assert!(!comments
+            .iter()
+            .any(|c| c.id == "ran-old0" || c.id == "ran-old1"));
+        assert_eq!(ran_upto(&survivors[0].text), Some(unit.delivered_upto));
+        // The boundary the lone survivor computes equals the pre-prune stack's —
+        // both the new marker's `upto` — so collapsing to one marker preserves it.
+        assert_eq!(watermark_of(&survivors), Some(unit.delivered_upto));
+    }
+
+    #[test]
+    fn ran_marker_prune_failure_leaves_boundary_correct() {
+        // A failed prune leaves an extra stale marker, but the boundary still
+        // resolves via `watermark_of`'s max over whatever markers remain.
+        let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let prior = Comment {
+            id: "ran-old0".into(),
+            text: ran_text("me", UNIX_EPOCH + Duration::from_secs(10)),
+            author: SELF_ID.into(),
+            posted_at: UNIX_EPOCH + Duration::from_secs(10),
+        };
+        h.board.seed_comment("card1", &prior.id, &prior.text, 10);
+
+        let mut unit = claimed_unit("card1");
+        unit.comments = vec![prior];
+        unit.delivered_upto = UNIX_EPOCH + Duration::from_secs(20);
+        // Fail every delete: the prune errors (and, sharing the stage, so does the
+        // claim release — an incidental side effect of the coarse fault knob).
+        h.board.fail("delete comment");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        // Best-effort swallow: the run returns normally despite the delete failures.
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
+
+        let comments = h.board.comments_on("card1");
+        // The prior survived the failed prune (>= 2 markers), yet the boundary
+        // is still correct — the newest marker carries it and `watermark_of` maxes.
+        assert!(comments.iter().filter(|c| is_ran(&c.text)).count() >= 2);
+        assert_eq!(watermark_of(&comments), Some(unit.delivered_upto));
     }
 
     #[test]
