@@ -440,23 +440,30 @@ impl TrelloTrigger {
         }))
     }
 
-    /// Whether card `card_id`'s tail carries a comment from an allowed author — the
-    /// `discuss_with` claim gate. The tail is the comments posted after afkd's own
-    /// last comment (keyed on `Comment.author`, so any comment afkd authored — a
-    /// control marker, an `[afkd-note]`, or the backstop — bounds it, independent of
-    /// marker text). First sight (afkd never commented) makes the whole thread the
-    /// tail, so a freshly-assigned card grooms without waiting. The whole tail is
-    /// scanned, not just the newest comment, so a disallowed author commenting after
-    /// an allowed one cannot mask the still-unanswered allowed comment.
+    /// Whether card `card_id` passes the `discuss_with` claim gate. The boundary is
+    /// afkd's own last comment (keyed on `Comment.author`, so any comment afkd
+    /// authored — a control marker, an `[afkd-note]`, or the backstop — bounds it,
+    /// independent of marker text). On first sight (afkd never commented) the card
+    /// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
+    /// grooms on the next poll even with a description and no comments — and even if
+    /// the only comment is from a disallowed author. Once afkd has spoken, fire iff
+    /// a comment posted after that boundary is from an allowed, non-self author. The
+    /// whole tail is scanned, not just the newest comment, so a disallowed author
+    /// commenting after an allowed one cannot mask the still-unanswered allowed one.
     fn discuss_tail_passes(&self, card_id: &str, gate: &DiscussGate) -> Result<bool, BoardError> {
         let comments = self.board.card_comments(card_id)?;
-        let boundary = comments
+        let Some(boundary) = comments
             .iter()
             .filter(|c| c.author == gate.self_id)
             .map(|c| c.posted_at)
-            .max();
+            .max()
+        else {
+            // First sight: afkd has never commented, so the card is freshly
+            // assigned and never groomed — fire regardless of the allow-list.
+            return Ok(true);
+        };
         Ok(comments.iter().any(|c| {
-            boundary.is_none_or(|b| c.posted_at > b)
+            c.posted_at > boundary
                 && c.author != gate.self_id
                 && (gate.anyone || gate.allowed.contains(&c.author))
         }))
@@ -2304,16 +2311,27 @@ mod tests {
     }
 
     #[test]
-    fn discuss_whitelist_only_named_author_fires() {
-        // `discuss_with alice`: only alice's comment drives the card. bob's does not;
-        // alice's does; and bob-after-alice still fires (the whole tail is scanned,
-        // not just the newest comment).
+    fn discuss_whitelist_only_named_author_fires_after_first_sight() {
+        // `discuss_with alice`, once afkd has already spoken (a self-comment at t=50
+        // bounds the tail, so this is the post-first-sight allow-list rule, not first
+        // sight): only alice's later comment drives the card. bob's does not; alice's
+        // does; and bob-after-alice still fires (the whole tail is scanned, not just
+        // the newest comment). First sight is exercised separately below.
         let discuss_alice = || DiscussWith::Members(vec![MemberRef::Username("alice".into())]);
         let harness = || {
             let h = Harness::new(discuss_cfg(discuss_alice()), "me");
             h.board.seed_board_member("alice", "ma");
             h.board.seed_board_member("bob", "mb");
             seed_source_card(&h.board, "card1");
+            // afkd's own earlier comment sets the tail boundary, so the allow-list —
+            // not first sight — decides whether a later human comment re-fires.
+            h.board.seed_comment_by(
+                "card1",
+                "self1",
+                &format!("{NOTE_MARKER} groomed"),
+                SELF_ID,
+                50,
+            );
             h.board.set_clock(1000);
             h
         };
@@ -2358,6 +2376,55 @@ mod tests {
                 .id,
             "card1"
         );
+    }
+
+    #[test]
+    fn discuss_anyone_fires_on_first_sight_with_zero_comments() {
+        // Assignment is the opt-in: a freshly-assigned card with a description and no
+        // comments at all is groomed on the next poll, without waiting for a human.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn discuss_named_list_fires_on_first_sight_with_zero_comments() {
+        // A named `discuss_with` list behaves identically to `anyone` on first sight:
+        // afkd has never commented, so the zero-comment card fires regardless of the
+        // allow-list.
+        let discuss_alice = DiscussWith::Members(vec![MemberRef::Username("alice".into())]);
+        let h = Harness::new(discuss_cfg(discuss_alice), "me");
+        h.board.seed_board_member("alice", "ma");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn discuss_named_list_fires_on_first_sight_despite_disallowed_comment() {
+        // The allow-list is bypassed on first sight: with only a disallowed author's
+        // comment and no afkd comment, the card is still freshly-assigned and fires.
+        // This is the edge the first-sight arm introduces — a re-imposition of "named
+        // lists still need an allowed comment on first sight" would break it.
+        let discuss_alice = DiscussWith::Members(vec![MemberRef::Username("alice".into())]);
+        let h = Harness::new(discuss_cfg(discuss_alice), "me");
+        h.board.seed_board_member("alice", "ma");
+        h.board.seed_board_member("bob", "mb");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment_by("card1", "b1", "bob says", "mb", 100);
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
     }
 
     #[test]
