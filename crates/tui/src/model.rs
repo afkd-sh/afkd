@@ -3630,6 +3630,38 @@ mod tests {
     }
 
     #[test]
+    fn stopping_badge_always_settles_to_stopped() {
+        // The TUI half of the strand fix: the optimistic `Stopping` badge (applied the
+        // instant a Stop control is sent) is cleared ONLY by `Paused { paused: true }`.
+        // The engine now guarantees exactly one such event for every accepted Stop — even
+        // when it resolves `NoOp` (already-stopped / unknown) — so once it arrives the card
+        // must fold to `Stopped` and never sit wedged at `Stopping`.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        // The guaranteed settle event lands: the badge reaches `Stopped`.
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopped);
+    }
+
+    #[test]
     fn toggle_help_opens_and_closes() {
         // The `?` help overlay flag: toggle opens then closes; `close_help` is an explicit
         // close; `begin_quitting` drops an open help overlay.

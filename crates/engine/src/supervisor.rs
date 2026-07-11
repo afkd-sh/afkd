@@ -971,7 +971,9 @@ fn spawn_join_notifier(
 ///   broadcast) so its in-flight fire drains and its `cleanup` runs under the flipped
 ///   token, mark it `Stopping`, and **off-load the join to a joiner thread** that sends
 ///   [`Event::Stopped`] back when the join completes (P0-A — the select loop is never
-///   blocked on `handle.join()`). A `Stop` on a `Stopped`/unknown service is a no-op. A
+///   blocked on `handle.join()`). A `Stop` on a `Stopped`/unknown service is an **ack** no-op,
+///   but it still emits one `service_paused(true)` settle so an optimistic front-end `Stopping`
+///   badge can never strand (the badge fold consumes the reporter event, not the ack). A
 ///   `Stop` on a `Restarting` service **cancels the pending re-arm** and parks it: last
 ///   writer wins, and stopped is the safe outcome.
 /// - `Restart { name }`: `Stop`'s twin (ADR-0052 §5) — flip the stop and off-load the
@@ -1022,15 +1024,22 @@ fn dispatch_control(
     let ControlRequest { command, ack } = request;
     match command {
         ServiceControl::Stop(name) => {
-            // Idempotent: only a Running (or Restarting) entry transitions;
-            // Stopped/unknown are no-ops, and a Stopping one is already on its way.
+            // Idempotent: only a Running (or Restarting) entry transitions; Stopped/unknown
+            // are ack no-ops (but still emit one settle, below), a Stopping one is on its way.
             // Get-first (no remove/reinsert): we replace the state in place.
             let Some(service) = services.get_mut(&name) else {
-                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                // Unknown service: the lifecycle waiter has nothing to join (NoOp), but the
+                // front-end applied an optimistic `Stopping` badge the instant this control
+                // was sent, and folds only the `service_paused(true)` event — not the ack —
+                // into a `Stopped` settle. Emit it so the badge can never strand. The two
+                // seams are orthogonal: the ack answers "did a live stop happen?" (no), the
+                // reporter answers "is it stopped?" (yes — there is nothing here to run).
+                reporter.service_paused(&name, true);
+                resolve_ack(ack, LifecycleOutcome::NoOp); // no live stop to join
                 return;
             };
             // Take the previous state out, leaving a Stopping placeholder with no waiters;
-            // a state with nothing to stop is restored unchanged (the no-op).
+            // a state with nothing to stop is restored unchanged (the ack no-op).
             match std::mem::replace(
                 &mut service.state,
                 ServiceState::Stopping { acks: Vec::new() },
@@ -1069,9 +1078,14 @@ fn dispatch_control(
                         acks: ack.into_iter().collect(),
                     };
                 }
-                // Already Stopped: restore and no-op.
+                // Already Stopped: restore the state and ack `NoOp` (no live stop to join),
+                // but still emit `service_paused(true)` so a front-end that applied the
+                // optimistic `Stopping` badge folds it to `Stopped`. Idempotent — the
+                // service already IS stopped, and the settle carries no counter — so a
+                // repeat emit is harmless (mirrors `finish_stop`'s single emit idiom).
                 prev => {
                     service.state = prev;
+                    service.spec.report.service_paused(true);
                     resolve_ack(ack, LifecycleOutcome::NoOp);
                 }
             }
@@ -2686,6 +2700,91 @@ mod tests {
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
+        // Double-emit guard: the ordinary Running stop settles via `finish_stop` EXACTLY
+        // once — the two new `NoOp`-arm settles must not leak onto the `Running` path.
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "paused:svc:true")
+                .count(),
+            1,
+            "a Running Stop must settle exactly once; saw {:?}",
+            *events.lock().unwrap(),
+        );
+    }
+
+    #[test]
+    fn stop_on_already_stopped_service_still_settles() {
+        // Regression lock (card: badges stranded at `Stopping`). A Stop that lands on an
+        // already-`Stopped` service still resolves its ack `NoOp`, but it must STILL emit
+        // `service_paused(true)` — the TUI folds that event, not the ack, into a `Stopped`
+        // settle, so without it an optimistic `Stopping` badge never clears. The first Stop
+        // drains the `Running` service (settle #1); once it is provably `Stopped`, a second
+        // Stop lands on the `prev => Stopped` arm and must produce settle #2.
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![service("svc", vec![Tick::UntilStop])])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Drain the Running service all the way to a settled `Stopped` (settle #1).
+        wait_for(&events, "armed:svc");
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for_count(&events, "paused:svc:true", 1);
+
+        // A second Stop now lands on the already-`Stopped` service (the joiner has posted
+        // `Event::Stopped` and set the state, since the settle emits only after that). It
+        // must settle AGAIN — pre-fix the run loop parks and the badge wedges forever.
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for_count(&events, "paused:svc:true", 2);
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+    }
+
+    #[test]
+    fn stop_on_unknown_service_settles() {
+        // A Stop naming a service the supervisor never held resolves its ack `NoOp`, but it
+        // must still emit `service_paused(true)` for that name — a front-end applies the
+        // optimistic `Stopping` badge to whatever name it sent a Stop for, and only the
+        // settle event clears it. Without the emit the ghost's badge would strand.
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![service("svc", vec![Tick::UntilStop])])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        // A Stop for a name the supervisor never held: the unknown-service arm settles it.
+        sender.send(ServiceControl::Stop("ghost".into()));
+        wait_for(&events, "paused:ghost:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
     }
 
     #[test]
@@ -2850,7 +2949,9 @@ mod tests {
         });
         sender.send(ServiceControl::Stop("svc".into()));
         wait_for(&events, "paused:svc:true");
-        // A second Stop on the already-stopped service: no-op (no second cleanup).
+        // A second Stop on the already-stopped service: an ack no-op — no second cleanup
+        // (it re-emits a settle, but that is idempotent and unasserted here; see
+        // `stop_on_already_stopped_service_still_settles`).
         sender.send(ServiceControl::Stop("svc".into()));
 
         signals.release();
@@ -2865,6 +2966,8 @@ mod tests {
 
     #[test]
     fn unknown_name_and_phase1_abort_controls_are_inert() {
+        // (A `Stop` on a ghost is NOT inert — it emits a settle so the front-end badge
+        // can't strand; that contract is locked by `stop_on_unknown_service_settles`.)
         let runner = RecordingRunner::new();
         let log = runner.log();
         let svc = recording_service(
@@ -2892,7 +2995,6 @@ mod tests {
 
         wait_for(&events, "armed:svc");
         // Controls naming an unknown service: each dispatches to nothing.
-        sender.send(ServiceControl::Stop("ghost".into()));
         sender.send(ServiceControl::Fire {
             name: "ghost".into(),
         });
