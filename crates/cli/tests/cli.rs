@@ -345,6 +345,19 @@ fn bare_run_bootstraps_home_then_supervises() {
         &home.path().join(".afkd").join("afkd.conf"),
         Duration::from_secs(10),
     );
+    // Seeding happens during bootstrap, long BEFORE the headless supervisor installs its
+    // signal handlers — a SIGINT sent on `seeded` alone races that install and, when it
+    // lands first, kills the process by default disposition (exit code None), flaking in
+    // slow CI. The per-home status snapshot (ADR-0059) is written only AFTER the signal
+    // handlers install, so its appearance is the "signals are armed" barrier to sync on.
+    let armed = wait_path(
+        &home.path().join(".afkd").join("afkd.status.json"),
+        Duration::from_secs(10),
+    );
+    assert!(
+        armed,
+        "the supervisor armed (signal handlers installed) before the stop"
+    );
     kill_with(&child, libc::SIGINT);
     let out = reap(child, Duration::from_secs(10));
     assert!(
