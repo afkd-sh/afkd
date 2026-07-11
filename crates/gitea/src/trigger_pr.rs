@@ -248,10 +248,16 @@ impl GiteaPrReviewTrigger {
         me: &str,
     ) {
         let clean = self.run_attempts(runner, stop, unit);
+        // The fire is over (timed by the runner's own span); bracket the terminal
+        // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
+        // service-thread work so it feeds the activity sparkline. Around, never over, the
+        // fire — no double-count.
+        let started = std::time::Instant::now();
         let actions = if clean { &self.on_done } else { &self.on_fail };
         if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
             self.log_err(&e);
         }
+        self.report.service_busy(started.elapsed());
     }
 
     fn run_attempts(
@@ -346,7 +352,15 @@ impl Trigger for GiteaPrReviewTrigger {
                     let Some(me) = me.clone() else {
                         continue;
                     };
-                    if let Some(unit) = self.poll(&me) {
+                    // Report the poll round-trip (PR list/fetch + the claim and its
+                    // `on_claim` actions) as non-fire service-thread work so a polling tick
+                    // feeds the activity sparkline. The fire and terminal lifecycle are
+                    // timed separately inside `run_unit`, so this brackets around, not over,
+                    // them — no double-count.
+                    let started = std::time::Instant::now();
+                    let unit = self.poll(&me);
+                    self.report.service_busy(started.elapsed());
+                    if let Some(unit) = unit {
                         self.run_unit(runner, stop, &unit, &me);
                     }
                 }

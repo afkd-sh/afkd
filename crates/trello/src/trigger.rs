@@ -506,6 +506,11 @@ impl TrelloTrigger {
     /// lifecycle and lease release.
     fn run_unit_inner(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
         let outcome = self.run_attempts(runner, stop, unit);
+        // The fire is over (timed by the runner's own span); bracket the terminal
+        // lifecycle — `on_done`/`on_fail` actions, the lease release, and the
+        // watermark/backstop posts — as non-fire service-thread work so it feeds the
+        // activity sparkline. Around, never over, the fire — no double-count.
+        let started = std::time::Instant::now();
         // Terminal lifecycle: run the moment's actions; release the lease only
         // if they all succeeded (else leave the claim to age out).
         let clean = matches!(outcome, RunOutcome::Clean);
@@ -557,6 +562,7 @@ impl TrelloTrigger {
             // re-fire every poll.
             Some(_) => self.post_backstop_if_silent(unit, &outcome),
         }
+        self.report.service_busy(started.elapsed());
     }
 
     /// Run up to `max_attempts` attempts, stopping on the first clean run. A
@@ -747,7 +753,15 @@ impl Trigger for TrelloTrigger {
                 // eligible right then). The nested settle wait inside `poll` stays on the
                 // raw `stop`, so a fire never aborts an in-flight claim.
                 FireWait::Elapsed | FireWait::Fired => {
-                    if let Some(unit) = self.poll(clock, stop) {
+                    // Report the poll round-trip (board list/fetch + the claim and its
+                    // `on_claim` actions) as non-fire service-thread work so a polling tick
+                    // feeds the activity sparkline. The fire and the terminal lifecycle are
+                    // timed separately inside `run_unit`, so this brackets around, not over,
+                    // them — no double-count.
+                    let started = std::time::Instant::now();
+                    let unit = self.poll(clock, stop);
+                    self.report.service_busy(started.elapsed());
+                    if let Some(unit) = unit {
                         self.run_unit(runner, stop, &unit);
                     }
                 }
@@ -3283,6 +3297,27 @@ mod tests {
         }
     }
 
+    /// A [`Reporter`](afkd_engine::report::Reporter) double recording only each
+    /// non-fire `service_busy` span (ms) — kept separate from [`RecordingReporter`],
+    /// whose exact-match `events()` vectors must not gain a `busy:` entry on every
+    /// `run_unit`. Every other method is an inert no-op.
+    struct BusyRecorder(Mutex<Vec<u128>>);
+    impl afkd_engine::report::Reporter for BusyRecorder {
+        fn service_armed(&self, _: &str) {}
+        fn service_paused(&self, _: &str, _: bool) {}
+        fn service_stopping(&self, _: &str) {}
+        fn fire_started(&self, _: &str) {}
+        fn step_entered(&self, _: &str, _: &str) {}
+        fn fire_ok(&self, _: &str, _: std::time::Duration) {}
+        fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
+        fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
+        fn service_error(&self, _: &str, _: &str) {}
+        fn service_crashed(&self, _: &str, _: &str) {}
+        fn service_busy(&self, _: &str, elapsed: std::time::Duration) {
+            lock(&self.0).push(elapsed.as_millis());
+        }
+    }
+
     /// A trigger whose own diagnostics route into a fresh capture sink + recorder,
     /// over a shared [`MockBoard`] — the seam-test analogue of [`Harness`].
     struct DiagHarness {
@@ -3928,6 +3963,54 @@ mod tests {
             }
             prop_assert!(wins_claim(&comments, "mine", CLAIM_LIFETIME));
         }
+    }
+
+    #[test]
+    fn a_poll_tick_and_a_lifecycle_action_each_report_service_busy() {
+        // Acceptance: a polling tick and a trigger lifecycle action each bump the activity
+        // sparkline the same way a run{} does — each emits a non-fire `service_busy` span,
+        // distinct from the fire (which the runner times on its own).
+        let tmp = TempDir::new().unwrap();
+        let board = Arc::new(MockBoard::new());
+        let recorder = Arc::new(BusyRecorder(Mutex::new(Vec::new())));
+        let trigger = TrelloTrigger::new(
+            Box::new(Arc::clone(&board)),
+            &cfg(
+                1,
+                vec![move_to("In Progress")],
+                vec![move_to("Review")],
+                vec![],
+            ),
+            tmp.path().join("work"),
+            tmp.path().join("scratch"),
+            "me",
+        )
+        .with_report(ReportHandle::new(
+            Arc::clone(&recorder) as Arc<dyn afkd_engine::report::Reporter>,
+            "svc",
+        ));
+        seed_source_card(&board, "card1");
+        board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        // poll (Elapsed) -> claim + on_claim -> settle (Elapsed) -> run -> on_done; then Interrupt.
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        trigger.drive(&runner, &clock, &stop);
+
+        // Exactly two non-fire busy spans: the poll round-trip (board fetch + the claim
+        // and its `on_claim` move) and the terminal lifecycle (`on_done` move + lease
+        // release + watermark post). The fire between them is timed separately.
+        let spans = lock(&recorder.0).clone();
+        assert_eq!(
+            spans.len(),
+            2,
+            "a poll tick and a lifecycle action each report one service_busy, got {spans:?}",
+        );
     }
 
     #[test]

@@ -93,6 +93,19 @@ pub enum ServiceEvent {
         /// The run cost in USD, when the envelope reported it.
         cost: Option<f64>,
     },
+    /// [`Reporter::service_busy`]: a unit of non-fire service-thread work (a trigger
+    /// poll/fetch, an `init`/`cleanup` body, or a terminal lifecycle action) finished,
+    /// carrying its engine-measured span. The model folds `elapsed` into the activity
+    /// sparkline exactly as it folds a fire's [`FireOk`](ServiceEvent::FireOk) duration —
+    /// it is the activity-sparkline contribution for work outside the `run{}` body, not
+    /// the `Badge::Busy` fire state.
+    Busy {
+        /// The service whose thread did the work.
+        service: String,
+        /// The engine-measured span of the work (authoritative; the model folds it
+        /// rather than subtracting arrival instants).
+        elapsed: Duration,
+    },
     /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
     /// visible error indicator without counting it as a failed fire.
     Errored {
@@ -286,6 +299,13 @@ impl Reporter for ChannelReporter {
             service: service.to_string(),
         });
     }
+
+    fn service_busy(&self, service: &str, elapsed: Duration) {
+        self.emit(ServiceEvent::Busy {
+            service: service.to_string(),
+            elapsed,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +327,7 @@ mod tests {
         reporter.service_stopping("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
+        reporter.service_busy("svc", Duration::from_millis(13));
         let got: Vec<ServiceEvent> = rx.try_iter().collect();
         assert_eq!(
             got,
@@ -352,6 +373,11 @@ mod tests {
                 ServiceEvent::Crashed {
                     service: "svc".into(),
                     reason: "init failed: boom".into()
+                },
+                // The non-fire busy span lands on the event verbatim.
+                ServiceEvent::Busy {
+                    service: "svc".into(),
+                    elapsed: Duration::from_millis(13)
                 },
             ]
         );

@@ -263,10 +263,18 @@ pub struct CardModel {
     /// remainder (`now - in_flight_since`) at render time so its "total run time" line is
     /// honest for a busy service (see [`crate::infoview::info_view`]).
     pub busy_total: Duration,
+    /// Cumulative wall time of **non-fire service-thread work** this session — trigger
+    /// polls, `init`/`cleanup` bodies, and terminal lifecycle actions
+    /// ([`ServiceEvent::Busy`]) — kept **separate** from `busy_total` so it feeds the
+    /// activity sparkline without touching the info view's fire-only "total run time" row
+    /// (ADR-0030). Disjoint in time from the fire (the trigger loop is serial), so summing
+    /// it into the sparkline's `busy_elapsed` never double-counts. Seeded `ZERO`.
+    pub activity_total: Duration,
     /// The monotonic `busy_elapsed` value captured at the last
     /// [`sample_activity`](DashboardModel::sample_activity) call — the per-card baseline
     /// the next tick's delta subtracts (ADR-0036). `busy_elapsed(now) = busy_total +
-    /// in_flight_since.map(|s| now − s)`; because `complete_fire` folds a finished fire's
+    /// activity_total + in_flight_since.map(|s| now − s)`; because `complete_fire` folds a
+    /// finished fire's
     /// full duration into `busy_total`, a fire that starts and finishes between two
     /// samples is still captured here at the next sample — no dropped sub-tick fire, no
     /// double-count across the in-flight boundary. Seeded `ZERO` (a fresh card has
@@ -349,6 +357,7 @@ impl CardModel {
             in_flight_since: None,
             last_error: None,
             busy_total: Duration::ZERO,
+            activity_total: Duration::ZERO,
             busy_sampled: Duration::ZERO,
             ring: FireRing::new(RING_CAPACITY_FLOOR),
             log: LogRing::default(),
@@ -1531,6 +1540,16 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
+            ServiceEvent::Busy { service, elapsed } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // A unit of non-fire service-thread work (poll / init·cleanup /
+                    // terminal lifecycle) finished: fold its engine-measured span into the
+                    // sparkline-only accumulator, disjoint from the fire's `busy_total`.
+                    // A pure fold — the arrival `at` is ignored, exactly like the fire's
+                    // duration lands via `complete_fire`.
+                    card.activity_total += elapsed;
+                }
+            }
             ServiceEvent::Crashed { service, reason } => {
                 if let Some(card) = self.card_mut(&service) {
                     // An **involuntary** exit (an `init` fault): the service is no longer
@@ -1653,8 +1672,10 @@ impl DashboardModel {
     /// the **steady-cadence** sparkline driver (the shell calls this on a fixed
     /// interval, passing `now` as data so the core stays clock-free). For each card the
     /// magnitude is the **per-interval busy delta** measured by a monotonic accumulator:
-    /// `busy_elapsed(now) = busy_total + in_flight_since.map(|s| now − s)` is the total
-    /// busy time accrued by `now`, and the pushed delta is `busy_elapsed(now) −
+    /// `busy_elapsed(now) = busy_total + activity_total + in_flight_since.map(|s| now − s)`
+    /// is the total busy time accrued by `now` — completed fires, non-fire service-thread
+    /// work (poll / init·cleanup / lifecycle, via `activity_total`), and the still-in-flight
+    /// fire remainder — and the pushed delta is `busy_elapsed(now) −
     /// busy_sampled` (the value captured at the previous sample), in ms. The new baseline
     /// is then `busy_elapsed(now)`. While a fire runs uninterrupted the delta is ≈ one
     /// cadence; while idle it is `0`, so a window spanning a busy↔idle transition holds
@@ -1670,9 +1691,11 @@ impl DashboardModel {
     /// the exact count.
     pub fn sample_activity(&mut self, now: Instant) {
         for card in &mut self.cards {
-            // The total busy time accrued by `now`: the cumulative completed-fire runtime
-            // plus the still-in-flight remainder. Monotonically non-decreasing per card.
+            // The total busy time accrued by `now`: the cumulative completed-fire runtime,
+            // the cumulative non-fire service-thread work (poll / init·cleanup / lifecycle),
+            // and the still-in-flight fire remainder. Monotonically non-decreasing per card.
             let now_elapsed = card.busy_total
+                + card.activity_total
                 + card
                     .in_flight_since
                     .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
@@ -2292,6 +2315,113 @@ mod tests {
         assert!(
             vals.iter().any(|&v| v > 0) && vals.contains(&0),
             "window holds both 0 and non-zero: {vals:?}"
+        );
+    }
+
+    #[test]
+    fn a_service_busy_span_bumps_the_sparkline_like_a_fire_does() {
+        // The acceptance proof: a `Busy` span (a poll / init·cleanup / lifecycle action)
+        // lands on the ring identically to a `run{}` fire's `FireOk` of the same duration.
+        // Two sibling changes, one fed each event, sample together — the newest bins match.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("busy", "interval 30s", false),
+                CardModel::seed("fire", "interval 30s", false),
+            ],
+        );
+        let t = m.started;
+        let span = Duration::from_millis(1234);
+        // The non-fire work lands as a lump (arrival ignored), exactly like a sub-cadence
+        // fire lands via `complete_fire`. The fire spans start→ok inside one interval.
+        m.apply(
+            ServiceEvent::Busy {
+                service: "busy".into(),
+                elapsed: span,
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "fire".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "fire".into(),
+                elapsed: span,
+            },
+            t + span,
+        );
+        m.sample_activity(t + Duration::from_secs(1));
+        let busy = card(&m, "busy").ring.iter().last().copied();
+        let fire = card(&m, "fire").ring.iter().last().copied();
+        assert_eq!(busy, Some(1234), "the Busy span lands its ms on the ring");
+        assert_eq!(
+            busy, fire,
+            "a Busy span bumps the sparkline the same way a fire does"
+        );
+    }
+
+    #[test]
+    fn service_busy_folds_additively_and_leaves_busy_total_untouched() {
+        // Two `Busy` spans before one sample fold additively onto the ring; and a `Busy`
+        // interleaved around a fire never disturbs `busy_total` (the info-view total run
+        // time is fire-only), so there is no double-count.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "interval 30s", false)],
+        );
+        let t = m.started;
+        // A poll span, then a fire, then a terminal-lifecycle span — the serial trigger
+        // loop's real order. The fire's 500 ms is the ONLY thing that reaches `busy_total`.
+        m.apply(
+            ServiceEvent::Busy {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(200),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(500),
+            },
+            t + Duration::from_millis(500),
+        );
+        m.apply(
+            ServiceEvent::Busy {
+                service: "svc".into(),
+                elapsed: Duration::from_millis(300),
+            },
+            t,
+        );
+        m.sample_activity(t + Duration::from_secs(1));
+        // The ring's bin sums all three disjoint spans: 200 + 500 + 300 = 1000 ms.
+        assert_eq!(
+            card(&m, "svc").ring.iter().last().copied(),
+            Some(1000),
+            "the two Busy spans and the fire fold additively onto the sparkline",
+        );
+        // But `busy_total` (the fire-only info-view number) carries the fire's 500 ms only.
+        assert_eq!(
+            card(&m, "svc").busy_total,
+            Duration::from_millis(500),
+            "non-fire Busy work never inflates the fire-only total run time",
+        );
+        assert_eq!(
+            card(&m, "svc").activity_total,
+            Duration::from_millis(500),
+            "the two non-fire spans accumulate in the separate activity_total",
         );
     }
 

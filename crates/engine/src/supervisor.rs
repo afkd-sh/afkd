@@ -209,7 +209,15 @@ impl StepsRunner for ReportingRunner {
         // diagnostics, and lifecycle commands inside them still flow, but emit no
         // fire-boundary events.
         let base = self.stamp(base);
-        self.inner.run_body(&base, body)
+        // Bracket the body with a plain wall-clock span (same idiom as `run_once`) and
+        // report it as non-fire service-thread work so `init`/`cleanup` feed the activity
+        // sparkline. An empty body does no work — skip it rather than land a spurious 0 ms.
+        let started = std::time::Instant::now();
+        let sig = self.inner.run_body(&base, body);
+        if !body.is_empty() {
+            self.handle.service_busy(started.elapsed());
+        }
+        sig
     }
 }
 
@@ -2401,6 +2409,96 @@ mod tests {
         assert!(
             seen.iter().any(|e| e.starts_with("crashed:svc:")),
             "init faulted ⇒ emits service_crashed, got {seen:?}"
+        );
+    }
+
+    /// A [`Reporter`] double recording each non-fire `service_busy` span (in ms) —
+    /// local because [`RecordingReporter`] deliberately drops `service_busy` (a
+    /// lifecycle body would otherwise splice a `busy:` entry into the exact-match
+    /// vectors). Every other method is an inert no-op.
+    struct BusyRecorder(Mutex<Vec<u128>>);
+
+    impl Reporter for BusyRecorder {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {}
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+        fn service_busy(&self, _service: &str, elapsed: Duration) {
+            self.0.lock().unwrap().push(elapsed.as_millis());
+        }
+    }
+
+    /// A trivial runner whose lifecycle body always proceeds — all the `run_body`
+    /// decorator under test needs is that the delegate returns.
+    struct ProceedRunner;
+
+    impl StepsRunner for ProceedRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            Signal::Proceed
+        }
+        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+            Signal::Proceed
+        }
+    }
+
+    /// Build a [`ReportingRunner`] over [`ProceedRunner`], bound to `recorder`, for a
+    /// direct `run_body` decorator test (no supervisor thread).
+    fn reporting_runner(recorder: Arc<BusyRecorder>) -> ReportingRunner {
+        let (control, _rx) = control_channel();
+        ReportingRunner::new(
+            Arc::new(ProceedRunner),
+            ReportHandle::new(recorder, "svc"),
+            stdio_sink(),
+            ControlHandle::new(control),
+            "svc".to_string(),
+        )
+    }
+
+    #[test]
+    fn run_body_reports_a_non_empty_lifecycle_body_as_service_busy() {
+        // A non-empty `init`/`cleanup` body is non-fire service-thread work: the
+        // `ReportingRunner` brackets it and emits exactly one `service_busy` so it feeds
+        // the activity sparkline.
+        let recorder = Arc::new(BusyRecorder(Mutex::new(Vec::new())));
+        let runner = reporting_runner(Arc::clone(&recorder));
+        let sig = runner.run_body(
+            &base(),
+            &[Step::Sleep {
+                dur: Duration::ZERO,
+            }],
+        );
+        assert_eq!(sig, Signal::Proceed);
+        assert_eq!(
+            recorder.0.lock().unwrap().len(),
+            1,
+            "a non-empty body emits exactly one service_busy",
+        );
+    }
+
+    #[test]
+    fn run_body_reports_nothing_for_an_empty_lifecycle_body() {
+        // The default empty `init`/`cleanup` does no work — skip the emission rather
+        // than land a spurious 0 ms sample on the sparkline.
+        let recorder = Arc::new(BusyRecorder(Mutex::new(Vec::new())));
+        let runner = reporting_runner(Arc::clone(&recorder));
+        let sig = runner.run_body(&base(), &[]);
+        assert_eq!(sig, Signal::Proceed);
+        assert!(
+            recorder.0.lock().unwrap().is_empty(),
+            "an empty body emits no service_busy",
         );
     }
 

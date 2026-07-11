@@ -99,6 +99,22 @@ pub trait Reporter: Send + Sync {
     fn restart_requested(&self, service: &str) {
         let _ = service;
     }
+
+    /// A unit of **non-fire service-thread work** finished, and `elapsed` is the
+    /// engine-measured span it took: a trigger poll/fetch (with the claim and
+    /// `on_claim` it bundles), an `init`/`cleanup` body, or a terminal lifecycle
+    /// action (`on_done`/`on_fail`: `move_to`, add/remove label, member changes,
+    /// comment/attachment posts). The front-end folds it into the activity
+    /// sparkline exactly as it folds a fire's [`fire_ok`](Reporter::fire_ok)
+    /// duration, so the thread's work outside the `run{}` body reads on the chart
+    /// too. Orthogonal to `fire_*` (the fire is timed by its own span) and disjoint
+    /// in time from it — the trigger loop is strictly serial — so there is no
+    /// double-count. This is **not** the `Badge::Busy` fire state. Defaulted to a
+    /// no-op so every existing `Reporter` (and test-double) keeps compiling
+    /// untouched — only the interactive `ChannelReporter` overrides it.
+    fn service_busy(&self, service: &str, elapsed: Duration) {
+        let _ = (service, elapsed);
+    }
 }
 
 /// The default no-op observer: every method is empty, so attaching it costs
@@ -124,6 +140,7 @@ impl Reporter for NoopReporter {
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
     fn restart_requested(&self, _service: &str) {}
+    fn service_busy(&self, _service: &str, _elapsed: Duration) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared
@@ -227,6 +244,11 @@ impl ReportHandle {
     pub fn restart_requested(&self) {
         self.reporter.restart_requested(&self.service);
     }
+
+    /// Forward [`Reporter::service_busy`] for the bound service.
+    pub fn service_busy(&self, elapsed: Duration) {
+        self.reporter.service_busy(&self.service, elapsed);
+    }
 }
 
 impl Default for ReportHandle {
@@ -301,6 +323,12 @@ mod tests {
                 .unwrap()
                 .push(format!("crashed:{service}:{reason}"));
         }
+        fn service_busy(&self, service: &str, elapsed: Duration) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("busy:{service}:{}", elapsed.as_millis()));
+        }
     }
 
     #[test]
@@ -315,6 +343,7 @@ mod tests {
         handle.fire_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
+        handle.service_busy(Duration::from_millis(13));
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![
@@ -328,6 +357,8 @@ mod tests {
                 // The per-run usage forwards verbatim through the handle.
                 "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
+                // The non-fire busy span forwards verbatim through the handle.
+                "busy:svc:13",
             ],
         );
     }
@@ -346,6 +377,7 @@ mod tests {
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
+        reporter.service_busy("svc", Duration::from_millis(13));
     }
 
     #[test]
