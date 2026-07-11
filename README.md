@@ -285,11 +285,12 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story in
-  57 records (`0000`–`0056`), from the config pipeline and vendor-blind core
+  60 records (`0000`–`0059`), from the config pipeline and vendor-blind core
   through confinement, worktrees, declared environment, the TUI, cold reload,
   control flow, detached commands, the GitLab/GitHub work-source triggers, the
   redesigned log-line format, the boot-time `autostart` control, per-service
-  lifecycle verbs, the `webhook` trigger, and config-value constants.
+  lifecycle verbs, the `webhook` trigger, config-value constants, and the
+  headless daemon surface (signals, JSON logs, status file, stale-claim reaper).
 
 ### CLI at a glance
 
@@ -299,7 +300,23 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
 
 **Exit codes:** `0` success · `1` failure (config, bootstrap, or runtime) ·
-`2` usage error · `3` host not ready (`doctor`) · `130` forced shutdown.
+`2` usage error · `3` host not ready (`doctor`) · `75` clean restart requested
+(`afkd_quit_and_restart` drained; `EX_TEMPFAIL` — bring it back up) ·
+`130` forced shutdown.
+
+### Run on a server
+
+A bare `afkd` is already headless — no TTY, structured logs to stdout, signal
+handled: **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
+the config. A per-home lock (`~/.afkd/afkd.lock`, pid-stamped) refuses a second
+instance; `afkd status` prints what it's doing from `~/.afkd/afkd.status.json`.
+
+To run it unattended under systemd, use the reference unit at
+[`packaging/afkd.service`](packaging/afkd.service): it wires SIGHUP to
+`systemctl reload`, respawns on the `75` restart-exit, and gives the drain a
+generous stop timeout. Point `--log-format json` at journald and pipe through
+`jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
+the committed config.
 
 ### TUI keybindings
 
