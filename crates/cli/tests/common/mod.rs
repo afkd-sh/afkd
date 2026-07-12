@@ -486,29 +486,10 @@ pub fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Out
     run_observing_headless(dir, stripped, sentinel, libc::SIGINT)
 }
 
-/// The **interactive** run/observe/quit cycle: the sibling of [`run_observing`] for the
-/// handful of tests that assert an artifact only the interactive front-end produces —
-/// the per-run `run.log` tee (ADR-0050 §4), which rides the `sink_for.is_some()` build in
-/// `crates/app/src/lib.rs`, so a headless run drains tee-less (`run_log: None`) and never
-/// writes it. Those tests stay on `-i`, driven through the **retained** frame-capturing
-/// [`spawn_captured`] harness (the sole surviving `-i` spawner); the render is discarded,
-/// only the on-disk artifact is asserted. Waits for `sentinel` (10s), sends `q` for a
-/// graceful drain (→ exit 0), and returns the collected output. Panics if the sentinel
-/// never appears. Tests with a slower settle (e.g. the trello ~10s claim) spawn
-/// [`spawn_captured`] directly for a wider budget.
-pub fn run_observing_interactive(dir: &Path, sentinel: &str) -> Output {
-    let tui = spawn_captured(dir, &["-i"]);
-    let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
-    // `q` begins the graceful drain (ADR-0026); the interactive supervisor drains → exit 0.
-    tui.send(b"q");
-    let out = tui.wait_exit(Duration::from_secs(10));
-    assert!(appeared, "sentinel `{sentinel}` never appeared");
-    out
-}
-
 /// The per-run transcripts a service left under `<root>/.afkd/runs/<service>/`
 /// (ADR-0050 §3): the `run.log` inside each run's scratch dir. Empty when the service
-/// never ran a body — or, before the tee reached the interactive path, always.
+/// never ran a body; every supervised run now writes it, headless or interactive (the
+/// tee rides the run path, not just `-i`).
 ///
 /// Matches that one filename at that one level of nesting, never a glob: an agent is
 /// free to write its own `.log` files into its scratch dir, and they are not run logs.

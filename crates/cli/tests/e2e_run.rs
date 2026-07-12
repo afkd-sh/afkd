@@ -1096,7 +1096,7 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 /// `with_run_log(Some(..))` by hand, which is exactly how the tee shipped dead (minted
 /// only on the headless path ADR-0024 had already removed). Existential on purpose —
 /// a later interval fire may be mid-write, so we never assert a count. The tee rides the
-/// interactive build, so this observes through [`run_observing_interactive`].
+/// headless run path now, so this observes through the keyless [`run_observing`].
 #[test]
 fn a_real_run_writes_a_stamped_per_run_file_log() {
     let dir = dir_with_config(
@@ -1113,7 +1113,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
         "#,
     );
 
-    let out = run_observing_interactive(dir.path(), DONE);
+    let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     // `work_dir` defaults to `.` and the child's cwd is `dir`, so the run's artifacts
@@ -1160,10 +1160,10 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
 }
 
 /// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree —
-/// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with
-/// the exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the
-/// service's `work_dir/.afkd/runs`. The relocated `run.log` is the interactive-only
-/// tee, so this observes through [`run_observing_interactive`].
+/// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with the
+/// exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the
+/// service's `work_dir/.afkd/runs`. The relocated `run.log` is written by the
+/// headless run-path tee, so this observes through the keyless [`run_observing`].
 #[test]
 fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     let home = tempfile::TempDir::new().expect("home dir");
@@ -1200,7 +1200,7 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     );
     std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
 
-    let out = run_observing_interactive(home.path(), "work/done.marker");
+    let out = run_observing(home.path(), "work/done.marker");
     assert_eq!(
         out.status.code(),
         Some(0),

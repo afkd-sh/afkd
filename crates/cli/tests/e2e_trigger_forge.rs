@@ -211,13 +211,13 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
 /// `e2e_run`; both consumer families short-circuited on `run_log: None` before the tee
 /// was minted interactively, so both need an end-to-end witness. This service roots at
 /// an **absolute** `root`, the other spelling of the log's anchor. The tee rides the
-/// interactive build, so this observes through [`run_observing_interactive`].
+/// headless run path now, so this observes through the keyless [`run_observing`].
 #[test]
 fn gitea_run_writes_a_per_attempt_file_log() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    let out = run_observing_interactive(dir.path(), DONE);
+    let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let logs = run_logs(dir.path(), "worker");
@@ -655,11 +655,11 @@ fn trello_lost_claim_releases_and_does_not_fire() {
 ///   - `$TRELLO_CARD_ID` in the run environment, which stays the canonical card `id`.
 ///
 /// Needs a git repo for `in_worktree` to cut a copy from `HEAD`; skips loudly when
-/// `git` is absent, like `e2e_worktree`. Asserts the attempt's `run.log`, which the
-/// interactive front-end alone tees (ADR-0050 §4; a headless run drains tee-less), so it
-/// stays on `-i` via the retained [`spawn_captured`] harness — spawned directly for a
-/// generous budget against the same fixed ~10 s claim settle as
-/// `trello_poll_claims_an_eligible_card_and_runs_it`.
+/// `git` is absent, like `e2e_worktree`. Asserts the attempt's `run.log`, which every
+/// supervised run now tees on the headless run path (ADR-0050 §4, as amended), so it
+/// runs headless like its sibling `trello_poll_claims_an_eligible_card_and_runs_it` —
+/// spawned directly with a generous budget against the same fixed ~10 s claim settle
+/// (this body also cuts a worktree).
 #[test]
 fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     if !git_available() {
@@ -685,11 +685,11 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     .expect("write trello config");
     git_init_repo(dir.path());
 
-    let tui = spawn_captured(dir.path(), &["-i"]);
-    // Wait past the ~10 s settle for the win to fire, then drain via `q`.
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait past the ~10 s settle for the win to fire, then drain on `SIGINT`.
     let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(20));
-    tui.send(b"q");
-    let out = tui.wait_exit(Duration::from_secs(15));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(

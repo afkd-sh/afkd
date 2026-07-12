@@ -1554,10 +1554,13 @@ fn build_service(
     // The `[service]` label is dropped on the TUI (its card header carries the name)
     // and on JSON (the name is a field); the plain console keeps the aligned label.
     let drop_service_label = tui || json;
-    // The per-run file-log tee (ADR-0050 §4) rides the interactive path (its
-    // `ChannelLogSink` stamps its own structured `StampTime`, so an outer `StampingSink`
-    // would double-stamp; a stamped copy goes to the run's `run.log`). The two console
-    // shapes (plain + JSON) and the hermetic build run tee-less.
+    // The per-run file-log tee (ADR-0050 §4) rides the **run path** — interactive OR
+    // headless — so every supervised run writes its `run.log` regardless of observation
+    // surface; `running` (`reporter.is_some()`) is the run-vs-hermetic signal, not the
+    // surface. On each run branch the tee's `primary` is the service's real destination
+    // (interactive: the `ChannelLogSink`; headless: the post-tap console/JSON base) and
+    // its own inner `StampingSink` stamps the raw line independently into `run.log`. The
+    // hermetic `validate`/`doctor` build runs tee-less.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
@@ -1593,7 +1596,25 @@ fn build_service(
                     SupervisedService::stdio_sink(),
                 )),
             };
-            (crate::host::tap_log_broadcast(&service.name, base), None)
+            let tapped = crate::host::tap_log_broadcast(&service.name, base);
+            // An actual headless run wraps the tapped base in the same `RunFileTee` the
+            // interactive path uses, so `run.log` is written regardless of surface: the
+            // tap still sees the raw `[name]` line first (broadcast wire, ADR-0063), then
+            // the console/JSON base renders, then the tee's own `StampingSink` writes the
+            // stamped copy to `run.log`. The hermetic `validate`/`doctor` build
+            // (`reporter` is `None`) stays tee-less and never touches the filesystem.
+            if running {
+                let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+                    Arc::clone(stamp_clock),
+                    tapped,
+                ));
+                (
+                    Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
+                    Some(tee),
+                )
+            } else {
+                (tapped, None)
+            }
         }
     };
 
@@ -1615,8 +1636,9 @@ fn build_service(
         report,
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
         // their per-run dir names and open their `run.log` with (ADR-0050): the same
-        // shared clock the sink stamps with, and the run path's tee (`None` only on the
-        // `validate`/`doctor` build).
+        // shared clock the sink stamps with, and the run path's tee (`Some` on any
+        // supervised run — interactive or headless; `None` only on the `validate`/
+        // `doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
         // A `webhook` trigger binds its shared server only on an actual run —
