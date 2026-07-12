@@ -45,7 +45,7 @@ afkd                     # supervise the services in ~/.afkd/afkd.conf
 Every step narrates itself into a per-service log with a compact `[tag]` — starts,
 results, and region boundaries, each on one line. Below is the plain `afkd run`
 console: a `yymmdd hh:mm:ss.sss` stamp, the aligned `[service]` prefix, then the
-event. `afkd -i` renders the *same* events in a live TUI, trimmed for the terminal
+event. `afkd top` renders the *same* events in a live TUI, trimmed for the terminal
 (no service label, time-only stamps) — the same stream, not an identical layout:
 
 ```text
@@ -122,10 +122,10 @@ touches no files, needs no credentials, and cannot fail — proof the supervisor
 alive. Everything else in the seeded file is a commented walkthrough of every
 construct. Set `$AFKD_HOME` to relocate the config.
 
-Prefer a live dashboard over a log stream? Add `-i`:
+Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon:
 
 ```sh
-afkd -i          # interactive TUI: per-service status, logs, start/stop, reload
+afkd top         # live TUI: per-service status, logs, start/stop, reload
 ```
 
 Check a config before you depend on it — `validate` loads and constructs it
@@ -227,7 +227,7 @@ service fix_flaky {
 reap it on shutdown, and hold it parked until you sit down to work. `autostart`
 defaults to `true`; `autostart false` boots the service `Stopped` with its
 trigger un-armed, to be started by hand with the interactive `s` control
-(the TUI / `afkd -i`) rather than by a headless `run`
+(the TUI / `afkd top`) rather than by a headless `run`
 ([`15-background-service.conf`](examples/gallery/15-background-service.conf)):
 
 ```conf
@@ -295,8 +295,8 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 ### CLI at a glance
 
 `afkd [PATH]` supervises (the default, and the only mode that bootstraps
-`~/.afkd/`); `afkd -i` adds the TUI; `afkd validate [PATH]` and
-`afkd doctor [PATH]` check a config offline. When `PATH` is omitted, afkd uses
+`~/.afkd/`); `afkd top` attaches the live TUI to a running daemon; `afkd validate
+[PATH]` and `afkd doctor [PATH]` check a config offline. When `PATH` is omitted, afkd uses
 `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
 
 **Exit codes:** `0` success · `1` failure (config, bootstrap, or runtime) ·

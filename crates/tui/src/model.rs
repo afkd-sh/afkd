@@ -110,7 +110,7 @@ impl Badge {
 
     /// Whether `t` (trigger) applies to a service in this state: the single source of
     /// truth for "is a fire live", read by **both** the `[t] trigger` footer hint
-    /// (`layout.rs`) and the `fire_selected` dispatch (`interactive.rs`) so the advertised
+    /// (`layout.rs`) and the client's fire-command dispatch (`afkd top`) so the advertised
     /// key and the acted-on key can never drift. A fire forces one run of any idle service
     /// whatever its trigger kind; only **idle** (armed and waiting) qualifies — a
     /// stopped/crashed/transitional/busy service cannot fire.
@@ -905,8 +905,8 @@ pub struct DashboardModel {
     /// (ADR-0049 §5), set by [`begin_restarting`](Self::begin_restarting) when the
     /// `afkd_quit_and_restart` step fires. The drain is byte-identical to `q`; this flag only
     /// re-labels the header/footer (`Restarting…` in place of `Quitting…`). Cleared by
-    /// [`abort_quitting`](Self::abort_quitting) (the `a` escape hatch). Read post-drain by
-    /// `run_interactive` to yield [`Outcome::Restart`] instead of `Success`.
+    /// [`abort_quitting`](Self::abort_quitting) (the `a` escape hatch). A supervised run
+    /// reads it post-drain to yield a restart outcome instead of `Success`.
     restarting: bool,
 }
 
@@ -983,8 +983,8 @@ impl DashboardModel {
     /// Whether the current drain is a **restart** (ADR-0049 §5): set once
     /// [`begin_restarting`](Self::begin_restarting) has fired, cleared by
     /// [`abort_quitting`](Self::abort_quitting). The layout reads this to re-label the
-    /// header/footer, and `run_interactive` reads it post-drain to yield
-    /// [`Outcome::Restart`].
+    /// header/footer, and a supervised run reads it post-drain to yield a restart
+    /// outcome.
     pub fn is_restarting(&self) -> bool {
         self.restarting
     }
@@ -992,7 +992,7 @@ impl DashboardModel {
     /// Enter a **restart-flavored** quitting mode (`afkd_quit_and_restart`, ADR-0049 §5): set the
     /// restart flag, then run the exact [`begin_quitting`](Self::begin_quitting)
     /// transition. The drain is byte-identical to `q`; the flag only re-labels the
-    /// surface and, post-drain, steers `run_interactive` to [`Outcome::Restart`].
+    /// surface and, post-drain, steers a supervised run to a restart outcome.
     pub fn begin_restarting(&mut self) {
         self.restarting = true;
         self.begin_quitting();

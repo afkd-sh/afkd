@@ -73,10 +73,6 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "  afkd -i [PATH]           Supervise in the live TUI dashboard."
-    )?;
-    writeln!(
-        out,
         "  afkd <command> [PATH]    Run a read-only diagnostic (validate, doctor)."
     )?;
     writeln!(out)?;
@@ -111,12 +107,6 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     header(out, "OPTIONS")?;
     row(
         out,
-        "-i, --interactive",
-        "Attach the live TUI dashboard instead of console output.",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
         "--log-format",
         "Headless log stream: console (default) or json.",
         ITEM_WIDTH,
@@ -130,12 +120,6 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd",
         "Supervise the services headlessly (a server / systemd unit).",
-        EXAMPLE_WIDTH,
-    )?;
-    row(
-        out,
-        "afkd -i",
-        "Supervise in the live TUI dashboard.",
         EXAMPLE_WIDTH,
     )?;
     row(
@@ -202,7 +186,7 @@ pub fn run_alias_deprecation() {
 }
 
 /// The exact deprecation-notice text, split out so a unit test can pin it without
-/// capturing process stderr (mirrors the [`run_requires_interactive_hint`] seam).
+/// capturing process stderr (mirrors the [`service_plan_line`] seam).
 pub(crate) fn run_alias_deprecation_notice() -> &'static str {
     "afkd: `run` is deprecated - invoke afkd directly \
      (the `run` alias will be removed in a future release)."
@@ -1057,11 +1041,13 @@ mod tests {
         assert!(text.starts_with("afkd 0.1.0\n"));
         assert!(text.contains(TAGLINE));
         assert!(text.contains("USAGE"));
-        // Running is the default action: a bare `afkd [PATH]` supervises headlessly and
-        // `afkd -i [PATH]` attaches the dashboard. The old `[options]` run line is gone.
+        // Running is the default action: a bare `afkd [PATH]` supervises headlessly. The
+        // live dashboard is the separate `afkd top` client (ADR-0060 [D3]), never a `-i`
+        // flag — the help no longer advertises `-i`/`--interactive`.
         assert!(text.contains("afkd [PATH]"));
-        assert!(text.contains("afkd -i [PATH]"));
         assert!(!text.contains("afkd [PATH] [options]"));
+        assert!(!text.contains("--interactive"));
+        assert!(text.contains("afkd top"));
         assert!(text.contains("afkd <command> [PATH]"));
         assert!(text.contains("COMMANDS"));
         assert!(text.contains("Supervise the services"));

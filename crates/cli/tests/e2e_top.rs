@@ -1,12 +1,13 @@
 //! End-to-end **`afkd top` client** tests (ADR-0060 §1/§3/§7): the effectful
-//! attach-over-UDS path, driven the way `e2e_interactive.rs` drives `afkd -i` — a
-//! headless daemon on one side, a frame-capturing PTY client on the other.
+//! attach-over-UDS path, driven the way the retired `e2e_interactive.rs` drove the
+//! in-process dashboard — a headless daemon on one side, a frame-capturing PTY client
+//! on the other.
 //!
-//! Unlike the in-process interactive suite, the dashboard here is seeded and driven
-//! **entirely over the wire**: the client attaches to the daemon's local control
+//! Unlike the retired in-process interactive suite, the dashboard here is seeded and
+//! driven **entirely over the wire**: the client attaches to the daemon's local control
 //! socket, seeds its model from the attach snapshot, folds the event stream, and sends
-//! the operator-subset controls back. The daemon is a strictly-additive peer — `afkd -i`
-//! stays untouched — so the client detaching (`q`) must never wind the daemon down.
+//! the operator-subset controls back. The client is a pure observer — the client
+//! detaching (`q`) must never wind the daemon down.
 //!
 //! ## The two-process harness
 //!
@@ -19,14 +20,13 @@
 //! ## Ported dashboard-render coverage
 //!
 //! This suite is also the two-process home of the dashboard-render cases that used to live
-//! only in `e2e_interactive.rs` (which drives the still-shipping in-process `afkd -i`, and
-//! goes when ADR-0060 removes `-i`). Every case here that survives the
-//! client/server split has a `top_…` sibling below: rows, `s`/`x`/`r`/`t` controls,
-//! narrow-column layout, and the client-side `l`/`i` view toggles. `interactive_stop_key_
-//! stops_a_running_service` is the one control without a same-named sibling — its `x`-stop
-//! port is the stop leg of [`top_attaches_seeds_and_round_trips_a_control`]. The two files
-//! overlap on purpose — they exercise *different front-ends* of the same shared render code
-//! — until `-i` is retired.
+//! only in `e2e_interactive.rs` (which drove the in-process dashboard, retired together
+//! with `afkd -i` by ADR-0060 [D3]). Every case that survived the client/server split has
+//! a `top_…` sibling below: rows, `s`/`x`/`r`/`t` controls, narrow-column layout, and the
+//! client-side `l`/`i` view toggles. `interactive_stop_key_stops_a_running_service` was the
+//! one control without a same-named sibling — its `x`-stop port is the stop leg of
+//! [`top_attaches_seeds_and_round_trips_a_control`]. This suite is now the sole front-end
+//! for that shared render code.
 //!
 //! ## Retired interactive cases (lost their meaning under the split — no port)
 //!
@@ -88,7 +88,7 @@ fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
 /// folded), then `x` stops it over the wire and the row settles `Stopped` (proving a
 /// control flows and its resulting events fold back). `q` detaches the client (exit 0),
 /// and the daemon — untouched by the client's quit — still drains cleanly on SIGINT
-/// (proving the client is a pure observer / `afkd -i` semantics are additive).
+/// (proving the client is a pure observer, additive to the daemon's supervised run).
 #[test]
 fn top_attaches_seeds_and_round_trips_a_control() {
     let dir = dir_with_config(

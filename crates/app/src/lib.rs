@@ -80,9 +80,6 @@ pub use confinement::{
     bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
 
-mod interactive;
-pub use interactive::run_interactive;
-
 mod headless;
 pub use headless::run_headless;
 
@@ -175,8 +172,8 @@ const WEBHOOK_KIND: &str = "webhook";
 
 /// The built-in `none` trigger's kind: a service with **no native trigger source** that
 /// fires **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
-/// registered next to [`INTERVAL_KIND`]. Shared with the `interactive` sibling, which
-/// reads it to stamp the on-demand `-m` run-naming signal.
+/// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
+/// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
 const NONE_KIND: &str = "none";
 
 /// Load and validate the configuration rooted at `path` from the filesystem.
@@ -230,9 +227,9 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 /// router and per-service trigger providers, plus the hermetic sandbox-policy
 /// check) — then **discard** the built runtime and return.
 ///
-/// This is the interactive run path **minus the supervisor** (ADR-0010): it reuses
-/// the exact construction [`run_interactive`] reaches (`build_services`), so the two
-/// stay in lock-step and a fault the binary would hit at start-up is caught here first —
+/// This is the run path **minus the supervisor** (ADR-0010): it reuses the exact
+/// construction [`run_headless`] reaches (`build_services`), so the two stay in
+/// lock-step and a fault the binary would hit at start-up is caught here first —
 /// `UnknownKind`, `InvalidSetting`, a bad sandbox key, a missing trigger — all
 /// surfaced as a structured [`ConfigError`].
 ///
@@ -252,7 +249,7 @@ fn emit_config_warnings(warnings: &[ConfigWarning]) {
 /// The supervisor is never started; the built services are dropped on return.
 ///
 /// Named `validate` to mirror the `validate` command word, paired with
-/// [`run_interactive`] as the two public command backends (ADR-0010).
+/// [`run_headless`] as the two public command backends (ADR-0010).
 ///
 /// Returns the non-fatal [`ConfigWarning`]s the load raised (currently deprecated
 /// `service`-key spellings) **without emitting them** — the CLI's `validate` surface
@@ -649,9 +646,9 @@ pub(crate) enum FirstBuild {
 }
 
 /// Select the chokepoint for `config` and construct its services through it
-/// (ADR-0028), returning **both** so the interactive front-end can keep a recipe map
-/// for cold reload. This is the chokepoint-selection + `build_services` core that
-/// [`run_interactive`] reaches at start-up (with a real capturing sink) and that the
+/// (ADR-0028), returning **both** so the run front-end can keep a recipe map for
+/// cold reload. This is the chokepoint-selection + `build_services` core that
+/// [`run_headless`] reaches at start-up (with a real console sink) and that the
 /// hermetic `validate`/`doctor` build reaches with a `None` sink, factored so the
 /// reload retention and the start-up build cannot drift.
 pub(crate) fn build_first(
@@ -710,7 +707,7 @@ fn reload_needs_confiner_message() -> String {
 /// Build a cold reload (ADR-0028): load the config at `path`, **reconcile its
 /// confinement need against the running chokepoint**, and — when honorable — construct
 /// the services through the **same** `build_services` start-up path
-/// (`validate`/`run`/`run_interactive` all reach), against the **retained** chokepoint
+/// (`validate`/`run`/`run_headless` all reach), against the **retained** chokepoint
 /// `process_groups`.
 ///
 /// **Why the retained chokepoint, not a fresh one:** a forced shutdown calls `kill_all`
@@ -759,14 +756,17 @@ pub(crate) fn build_reload(
 }
 
 /// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
-/// per-service arm-recipe map the front-end clones from when it (re-)arms a service.
-/// Lives beside the dashboard model in `run_interactive`; swapped wholesale on a
-/// successful reload.
+/// per-service arm-recipe map. Held by [`run_headless`] for the length of the run;
+/// swapped wholesale on a successful reload.
 #[derive(Default)]
 pub(crate) struct ConfigOfRecord {
     /// The last-good loaded config (the reconcile baseline).
     pub config: Config,
-    /// One arm-recipe per service name, cloned to carry on a `Start`/`Insert`.
+    /// One arm-recipe per service name. Retained as part of the config-of-record shape;
+    /// ADR-0060 [D3] retired the interactive drive loop that cloned from this map on a
+    /// per-service re-arm — headless re-arms from the freshly reconciled recipe set — so
+    /// the field is currently written (on each reload) but not read back.
+    #[allow(dead_code)]
     pub recipes: HashMap<String, SupervisedService>,
     /// The [`EffectiveDef`] of every service this session **orphaned** and that is still
     /// running, keyed by name: the baseline a re-adopt compares against, so a service cut
@@ -1030,8 +1030,19 @@ pub(crate) struct Reconcile {
     /// A removed id that is **not** running: its stale card is dropped from the
     /// dashboard synchronously on the reload-apply path and counted toward `removed`.
     pub dropped: Vec<String>,
+    /// A returning orphan re-adopted this reload. Part of the reconcile contract (and
+    /// asserted by the reconcile tests); ADR-0060 [D3] retired the interactive drive
+    /// loop that folded a re-adopt onto its dashboard, so there is no non-test reader —
+    /// annotated rather than dropped, to keep the contract complete (like `replaced`).
+    #[allow(dead_code)]
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
+    /// Every id whose effective definition drifted (the `stale` running subset plus the
+    /// stopped/adopted ones). Part of the reconcile contract (and asserted by the
+    /// reconcile tests); ADR-0060 [D3] retired the interactive reader that flashed a
+    /// per-card "changed" badge — headless acts on `stale` (the running subset) — so the
+    /// full set has no non-test reader. Annotated rather than dropped.
+    #[allow(dead_code)]
     pub changed: Vec<String>,
     /// The orphan-def stash for the config-of-record this reload is about to install:
     /// the surviving entries of `old.orphan_defs` plus the freshly `orphaned` ids, each
@@ -1323,9 +1334,7 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
 /// value surfaces through the normal config-error banner on every entry path.
 ///
 /// Pure (no I/O), so calling it inside the hermetic [`build_services`] chokepoint
-/// (ADR-0010) faults an invalid value on every path that builds the config, while
-/// [`run_interactive`] calls it once more before entering raw mode to resolve the
-/// style it hands into the shell.
+/// (ADR-0010) faults an invalid value on every path that builds the config.
 pub(crate) fn spark_style(config: &Config) -> Result<SparkStyle, ConfigError> {
     match &config.sparkline_style {
         None => Ok(DEFAULT_SPARK_STYLE),
@@ -1356,9 +1365,9 @@ fn build_services(
     let agents = resolved_agents(config);
     // Resolve the process-global sparkline style so an invalid `sparkline_style`
     // value faults here — the universal construction chokepoint — on every path
-    // (`validate`/`doctor`/`run`/`run_interactive`), beside the sandbox-policy
-    // check below. Pure and hermetic (no I/O); the resolved value is consumed by
-    // `run_interactive`, so the result is discarded here.
+    // (`validate`/`doctor`/`run`/`run_headless`), beside the sandbox-policy check
+    // below. Pure and hermetic (no I/O); only the fault matters here (the sparkline
+    // style feeds the dashboard, now the `afkd top` client), so the value is discarded.
     spark_style(config)?;
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
@@ -5731,7 +5740,7 @@ from . import helper
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    /// [`super::reconcile`] under the **production** schema — the one `interactive` passes.
+    /// [`super::reconcile`] under the **production** schema — the one the run backend passes.
     /// Shadows the glob import, so the rows below stay about reconcile rather than about the
     /// declaration seam (`reconcile_matrix` carries the tests that are).
     fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> Reconcile {

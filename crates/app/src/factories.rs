@@ -9,7 +9,7 @@
 //! [`BuiltTrigger`], the [`TriggerFactory`] alias the registry hands back, and
 //! [`build_worker_router`] — while the router, the factory functions, and the two
 //! lowering helpers stay private to the module. The `*_KIND` trigger vocabulary is
-//! owned at the crate root (shared with the `interactive` sibling) and imported here.
+//! owned at the crate root (shared with the `headless` run backend) and imported here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;

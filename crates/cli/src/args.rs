@@ -23,27 +23,20 @@ pub enum Route {
     /// Print the bare version string; exit success.
     Version,
     /// The working mode, the **default action** (ADR-0029): load + validate config,
-    /// then supervise services in the interactive TUI dashboard. Reached by a bare
-    /// `afkd` (optionally with a `[PATH]` and/or `-i`) and by the hidden, deprecated
-    /// `run` alias. Takes the same optional positional `PATH` as `validate`/
-    /// `doctor` (`None` ⇒ the default `afkd.conf`) plus the `-i`/`--interactive`
-    /// flag (ADR-0024). The parser stays a pure classifier: it records `interactive`
-    /// but does not gate on it. Dispatch runs either way — `-i` selects the interactive
-    /// TUI dashboard, its absence the headless (console) supervisor (the server/daemon
-    /// path). The flag composes with the positional in any order and is valid with the
-    /// implicit run and the `run` alias, but is unrecognized with `validate`/`doctor`.
+    /// then supervise services **headlessly** (the server/daemon path). Reached by a
+    /// bare `afkd` (optionally with a `[PATH]`) and by the hidden, deprecated `run`
+    /// alias. Takes the same optional positional `PATH` as `validate`/`doctor`
+    /// (`None` ⇒ the default `afkd.conf`). The live dashboard is a separate client
+    /// (`afkd top`, ADR-0060), not a flag on the run.
     Run {
         /// The optional positional config path.
         path: Option<String>,
-        /// Whether to attach the interactive TUI dashboard (`-i`/`--interactive`).
-        interactive: bool,
         /// True iff the literal `run` alias word was typed (ADR-0029). The bare
         /// invocation and the alias produce an otherwise identical `Run`; this flag
         /// drives the one-line stderr deprecation notice for the alias only.
         deprecated_alias: bool,
         /// Whether `--log-format=json` was given (ADR-0059): the headless run emits
-        /// one JSON object per line instead of the plain console stream. Ignored under
-        /// `-i` (the TUI captures its own log view).
+        /// one JSON object per line instead of the plain console stream.
         json: bool,
     },
     /// Offline validation (ADR-0010): load + construct the config and report,
@@ -62,7 +55,7 @@ pub enum Route {
     /// Attach the live dashboard to a running daemon (ADR-0060 §1/§7): the `afkd top`
     /// client. Takes **one optional** positional `<ip:port>` — the TCP endpoint to attach
     /// to; `None` ⇒ the local UDS (or the client `top { endpoint }` default). Takes no
-    /// `-i`/`--log-format` (run-only) and refuses a surplus second positional.
+    /// `--log-format` (run-only) and refuses a surplus second positional.
     Top {
         /// The optional `<ip:port>` TCP endpoint; `None` ⇒ local UDS / configured default.
         endpoint: Option<String>,
@@ -108,13 +101,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // The optional positional argument (the PATH). Kept generic at parse time; the
     // implicit run / `run` / `validate` / `doctor` each consume it.
     let mut positional: Option<String> = None;
-    // The `-i`/`--interactive` flag's spelling, if seen (ADR-0024). Recorded as the
-    // exact token so a misuse (the flag with `validate`/`doctor`) refuses with what
-    // was typed.
-    let mut interactive: Option<String> = None;
-    // The `--log-format` flag (ADR-0059), run-only like `-i`: `console` (default) or
-    // `json`. `seen` records its spelling for the `validate`/`doctor` misuse refusal;
-    // `json` is the resolved choice. An unknown value refuses with the offending token.
+    // The `--log-format` flag (ADR-0059), run-only: `console` (default) or `json`.
+    // `seen` records its spelling for the `validate`/`doctor` misuse refusal; `json`
+    // is the resolved choice. An unknown value refuses with the offending token.
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
     let mut unrecognized: Vec<String> = Vec::new();
@@ -123,8 +112,6 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         match arg {
             Short('h') | Long("help") => help = true,
             Short('V') | Long("version") => version = true,
-            Short('i') => interactive = Some("-i".to_string()),
-            Long("interactive") => interactive = Some("--interactive".to_string()),
             Long("log-format") => {
                 log_format_seen = Some("--log-format".to_string());
                 // The flag's value (`--log-format json` or `--log-format=json`).
@@ -167,10 +154,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
 
-    // `-i`/`--interactive` is valid for the implicit run (no command word) and the
-    // hidden `run` alias (ADR-0024/0029); with `validate`/`doctor`/`status` it is
-    // unrecognized input, refused with the exact spelling typed.
-    let interactive_flag = interactive.is_some();
+    // `--log-format` is valid for the implicit run (no command word) and the hidden
+    // `run` alias (ADR-0059/0029); with `validate`/`doctor`/`status`/`top` it is
+    // unrecognized input, refused with the flag name.
     if matches!(
         command,
         Some(Command::Validate)
@@ -178,11 +164,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             | Some(Command::Status)
             | Some(Command::Top)
     ) {
-        // `-i` and `--log-format` are run-only; with a read-only diagnostic or the
-        // `top` client they are unrecognized, refused with the exact spelling typed.
-        if let Some(flag) = interactive {
-            unrecognized.push(flag);
-        }
+        // `--log-format` is run-only; with a read-only diagnostic or the `top` client
+        // it is unrecognized, refused with the flag name.
         if let Some(flag) = log_format_seen {
             unrecognized.push(flag);
         }
@@ -208,16 +191,14 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     match command {
         // The hidden `run` alias and the implicit run (no command word) both produce
         // a `Run`; only the alias carries `deprecated_alias: true` (ADR-0029). Each
-        // takes the same optional PATH plus the `-i`/`--interactive` flag (ADR-0024).
+        // takes the same optional PATH.
         Some(Command::Run) => Ok(Route::Run {
             path: positional,
-            interactive: interactive_flag,
             deprecated_alias: true,
             json,
         }),
         None => Ok(Route::Run {
             path: positional,
-            interactive: interactive_flag,
             deprecated_alias: false,
             json,
         }),
@@ -244,15 +225,13 @@ mod tests {
     }
 
     #[test]
-    fn no_args_routes_bare_run_non_interactive() {
-        // ADR-0029: a bare `afkd` classifies as the implicit run with no path, no `-i`,
-        // and not the deprecated alias. The parser stays a pure classifier; the
-        // `-i`-absent gate fires later in dispatch (exit 2), so this route is unchanged.
+    fn no_args_routes_bare_run() {
+        // ADR-0029: a bare `afkd` classifies as the implicit run with no path and not
+        // the deprecated alias. The parser stays a pure classifier.
         assert_eq!(
             route(&[]),
             Route::Run {
                 path: None,
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }
@@ -266,7 +245,6 @@ mod tests {
             route(&["run"]),
             Route::Run {
                 path: None,
-                interactive: false,
                 deprecated_alias: true,
                 json: false
             }
@@ -280,7 +258,6 @@ mod tests {
             route(&["run", "other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                interactive: false,
                 deprecated_alias: true,
                 json: false
             }
@@ -288,77 +265,14 @@ mod tests {
     }
 
     #[test]
-    fn run_dash_i_sets_interactive_with_no_path() {
-        // ADR-0024: `run -i` (and `--interactive`) attach the dashboard; no path.
+    fn dash_i_is_now_an_unrecognized_switch() {
+        // ADR-0060 [D3] hard removal: `-i`/`--interactive` no longer selects a TUI
+        // backend — the live dashboard is the separate `afkd top` client. The flag
+        // falls through to the generic unknown-switch arm and refuses (exit 2 via
+        // `main`), even with the implicit run.
+        assert_eq!(route(&["-i"]), Route::Unrecognized(vec!["-i".into()]));
         assert_eq!(
-            route(&["run", "-i"]),
-            Route::Run {
-                path: None,
-                interactive: true,
-                deprecated_alias: true,
-                json: false
-            }
-        );
-        assert_eq!(
-            route(&["run", "--interactive"]),
-            Route::Run {
-                path: None,
-                interactive: true,
-                deprecated_alias: true,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn run_interactive_composes_with_path_in_any_order() {
-        // The flag composes with the positional PATH in either order.
-        let expected = Route::Run {
-            path: Some("other.conf".into()),
-            interactive: true,
-            deprecated_alias: true,
-            json: false,
-        };
-        assert_eq!(route(&["run", "-i", "other.conf"]), expected);
-        assert_eq!(route(&["run", "other.conf", "-i"]), expected);
-    }
-
-    #[test]
-    fn bare_interactive_runs_default() {
-        // ADR-0029: `-i` with no command word is the implicit run with the TUI.
-        assert_eq!(
-            route(&["-i"]),
-            Route::Run {
-                path: None,
-                interactive: true,
-                deprecated_alias: false,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn bare_interactive_composes_with_path_any_order() {
-        let expected = Route::Run {
-            path: Some("other.conf".into()),
-            interactive: true,
-            deprecated_alias: false,
-            json: false,
-        };
-        assert_eq!(route(&["-i", "other.conf"]), expected);
-        assert_eq!(route(&["other.conf", "-i"]), expected);
-    }
-
-    #[test]
-    fn interactive_flag_is_rejected_with_validate_and_doctor() {
-        // ADR-0029: `-i` is run-only — `validate -i` / `doctor --interactive` are
-        // unrecognized, refused with the exact spelling typed.
-        assert_eq!(
-            route(&["validate", "-i"]),
-            Route::Unrecognized(vec!["-i".into()])
-        );
-        assert_eq!(
-            route(&["doctor", "--interactive"]),
+            route(&["--interactive"]),
             Route::Unrecognized(vec!["--interactive".into()])
         );
     }
@@ -371,7 +285,6 @@ mod tests {
             route(&["--log-format=json"]),
             Route::Run {
                 path: None,
-                interactive: false,
                 deprecated_alias: false,
                 json: true
             }
@@ -380,7 +293,6 @@ mod tests {
             route(&["--log-format", "json", "other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                interactive: false,
                 deprecated_alias: false,
                 json: true
             }
@@ -389,7 +301,6 @@ mod tests {
             route(&["--log-format=console"]),
             Route::Run {
                 path: None,
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }
@@ -552,7 +463,6 @@ mod tests {
             route(&["other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }
@@ -567,7 +477,6 @@ mod tests {
             route(&["./validate"]),
             Route::Run {
                 path: Some("./validate".into()),
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }
@@ -619,7 +528,6 @@ mod tests {
             route(&["help"]),
             Route::Run {
                 path: Some("help".into()),
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }
@@ -640,7 +548,6 @@ mod tests {
             route(&["frobnicate"]),
             Route::Run {
                 path: Some("frobnicate".into()),
-                interactive: false,
                 deprecated_alias: false,
                 json: false
             }

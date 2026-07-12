@@ -160,9 +160,9 @@ fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
 const CAPTURE_ROWS: u16 = 40;
 const CAPTURE_COLS: u16 = 100;
 
-/// A **frame-capturing** interactive-TUI session: unlike the headless sentinel harness
-/// (which discards any render and asserts on disk), this wires the child's `afkd -i`
-/// **stdout onto the PTY slave**
+/// A **frame-capturing** TUI session (the `afkd top` client): unlike the headless
+/// sentinel harness (which discards any render and asserts on disk), this wires the
+/// child's dashboard **stdout onto the PTY slave**
 /// too, so the alternate-screen paint flows back to the master, and a dedicated reader
 /// thread feeds every drained byte through a `vt100::Parser` that reconstructs the
 /// screen grid. Tests [`send`](Self::send) keystrokes to the master and
@@ -226,7 +226,7 @@ impl CapturedTui {
 /// pipe, and a reader thread starts draining the master into a `vt100::Parser`. Because
 /// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
 /// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
-/// [`spawn_headless`] does, so a bare `afkd -i` resolves the seeded default config.
+/// [`spawn_headless`] does, so `afkd top` resolves the seeded default socket/config.
 pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
     spawn_captured_with_env(dir, args, &[])
 }

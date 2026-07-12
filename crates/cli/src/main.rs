@@ -2,10 +2,10 @@
 //!
 //! It parses arguments first (ADR-0003/0029), dispatches to a mode, and renders
 //! any escaping error. Running is the **default action**: a bare `afkd` supervises
-//! the services **headlessly** (the server/daemon path), while `afkd -i` attaches
-//! the interactive TUI dashboard (ADR-0024). Both the run path and the
-//! `validate`/`doctor` modes load configuration (ADR-0010/0014); the version and
-//! help paths resolve entirely from the parsed arguments and the compile-time
+//! the services **headlessly** (the server/daemon path); the live dashboard is the
+//! separate `afkd top` client (ADR-0060), not a flag on the run. Both the run path
+//! and the `validate`/`doctor` modes load configuration (ADR-0010/0014); the version
+//! and help paths resolve entirely from the parsed arguments and the compile-time
 //! version string, and never touch the filesystem.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -47,11 +47,13 @@ fn main() -> ExitCode {
         }
     };
     // ADR-0049 §6: the `afkd_quit_and_restart` step drained the supervisor and asked to re-exec
-    // into the freshly-installed binary on the same TTY. The terminal is already restored
-    // (`run_interactive`'s `Shell` RAII guard dropped on return), so `execve` the install
-    // path with the stashed argv: same PID/fds/controlling-TTY, so the new image comes up
-    // attached to the same terminal with no re-attach handshake. `exec` returns only on
-    // failure (bad path / `ENOEXEC` / …), which we log and exit nonzero.
+    // into the freshly-installed binary on the same TTY, so `execve` the install path with the
+    // stashed argv: same PID/fds/controlling-TTY, so the new image comes up attached to the same
+    // terminal with no re-attach handshake. `exec` returns only on failure (bad path / `ENOEXEC`
+    // / …), which we log and exit nonzero. This in-place re-exec is the self-update path for a
+    // TTY-attached run; the headless daemon instead exits `RESTART_EXIT_CODE` for its process
+    // manager to relaunch, so `Outcome::Restart` is currently unreached at runtime but stays
+    // wired for a future ADR-0049 (self-update) revival.
     if let Outcome::Restart { exe, argv } = &outcome {
         use std::os::unix::process::CommandExt;
         let mut cmd = std::process::Command::new(exe);
@@ -86,7 +88,6 @@ fn run() -> Result<Outcome> {
         }
         Route::Run {
             path,
-            interactive,
             deprecated_alias,
             json,
         } => {
@@ -96,16 +97,15 @@ fn run() -> Result<Outcome> {
             if deprecated_alias {
                 render::run_alias_deprecation();
             }
-            // Running is the default action: `-i` selects the interactive TUI
-            // dashboard, its absence the headless (console) supervisor — the
-            // server/daemon path. `--log-format=json` (headless only) chooses the
-            // structured stream. Both load config; `run_mode` chooses the backend.
+            // Running is the default action: the headless (console) supervisor — the
+            // server/daemon path. `--log-format=json` chooses the structured stream;
+            // the live dashboard is the separate `afkd top` client (ADR-0060).
             let format = if json {
                 afkd_app::LogFormat::Json
             } else {
                 afkd_app::LogFormat::Console
             };
-            run_mode(path, interactive, format)
+            run_mode(path, format)
         }
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
@@ -224,17 +224,13 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 
 /// The working mode: the only path that loads and validates configuration.
 ///
-/// `interactive` selects the backend (ADR-0024): `true` (`-i`) attaches the TUI
-/// dashboard; `false` (a bare `afkd`) supervises headlessly on the console — the
-/// server/daemon path. `afkd [PATH]` runs the named file; omitted ⇒ the same
+/// A bare `afkd` supervises headlessly on the console — the server/daemon path
+/// (ADR-0060); the live dashboard is the separate `afkd top` client, not a backend
+/// selected here. `afkd [PATH]` runs the named file; omitted ⇒ the same
 /// `~/.afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
-fn run_mode(
-    path: Option<String>,
-    interactive: bool,
-    format: afkd_app::LogFormat,
-) -> Result<Outcome> {
+fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome> {
     // ADR-0020 §3 / ADR-0062 §3: seed `~/.afkd/` (config template + reconcile the
     // afkd-owned system-skills tier) BEFORE
     // resolving/loading — the run only (validate/doctor are read-only diagnostics and
@@ -245,13 +241,12 @@ fn run_mode(
     // `$HOME`/asset knowledge (ADR-0020 §7).
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
-    // Validate + construct the whole config UP FRONT, before any TUI/raw-mode step, and
+    // Validate + construct the whole config UP FRONT, before the supervisor starts, and
     // render any fault through the SAME aligned findings card `afkd validate` produces —
     // byte-for-byte identical, all findings source-ordered, exit 1. `validate_report` is
     // the accumulating pass and a superset of `load`/`build_first`, so it also catches a
-    // bad vendor/trigger setting here (with a clean terminal — no alt-screen flash, no
-    // silent no-TTY swallow) rather than after `Shell::enter` puts the terminal in raw
-    // mode. A missing/unreadable main file is a *finding* on this same card, not the
+    // bad vendor/trigger setting here (surfaced up front) rather than after the run has
+    // begun. A missing/unreadable main file is a *finding* on this same card, not the
     // pre-config banner (only the two pre-config faults above keep that banner).
     let report = afkd_app::validate_report(&path);
     if !report.errors.is_empty() {
@@ -259,8 +254,8 @@ fn run_mode(
         return Ok(Outcome::Failure);
     }
     // A worker warning (an unrecognized `model`) rides the clean report: emit it plainly
-    // to stderr before entering the TUI. The config-layer warnings are emitted once by
-    // the `load()` below on the clean path, so this filtered emit does not double-print.
+    // to stderr before supervising. The config-layer warnings are emitted once by the
+    // `load()` below on the clean path, so this filtered emit does not double-print.
     for line in render::worker_warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
@@ -283,15 +278,9 @@ fn run_mode(
         }
         RunPlan::Describe(services) => {
             // A bad vendor setting has already faulted through the aligned findings
-            // card above (the up-front `validate_report` gate) before either backend
-            // is entered.
-            if interactive {
-                // The interactive dashboard (ADR-0024) attaches the TUI and supervises
-                // until the user quits: a first `q` drains gracefully -> Success; a
-                // forced quit maps to the Interrupted outcome the binary turns into
-                // exit 130.
-                return Ok(afkd_app::run_interactive(config, &path)?);
-            }
+            // card above (the up-front `validate_report` gate) before the supervisor
+            // starts.
+            //
             // The headless (console or JSON) supervisor — the server/daemon path. The
             // plain-console form prints the `[name]`-prefixed service plan first; JSON
             // suppresses it (the stream must be pure JSON). Then hand off: a first

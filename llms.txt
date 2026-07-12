@@ -28,7 +28,8 @@ scheduling, serialization, logging, and teardown.
 ## 2. Running afkd
 
 ```text
-afkd -i [PATH]         supervise the config in a live terminal dashboard
+afkd [PATH]            supervise the config headlessly (the server/daemon path)
+afkd top [<ip:port>]   attach the live terminal dashboard to a running daemon
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd --version

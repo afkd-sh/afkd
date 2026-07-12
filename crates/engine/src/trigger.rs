@@ -748,7 +748,7 @@ mod tests {
 
     #[test]
     fn no_double_fire_on_restart() {
-        // AC "service restart / `afkd -i` relaunch". Drive once to a fire (12:59:30 →
+        // AC "service restart / `afkd` relaunch". Drive once to a fire (12:59:30 →
         // 13:00), then re-drive the retained trigger — the restart's fresh loop resets
         // `last_fired`, and the real clock has advanced to 13:00:20, so `next_gap`
         // edge-skips 13:00 to tomorrow. The restart never doubles the fire.

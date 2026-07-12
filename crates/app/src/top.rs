@@ -14,9 +14,10 @@
 //! flow) is thus survivable, not fatal.
 //!
 //! The heavy lifting is reused, not re-implemented: the dashboard model, its fold
-//! reducer, and the terminal shell are the **same** [`afkd_tui`] surface the
-//! in-process `run_interactive` drives; the log fold reuses the tested
-//! [`afkd_tui::log_channel`] `ChannelLogSink` path. What is client-specific is the
+//! reducer, and the terminal shell are the **same** [`afkd_tui`] surface — the live
+//! dashboard now attaches from this client rather than an in-process TUI (ADR-0060
+//! [D3]); the log fold reuses the tested [`afkd_tui::log_channel`] `ChannelLogSink`
+//! path. What is client-specific is the
 //! wire seam — the handshake, the reader thread, and the two testable decision
 //! halves ([`top_command`] / [`dispatch_top_control`]) plus the small pure
 //! conversions ([`badge_from_state`] / [`event_to_service_event`]).
@@ -155,13 +156,12 @@ fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
     }
 }
 
-/// How often the shell redraws / polls for a key when idle (mirrors
-/// `interactive::TICK`).
+/// How often the shell redraws / polls for a key when idle (a 100ms dashboard tick).
 const TICK: Duration = Duration::from_millis(100);
 
 /// How long the dashboard sits with **no key input** before it goes dormant (idle
-/// "naked" mode) — mirrors `interactive::IDLE_TIMEOUT`, so the client is a faithful
-/// reuse of the same dashboard.
+/// "naked" mode) — the same 30s cadence the dashboard has always used, so the client
+/// is a faithful reuse of the same surface.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the pre-TUI handshake reads wait before giving up: a stuck daemon must
@@ -427,7 +427,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
 
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
-    // exit 1, mirroring `run_interactive`'s guard.
+    // exit 1 — the dashboard needs a real terminal.
     let mut model = seed_from_snapshot(&first.services, &target);
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
         Ok(shell) => shell,
@@ -586,9 +586,9 @@ enum Ended {
 }
 
 /// The client drive loop: fold the wire event + log stream into the model, paint on
-/// change, and dispatch each polled control back over the wire. The parallel of
-/// `interactive::drive_shell`, minus the supervisor/interrupt/reload machinery a pure
-/// client has no counterpart for.
+/// change, and dispatch each polled control back over the wire. The client-side
+/// parallel of a supervised run's drive loop, minus the supervisor/interrupt/reload
+/// machinery a pure client has no counterpart for.
 ///
 /// It returns [`Ended::Quit`] on a clean detach (`q`, an abort key mapping to
 /// `Step::Stop`, or a terminal read error) and [`Ended::Disconnected`] on a lost
@@ -632,7 +632,7 @@ where
             }
         }
         // Drain every captured log line into its service's scrollback ring (ADR-0027),
-        // exactly as the interactive drive loop does.
+        // exactly as a supervised run's drive loop does.
         let mut got_line = false;
         while let Ok(line) = log_lines.try_recv() {
             got_line = true;
@@ -645,7 +645,7 @@ where
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
         let log_visible = got_line && model.is_log_view();
-        // Idle → dormant after `IDLE_TIMEOUT` with no key (mirrors `run_interactive`).
+        // Idle → dormant after `IDLE_TIMEOUT` with no key (the dashboard's idle rule).
         let entered_dormant = should_go_dormant(now, last_input, model);
         if entered_dormant {
             model.go_dormant();
@@ -734,7 +734,7 @@ fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
 }
 
 /// The drive loop's control-flow outcome, lifted out so the dispatch is testable
-/// (mirrors `interactive::Step`).
+/// (the client-side analogue of a supervised run's per-iteration step).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Keep driving the shell.
@@ -757,8 +757,8 @@ struct Dispatched {
 /// optimistic model edge to fold, gated by the selected card's state — the **decision**
 /// half, pure and testable (no socket, no shell).
 ///
-/// Mirrors `interactive::send_control`/`fire_selected` gating but emits a **wire**
-/// command (no `ControlSender`, no recipe): the operator subset carries only
+/// Mirrors the supervised run's control gating but emits a **wire** command (no
+/// `ControlSender`, no recipe): the operator subset carries only
 /// `Start`/`Stop`/`Fire`/`Restart` plus the global `Reload`. `Reload` fires regardless
 /// of selection (it is daemon-global); every other verb needs a selected card in the
 /// right state, else it is a gated no-op (`None`).
@@ -790,7 +790,7 @@ fn top_command(
         }
         // A running service restarts through the stop edge (optimistic `Stopping`); a
         // stopped/crashed one re-arms with no local edge (the daemon settles it via
-        // events). Mid-transition (starting/stopping) is a gated no-op, as in `interactive`.
+        // events). Mid-transition (starting/stopping) is a gated no-op, as on the run side.
         Control::RestartSelected if card.badge.can_stop() => Some((
             Command::Restart {
                 service: name.clone(),
@@ -986,8 +986,8 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
 }
 
 /// Whether the dashboard should **enter** dormant (idle "naked") mode this iteration —
-/// the client's copy of `interactive::should_go_dormant`. `is_quitting` is always false
-/// for a pure client, but kept in the guard so the two stay in lockstep.
+/// the client's copy of the dashboard's idle-dormancy rule. `is_quitting` is always
+/// false for a pure client, but kept in the guard so the surfaces stay in lockstep.
 fn should_go_dormant(now: Instant, last_input: Instant, model: &DashboardModel) -> bool {
     !model.is_dormant()
         && !model.is_log_view()

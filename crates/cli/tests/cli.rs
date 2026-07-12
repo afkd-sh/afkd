@@ -143,18 +143,20 @@ fn help_word_is_treated_as_a_config_path() {
 
 #[test]
 fn help_long_flag_prints_usage_and_succeeds() {
-    // Running is the default action: the usage shows both a bare `afkd [PATH]` (headless)
-    // and `afkd -i [PATH]` (dashboard) run line; the old `[options]` form is gone. Exit
-    // code stays 0.
+    // Running is the default action: the usage shows the bare `afkd [PATH]` (headless) run
+    // line; the old `[options]` form is gone, and ADR-0060 [D3] removed the `-i` line (the
+    // dashboard is the separate `afkd top` client). Exit code stays 0.
     cmd_in(&empty_dir())
         .arg("--help")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd -i [PATH]"))
+        .stdout(predicate::str::contains("afkd [PATH]"))
+        .stdout(predicate::str::contains("--interactive").not())
         .stdout(predicate::str::contains("afkd [PATH] [options]").not())
         .stdout(predicate::str::contains("afkd <command> [PATH]"))
         .stdout(predicate::str::contains("COMMANDS"))
         .stdout(predicate::str::contains("Supervise the services"))
+        .stdout(predicate::str::contains("afkd top"))
         .stdout(predicate::str::contains("EXAMPLES"));
 }
 
@@ -164,7 +166,8 @@ fn help_short_flag_prints_usage_and_succeeds() {
         .arg("-h")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd -i [PATH]"))
+        .stdout(predicate::str::contains("afkd [PATH]"))
+        .stdout(predicate::str::contains("--interactive").not())
         .stdout(predicate::str::contains("afkd [PATH] [options]").not());
 }
 
@@ -487,45 +490,23 @@ fn bare_path_runs_that_config() {
 }
 
 #[test]
-fn bare_interactive_runs_and_is_not_refused() {
-    // The no-service refusal precedes the TUI attach, so a service-less default
-    // gives exit 1 `No runnable service` — proving `-i` was accepted and routed to
-    // run (exit 2 would mean the flag was wrongly refused).
+fn dash_i_is_refused_as_an_unrecognized_switch() {
+    // ADR-0060 [D3] hard removal: `-i`/`--interactive` no longer selects a TUI backend
+    // — the live dashboard is the separate `afkd top` client. The flag is now an
+    // ordinary unknown switch, refused at exit 2 even with the implicit run (so it can
+    // never be silently accepted). A bare `--interactive` refuses the same way.
     cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
-        .arg("-i")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "No runnable service is configured.",
-        ));
-}
-
-#[test]
-fn run_alias_interactive_emits_deprecation_notice() {
-    // ADR-0029: the hidden `run` alias with `-i` runs interactively and adds ONE
-    // stderr deprecation line. A service-less default gives the same exit-1 no-service
-    // refusal as a bare `-i` run, plus the notice (the drain/TUI is never reached).
-    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
-        .arg("run")
-        .arg("-i")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "No runnable service is configured.",
-        ))
-        .stderr(predicate::str::contains("`run` is deprecated"));
-}
-
-#[test]
-fn validate_interactive_flag_is_refused() {
-    // ADR-0029: `-i` is run-only; with `validate` it is unrecognized input ⇒ exit 2.
-    cmd_in(&empty_dir())
-        .arg("validate")
         .arg("-i")
         .assert()
         .code(2)
         .stderr(predicate::str::contains("refusing unrecognized input"))
         .stderr(predicate::str::contains("-i"));
+    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+        .arg("--interactive")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing unrecognized input"))
+        .stderr(predicate::str::contains("--interactive"));
 }
 
 // --- decision 6: info modes ignore a broken config -------------------------
@@ -545,7 +526,7 @@ fn help_succeeds_even_with_a_broken_config_present() {
         .arg("--help")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd -i [PATH]"));
+        .stdout(predicate::str::contains("afkd [PATH]"));
 }
 
 // --- validate mode (ADR-0010): offline load + construct, then report -------
@@ -1266,13 +1247,13 @@ fn no_color_suppresses_colour_on_a_tty_stderr() {
 
 // --- run mode: supervised run + shutdown -----------------------------------
 //
-// A bare `afkd` (no `-i`) blocks in the headless supervisor until a signal drains it:
-// a first SIGINT/SIGTERM drains gracefully (exit 0), and a second SIGINT forces the
-// quit (`kill_all` on the child process groups, exit 130). The harness spawns via
+// A bare `afkd` blocks in the headless supervisor until a signal drains it: a first
+// SIGINT/SIGTERM drains gracefully (exit 0), and a second SIGINT forces the quit
+// (`kill_all` on the child process groups, exit 130). The harness spawns via
 // [`spawn_bare`] and drives shutdown with [`kill_with`], synchronizing on on-disk
 // markers ([`wait_path`]) rather than fixed sleeps. Timings are generous to stay
-// robust on a loaded machine. (The interactive `q`/`q`,`q`,`y` quit keys are the TUI's
-// front-end for the same supervisor contract; they die with the `-i` flag.)
+// robust on a loaded machine. (The live dashboard's `q`/`q`,`q`,`y` quit keys are the
+// `afkd top` client's front-end for the same supervisor contract, ADR-0060 [D3].)
 
 /// The path to the freshly built `afkd` binary.
 fn bin_path() -> std::path::PathBuf {
@@ -1828,12 +1809,11 @@ fn run_with_service_without_trigger_is_reported() {
 
 #[test]
 fn run_with_unknown_trigger_kind_is_reported() {
-    // Unknown trigger kind is a WIRE-time fault (`build_services`). It used to be caught
-    // inside `run_interactive`'s `build_first`, AFTER the dashboard entered raw mode. Now
-    // `run_mode` validates + constructs the whole config UP FRONT, so this fault is caught
-    // BEFORE any run backend — a straight spawn-and-capture — and renders the SAME aligned
-    // card `validate` produces (defect 2 fixed): the `✗` finding on stderr, the verdict
-    // on stdout, exit 1.
+    // Unknown trigger kind is a WIRE-time fault (`build_services`), caught inside
+    // `build_first` on the headless run path. `run_mode` validates + constructs the whole
+    // config UP FRONT, so this fault is caught BEFORE the supervisor starts — a straight
+    // spawn-and-capture — and renders the SAME aligned card `validate` produces (defect 2
+    // fixed): the `✗` finding on stderr, the verdict on stdout, exit 1.
     let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
     let assert = cmd_with_home(&home).assert().code(1);
     let out = assert.get_output();
@@ -1908,21 +1888,6 @@ fn run_and_doctor_report_all_findings_source_ordered() {
             "`{mode}` verdict names both errors: {stdout}"
         );
     }
-}
-
-#[test]
-fn run_i_with_a_valid_config_but_no_tty_prints_a_terminal_required_line() {
-    // A VALID config whose stdout is piped (no TTY) cannot enter raw mode. Instead of
-    // the old silent `exit 1`, it now prints a clear "requires a terminal" line to stderr.
-    // (assert_cmd pipes stdout/stderr, so `Shell::enter` fails on the non-TTY, before any
-    // supervisor is built — so there is nothing to block on.)
-    let home =
-        home_with_config(r#"service s { trigger interval { every 1h } run { run_cmd "true" } }"#);
-    cmd_with_home(&home)
-        .arg("-i")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("afkd -i requires a terminal"));
 }
 
 #[test]

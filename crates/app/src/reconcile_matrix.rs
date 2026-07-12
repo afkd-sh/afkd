@@ -31,8 +31,9 @@
 //!    same oracle as a replaced service (P3) — each oracle computed from the generated
 //!    graph, never from the code under test.
 //!
-//! Axis 7 (the end-to-end `reload_now` lock) lives beside the reload wiring in
-//! [`crate::interactive`].
+//! Axis 7 (the end-to-end reload lock) lives with the reload wiring in the headless run
+//! loop (`headless_reload`), exercised end-to-end by the `cli` crate's `e2e_headless`
+//! suite (a wire/SIGHUP reload applied on the run path).
 
 use std::collections::HashSet;
 

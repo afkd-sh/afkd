@@ -1,13 +1,13 @@
 //! The headless run-loop: supervise the configured services with **no TTY**
-//! attached (the server/daemon path), the console counterpart to
-//! [`run_interactive`](crate::run_interactive).
+//! attached (the server/daemon path) — the **only** supervised-run backend
+//! (ADR-0060 [D3] retired the in-process TUI; the live dashboard is now the
+//! separate `afkd top` client).
 //!
-//! This is **thin wiring** in the one composition root, mirroring
-//! `run_interactive` minus the dashboard: it builds the supervisor through the
-//! shared [`build_first`](crate::build_first) path with a `None` sink (so every
-//! service's output streams to the console `StdioSink`), runs it on a background
-//! thread, and blocks the main thread on a small wake loop until the supervisor
-//! drains. No raw mode, no `ratatui`, no PTY — a bare `afkd` on a server.
+//! This is **thin wiring** in the one composition root: it builds the supervisor
+//! through the shared [`build_first`](crate::build_first) path with a `None` sink
+//! (so every service's output streams to the console `StdioSink`), runs it on a
+//! background thread, and blocks the main thread on a small wake loop until the
+//! supervisor drains. No raw mode, no `ratatui`, no PTY — a bare `afkd` on a server.
 //!
 //! Three signals reach it (via [`SignalListener`]):
 //! - **SIGINT / SIGTERM** → a graceful drain (a second forces), so `Ctrl-C` and
@@ -27,26 +27,25 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use afkd_config::{Config, ConfigError};
+use afkd_config::{Config, ConfigError, Service};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
-use afkd_engine::interrupt::SignalSource;
+use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_system::{ChildProcessGroups, SignalListener};
 
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
-use crate::interactive::{trigger_detail, trigger_label, InterruptInbox};
 use crate::proto::ServiceState;
 use crate::status::StatusHandle;
 use crate::{
     acquire_instance_lock, behaves_the_same, build_first, build_reload, outcome_of, reconcile,
     sandbox_registry, status_file_path, uses_in_sandbox, ConfigOfRecord, FirstBuild, LogFormat,
-    Outcome, ReloadBuild,
+    Outcome, ReloadBuild, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -324,9 +323,9 @@ pub fn run_headless(
     }
 }
 
-/// Apply a SIGHUP config reload (ADR-0028), the headless counterpart to the TUI's
-/// `Ctrl-R` [`reload_now`](crate::interactive) path — rebuild against the retained
-/// chokepoint, reconcile against the running set, and apply. The single
+/// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
+/// wire `reload` both land on (the counterpart to the dashboard's `Ctrl-R`): rebuild
+/// against the retained chokepoint, reconcile against the running set, and apply. The single
 /// keep-last-good path: a parse failure, an unhonorable sandbox, or the
 /// confiner-presence refusal all log a notice and touch nothing running.
 ///
@@ -431,6 +430,124 @@ fn headless_reload(
                 orphan_defs: result.orphan_defs,
             };
             eprintln!("afkd: config reloaded ({changes} change(s) applied)");
+        }
+    }
+}
+
+/// The `afkd top` attach seed's compact trigger label (ADR-0060 §3): the trigger
+/// kind, with the interval cadence appended when present, seeded from config — never
+/// probed. The cadence is the raw `every` scalar echoed exactly as written (`30s`,
+/// `1h`), matching [`trigger_detail`]; when `every` is absent the label degrades to
+/// the bare kind (`"interval"`).
+fn trigger_label(service: &Service) -> String {
+    let kind = &service.trigger.kind;
+    if kind == INTERVAL_KIND {
+        if let Some(every) = service.trigger.settings.opt_scalar("every") {
+            if !every.is_empty() {
+                return format!("interval {every}");
+            }
+        }
+    }
+    kind.clone()
+}
+
+/// The attach seed's **expanded** info-view trigger string (ADR-0034 §5, ADR-0060 §3):
+/// the kind plus each present setting as ` · <key> <value>`, raw values echoed from
+/// the settings tree (durations/times read exactly as written — `30s`, `09:00`).
+/// List-valued keys are space-joined; scalar keys are echoed verbatim. Only keys
+/// actually set appear; a kind outside the expansion set (gitea, `none`, unknown)
+/// degrades to the bare kind. Formatted app-side so the settings tree never enters the
+/// pure core (the ADR-0030/ADR-0024 boundary).
+fn trigger_detail(service: &Service) -> String {
+    let kind = service.trigger.kind.as_str();
+    // (key, is_list) in display order, per kind. An empty slice ⇒ the bare-kind fallback.
+    let keys: &[(&str, bool)] = if kind == INTERVAL_KIND {
+        &[("every", false)]
+    } else if kind == DAILY_KIND {
+        &[("at", true), ("days", true), ("timezone", false)]
+    } else if kind == HOURLY_KIND {
+        &[
+            ("at", true),
+            ("between", true),
+            ("days", true),
+            ("timezone", false),
+        ]
+    } else if kind == MONTHLY_KIND {
+        &[("day", true), ("at", true), ("timezone", false)]
+    } else if kind == WATCH_KIND {
+        &[
+            ("paths", true),
+            ("events", true),
+            ("glob", true),
+            ("debounce", false),
+        ]
+    } else if kind == afkd_trello::TRIGGER_KIND {
+        &[
+            ("board", false),
+            ("pick_from", false),
+            ("poll_interval", false),
+            ("max_attempts", false),
+        ]
+    } else {
+        // gitea (excluded by scope), `none`, and any unknown kind → bare kind.
+        return kind.to_string();
+    };
+
+    let settings = &service.trigger.settings;
+    let mut detail = kind.to_string();
+    for (key, is_list) in keys {
+        let value = if *is_list {
+            let items = settings.list(key);
+            if items.is_empty() {
+                continue;
+            }
+            items.join(" ")
+        } else {
+            match settings.opt_scalar(key) {
+                Some(v) if !v.is_empty() => v.to_string(),
+                _ => continue,
+            }
+        };
+        detail.push_str(&format!(" · {key} {value}"));
+    }
+    detail
+}
+
+/// A counting interrupt inbox the headless run raises and the supervisor drains on:
+/// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
+/// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM and from
+/// the `afkd_quit_and_restart` latch alike. One shutdown mechanism, not several.
+struct InterruptInbox {
+    pending: Mutex<usize>,
+    woken: Condvar,
+}
+
+impl InterruptInbox {
+    /// A fresh inbox with no pending interrupts.
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(0),
+            woken: Condvar::new(),
+        }
+    }
+
+    /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
+    fn raise(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        *pending += 1;
+        self.woken.notify_one();
+    }
+}
+
+impl SignalSource for InterruptInbox {
+    fn next_interrupt(&self) -> Interrupt {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if *pending > 0 {
+                *pending -= 1;
+                return Interrupt;
+            }
+            pending = self.woken.wait(pending).unwrap_or_else(|p| p.into_inner());
         }
     }
 }
@@ -623,5 +740,153 @@ impl Reporter for HeadlessReporter {
         // maps the latch to `Outcome::RestartExit` after the drain (ADR-0049, headless).
         self.restart.store(true, Ordering::Release);
         self.inbox.raise();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_config::{ConfigLoader, MemoryLoader};
+
+    fn load_src(src: &str) -> Config {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .unwrap()
+    }
+
+    #[test]
+    fn build_first_is_ready_for_a_well_formed_config() {
+        // `build_first` parity with the headless start-up path: a well-formed config
+        // builds ready services (the same construction the run reaches, with a `None`
+        // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
+        // sole caller after ADR-0060 [D3].
+        let config = load_src(
+            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+        );
+        match crate::build_first(&config, None, None, LogFormat::Console).expect("builds") {
+            FirstBuild::Ready { .. } => {}
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        }
+    }
+
+    #[test]
+    fn a_raised_interrupt_drains_the_supervisor_gracefully() {
+        // The composite signal source: a `raise` (a forwarded SIGINT or the restart
+        // latch) produces the first interrupt the supervisor drains on → Graceful,
+        // through the SAME `SignalSource` seam the real listener satisfies. An empty
+        // service set drains immediately once the first interrupt is consumed.
+        let inbox = Arc::new(InterruptInbox::new());
+        inbox.raise();
+        let groups = ChildProcessGroups::new();
+        let signals: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+        let outcome = Supervisor::new(Vec::new()).run(signals, groups.as_ref(), &|_| {});
+        assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    /// Build a one-service config with the given `trigger <body>` and return that
+    /// service's info-view trigger detail (ADR-0034), the `afkd top` attach seed value.
+    fn detail_of(trigger_body: &str) -> String {
+        let src = format!(
+            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+        );
+        let config = load_src(&src);
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        trigger_detail(svc)
+    }
+
+    /// Build a one-service config with the given `trigger <body>` and return that
+    /// service's compact dashboard-row trigger label.
+    fn label_of(trigger_body: &str) -> String {
+        let src = format!(
+            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+        );
+        let config = load_src(&src);
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        trigger_label(svc)
+    }
+
+    #[test]
+    fn trigger_detail_expands_each_kind() {
+        // One worked string per kind in the expansion set (ADR-0034 §5).
+        assert_eq!(
+            detail_of(r#"interval { every "30s" }"#),
+            "interval · every 30s"
+        );
+        assert_eq!(
+            detail_of(r#"daily { at "09:00"; days "mon" "tue"; timezone "Europe/Amsterdam" }"#),
+            "daily · at 09:00 · days mon tue · timezone Europe/Amsterdam"
+        );
+        assert_eq!(
+            detail_of(r#"hourly { at ":15"; between "08:00" "20:00" }"#),
+            "hourly · at :15 · between 08:00 20:00"
+        );
+        assert_eq!(
+            detail_of(
+                r#"monthly { day "1" "15" "last"; at "09:00"; timezone "Europe/Amsterdam" }"#
+            ),
+            "monthly · day 1 15 last · at 09:00 · timezone Europe/Amsterdam"
+        );
+        assert_eq!(
+            detail_of(
+                r#"watch { paths "docs/"; events "modify"; glob "**/*.md"; debounce "500ms" }"#
+            ),
+            "watch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
+        );
+        assert_eq!(
+            detail_of(
+                r#"trello { board "myboard"; pick_from "Inbox"; poll_interval "10s"; max_attempts "1" }"#
+            ),
+            "trello · board myboard · pick_from Inbox · poll_interval 10s · max_attempts 1"
+        );
+    }
+
+    #[test]
+    fn trigger_detail_shows_only_set_keys() {
+        // A daily with just `at` omits the unset days/timezone keys entirely (ADR-0034 §5).
+        assert_eq!(detail_of(r#"daily { at "09:00" }"#), "daily · at 09:00");
+    }
+
+    #[test]
+    fn trigger_detail_degrades_to_bare_kind_outside_the_set() {
+        // gitea is excluded by scope → bare kind; an unknown kind degrades gracefully.
+        assert_eq!(detail_of(r#"gitea { }"#), "gitea");
+        assert_eq!(detail_of(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
+    }
+
+    #[test]
+    fn none_trigger_renders_as_the_bare_kind() {
+        // A `none` trigger has no settings, so both the compact label and the expanded
+        // info-view detail render as the bare `"none"` (no settings row) — the braced and
+        // braceless config forms are identical here (regression lock; `none` is outside
+        // the expansion set).
+        assert_eq!(detail_of(r#"none { }"#), "none");
+        assert_eq!(label_of(r#"none { }"#), "none");
+        // Braceless form loads and renders the same.
+        let config = load_src(r#"service s { trigger none on_trigger { run_cmd "true" } }"#);
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        assert_eq!(trigger_detail(svc), "none");
+        assert_eq!(trigger_label(svc), "none");
+    }
+
+    #[test]
+    fn trigger_label_echoes_written_interval_unit() {
+        // The cadence is the raw `every` scalar, not a seconds-normalised reformat: an
+        // `every 1h` reads `interval 1h`, never `interval 3600s`.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
+        assert_eq!(label_of(r#"interval { every "2m" }"#), "interval 2m");
+        assert_eq!(label_of(r#"interval { every "30s" }"#), "interval 30s");
+        // No `every` set ⇒ bare kind (the config carries no scalar to echo).
+        assert_eq!(label_of(r#"interval { }"#), "interval");
+    }
+
+    #[test]
+    fn trigger_label_and_detail_agree_on_interval_cadence() {
+        // Both renderers read the same raw `every` scalar (ADR-0034 verbatim echo), so the
+        // compact row label and the expanded info-view detail name the same cadence.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
+        assert!(detail_of(r#"interval { every "1h" }"#).contains("every 1h"));
     }
 }

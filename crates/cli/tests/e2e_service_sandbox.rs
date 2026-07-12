@@ -11,7 +11,7 @@
 //!   load-time facts, provable without spawning a confined process.
 //!
 //! - **Live (gated):** the property genuinely confines `init` / `run` / `cleanup`
-//!   through the production `afkd -i` lifecycle. Gated on `bwrap` + usable
+//!   through the production `afkd` supervised-run lifecycle. Gated on `bwrap` + usable
 //!   unprivileged user namespaces (skips loudly otherwise, exactly like
 //!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring
 //!   test (`afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost`)
