@@ -12,11 +12,17 @@
 //! read-only [`Reporter`](afkd_engine::report::Reporter) outbound, and the
 //! write-side [`ServiceControl`](afkd_engine::control::ServiceControl) inbound.
 //!
-//! **UDS-only, no auth.** The listener binds `~/.afkd/afkd.sock` `0600`
-//! and trusts the per-home dir + socket perms as the authority (§6 "the local UDS
-//! does not need the password"), so a `Hello` is welcomed with `auth: none` and its
-//! carried password is ignored. TCP `bind`, the constant-time password check, the
-//! `bind`/`top` afkd.conf blocks, and the `afkd top` CLI route are later changes.
+//! **Two transports, one handler (ADR-0060 §6).** The host always binds the per-home
+//! `~/.afkd/afkd.sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
+//! … password … }` block is present — additionally binds a TCP listener. The UDS trusts the
+//! per-home dir + socket perms as the authority (§6 "the local UDS does not need the
+//! password"), so its `Hello` is welcomed with `auth: none` and any carried password is
+//! ignored; the TCP endpoint **requires** a password, checked server-side with a
+//! constant-time [`ct_eq`] against the configured secret (never a short-circuiting `==`,
+//! ADR-0055). Both transports feed the one [`handle_connection`] over a [`ServerStream`],
+//! sharing a single client registry, control mux, and reload seam. TLS is out of scope for
+//! v1 (§6 — front a TCP endpoint with an SSH tunnel or TLS terminator on an untrusted
+//! network).
 //!
 //! ## Attach is atomic w.r.t. events
 //!
@@ -36,7 +42,8 @@
 //! [`Reporter`] contract: methods must not block or fault).
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -46,6 +53,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use afkd_config::BindSetting;
 use afkd_engine::control::{ControlSender, ServiceControl};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::report::Reporter;
@@ -65,6 +73,156 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 /// and closes over nothing but this. The headless daemon builds one over its
 /// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
 pub type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
+
+/// A live connection over either transport: a local unix-domain stream or a TCP one. The
+/// one [`handle_connection`] serves both by owning a `ServerStream` rather than a concrete
+/// socket, so the handshake / register / mux body is written once. Concrete enum (not a
+/// `dyn` object) so `try_clone` stays inherent — the writer thread needs an owned clone.
+enum ServerStream {
+    Uds(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl ServerStream {
+    /// Clone the underlying socket handle (same connection, independent fd) for the writer
+    /// thread — the reader half keeps the original.
+    fn try_clone(&self) -> io::Result<ServerStream> {
+        match self {
+            ServerStream::Uds(s) => s.try_clone().map(ServerStream::Uds),
+            ServerStream::Tcp(s) => s.try_clone().map(ServerStream::Tcp),
+        }
+    }
+}
+
+impl Read for ServerStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            ServerStream::Uds(s) => s.read(buf),
+            ServerStream::Tcp(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for ServerStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            ServerStream::Uds(s) => s.write(buf),
+            ServerStream::Tcp(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            ServerStream::Uds(s) => s.flush(),
+            ServerStream::Tcp(s) => s.flush(),
+        }
+    }
+}
+
+/// A listener the [`accept_loop`] can accept a [`ServerStream`] from, generic over the
+/// transport so the stop-flag / `WouldBlock` / `STOP_POLL` body is identical for the UDS
+/// and TCP loops.
+trait AcceptStream {
+    /// Accept one connection (mapping it into a [`ServerStream`]), or the accept error.
+    fn accept_stream(&self) -> io::Result<ServerStream>;
+}
+
+impl AcceptStream for UnixListener {
+    fn accept_stream(&self) -> io::Result<ServerStream> {
+        self.accept().map(|(stream, _)| ServerStream::Uds(stream))
+    }
+}
+
+impl AcceptStream for TcpListener {
+    fn accept_stream(&self) -> io::Result<ServerStream> {
+        self.accept().map(|(stream, _)| ServerStream::Tcp(stream))
+    }
+}
+
+/// How a given accept loop authenticates its connections (§6): the UDS loop trusts the
+/// local per-home boundary and welcomes with `auth: none`; the TCP loop requires the
+/// configured shared secret, constant-time matched. Cloned per accepted connection.
+#[derive(Clone)]
+enum AuthPolicy {
+    /// The local UDS trust boundary: no password, any carried one ignored.
+    LocalTrust,
+    /// A shared password gates TCP; the connection's `Hello` password must [`ct_eq`] this.
+    Password(Arc<str>),
+}
+
+/// A resolved TCP endpoint the host binds when afkd.conf carries a `bind { listen … password
+/// … }` block (§5/§6): the parsed listen address and the required shared secret. Built by
+/// [`parse_tcp_endpoint`] in the wiring layer, so the config core stays address-blind.
+#[derive(Debug)]
+pub struct TcpEndpoint {
+    /// The address to bind the TCP listener on.
+    pub listen: SocketAddr,
+    /// The shared secret every TCP client's `Hello` must match (constant-time).
+    pub password: Arc<str>,
+}
+
+/// Parse the opaque `bind { … }` block into a [`TcpEndpoint`], or a `path:line`-stamped
+/// problem string (§5: "an unparseable address is a fault stamped with `path:line`"). The
+/// config core stores the block verbatim; the address grammar and the fail-closed
+/// "TCP **requires** a password" rule (§6) live here, in the wiring layer.
+///
+/// Fail-closed: a `bind` with no `listen`, an unparseable one, or a missing/empty
+/// `password` returns `Err` — the caller warns and stays UDS-only, so an unauthenticated
+/// TCP endpoint is never exposed.
+pub fn parse_tcp_endpoint(bind: &BindSetting, config_path: &Path) -> Result<TcpEndpoint, String> {
+    let settings = &bind.settings;
+    // A key's source line, falling back to the `bind` block line when the key is absent
+    // (`line_of` returns 0 for a missing key) so the stamp always points somewhere real.
+    let stamp = |key: &str, problem: String| {
+        let line = match settings.line_of(key) {
+            0 => bind.line,
+            line => line,
+        };
+        format!("{}:{line}: {problem}", config_path.display())
+    };
+    let listen = settings.scalar("listen").map_err(|_| {
+        stamp(
+            "listen",
+            "a `bind` block requires a `listen` address".to_string(),
+        )
+    })?;
+    let listen: SocketAddr = listen.parse().map_err(|_| {
+        stamp(
+            "listen",
+            format!("`{listen}` is not a valid `host:port` address"),
+        )
+    })?;
+    // TCP requires a password (§6). An empty or absent one is fail-closed — no TCP.
+    let password = settings.opt_scalar("password").unwrap_or_default();
+    if password.is_empty() {
+        return Err(stamp(
+            "password",
+            "a TCP `bind` requires a non-empty `password` (the TCP endpoint stays disabled without one)"
+                .to_string(),
+        ));
+    }
+    Ok(TcpEndpoint {
+        listen,
+        password: Arc::from(password),
+    })
+}
+
+/// Constant-time byte-slice equality for the TCP password check (§6, the ADR-0055
+/// discipline). Returns `false` immediately on a length mismatch (the password length is
+/// not the secret), then XORs every byte and tests the accumulator **once** — the compare
+/// time does not depend on *where* two equal-length inputs first differ. Never
+/// short-circuits on a differing byte; mirrors `webhook::ct_eq`, kept crate-local so the
+/// socket host does not reach into the webhook internals.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 /// The bound depth of each client's outbound queue. A client that falls this far
 /// behind is pruned on the next broadcast rather than buffered unboundedly — the
@@ -105,12 +263,16 @@ type Shared = Arc<Mutex<Inner>>;
 pub struct SocketHost {
     /// The client + state registry the accept handlers and the broadcaster share.
     shared: Shared,
-    /// Flipped on drop to wind the accept loop down.
+    /// Flipped on drop to wind the accept loops down.
     stop: Arc<AtomicBool>,
-    /// The accept thread, joined on drop.
-    handle: Mutex<Option<JoinHandle<()>>>,
+    /// The accept threads (the UDS loop plus the optional TCP loop), joined on drop.
+    handles: Mutex<Vec<JoinHandle<()>>>,
     /// The bound socket path, unlinked on clean shutdown.
     socket_path: PathBuf,
+    /// The TCP listener's bound address, when one was bound (test observability — a
+    /// port-0 `listen` resolves to a concrete port here, which tests connect to).
+    #[cfg(test)]
+    tcp_addr: Option<SocketAddr>,
 }
 
 impl SocketHost {
@@ -123,13 +285,19 @@ impl SocketHost {
     /// Creates the parent dir, unlinks any stale socket first (the same rebind
     /// discipline the run-lock uses — safe because `run_headless` already holds the
     /// per-home run-lock, so no live daemon owns it), binds, and `chmod`s the socket
-    /// `0600` (local trust is the authority, §6). The accept loop runs on its own
+    /// `0600` (local trust is the authority, §6). Each accept loop runs on its own
     /// thread; per-connection handlers are spawned detached.
+    ///
+    /// When `tcp` is `Some`, additionally binds a password-gated TCP listener (§6). A TCP
+    /// bind failure **degrades, never fails the run**: it prints a warning and stays
+    /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
+    /// endpoint is ever exposed, so degrading is fail-closed-safe.
     pub fn start(
         socket_path: &Path,
         control: ControlSender,
         reload: ReloadTrigger,
         seed: &[ServiceState],
+        tcp: Option<TcpEndpoint>,
     ) -> io::Result<SocketHost> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
@@ -147,21 +315,74 @@ impl SocketHost {
             next_id: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
 
-        let handle = {
+        // The UDS accept loop: local trust, welcomes with `auth: none`.
+        {
             let shared = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
-            std::thread::Builder::new()
-                .name("afkd-host".into())
-                .spawn(move || accept_loop(listener, &shared, &control, &reload, &stop))
-                .ok()
-        };
+            let control = control.clone();
+            let reload = Arc::clone(&reload);
+            if let Ok(handle) =
+                std::thread::Builder::new()
+                    .name("afkd-host".into())
+                    .spawn(move || {
+                        accept_loop(
+                            listener,
+                            AuthPolicy::LocalTrust,
+                            &shared,
+                            &control,
+                            &reload,
+                            &stop,
+                        )
+                    })
+            {
+                handles.push(handle);
+            }
+        }
+
+        // The optional TCP accept loop: password-gated. A bad address / bind error degrades
+        // to UDS-only with a warning, never aborts the daemon (observability plumbing).
+        #[cfg(test)]
+        let mut tcp_addr = None;
+        if let Some(ep) = tcp {
+            match TcpListener::bind(ep.listen).and_then(|l| {
+                l.set_nonblocking(true)?;
+                Ok(l)
+            }) {
+                Ok(tcp_listener) => {
+                    #[cfg(test)]
+                    {
+                        tcp_addr = tcp_listener.local_addr().ok();
+                    }
+                    let shared = Arc::clone(&shared);
+                    let stop = Arc::clone(&stop);
+                    let control = control.clone();
+                    let reload = Arc::clone(&reload);
+                    let auth = AuthPolicy::Password(ep.password);
+                    if let Ok(handle) = std::thread::Builder::new()
+                        .name("afkd-host-tcp".into())
+                        .spawn(move || {
+                            accept_loop(tcp_listener, auth, &shared, &control, &reload, &stop)
+                        })
+                    {
+                        handles.push(handle);
+                    }
+                }
+                Err(err) => eprintln!(
+                    "afkd: cannot bind the TCP endpoint {}: {err}; afkd top TCP endpoint disabled",
+                    ep.listen
+                ),
+            }
+        }
 
         Ok(SocketHost {
             shared,
             stop,
-            handle: Mutex::new(handle),
+            handles: Mutex::new(handles),
             socket_path: socket_path.to_path_buf(),
+            #[cfg(test)]
+            tcp_addr,
         })
     }
 
@@ -193,15 +414,22 @@ impl SocketHost {
     fn client_count(&self) -> usize {
         lock(&self.shared).clients.len()
     }
+
+    /// The TCP listener's bound address, when one was bound (test observability — also read
+    /// by the `top` two-sided integration tests, hence `pub(crate)`).
+    #[cfg(test)]
+    pub(crate) fn tcp_addr(&self) -> Option<SocketAddr> {
+        self.tcp_addr
+    }
 }
 
 impl Drop for SocketHost {
-    /// Wind the accept loop down, join it, and unlink the socket (clean-shutdown
-    /// removal, §4). Per-connection handlers are detached and die on client EOF /
-    /// process exit.
+    /// Wind the accept loops down, join them, and unlink the socket (clean-shutdown
+    /// removal, §4). The optional TCP listener needs no unlink (a port, not a path).
+    /// Per-connection handlers are detached and die on client EOF / process exit.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = lock(&self.handle).take() {
+        for handle in lock(&self.handles).drain(..) {
             let _ = handle.join();
         }
         let _ = fs::remove_file(&self.socket_path);
@@ -500,10 +728,12 @@ impl LogSink for BroadcastLogSink {
 }
 
 /// The accept loop: on a non-blocking listener, spawn a detached handler per accepted
-/// connection, waking every `STOP_POLL` to honour the stop flag. Mirrors
-/// `webhook::accept_loop`.
-fn accept_loop(
-    listener: UnixListener,
+/// connection, waking every `STOP_POLL` to honour the stop flag. Generic over the transport
+/// (UDS or TCP) via [`AcceptStream`], with the connection's [`AuthPolicy`] cloned into each
+/// handler. Mirrors `webhook::accept_loop`.
+fn accept_loop<L: AcceptStream>(
+    listener: L,
+    auth: AuthPolicy,
     shared: &Shared,
     control: &ControlSender,
     reload: &ReloadTrigger,
@@ -513,14 +743,15 @@ fn accept_loop(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        match listener.accept() {
-            Ok((stream, _)) => {
+        match listener.accept_stream() {
+            Ok(stream) => {
                 let shared = Arc::clone(shared);
                 let control = control.clone();
                 let reload = Arc::clone(reload);
+                let auth = auth.clone();
                 std::thread::Builder::new()
                     .name("afkd-host-conn".into())
-                    .spawn(move || handle_connection(stream, shared, control, reload))
+                    .spawn(move || handle_connection(stream, auth, shared, control, reload))
                     .ok();
             }
             // No connection this window: loop and re-check the stop flag.
@@ -531,43 +762,59 @@ fn accept_loop(
     }
 }
 
-/// Serve one client: handshake, register + seed atomically, then mux its inbound
-/// commands into `control` until it disconnects.
+/// Serve one client: handshake, authenticate per the transport's [`AuthPolicy`], register +
+/// seed atomically, then mux its inbound commands into `control` until it disconnects.
 fn handle_connection(
-    stream: UnixStream,
+    stream: ServerStream,
+    auth: AuthPolicy,
     shared: Shared,
     control: ControlSender,
     reload: ReloadTrigger,
 ) {
     // The writer thread takes a clone; the reader half keeps the original.
-    let Ok(write_half) = stream.try_clone() else {
+    let Ok(mut write_half) = stream.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(stream);
 
     // 1. Handshake. Read one line, expect a `Hello` at a matching version. A non-Hello,
     //    a malformed line, or a version skew is refused with a `Reject` and the stream
-    //    is closed (no snapshot). The carried password is ignored — UDS trusts locally.
+    //    is closed (no snapshot).
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
         return; // EOF before the handshake
     }
-    let their_proto = match proto::from_line::<Handshake>(line.trim_end()) {
-        Ok(Handshake::Hello { proto, .. }) => proto,
+    let (their_proto, password) = match proto::from_line::<Handshake>(line.trim_end()) {
+        Ok(Handshake::Hello { proto, password }) => (proto, password),
         _ => {
-            refuse(&write_half, "expected a hello handshake");
+            refuse(&mut write_half, "expected a hello handshake");
             return;
         }
     };
     if let Err(err) = proto::check_proto(their_proto) {
-        refuse(&write_half, &err.to_string());
+        refuse(&mut write_half, &err.to_string());
         return;
     }
 
-    // 2. Register + seed. Spawn the writer thread, enqueue the `Welcome`, then under the
-    //    one lock enqueue the seed `Snapshot` and register this client — atomically, so
-    //    Welcome→Snapshot→events ordering holds and no event slips between the snapshot
-    //    and registration.
+    // 2. Authenticate (§6). UDS trusts the local boundary and ignores any carried password
+    //    (welcomes `auth: none`); TCP requires the shared secret, constant-time matched. A
+    //    mismatch is refused with one generic message — no missing-vs-wrong oracle.
+    let auth_used = match &auth {
+        AuthPolicy::LocalTrust => Auth::None,
+        AuthPolicy::Password(expected) => {
+            if ct_eq(password.unwrap_or_default().as_bytes(), expected.as_bytes()) {
+                Auth::Password
+            } else {
+                refuse(&mut write_half, "authentication failed");
+                return;
+            }
+        }
+    };
+
+    // 3. Register + seed. Spawn the writer thread, enqueue the `Welcome` (naming the auth
+    //    the connection used), then under the one lock enqueue the seed `Snapshot` and
+    //    register this client — atomically, so Welcome→Snapshot→events ordering holds and no
+    //    event slips between the snapshot and registration.
     let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE);
     std::thread::Builder::new()
         .name("afkd-host-write".into())
@@ -579,7 +826,7 @@ fn handle_connection(
         proto::to_line(&Handshake::Welcome {
             proto: PROTO_VERSION,
             daemon: env!("CARGO_PKG_VERSION").to_string(),
-            auth: Auth::None,
+            auth: auth_used,
         })
     );
     if tx.try_send(welcome).is_err() {
@@ -602,7 +849,7 @@ fn handle_connection(
         id
     };
 
-    // 3. Read/mux loop: decode each inbound line. `reload` routes into the daemon's
+    // 4. Read/mux loop: decode each inbound line. `reload` routes into the daemon's
     //    config-reload path (§2 — not a `ServiceControl`); every other `Command` maps
     //    to a `ServiceControl` and is funneled into the shared receiver; everything else
     //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule).
@@ -634,7 +881,7 @@ fn handle_connection(
 /// Drain a client's pre-framed line queue to its socket, exiting when the queue
 /// disconnects (the client was pruned / disconnected) or a write faults. Runs on its
 /// own detached thread, off the supervisor's hot path.
-fn writer_loop(mut socket: UnixStream, rx: std::sync::mpsc::Receiver<String>) {
+fn writer_loop(mut socket: ServerStream, rx: std::sync::mpsc::Receiver<String>) {
     for line in rx {
         if socket.write_all(line.as_bytes()).is_err() || socket.flush().is_err() {
             break;
@@ -642,9 +889,9 @@ fn writer_loop(mut socket: UnixStream, rx: std::sync::mpsc::Receiver<String>) {
     }
 }
 
-/// Write a `Reject` line to a refused connection (version skew or a malformed
-/// handshake), best-effort, then let the caller drop the stream to close it.
-fn refuse(mut stream: &UnixStream, message: &str) {
+/// Write a `Reject` line to a refused connection (version skew, a malformed handshake, or a
+/// failed auth check), best-effort, then let the caller drop the stream to close it.
+fn refuse(stream: &mut ServerStream, message: &str) {
     let line = format!(
         "{}\n",
         proto::to_line(&Handshake::Reject {
@@ -730,24 +977,88 @@ mod tests {
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
         // the reload-routing test builds its host with a counting trigger of its own.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, None).unwrap();
         (host, path, rx, dir)
     }
 
-    /// A hand-rolled test client speaking the part-B codec over the UDS.
+    /// A started host with a TCP endpoint bound on `127.0.0.1:0` (a free port) gated by
+    /// `password`, seeded with `seed`. Returns the host, its resolved TCP address, the
+    /// control receiver, and the tempdir (kept alive for the UDS socket).
+    fn started_tcp(
+        password: &str,
+        seed: &[&str],
+    ) -> (
+        SocketHost,
+        SocketAddr,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, rx) = control_channel();
+        let states: Vec<ServiceState> = seed
+            .iter()
+            .map(|name| ServiceState {
+                name: name.to_string(),
+                state: "stopped".to_string(),
+                trigger_label: String::new(),
+                trigger_detail: String::new(),
+                confined: false,
+            })
+            .collect();
+        let tcp = TcpEndpoint {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            password: Arc::from(password),
+        };
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, Some(tcp)).unwrap();
+        let addr = host.tcp_addr().expect("the TCP endpoint bound");
+        (host, addr, rx, dir)
+    }
+
+    /// A `BindSetting` whose block carries the given scalar entries (`listen`/`password`),
+    /// each stamped with a source line — for the `parse_tcp_endpoint` unit tests.
+    fn bind_block(entries: &[(&str, &str, usize)]) -> afkd_config::BindSetting {
+        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+        let entries = entries
+            .iter()
+            .map(|(key, value, line)| SettingsEntry {
+                key: key.to_string(),
+                line: *line,
+                value: Some(SettingsValue::Scalar(value.to_string())),
+                block: None,
+            })
+            .collect();
+        afkd_config::BindSetting {
+            settings: SettingsTree::from_entries(entries),
+            line: 1,
+        }
+    }
+
+    /// A hand-rolled test client speaking the part-B codec over either transport (UDS or
+    /// TCP), so one client drives both accept loops.
     struct TestClient {
-        reader: BufReader<UnixStream>,
-        writer: UnixStream,
+        reader: BufReader<ServerStream>,
+        writer: ServerStream,
     }
 
     impl TestClient {
-        /// Connect to the host's socket, with a read timeout so a stuck test fails fast
+        /// Connect to the host's UDS socket, with a read timeout so a stuck test fails fast
         /// rather than hanging.
         fn connect(path: &Path) -> Self {
-            let stream = UnixStream::connect(path).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            Self::from_stream(ServerStream::Uds(UnixStream::connect(path).unwrap()))
+        }
+
+        /// Connect to the host's TCP endpoint (the port-0 bound address).
+        fn connect_tcp(addr: SocketAddr) -> Self {
+            Self::from_stream(ServerStream::Tcp(TcpStream::connect(addr).unwrap()))
+        }
+
+        /// Wrap a connected stream with a bounded read timeout and a cloned write half.
+        fn from_stream(stream: ServerStream) -> Self {
+            match &stream {
+                ServerStream::Uds(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
+                ServerStream::Tcp(s) => s.set_read_timeout(Some(Duration::from_secs(2))).unwrap(),
+            }
             let writer = stream.try_clone().unwrap();
             Self {
                 reader: BufReader::new(stream),
@@ -755,11 +1066,19 @@ mod tests {
             }
         }
 
-        /// Send a `Hello` at `proto`.
+        /// Send a `Hello` at `proto` with no password (the UDS / local-trust case).
         fn hello(&mut self, proto: u32) {
             self.send(&Handshake::Hello {
                 proto,
                 password: None,
+            });
+        }
+
+        /// Send a `Hello` at `proto` carrying `password` (the TCP auth case).
+        fn hello_with_password(&mut self, proto: u32, password: &str) {
+            self.send(&Handshake::Hello {
+                proto,
+                password: Some(password.to_string()),
             });
         }
 
@@ -831,7 +1150,7 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
         // Bind succeeds: the stale path is unlinked then re-bound.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[]).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[], None).unwrap();
         assert!(path.exists());
         drop(host);
     }
@@ -901,7 +1220,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
@@ -928,7 +1247,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
         observer.service_armed("web");
 
@@ -1092,7 +1411,7 @@ mod tests {
                 reloads.fetch_add(1, Ordering::SeqCst);
             }) as ReloadTrigger
         };
-        let host = SocketHost::start(&path, sender, trigger, &[]).unwrap();
+        let host = SocketHost::start(&path, sender, trigger, &[], None).unwrap();
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -1313,5 +1632,165 @@ mod tests {
             0,
             "a dropped event prunes the client"
         );
+    }
+
+    // --- TCP endpoint + password auth (ADR-0060 §5/§6) ------------------------------
+
+    #[test]
+    fn tcp_endpoint_binds_and_reports_its_addr() {
+        // A `bind { listen … password … }` block binds a TCP endpoint over real
+        // loopback (port 0 → a concrete port), and a TCP client can attach + seed over it.
+        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
+        assert_eq!(addr.ip().to_string(), "127.0.0.1");
+        assert_ne!(addr.port(), 0, "port 0 resolved to a concrete bound port");
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "hunter2");
+        let welcome: Handshake = client.read();
+        assert!(matches!(welcome, Handshake::Welcome { .. }));
+        drop(host);
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_reads_listen_and_password() {
+        // The wiring parser reads a well-formed block into a resolved endpoint.
+        let bind = bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "s3cret", 3)]);
+        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect("a well-formed bind block parses");
+        assert_eq!(ep.listen, "0.0.0.0:8787".parse().unwrap());
+        assert_eq!(&*ep.password, "s3cret");
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_rejects_a_bad_listen() {
+        // §5: an unparseable address is a fault stamped with `path:line` (the `listen` line).
+        let bind = bind_block(&[("listen", "not-an-address", 4), ("password", "s3cret", 5)]);
+        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect_err("a bad listen is rejected");
+        assert!(
+            err.starts_with("/tmp/afkd.conf:4: "),
+            "the error is stamped with path:line: {err}"
+        );
+        assert!(
+            err.contains("host:port"),
+            "the error names the fault: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_rejects_a_missing_or_empty_password() {
+        // Fail-closed (§6): a `listen` with no password (or an empty one) does not bind TCP.
+        let missing = bind_block(&[("listen", "0.0.0.0:8787", 2)]);
+        let err = parse_tcp_endpoint(&missing, Path::new("/tmp/afkd.conf"))
+            .expect_err("a missing password is rejected");
+        assert!(err.contains("requires a non-empty `password`"), "{err}");
+
+        let empty = bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "", 3)]);
+        let err = parse_tcp_endpoint(&empty, Path::new("/tmp/afkd.conf"))
+            .expect_err("an empty password is rejected");
+        assert!(
+            err.starts_with("/tmp/afkd.conf:3: "),
+            "the empty-password fault is stamped at the password line: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_rejects_a_missing_listen() {
+        // A `bind` block with no `listen` at all faults, stamped at the block line (line_of
+        // returns 0 for the absent key, so the stamp falls back to the `bind` keyword line).
+        let bind = bind_block(&[("password", "s3cret", 2)]);
+        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect_err("a missing listen is rejected");
+        assert!(
+            err.starts_with("/tmp/afkd.conf:1: "),
+            "the missing-listen fault falls back to the block line: {err}"
+        );
+    }
+
+    #[test]
+    fn tcp_welcomes_the_right_password() {
+        // A TCP Hello with the right password is welcomed `auth: password`, then the
+        // seed snapshot follows.
+        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "hunter2");
+        let welcome: Handshake = client.read();
+        assert!(
+            matches!(
+                welcome,
+                Handshake::Welcome {
+                    auth: Auth::Password,
+                    ..
+                }
+            ),
+            "the right password is welcomed auth: password, got {welcome:?}"
+        );
+        let snapshot: Frame = client.read();
+        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+        drop(host);
+    }
+
+    #[test]
+    fn tcp_rejects_a_wrong_password() {
+        // A TCP Hello with the wrong password is refused, and the stream closes with no
+        // snapshot (fail-closed).
+        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "wrong");
+        let reject: Handshake = client.read();
+        assert!(
+            matches!(reject, Handshake::Reject { .. }),
+            "a wrong password is refused, got {reject:?}"
+        );
+        assert!(
+            client.read_line().is_none(),
+            "no snapshot follows a rejected auth"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn tcp_rejects_a_missing_password() {
+        // A TCP Hello with NO password (the local-trust shape) is refused on the TCP endpoint
+        // — TCP requires the secret, with the same generic message as a wrong one.
+        let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello(PROTO_VERSION); // no password
+        let reject: Handshake = client.read();
+        assert!(
+            matches!(reject, Handshake::Reject { .. }),
+            "a missing password is refused on TCP, got {reject:?}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn uds_still_ignores_a_supplied_password() {
+        let (host, _addr, _rx, dir) = started_tcp("hunter2", &["web"]);
+        let uds = dir.path().join("afkd.sock");
+        let mut client = TestClient::connect(&uds);
+        client.hello_with_password(PROTO_VERSION, "irrelevant");
+        let welcome: Handshake = client.read();
+        assert!(
+            matches!(
+                welcome,
+                Handshake::Welcome {
+                    auth: Auth::None,
+                    ..
+                }
+            ),
+            "the UDS ignores a carried password and welcomes auth: none, got {welcome:?}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn ct_eq_matches_only_equal_slices() {
+        // The constant-time compare (§6): equal iff same length and same bytes; a one-byte
+        // diff, a length mismatch, and empty/non-empty all fail; empty/empty matches.
+        assert!(ct_eq(b"hunter2", b"hunter2"));
+        assert!(!ct_eq(b"hunter2", b"hunter3"));
+        assert!(!ct_eq(b"hunter2", b"hunter"));
+        assert!(!ct_eq(b"", b"x"));
+        assert!(ct_eq(b"", b""));
     }
 }

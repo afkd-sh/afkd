@@ -172,24 +172,39 @@ pub fn run_headless(
         let listener = Arc::clone(&listener);
         Arc::new(move || listener.request_reload())
     };
-    let (observer, _socket_host) = match crate::socket_path()
-        .map_err(io::Error::other)
-        .and_then(|path| SocketHost::start(&path, control_sender.clone(), reload_trigger, &seed))
-    {
-        Ok(host) => {
-            // Publish the registry as the log-broadcast target BEFORE building services,
-            // so the per-service console sinks minted in the build path fan their child
-            // lines out to attached clients as `log` frames (ADR-0063). Best-effort: on
-            // the `Err` arm below nothing is installed and the tap is a no-op.
-            host.install_log_broadcast();
-            let observer = host.reporter(Arc::clone(&base));
-            (observer, Some(host))
+    // Resolve the optional TCP endpoint from the `bind { … }` block (ADR-0060 §5/§6). A bad
+    // `listen` / missing password is `path:line`-stamped and degrades to UDS-only with a
+    // warning — the socket is observability plumbing, so a config fault here never aborts the
+    // run, and the fail-closed parse means no unauthenticated TCP endpoint is ever exposed.
+    let tcp = config.bind.as_ref().and_then(|bind| {
+        match crate::host::parse_tcp_endpoint(bind, config_path) {
+            Ok(endpoint) => Some(endpoint),
+            Err(msg) => {
+                eprintln!("afkd: {msg}; afkd top TCP endpoint disabled");
+                None
+            }
         }
-        Err(err) => {
-            eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
-            (base, None)
-        }
-    };
+    });
+    let (observer, _socket_host) =
+        match crate::socket_path()
+            .map_err(io::Error::other)
+            .and_then(|path| {
+                SocketHost::start(&path, control_sender.clone(), reload_trigger, &seed, tcp)
+            }) {
+            Ok(host) => {
+                // Publish the registry as the log-broadcast target BEFORE building services,
+                // so the per-service console sinks minted in the build path fan their child
+                // lines out to attached clients as `log` frames (ADR-0063). Best-effort: on
+                // the `Err` arm below nothing is installed and the tap is a no-op.
+                host.install_log_broadcast();
+                let observer = host.reporter(Arc::clone(&base));
+                (observer, Some(host))
+            }
+            Err(err) => {
+                eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
+                (base, None)
+            }
+        };
 
     // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
     // a reload can reconcile against a recipe map). `None` sink → the console

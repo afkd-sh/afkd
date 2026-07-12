@@ -168,6 +168,48 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
     );
 }
 
+/// A TCP endpoint that refuses the connection → exit 1 with the `bind`-endpoint pointer
+/// (ADR-0060 §7). `afkd top 127.0.0.1:1` targets port 1 (always refused, no free-port probe
+/// needed): the client resolves the `<ip:port>` arg as a TCP target, uses the config's stored
+/// `top { password }` (so no interactive prompt), fails the connect, and exits 1 on plain
+/// stderr — proving the TCP client path + the no-daemon exit code deterministically. A green
+/// TCP attach is proven by the `host`/`top` two-sided integration tests (a concrete free port
+/// would need the probe-drop-rebind pattern that flakes under parallel `bcx`).
+#[test]
+fn top_tcp_endpoint_unreachable_exits_one() {
+    let dir = dir_with_config(
+        r#"
+        top { password "s3cret" }
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    // A plain spawn (no PTY, stdin nulled so no prompt could ever block): the TCP connect to
+    // 127.0.0.1:1 is refused and the client exits 1 before any raw-mode entry.
+    let out = std::process::Command::new(bin_path())
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .args(["top", "127.0.0.1:1"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run afkd top <ip:port>");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "an unreachable TCP endpoint exits 1; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
+            && stderr.contains("`bind` endpoint"),
+        "stderr must point at the daemon's bind endpoint; stderr=\n{stderr}"
+    );
+}
+
 /// `Ctrl-R` cold reload over the wire (the explicit AC): a daemon runs a service `a`; the
 /// client attaches, the on-disk config is rewritten to add a service `b`, and `Ctrl-R`
 /// (raw byte `0x12` / DC2) is sent. The client's `Ctrl-R` → wire `reload` command →

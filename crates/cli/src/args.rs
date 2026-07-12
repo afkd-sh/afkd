@@ -59,11 +59,14 @@ pub enum Route {
     /// and the run-lock, and report liveness + per-service state. Takes no positional
     /// (the snapshot is per-home, not per-config).
     Status,
-    /// Attach the live dashboard to a running daemon over the local control socket
-    /// (ADR-0060 §1): the `afkd top` client. Takes no positional in this UDS-only build
-    /// — the §7 optional `<ip:port>` is the TCP endpoint (card [E]), so a value after
-    /// `top` is a surplus refusal, like `status`.
-    Top,
+    /// Attach the live dashboard to a running daemon (ADR-0060 §1/§7): the `afkd top`
+    /// client. Takes **one optional** positional `<ip:port>` — the TCP endpoint to attach
+    /// to; `None` ⇒ the local UDS (or the client `top { endpoint }` default). Takes no
+    /// `-i`/`--log-format` (run-only) and refuses a surplus second positional.
+    Top {
+        /// The optional `<ip:port>` TCP endpoint; `None` ⇒ local UDS / configured default.
+        endpoint: Option<String>,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.
     Unrecognized(Vec<String>),
@@ -184,10 +187,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push(flag);
         }
     }
-    // `status` takes no positional (the snapshot is per-home, not per-config), and `top`
-    // takes none in this UDS-only build (the §7 `<ip:port>` is TCP, card [E]): a value
-    // after either is a surplus refusal.
-    if matches!(command, Some(Command::Status) | Some(Command::Top)) {
+    // `status` takes no positional (the snapshot is per-home, not per-config): a value after
+    // it is a surplus refusal. (`top` DOES take one optional `<ip:port>` positional, §7.)
+    if matches!(command, Some(Command::Status)) {
         if let Some(surplus) = positional.take() {
             unrecognized.push(surplus);
         }
@@ -224,8 +226,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Doctor) => Ok(Route::Doctor(positional)),
         // `status` carries no positional (surplus already refused above).
         Some(Command::Status) => Ok(Route::Status),
-        // `top` carries no positional in D2 (surplus already refused above).
-        Some(Command::Top) => Ok(Route::Top),
+        // `top` takes one optional `<ip:port>` positional (§7): the TCP endpoint, or `None`
+        // for the local UDS / configured default. A surplus second positional refused above.
+        Some(Command::Top) => Ok(Route::Top {
+            endpoint: positional,
+        }),
     }
 }
 
@@ -445,18 +450,28 @@ mod tests {
 
     #[test]
     fn top_word_routes_to_top() {
-        // ADR-0060: `top` attaches the live dashboard to a running daemon; it takes no
-        // positional in this UDS-only build.
-        assert_eq!(route(&["top"]), Route::Top);
+        // ADR-0060: `top` attaches the live dashboard to a running daemon; with no positional
+        // it targets the local UDS (or the configured `top { endpoint }`).
+        assert_eq!(route(&["top"]), Route::Top { endpoint: None });
     }
 
     #[test]
-    fn top_with_a_positional_is_unrecognized() {
-        // The §7 `<ip:port>` is the TCP endpoint (card [E]); in D2 a value after `top` is
-        // a surplus refusal, like `status` — never silently misrouted to the local socket.
+    fn top_takes_an_optional_endpoint_positional() {
+        // The §7 `<ip:port>` is the optional TCP endpoint: it fills `endpoint`.
         assert_eq!(
-            route(&["top", "x.conf"]),
-            Route::Unrecognized(vec!["x.conf".into()])
+            route(&["top", "1.2.3.4:9999"]),
+            Route::Top {
+                endpoint: Some("1.2.3.4:9999".into())
+            }
+        );
+    }
+
+    #[test]
+    fn top_with_two_positionals_is_unrecognized() {
+        // At most one positional `<ip:port>`; a surplus second value refuses, like `validate`.
+        assert_eq!(
+            route(&["top", "1.2.3.4:9999", "extra"]),
+            Route::Unrecognized(vec!["extra".into()])
         );
     }
 

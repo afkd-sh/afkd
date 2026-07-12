@@ -102,8 +102,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     row(
         out,
-        "top",
-        "Attach the live dashboard to a running daemon.",
+        "top [<ip:port>]",
+        "Attach the live dashboard to a running daemon (local, or a TCP endpoint).",
         ITEM_WIDTH,
     )?;
     writeln!(out)?;
@@ -154,6 +154,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd top",
         "Attach the dashboard to a running daemon.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd top 10.0.0.4:8787",
+        "Attach to a remote daemon's TCP bind endpoint.",
         EXAMPLE_WIDTH,
     )?;
     row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;

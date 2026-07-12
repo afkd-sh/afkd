@@ -110,20 +110,21 @@ fn run() -> Result<Outcome> {
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
         Route::Status => status_mode(),
-        Route::Top => top_mode(),
+        Route::Top { endpoint } => top_mode(endpoint),
     }
 }
 
-/// The `afkd top` client mode (ADR-0060 §1): attach the live dashboard to a running
-/// daemon over the local control socket, drive it as a pure observer, and return its
-/// exit intent. All the wire/attach/TUI orchestration lives in `afkd-app`; the CLI only
+/// The `afkd top` client mode (ADR-0060 §1/§7): attach the live dashboard to a running
+/// daemon — the local control socket by default, or the `<ip:port>` TCP endpoint when given
+/// (else the client `top { endpoint }` default) — drive it as a pure observer, and return
+/// its exit intent. All the wire/attach/TUI orchestration lives in `afkd-app`; the CLI only
 /// routes here (no socket or dashboard knowledge). A missing/unreachable daemon prints a
 /// start-a-daemon pointer and exits 1; a clean detach exits 0.
-fn top_mode() -> Result<Outcome> {
+fn top_mode(endpoint: Option<String>) -> Result<Outcome> {
     // `run_top`'s only fallible pre-flight is resolving the socket path (HOME-unset);
     // its `DefaultConfigPathError` propagates through this `?` to `main`'s config banner
     // (exit 1), the same downcast every other mode's HOME-unset fault takes.
-    Ok(afkd_app::run_top()?)
+    Ok(afkd_app::run_top(endpoint)?)
 }
 
 /// The status mode (ADR-0059): read the per-home status snapshot and the run-lock,

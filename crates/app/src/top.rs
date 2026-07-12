@@ -21,19 +21,24 @@
 //! halves ([`top_command`] / [`dispatch_top_control`]) plus the small pure
 //! conversions ([`badge_from_state`] / [`event_to_service_event`]).
 //!
-//! **UDS-only.** The TCP endpoint, the `top { endpoint }` config, and
-//! password auth are card [E]; this attaches to the same default local socket the
-//! daemon binds ([`crate::socket_path`]).
+//! **Local by default, remote over TCP when configured (ADR-0060 §7).** With no argument
+//! `afkd top` attaches to the default local UDS the daemon binds ([`crate::socket_path`]),
+//! or to the client `top { endpoint }` default; `afkd top <ip:port>` (or a `top { endpoint }`
+//! address) attaches over TCP, supplying the password from `top { password }` or an
+//! interactive no-echo prompt (§6). The UDS never uses a password (local trust).
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use afkd_config::Config;
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
@@ -44,7 +49,111 @@ use afkd_tui::{
 use crate::proto::{
     self, Command, Event, Frame, Handshake, LogStream, Meta, ServiceState, PROTO_VERSION,
 };
-use crate::{socket_path, DefaultConfigPathError, Outcome};
+use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
+
+/// A live client connection over either transport: the default local unix-domain socket or a
+/// configured TCP endpoint. The reader/writer/drive path owns a `ClientStream` rather than a
+/// concrete socket, so the handshake read-timeout toggling stays inherent (a boxed `dyn Read`
+/// would lose it) and no generics thread through the session loop. The mirror of
+/// [`crate::host`]'s `ServerStream`.
+#[derive(Debug)]
+enum ClientStream {
+    Uds(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl ClientStream {
+    /// Clone the underlying socket handle (same connection, independent fd): the write half
+    /// keeps a clone while the reader owns the original.
+    fn try_clone(&self) -> io::Result<ClientStream> {
+        match self {
+            ClientStream::Uds(s) => s.try_clone().map(ClientStream::Uds),
+            ClientStream::Tcp(s) => s.try_clone().map(ClientStream::Tcp),
+        }
+    }
+
+    /// Set (or clear, with `None`) the read timeout — applied for the pre-TUI handshake and
+    /// cleared for streaming, on either transport.
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            ClientStream::Uds(s) => s.set_read_timeout(dur),
+            ClientStream::Tcp(s) => s.set_read_timeout(dur),
+        }
+    }
+}
+
+impl Read for ClientStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            ClientStream::Uds(s) => s.read(buf),
+            ClientStream::Tcp(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for ClientStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            ClientStream::Uds(s) => s.write(buf),
+            ClientStream::Tcp(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            ClientStream::Uds(s) => s.flush(),
+            ClientStream::Tcp(s) => s.flush(),
+        }
+    }
+}
+
+/// Where `afkd top` attaches: the default local UDS (path) or a TCP endpoint (address +
+/// the password to send). Resolved once by [`run_top`] from the `<ip:port>` arg / the
+/// `top { }` config; threaded through [`attach`] and the session loop so a reconnect targets
+/// the same endpoint.
+enum Target {
+    /// The local unix-domain socket at this path — no password (local trust, §6).
+    Uds(PathBuf),
+    /// A remote TCP endpoint and the password to authenticate with (§6).
+    Tcp { addr: String, password: String },
+}
+
+impl Target {
+    /// The dashboard header / unreachable-message label for this endpoint (the socket path
+    /// or the TCP address) — there is no config path on the wire.
+    fn label(&self) -> String {
+        match self {
+            Target::Uds(path) => path.display().to_string(),
+            Target::Tcp { addr, .. } => addr.clone(),
+        }
+    }
+}
+
+/// The endpoint + stored-password decision `afkd top` makes before connecting, pure and
+/// testable: the address comes from the `<ip:port>` arg, else `top { endpoint }`, else the
+/// local UDS (`None`); the stored password always comes from `top { password }`, independent
+/// of where the address came from (§6/§7 precedence). A `None` address ⇒ UDS (no password).
+#[derive(Debug, PartialEq, Eq)]
+struct TargetSpec {
+    /// The resolved TCP address, or `None` for the local UDS.
+    addr: Option<String>,
+    /// The stored password from `top { password }`, if any (used only for a TCP address).
+    stored_password: Option<String>,
+}
+
+/// Resolve the endpoint + stored password from the CLI arg and the client `top { }` config
+/// (ADR-0060 §6/§7). Precedence: the `<ip:port>` arg wins over `top { endpoint }`; the
+/// stored password is `top { password }` regardless of the address source. Pure — the
+/// prompt-vs-stored and UDS-vs-TCP effects happen in [`run_top`].
+fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
+    let top = config.and_then(|c| c.top.as_ref());
+    let configured_endpoint = top.and_then(|t| t.settings.opt_scalar("endpoint").map(String::from));
+    let stored_password = top.and_then(|t| t.settings.opt_scalar("password").map(String::from));
+    TargetSpec {
+        addr: arg.or(configured_endpoint),
+        stored_password,
+    }
+}
 
 /// How often the shell redraws / polls for a key when idle (mirrors
 /// `interactive::TICK`).
@@ -74,9 +183,10 @@ const DISCONNECTED_BANNER: &str = "daemon disconnected — reconnecting…";
 /// snapshot (its handshake read-timeout cleared, streaming reads block), the socket's
 /// write half, and the snapshot's service vector for the seed. Produced by [`attach`]
 /// for both the initial connect and every reconnect.
+#[derive(Debug)]
 struct Attached {
-    reader: BufReader<UnixStream>,
-    write_half: UnixStream,
+    reader: BufReader<ClientStream>,
+    write_half: ClientStream,
     services: Vec<ServiceState>,
 }
 
@@ -93,14 +203,21 @@ struct AttachError {
 }
 
 impl AttachError {
-    /// No socket to connect to — the *no daemon (yet)* miss. Retryable (the reconnect
-    /// loop spins on it), and its message is the initial-attach start-a-daemon pointer.
-    fn unreachable(path: &Path) -> Self {
-        AttachError {
-            message: format!(
+    /// No endpoint to connect to — the *no daemon (yet)* miss. Retryable (the reconnect loop
+    /// spins on it). Target-aware: a local UDS points at how to start a daemon; a TCP address
+    /// points at the daemon's `bind` endpoint, the remote counterpart.
+    fn unreachable(target: &Target) -> Self {
+        let message = match target {
+            Target::Uds(path) => format!(
                 "no afkd daemon reachable at {} - start one with `afkd` (or its systemd unit)",
                 path.display()
             ),
+            Target::Tcp { addr, .. } => format!(
+                "no afkd daemon reachable at {addr} - is the daemon's `bind` endpoint enabled?"
+            ),
+        };
+        AttachError {
+            message,
             retryable: true,
         }
     }
@@ -162,8 +279,19 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Vec<ServiceState
 /// cleared for streaming — the pure-of-TTY attach used identically at startup and on
 /// every reconnect. Failures carry an [`AttachError`] whose `retryable` flag the
 /// reconnect loop reads (the initial attach just reports the message and exits 1).
-fn attach(path: &Path) -> Result<Attached, AttachError> {
-    let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(path))?;
+fn attach(target: &Target) -> Result<Attached, AttachError> {
+    // Connect over the target's transport; a TCP target carries the password to send in the
+    // `Hello`, a UDS target sends none (local trust, §6).
+    let (stream, password) = match target {
+        Target::Uds(path) => {
+            let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(target))?;
+            (ClientStream::Uds(stream), None)
+        }
+        Target::Tcp { addr, password } => {
+            let stream = TcpStream::connect(addr).map_err(|_| AttachError::unreachable(target))?;
+            (ClientStream::Tcp(stream), Some(password.clone()))
+        }
+    };
     // A short read timeout for the handshake only — a stuck daemon must not hang the
     // client before the TUI is up (or block a reconnect indefinitely). Cleared below once
     // streaming begins.
@@ -173,13 +301,14 @@ fn attach(path: &Path) -> Result<Attached, AttachError> {
         .map_err(|err| AttachError::fatal(format!("cannot use the daemon socket: {err}")))?;
     let mut reader = BufReader::new(stream);
 
-    // Handshake: open with a `Hello`, expect a `Welcome` at a compatible version, then
-    // the seed `Snapshot`. A failed write is a lost connection (retryable).
+    // Handshake: open with a `Hello` (carrying the password for TCP), expect a `Welcome` at a
+    // compatible version, then the seed `Snapshot`. A failed write is a lost connection
+    // (retryable).
     if let Err(err) = write_frame(
         &mut write_half,
         &Handshake::Hello {
             proto: PROTO_VERSION,
-            password: None,
+            password,
         },
     ) {
         return Err(AttachError::retryable(format!(
@@ -198,6 +327,52 @@ fn attach(path: &Path) -> Result<Attached, AttachError> {
     })
 }
 
+/// Prompt for the TCP password on stderr with **no echo** (§6): toggle the terminal's `ECHO`
+/// bit off via termios for the read, restore it after, and print the trailing newline the
+/// suppressed Enter would have. Best-effort — a non-tty stdin (a `tcgetattr` failure) just
+/// reads with echo rather than faulting, so a piped password still works. Linux/termios,
+/// matching the repo's target.
+///
+/// coverage: Category-A effectful exclusion — it drives the real terminal (raw termios on
+/// stdin), like `Shell::enter`; the prompt-vs-stored *decision* is `resolve_target` /
+/// `run_top` (unit-tested), and the authenticated wire path is proven by the `host`
+/// stored-password integration tests.
+fn prompt_password() -> io::Result<String> {
+    use std::io::BufRead as _;
+
+    eprint!("Password: ");
+    io::stderr().flush()?;
+
+    let fd = io::stdin().as_raw_fd();
+    // Snapshot the current termios so we can restore it; on a non-tty this fails and we read
+    // with echo (a piped secret still works).
+    let saved = unsafe {
+        let mut term = std::mem::zeroed::<libc::termios>();
+        if libc::tcgetattr(fd, &mut term) == 0 {
+            let mut quiet = term;
+            quiet.c_lflag &= !libc::ECHO;
+            libc::tcsetattr(fd, libc::TCSANOW, &quiet);
+            Some(term)
+        } else {
+            None
+        }
+    };
+
+    let mut line = String::new();
+    let read = io::stdin().lock().read_line(&mut line);
+
+    // Restore the saved termios (echo back on) and emit the newline the hidden Enter ate.
+    if let Some(term) = saved {
+        unsafe {
+            libc::tcsetattr(fd, libc::TCSANOW, &term);
+        }
+    }
+    eprintln!();
+
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 /// Attach to the local daemon and drive the dashboard as a pure observer (ADR-0060
 /// §1), returning the exit intent.
 ///
@@ -207,19 +382,42 @@ fn attach(path: &Path) -> Result<Attached, AttachError> {
 /// exits 1 with a clear line. A clean detach (`q`) or a survived daemon restart exits
 /// **0**. HOME-unset propagates through `socket_path`'s `?` (a
 /// [`DefaultConfigPathError`]) to `main`'s config banner (exit 1), like every other mode.
-pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
+pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     // coverage: Category-A effectful exclusion — this body needs a live daemon socket
     // and a real raw-mode TTY (`Shell::enter`), so it is not hermetically testable. The
     // liftable decision logic is in `top_command` / `dispatch_top_control`, the pure
-    // attach classifiers (`classify_handshake` / `classify_snapshot`), and the seed/
-    // conversion free fns (unit-tested); the `cli` e2e suite covers the attach and
-    // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`).
-    let path = socket_path()?;
+    // attach classifiers (`classify_handshake` / `classify_snapshot`), `resolve_target`, and
+    // the seed/conversion free fns (unit-tested); the `cli` e2e suite covers the attach and
+    // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`), and the
+    // client↔server password wire path is proven by the `host` two-sided integration tests.
+    //
+    // Read afkd.conf best-effort for the client `top { }` defaults (§7): a load failure just
+    // means no configured endpoint/password, not a fatal — `top` is not a config-run mode.
+    let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
+    let spec = resolve_target(endpoint, config.as_ref());
+    let target = match spec.addr {
+        // A TCP target: the stored `top { password }`, else an interactive no-echo prompt (§6).
+        Some(addr) => {
+            let password = match spec.stored_password {
+                Some(password) => password,
+                None => match prompt_password() {
+                    Ok(password) => password,
+                    Err(_) => {
+                        eprintln!("afkd top: could not read the password");
+                        return Ok(Outcome::Failure);
+                    }
+                },
+            };
+            Target::Tcp { addr, password }
+        }
+        // No address ⇒ the default local UDS (HOME-unset propagates through this one `?`).
+        None => Target::Uds(socket_path()?),
+    };
 
     // Initial attach — before any raw-mode entry, so a no-daemon refusal is plain stderr.
     // The *initial* miss keeps ADR-0060 §1's start-a-daemon exit 1; only a mid-session
     // loss reconnects (decision: "no daemon yet" is not the same state as "went away").
-    let first = match attach(&path) {
+    let first = match attach(&target) {
         Ok(attached) => attached,
         Err(err) => {
             eprintln!("afkd top: {}", err.message);
@@ -230,7 +428,7 @@ pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1, mirroring `run_interactive`'s guard.
-    let mut model = seed_from_snapshot(&first.services, &path);
+    let mut model = seed_from_snapshot(&first.services, &target);
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
         Ok(shell) => shell,
         Err(_) => {
@@ -239,7 +437,7 @@ pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
         }
     };
 
-    let session = run_session(&mut shell, &mut model, &path, first);
+    let session = run_session(&mut shell, &mut model, &target, first);
     // Restore the terminal *before* any stderr — a fatal re-attach line must not land in
     // raw mode.
     drop(shell);
@@ -271,7 +469,7 @@ enum Session {
 fn run_session(
     shell: &mut Shell,
     model: &mut DashboardModel,
-    path: &Path,
+    target: &Target,
     first: Attached,
 ) -> Session {
     // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` sanitizes,
@@ -306,12 +504,12 @@ fn run_session(
             // A clean detach (`q`) — the operator is done watching.
             Ended::Quit => return Session::Detached,
             // The daemon went away mid-session: hold the TUI and wait for it to return.
-            Ended::Disconnected => match await_reconnect(shell, model, path) {
+            Ended::Disconnected => match await_reconnect(shell, model, target) {
                 Reconnect::Quit => return Session::Detached,
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
                     // Reseed from the fresh stream (fresh cards, banner cleared) and loop.
-                    *model = seed_from_snapshot(&attached.services, path);
+                    *model = seed_from_snapshot(&attached.services, target);
                     conn = attached;
                 }
             },
@@ -335,7 +533,7 @@ enum Reconnect {
 /// detach), swallows every other key (no daemon to serve), and every
 /// [`RECONNECT_INTERVAL`] calls [`attach`]. A retryable miss keeps spinning; a fatal one
 /// (incompatible / reject) ends the session; a success returns the fresh attach.
-fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, path: &Path) -> Reconnect {
+fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
     // coverage: Category-A effectful exclusion — the wait scaffold needs a real shell and
     // a live socket to re-probe; the retryable/fatal decision it acts on is
     // `classify_handshake` / `classify_snapshot` (unit-tested), and the reconnect is
@@ -370,7 +568,7 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, path: &Path) -
         }
         if now.saturating_duration_since(last_attempt) >= RECONNECT_INTERVAL {
             last_attempt = Instant::now();
-            match attach(path) {
+            match attach(target) {
                 Ok(attached) => return Reconnect::Attached(attached),
                 Err(err) if !err.retryable => return Reconnect::Fatal(err.message),
                 Err(_) => {} // the daemon is not up yet — keep spinning
@@ -517,7 +715,7 @@ fn apply_frame<F>(
 /// The reader thread body: decode each `\n`-delimited line to a [`Frame`] and forward
 /// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
 /// once the receiver is gone.
-fn read_loop(mut reader: BufReader<UnixStream>, frames: mpsc::Sender<Frame>) {
+fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -680,10 +878,10 @@ fn dispatch_top_control(
 
 /// Seed the dashboard model from the attach snapshot (ADR-0060 §3): one card per
 /// service (name, trigger label/detail, sandbox flag, and a badge derived from the
-/// coarse state), the header labelled with the socket path (there is no config path on
-/// the wire), and the wall-clock anchor read once via [`SystemWallClock`] (as
-/// `seed_dashboard` does).
-fn seed_from_snapshot(services: &[ServiceState], path: &Path) -> DashboardModel {
+/// coarse state), the header labelled with the endpoint (the socket path or TCP address —
+/// there is no config path on the wire), and the wall-clock anchor read once via
+/// [`SystemWallClock`] (as `seed_dashboard` does).
+fn seed_from_snapshot(services: &[ServiceState], target: &Target) -> DashboardModel {
     let started = Instant::now();
     let cards = services
         .iter()
@@ -695,7 +893,7 @@ fn seed_from_snapshot(services: &[ServiceState], path: &Path) -> DashboardModel 
             card
         })
         .collect();
-    let mut model = DashboardModel::seed(path.display().to_string(), started, cards);
+    let mut model = DashboardModel::seed(target.label(), started, cards);
     // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
     let civil = SystemWallClock::new().civil_now("");
     let started_tod =
@@ -813,7 +1011,7 @@ fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<
 /// [`ProtoError::Decode`](crate::proto::ProtoError::Decode)-adjacent error via a plain
 /// `io::Error`, so the handshake's caller reports a clear line either way.
 fn read_frame<T: serde::de::DeserializeOwned>(
-    reader: &mut BufReader<UnixStream>,
+    reader: &mut BufReader<ClientStream>,
 ) -> Result<T, io::Error> {
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
@@ -998,8 +1196,12 @@ mod tests {
                 confined: false,
             },
         ];
-        let model = seed_from_snapshot(&services, Path::new("/tmp/afkd.sock"));
+        let model = seed_from_snapshot(&services, &Target::Uds("/tmp/afkd.sock".into()));
         assert_eq!(model.cards.len(), 2);
+        assert_eq!(
+            model.config_path, "/tmp/afkd.sock",
+            "header labelled with the endpoint"
+        );
         let web = &model.cards[0];
         assert_eq!(web.name, "web");
         assert_eq!(web.trigger_label, "interval 30s");
@@ -1244,5 +1446,158 @@ mod tests {
         let dropped = classify_snapshot(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")))
             .expect_err("an EOF is an error");
         assert!(dropped.retryable);
+    }
+
+    // --- Endpoint / password resolution + the TCP wire path (ADR-0060 §6/§7) --------
+
+    /// A `Config` carrying a `top { endpoint … password … }` block, for the resolution
+    /// tests. Either scalar may be omitted (`None`).
+    fn config_with_top(endpoint: Option<&str>, password: Option<&str>) -> Config {
+        use afkd_config::{SettingsEntry, SettingsTree, SettingsValue, TopSetting};
+        let mut entries = Vec::new();
+        if let Some(endpoint) = endpoint {
+            entries.push(SettingsEntry {
+                key: "endpoint".into(),
+                line: 2,
+                value: Some(SettingsValue::Scalar(endpoint.into())),
+                block: None,
+            });
+        }
+        if let Some(password) = password {
+            entries.push(SettingsEntry {
+                key: "password".into(),
+                line: 3,
+                value: Some(SettingsValue::Scalar(password.into())),
+                block: None,
+            });
+        }
+        Config {
+            top: Some(TopSetting {
+                settings: SettingsTree::from_entries(entries),
+                line: 1,
+            }),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn resolve_target_precedence() {
+        // The `<ip:port>` arg wins over `top { endpoint }`; the stored password comes
+        // from `top { password }` regardless of the address source; no address ⇒ UDS.
+
+        // Arg over config endpoint; stored password carried from config.
+        let cfg = config_with_top(Some("cfg-host:1"), Some("s3cret"));
+        assert_eq!(
+            resolve_target(Some("arg-host:2".into()), Some(&cfg)),
+            TargetSpec {
+                addr: Some("arg-host:2".into()),
+                stored_password: Some("s3cret".into()),
+            }
+        );
+
+        // No arg ⇒ the configured endpoint, still with the stored password.
+        assert_eq!(
+            resolve_target(None, Some(&cfg)),
+            TargetSpec {
+                addr: Some("cfg-host:1".into()),
+                stored_password: Some("s3cret".into()),
+            }
+        );
+
+        // An arg-sourced address still carries the config's stored password (independent).
+        let pw_only = config_with_top(None, Some("s3cret"));
+        assert_eq!(
+            resolve_target(Some("arg-host:2".into()), Some(&pw_only)),
+            TargetSpec {
+                addr: Some("arg-host:2".into()),
+                stored_password: Some("s3cret".into()),
+            }
+        );
+
+        // No arg, no config ⇒ UDS (no address, no password).
+        assert_eq!(
+            resolve_target(None, None),
+            TargetSpec {
+                addr: None,
+                stored_password: None,
+            }
+        );
+
+        // No arg, a `top {}` with only an endpoint ⇒ that endpoint, no stored password (the
+        // client will prompt).
+        let ep_only = config_with_top(Some("cfg-host:1"), None);
+        assert_eq!(
+            resolve_target(None, Some(&ep_only)),
+            TargetSpec {
+                addr: Some("cfg-host:1".into()),
+                stored_password: None,
+            }
+        );
+    }
+
+    /// A started `SocketHost` with a TCP endpoint on `127.0.0.1:0` gated by `password`,
+    /// seeding one `web` service. Returns the host, its TCP address, the kept-alive control
+    /// receiver, and the tempdir (kept alive for the UDS socket).
+    fn started_tcp_host(
+        password: &str,
+    ) -> (
+        crate::host::SocketHost,
+        String,
+        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        use afkd_engine::control::control_channel;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, rx) = control_channel();
+        let seed = vec![ServiceState {
+            name: "web".into(),
+            state: "armed".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            confined: false,
+        }];
+        let tcp = crate::host::TcpEndpoint {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            password: Arc::from(password),
+        };
+        let host = crate::host::SocketHost::start(&path, sender, Arc::new(|| {}), &seed, Some(tcp))
+            .unwrap();
+        let addr = host.tcp_addr().expect("the TCP endpoint bound").to_string();
+        (host, addr, rx, dir)
+    }
+
+    #[test]
+    fn attach_over_tcp_with_the_right_password_seeds() {
+        // `attach` over TCP with the right password completes the handshake
+        // and yields the seed services — the client↔server password path end to end.
+        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
+        let target = Target::Tcp {
+            addr,
+            password: "hunter2".into(),
+        };
+        let attached = attach(&target).expect("the right password attaches");
+        let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["web"], "the seed snapshot came over TCP");
+        drop(host);
+    }
+
+    #[test]
+    fn attach_over_tcp_with_a_wrong_password_is_fatal() {
+        // A wrong password over TCP is a **fatal** (non-retryable) attach error — a
+        // reconnect cannot fix bad auth (the daemon `Reject`s, classified fatal).
+        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
+        let target = Target::Tcp {
+            addr,
+            password: "wrong".into(),
+        };
+        let err = attach(&target).expect_err("a wrong password must not attach");
+        assert!(!err.retryable, "bad auth is fatal, not retryable: {err:?}");
+        assert!(
+            err.message.contains("refused"),
+            "the message names the refusal: {}",
+            err.message
+        );
+        drop(host);
     }
 }
