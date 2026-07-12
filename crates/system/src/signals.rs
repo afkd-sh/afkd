@@ -33,6 +33,11 @@ pub struct Reload;
 pub struct SignalListener {
     rx: Mutex<Receiver<Interrupt>>,
     reload_rx: Mutex<Receiver<Reload>>,
+    /// A retained clone of the reload sender so an in-process caller
+    /// ([`request_reload`](SignalListener::request_reload)) can feed the *same*
+    /// coalescing channel SIGHUP does — the seam a `reload` wire command routes
+    /// into (ADR-0060 §2). The forwarder thread keeps its own clone.
+    reload_tx: SyncSender<Reload>,
 }
 
 impl SignalListener {
@@ -52,6 +57,9 @@ impl SignalListener {
         // with a dropping `try_send` gives exactly that, and caps memory when the
         // reload channel is never read (the TUI ignores SIGHUP).
         let (reload_tx, reload_rx): (SyncSender<Reload>, Receiver<Reload>) = mpsc::sync_channel(1);
+        // Keep a clone for in-process reload requests (the `reload` wire command);
+        // the forwarder thread moves the original.
+        let request_tx = reload_tx.clone();
         thread::Builder::new()
             .name("afkd-signals".into())
             .spawn(move || {
@@ -73,7 +81,17 @@ impl SignalListener {
         Ok(Self {
             rx: Mutex::new(rx),
             reload_rx: Mutex::new(reload_rx),
+            reload_tx: request_tx,
         })
+    }
+
+    /// Request a config reload from within the process, feeding the *same*
+    /// coalescing channel a SIGHUP does (ADR-0060 §2): a `reload` wire command routes
+    /// here so a client-driven reload and a SIGHUP are indistinguishable downstream.
+    /// Best-effort and non-blocking — a `try_send` onto the depth-1 channel drops on a
+    /// full (already-pending) channel, coalescing exactly as the SIGHUP arm does.
+    pub fn request_reload(&self) {
+        let _ = self.reload_tx.try_send(Reload);
     }
 
     /// Block until the next reload request (SIGHUP) arrives. Coalesced: a burst
@@ -130,6 +148,16 @@ mod tests {
         raise(Signal::SIGHUP).expect("raise SIGHUP");
         // Blocks only until the forwarding thread relays the reload.
         let _ = listener.next_reload();
+    }
+
+    /// An in-process `request_reload` feeds the same channel a SIGHUP does, so
+    /// `next_reload` returns a reload with no signal raised — the seam a `reload`
+    /// wire command routes into (ADR-0060 §2).
+    #[test]
+    fn request_reload_delivers_a_reload() {
+        let listener = SignalListener::install().expect("install");
+        listener.request_reload();
+        assert_eq!(listener.next_reload(), Reload);
     }
 
     /// Dropping the listener drops the receiver; a subsequent SIGINT makes the

@@ -58,6 +58,14 @@ use crate::proto::{
 /// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
+/// A daemon-level config-reload trigger (ADR-0060 §2): the host calls it when a
+/// client sends a `reload` command, and it feeds the daemon's config-reload path
+/// (the SIGHUP counterpart). A bare `Fn()` — reload carries no service and no ack
+/// (unlike [`ControlSender`]), so the host stays decoupled from the reload mechanism
+/// and closes over nothing but this. The headless daemon builds one over its
+/// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
+pub type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
+
 /// The bound depth of each client's outbound queue. A client that falls this far
 /// behind is pruned on the next broadcast rather than buffered unboundedly — the
 /// ADR's stated posture (a slow client is dropped, never trades the supervisor's
@@ -109,7 +117,8 @@ impl SocketHost {
     /// Bind the control socket at `socket_path` and start accepting clients, seeding
     /// the snapshot registry from `seed` (one entry per config service, in config
     /// order, each carrying its dashboard fields and initial coarse state). Client
-    /// commands are funneled into `control`.
+    /// commands are funneled into `control`; a `reload` command instead fires
+    /// `reload` (the daemon's config-reload path, §2 — not a `ServiceControl`).
     ///
     /// Creates the parent dir, unlinks any stale socket first (the same rebind
     /// discipline the run-lock uses — safe because `run_headless` already holds the
@@ -119,6 +128,7 @@ impl SocketHost {
     pub fn start(
         socket_path: &Path,
         control: ControlSender,
+        reload: ReloadTrigger,
         seed: &[ServiceState],
     ) -> io::Result<SocketHost> {
         if let Some(parent) = socket_path.parent() {
@@ -143,7 +153,7 @@ impl SocketHost {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("afkd-host".into())
-                .spawn(move || accept_loop(listener, &shared, &control, &stop))
+                .spawn(move || accept_loop(listener, &shared, &control, &reload, &stop))
                 .ok()
         };
 
@@ -496,6 +506,7 @@ fn accept_loop(
     listener: UnixListener,
     shared: &Shared,
     control: &ControlSender,
+    reload: &ReloadTrigger,
     stop: &AtomicBool,
 ) {
     loop {
@@ -506,9 +517,10 @@ fn accept_loop(
             Ok((stream, _)) => {
                 let shared = Arc::clone(shared);
                 let control = control.clone();
+                let reload = Arc::clone(reload);
                 std::thread::Builder::new()
                     .name("afkd-host-conn".into())
-                    .spawn(move || handle_connection(stream, shared, control))
+                    .spawn(move || handle_connection(stream, shared, control, reload))
                     .ok();
             }
             // No connection this window: loop and re-check the stop flag.
@@ -521,7 +533,12 @@ fn accept_loop(
 
 /// Serve one client: handshake, register + seed atomically, then mux its inbound
 /// commands into `control` until it disconnects.
-fn handle_connection(stream: UnixStream, shared: Shared, control: ControlSender) {
+fn handle_connection(
+    stream: UnixStream,
+    shared: Shared,
+    control: ControlSender,
+    reload: ReloadTrigger,
+) {
     // The writer thread takes a clone; the reader half keeps the original.
     let Ok(write_half) = stream.try_clone() else {
         return;
@@ -585,8 +602,9 @@ fn handle_connection(stream: UnixStream, shared: Shared, control: ControlSender)
         id
     };
 
-    // 3. Read/mux loop: decode each inbound line; a `Command` is mapped to a
-    //    `ServiceControl` and funneled into the shared receiver, everything else
+    // 3. Read/mux loop: decode each inbound line. `reload` routes into the daemon's
+    //    config-reload path (§2 — not a `ServiceControl`); every other `Command` maps
+    //    to a `ServiceControl` and is funneled into the shared receiver; everything else
     //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule).
     loop {
         let mut line = String::new();
@@ -594,8 +612,13 @@ fn handle_connection(stream: UnixStream, shared: Shared, control: ControlSender)
             Ok(0) => break, // EOF: the client disconnected
             Ok(_) => {
                 if let Ok(Frame::Command(command)) = proto::from_line::<Frame>(line.trim_end()) {
-                    if let Some(control_command) = to_service_control(command) {
-                        control.send(control_command);
+                    match command {
+                        Command::Reload => reload(),
+                        other => {
+                            if let Some(control_command) = to_service_control(other) {
+                                control.send(control_command);
+                            }
+                        }
                     }
                 }
             }
@@ -646,6 +669,9 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
         Command::AbortShutdown => Some(ServiceControl::AbortShutdown),
+        // Reload is intercepted by the mux before this maps (it is not a
+        // `ServiceControl`, §2); the arm keeps the match total.
+        Command::Reload => None,
         Command::Unknown => None,
     }
 }
@@ -702,7 +728,9 @@ mod tests {
                 confined: false,
             })
             .collect();
-        let host = SocketHost::start(&path, sender, &states).unwrap();
+        // A no-op reload trigger: tests exercising the control mux do not observe reload;
+        // the reload-routing test builds its host with a counting trigger of its own.
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states).unwrap();
         (host, path, rx, dir)
     }
 
@@ -803,7 +831,7 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
         // Bind succeeds: the stale path is unlinked then re-bound.
-        let host = SocketHost::start(&path, sender, &[]).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[]).unwrap();
         assert!(path.exists());
         drop(host);
     }
@@ -873,7 +901,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
         }];
-        let host = SocketHost::start(&path, sender, &seed).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed).unwrap();
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
@@ -900,7 +928,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
         }];
-        let host = SocketHost::start(&path, sender, &seed).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
         observer.service_armed("web");
 
@@ -1044,6 +1072,38 @@ mod tests {
             service: "web".into(),
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_command_triggers_the_reload_seam() {
+        // ADR-0060 §2: a `reload` command routes into the daemon's config-reload seam
+        // (the SIGHUP counterpart), NOT the control receiver — it is not a
+        // `ServiceControl`. Built with a counting trigger so the route is observed.
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, rx) = control_channel();
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let trigger = {
+            let reloads = Arc::clone(&reloads);
+            Arc::new(move || {
+                reloads.fetch_add(1, Ordering::SeqCst);
+            }) as ReloadTrigger
+        };
+        let host = SocketHost::start(&path, sender, trigger, &[]).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Reload));
+        // The reload trigger fires exactly once...
+        wait_until(|| reloads.load(Ordering::SeqCst) == 1);
+        // ...and nothing reaches the control receiver (reload is not muxed into it).
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a reload command must not mux into a ServiceControl"
+        );
         drop(host);
     }
 

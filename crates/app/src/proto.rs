@@ -273,6 +273,12 @@ pub enum Command {
     },
     /// Cancel a pending graceful shutdown. Global — no service field.
     AbortShutdown,
+    /// Ask the daemon to re-read **its own** config and reconcile — the wire
+    /// counterpart of a SIGHUP / the dashboard's `Ctrl-R` (§2). Global — no service
+    /// field. **Not** a `ServiceControl`: it is not recipe-bearing and carries no
+    /// config on the wire; the host routes it into the daemon's config-reload path,
+    /// which mints every recipe from the config it re-reads itself.
+    Reload,
     /// An unrecognised command tag — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -527,6 +533,7 @@ mod tests {
                 service: "a".into(),
             },
             Command::AbortShutdown,
+            Command::Reload,
         ] {
             let frame = Frame::Command(cmd.clone());
             let back: Frame = from_line(&to_line(&frame)).unwrap();
@@ -539,6 +546,15 @@ mod tests {
         // The one global verb serializes with no `service` key.
         let line = to_line(&Frame::Command(Command::AbortShutdown));
         assert_eq!(line, r#"{"type":"command","command":"abort_shutdown"}"#);
+        assert!(!line.contains("service"));
+    }
+
+    #[test]
+    fn reload_carries_no_service() {
+        // The daemon-level reload verb is global — it serializes with no `service` key
+        // and no config payload (§2: recipe-free, nothing on the wire but the verb).
+        let line = to_line(&Frame::Command(Command::Reload));
+        assert_eq!(line, r#"{"type":"command","command":"reload"}"#);
         assert!(!line.contains("service"));
     }
 

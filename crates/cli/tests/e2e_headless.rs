@@ -66,6 +66,81 @@ fn sighup_reloads_and_adds_a_new_service() {
 }
 
 #[test]
+fn a_reload_command_over_the_socket_reconciles_config() {
+    // ADR-0060 §2: a `reload` command over the control socket drives the SAME headless
+    // reconcile a SIGHUP does. Start with service `a`, rewrite the config to ALSO define
+    // `b`, then — instead of `signal_child(SIGHUP)` — attach to the UDS (Hello → Welcome
+    // → Snapshot) and write `{"type":"command","command":"reload"}`, and prove `b` arms
+    // and fires (its marker appears). A final SIGINT drains cleanly (exit 0). This drives
+    // the real binary, so the whole wire → host → reload-channel → `headless_reload` path
+    // is *observed*, not just asserted.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+
+    // `a` runs first — its marker proves the supervisor is up.
+    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(a_fired, "service `a` must fire before the reload");
+
+    // Rewrite the config to add `b`, then attach and send a `reload` over the socket.
+    write_sibling(
+        dir.path(),
+        "afkd.conf",
+        &format!("{}\n{}", guarded_service("a"), guarded_service("b")),
+    );
+
+    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let bound = wait_for(&socket, Duration::from_secs(10));
+    assert!(bound, "the daemon binds the control socket");
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    // Drive past the Welcome and the seed Snapshot so we are fully attached before the
+    // command, so it cannot race registration.
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome: {snapshot}"
+    );
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"reload\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    // The reload inserts and starts `b`; its marker proves the new service armed.
+    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        b_fired,
+        "a `reload` command must add and start service `b`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
+    );
+}
+
+#[test]
 fn a_run_agent_streams_its_output_to_the_headless_console() {
     // The headless console streams a `run_agent`'s decoded turn-by-turn output — the
     // same activity the TUI log view shows (ADR-0058) — so a long agent run narrates its

@@ -164,9 +164,17 @@ pub fn run_headless(
         })
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
+    // The reload seam (ADR-0060 §2): a client's `reload` command feeds the SAME
+    // coalescing reload channel a SIGHUP does, so a wire reload is indistinguishable
+    // downstream from a signal one — it lands on `headless_reload` unchanged. The
+    // listener is already installed (above), so the closure just forwards to it.
+    let reload_trigger: crate::host::ReloadTrigger = {
+        let listener = Arc::clone(&listener);
+        Arc::new(move || listener.request_reload())
+    };
     let (observer, _socket_host) = match crate::socket_path()
         .map_err(io::Error::other)
-        .and_then(|path| SocketHost::start(&path, control_sender.clone(), &seed))
+        .and_then(|path| SocketHost::start(&path, control_sender.clone(), reload_trigger, &seed))
     {
         Ok(host) => {
             // Publish the registry as the log-broadcast target BEFORE building services,
