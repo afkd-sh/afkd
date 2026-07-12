@@ -33,7 +33,7 @@ use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
+use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
@@ -253,37 +253,44 @@ impl GitlabMrReviewTrigger {
         stop: &StopToken,
         unit: &Unit,
         me: &User,
-    ) {
+    ) -> bool {
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me);
+                self.run_unit_inner(runner, stop, unit, me)
             }))
         };
-        if let Err(payload) = outcome {
-            self.diagnose(&format!(
-                "afkd: unit panicked during run/wind-down: {}",
-                panic_message(payload.as_ref())
-            ));
-        }
+        let did_work = match outcome {
+            Ok(did_work) => did_work,
+            Err(payload) => {
+                self.diagnose(&format!(
+                    "afkd: unit panicked during run/wind-down: {}",
+                    panic_message(payload.as_ref())
+                ));
+                // A caught panic is not work: take the interval, do not re-poll.
+                false
+            }
+        };
         // The fire completed (success, failure, or a caught panic): the process is no
         // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
         // claim state remains on the remote is now intentional, not an abandoned claim.
         if let Some(tracker) = &self.claim_journal {
             tracker.release(&unit_key(&self.project, unit.iid));
         }
+        did_work
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
     /// lifecycle. There is no `on_done close` here — a human's merge ends the
-    /// loop by dropping the MR from the `state=opened` set.
+    /// loop by dropping the MR from the `state=opened` set. Returns whether the run
+    /// **did work** (a clean run; an exhausted failure does not).
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
         me: &User,
-    ) {
+    ) -> bool {
         let clean = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
@@ -302,6 +309,8 @@ impl GitlabMrReviewTrigger {
             self.log_err(&e);
         }
         self.report.service_busy(started.elapsed());
+        // A clean run did work (re-poll now); an exhausted failure did not.
+        clean
     }
 
     fn run_attempts(
@@ -379,46 +388,38 @@ impl Trigger for GitlabMrReviewTrigger {
         // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
         // needs `me` and the network, so it rides the first successful poll tick, once.
         let mut reaped = false;
-        // Strictly serial: each poll claims at most one MR and runs it to
-        // completion inline before the next `wait` (no fan-out).
-        loop {
-            match wait_or_fire(
-                &self.gate,
-                clock,
-                afkd_engine::jitter::sample(&self.poll_interval),
-                stop,
-            ) {
-                FireWait::Interrupted => break,
-                // A native poll tick or an operator `[t]` force-fire both poll now: a
-                // forced fire is an immediate poll (a unit runs iff one is eligible).
-                FireWait::Elapsed | FireWait::Fired => {
-                    if me.is_none() {
-                        me = self.resolve_me();
-                    }
-                    let Some(me) = me.clone() else {
-                        continue;
-                    };
-                    // Release a crashed previous run's leftover claims once, before the
-                    // first real poll, so they are retried (ADR-0059). The journal's
-                    // frozen victim snapshot means this never touches a live claim.
-                    if !reaped {
-                        self.reap_stale_claims();
-                        reaped = true;
-                    }
-                    // Report the poll round-trip (MR list/fetch + the claim and its
-                    // `on_claim` actions) as non-fire service-thread work so a polling tick
-                    // feeds the activity sparkline. The fire and terminal lifecycle are
-                    // timed separately inside `run_unit`, so this brackets around, not over,
-                    // them — no double-count.
-                    let started = std::time::Instant::now();
-                    let unit = self.poll(&me);
-                    self.report.service_busy(started.elapsed());
-                    if let Some(unit) = unit {
-                        self.run_unit(runner, stop, &unit, &me);
-                    }
-                }
+        // Strictly serial: each poll claims at most one MR and runs it to completion
+        // inline before the next `wait` (no fan-out). `drive_poll_loop` owns the cadence —
+        // a poll that ran a unit to a clean finish re-polls immediately, an empty poll or
+        // an exhausted failure takes the jittered interval. A native tick and an operator
+        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
+        drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
+            if me.is_none() {
+                me = self.resolve_me();
             }
-        }
+            // Claim identity not resolved yet: take the interval and retry next beat.
+            let Some(me) = me.clone() else {
+                return false;
+            };
+            // Release a crashed previous run's leftover claims once, before the first
+            // real poll, so they are retried (ADR-0059). The journal's frozen victim
+            // snapshot means this never touches a live claim.
+            if !reaped {
+                self.reap_stale_claims();
+                reaped = true;
+            }
+            // Report the poll round-trip (MR list/fetch + the claim and its `on_claim`
+            // actions) as non-fire service-thread work so a polling tick feeds the
+            // activity sparkline. The fire and terminal lifecycle are timed separately
+            // inside `run_unit`, so this brackets around, not over, them — no double-count.
+            let started = std::time::Instant::now();
+            let unit = self.poll(&me);
+            self.report.service_busy(started.elapsed());
+            match unit {
+                Some(unit) => self.run_unit(runner, stop, &unit, &me),
+                None => false,
+            }
+        });
     }
 
     fn fire(&self) {

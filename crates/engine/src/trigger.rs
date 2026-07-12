@@ -383,6 +383,56 @@ fn drive_wall_clock(
     }
 }
 
+/// The shared claim-and-run poll loop the seven provider triggers drive — Trello and
+/// the six forge (issue / PR / MR) triggers.
+///
+/// Each beat waits the (jittered) `interval` on `clock` through the shared
+/// [`wait_or_fire`] seam — so an operator `[t]` force-fire and a real stop are both
+/// honoured — then runs `tick`, the per-trigger poll/claim/run closure. `tick` returns
+/// whether the beat **did work**: it claimed a unit and ran it to a *non-failing* finish.
+///
+/// A working beat re-polls **immediately** ([`Duration::ZERO`]) instead of sleeping the
+/// interval, so draining a backlog of N units no longer costs N × interval in dead time
+/// *between* them — work found means work is probably still queued. An empty poll or a
+/// failed unit falls back to a fresh jittered interval, so an exhausted board and the
+/// immediately-re-claimable failure case (the vendor-API hot-loop vector) both stay
+/// paced by `interval`. The re-poll is gated on a beat that *ran a unit* — an agent
+/// invocation, minutes of real work — so re-polls are naturally spaced and never spin.
+///
+/// Routing the zero re-poll back through [`wait_or_fire`] (rather than a bare `continue`
+/// that skips the wait) keeps the single wait/stop/fire seam every beat passes through,
+/// so an immediate re-poll can never outrun a pending shutdown: a `clock.wait(ZERO)`
+/// returns `Interrupted` at once when a stop is pending, else elapses immediately, and a
+/// pending fire still surfaces as `Fired`. Firing is serial by construction (the run in
+/// `tick` is synchronous, so the next wait cannot overlap it). A `Fired` beat runs `tick`
+/// like any other — a forced fire that did work re-polls too, consistent with `[t]`
+/// meaning "poll now".
+pub fn drive_poll_loop(
+    gate: &FireGate,
+    clock: &dyn Clock,
+    stop: &StopToken,
+    interval: &DurationSpec,
+    mut tick: impl FnMut() -> bool,
+) {
+    // The first beat waits a sampled interval (unchanged first-poll behaviour); an idle
+    // beat re-samples (unchanged jitter); only a working beat collapses to zero.
+    let mut next = crate::jitter::sample(interval);
+    loop {
+        match wait_or_fire(gate, clock, next, stop) {
+            // Stop arrived during the wait: end the loop, no further poll.
+            FireWait::Interrupted => return,
+            // A native poll tick or an operator `[t]` force-fire both poll now.
+            FireWait::Elapsed | FireWait::Fired => {
+                next = if tick() {
+                    Duration::ZERO
+                } else {
+                    crate::jitter::sample(interval)
+                };
+            }
+        }
+    }
+}
+
 /// Fires a service **only on operator demand** (the `none` kind, ADR-0028): a service
 /// with **no native trigger source** — no schedule, no clock, no poll. It performs
 /// **zero** automatic runs; its sole firing path is the `[t]` key routed in as a
@@ -1083,6 +1133,67 @@ mod tests {
         stop.stop();
         trigger.drive(&runner, &FakeClock::new([Tick::UntilStop]), &stop);
         assert_eq!(runner.runs(), 0);
+    }
+
+    // --- the shared claim-and-run poll loop (`drive_poll_loop`) ------------
+
+    #[test]
+    fn poll_loop_a_working_beat_repolls_now_an_idle_beat_waits_the_interval() {
+        // The cadence rule, centralised (AC): a beat that DID work (`tick` → true)
+        // re-polls immediately — its next wait is `Duration::ZERO`; an empty/failed beat
+        // (`tick` → false) falls back to the full interval. Script `[true, false, true]`
+        // over `Elapsed` beats and read the recorded waits back.
+        let gate = FireGate::new();
+        let clock = FakeClock::new([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
+        ]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut did = std::collections::VecDeque::from([true, false, true]);
+
+        drive_poll_loop(&gate, &clock, &stop, &interval, || {
+            did.pop_front().unwrap_or(false)
+        });
+
+        // First wait is the sampled interval; then ZERO (worked), interval (idle),
+        // ZERO (worked). Each ZERO is the immediate re-poll after a working beat.
+        assert_eq!(
+            clock.waits(),
+            vec![
+                Duration::from_secs(180),
+                Duration::ZERO,
+                Duration::from_secs(180),
+                Duration::ZERO,
+            ],
+        );
+    }
+
+    #[test]
+    fn poll_loop_immediate_repoll_stays_stop_responsive() {
+        // The immediate re-poll routes through `wait_or_fire`, so a pending stop still
+        // ends the loop — an immediate re-poll cannot outrun a shutdown. The working beat
+        // flips the stop, so its ZERO re-poll observes it and drains rather than spinning.
+        let gate = FireGate::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::UntilStop]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut ticks = 0u32;
+
+        drive_poll_loop(&gate, &clock, &stop, &interval, || {
+            ticks += 1;
+            stop.stop();
+            true
+        });
+
+        // One working beat (the sampled interval), then its ZERO re-poll sees the stop.
+        assert_eq!(ticks, 1);
+        assert_eq!(
+            clock.waits(),
+            vec![Duration::from_secs(180), Duration::ZERO]
+        );
     }
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect

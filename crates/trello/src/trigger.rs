@@ -41,7 +41,7 @@ use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
+use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
@@ -484,13 +484,15 @@ impl TrelloTrigger {
         }))
     }
 
-    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
-    /// poll loop keeps going rather than the panic propagating out of `drive`. The
-    /// `catch_unwind` runs inside a
-    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
+    /// Run one unit, returning whether it **did work**: a clean run (a caught panic or
+    /// an exhausted unit is *not* work). The poll loop re-polls immediately on `true`,
+    /// so a drained backlog keeps flowing without an idle interval between cards. A
+    /// caught panic is surfaced as a non-fire diagnostic so the poll loop keeps going
+    /// rather than the panic propagating out of `drive`. The `catch_unwind` runs inside
+    /// a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
     /// front-end's global panic hook stands down — the swallowed panic must not
     /// tear the live dashboard's terminal down mid-session.
-    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
+    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) -> bool {
         // `AssertUnwindSafe` is sound here: the run touches no shared mutable
         // state (the loop is strictly serial), so a panic leaves no torn
         // invariant to observe.
@@ -504,20 +506,31 @@ impl TrelloTrigger {
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit);
+                self.run_unit_inner(runner, stop, unit)
             }))
         };
-        if let Err(payload) = outcome {
-            self.diagnose(&format!(
-                "afkd: unit panicked during run/wind-down: {}",
-                panic_message(payload.as_ref())
-            ));
+        match outcome {
+            Ok(did_work) => did_work,
+            Err(payload) => {
+                self.diagnose(&format!(
+                    "afkd: unit panicked during run/wind-down: {}",
+                    panic_message(payload.as_ref())
+                ));
+                // A caught panic is not work: take the interval, do not re-poll.
+                false
+            }
         }
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle and lease release.
-    fn run_unit_inner(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) {
+    /// lifecycle and lease release. Returns whether the run **did work** (a clean
+    /// run; an exhausted unit does not).
+    fn run_unit_inner(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+    ) -> bool {
         let outcome = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — `on_done`/`on_fail` actions, the lease release, and the
@@ -576,6 +589,9 @@ impl TrelloTrigger {
             Some(_) => self.post_backstop_if_silent(unit, &outcome),
         }
         self.report.service_busy(started.elapsed());
+        // A clean run did work; an exhausted unit did not (re-polling on failure would
+        // hot-loop on an immediately-re-claimable card).
+        clean
     }
 
     /// Run up to `max_attempts` attempts, stopping on the first clean run. A
@@ -750,36 +766,28 @@ impl TrelloTrigger {
 
 impl Trigger for TrelloTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        // Strictly serial: each poll claims at most one card and runs it to
-        // completion inline before the next `wait`, so a service provably has one
-        // live unit at a time and `drive` returns only once the loop breaks.
-        loop {
-            match wait_or_fire(
-                &self.gate,
-                clock,
-                afkd_engine::jitter::sample(&self.poll_interval),
-                stop,
-            ) {
-                FireWait::Interrupted => break,
-                // A native poll tick or an operator `[t]` force-fire both poll now: a
-                // forced fire is an immediate poll (a card is claimed/run iff one is
-                // eligible right then). The nested settle wait inside `poll` stays on the
-                // raw `stop`, so a fire never aborts an in-flight claim.
-                FireWait::Elapsed | FireWait::Fired => {
-                    // Report the poll round-trip (board list/fetch + the claim and its
-                    // `on_claim` actions) as non-fire service-thread work so a polling tick
-                    // feeds the activity sparkline. The fire and the terminal lifecycle are
-                    // timed separately inside `run_unit`, so this brackets around, not over,
-                    // them — no double-count.
-                    let started = std::time::Instant::now();
-                    let unit = self.poll(clock, stop);
-                    self.report.service_busy(started.elapsed());
-                    if let Some(unit) = unit {
-                        self.run_unit(runner, stop, &unit);
-                    }
-                }
+        // Strictly serial: each poll claims at most one card and runs it to completion
+        // inline before the next `wait`, so a service provably has one live unit at a
+        // time. The shared `drive_poll_loop` owns the cadence — a poll that ran a card to
+        // a clean finish re-polls immediately (a drained backlog keeps flowing), an empty
+        // poll or an exhausted card takes the jittered interval. A native tick and an
+        // operator `[t]` force-fire both poll now (a forced fire is an immediate poll);
+        // the nested settle wait inside `poll` stays on the raw `stop`, so a fire never
+        // aborts an in-flight claim.
+        drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
+            // Report the poll round-trip (board list/fetch + the claim and its
+            // `on_claim` actions) as non-fire service-thread work so a polling tick
+            // feeds the activity sparkline. The fire and the terminal lifecycle are
+            // timed separately inside `run_unit`, so this brackets around, not over,
+            // them — no double-count.
+            let started = std::time::Instant::now();
+            let unit = self.poll(clock, stop);
+            self.report.service_busy(started.elapsed());
+            match unit {
+                Some(unit) => self.run_unit(runner, stop, &unit),
+                None => false,
             }
-        }
+        });
     }
 
     fn fire(&self) {
@@ -2194,6 +2202,69 @@ mod tests {
         }
         let distinct = waits.iter().collect::<std::collections::HashSet<_>>().len();
         assert!(distinct > 1, "poll gap never varied: {waits:?}");
+    }
+
+    #[test]
+    fn drive_repolls_immediately_after_a_card_runs_clean() {
+        // A poll that claimed and ran a card to a clean finish re-polls IMMEDIATELY
+        // (a drained backlog keeps flowing) rather than sleeping the interval. The
+        // recorded waits are [poll_interval, settle, re-poll]; the re-poll is ZERO.
+        let cfg = BoardConfig {
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        // poll (Elapsed) → settle (Elapsed) → claim + clean run → ZERO re-poll (Interrupted).
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        let waits = clock.waits();
+        assert_eq!(
+            *waits.last().unwrap(),
+            Duration::ZERO,
+            "a clean run re-polls immediately: {waits:?}"
+        );
+    }
+
+    #[test]
+    fn drive_takes_the_interval_after_a_card_is_exhausted() {
+        // The failure rule (the card's decided edge): an exhausted card typically
+        // returns to the board immediately re-claimable, so re-polling on failure would
+        // hot-loop the vendor API. A `max_attempts=1` + `Fault` run exhausts the card, so
+        // the next wait is the full jittered interval (180s here), never ZERO.
+        let cfg = BoardConfig {
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
+        // poll (Elapsed) → settle (Elapsed) → claim + exhausted run → interval (Interrupted).
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        let waits = clock.waits();
+        assert_eq!(
+            *waits.last().unwrap(),
+            Duration::from_secs(180),
+            "an exhausted card takes the full interval, not an immediate re-poll: {waits:?}"
+        );
     }
 
     // --- The `require_label` intake gate ---

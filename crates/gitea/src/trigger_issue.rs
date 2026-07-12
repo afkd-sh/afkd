@@ -31,7 +31,7 @@ use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::StepsRunner;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{wait_or_fire, FireWait, Trigger};
+use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
@@ -350,25 +350,37 @@ impl GiteaIssueTrigger {
     /// `drive`; the `catch_unwind` runs inside a
     /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
     /// front-end's global panic hook stands down (ADR-0024).
-    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit, me: &str) {
+    fn run_unit(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &Unit,
+        me: &str,
+    ) -> bool {
         let outcome = {
             let _recover = afkd_engine::recover::RecoveryScope::enter();
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me);
+                self.run_unit_inner(runner, stop, unit, me)
             }))
         };
-        if let Err(payload) = outcome {
-            self.diagnose(&format!(
-                "afkd: unit panicked during run/wind-down: {}",
-                panic_message(payload.as_ref())
-            ));
-        }
+        let did_work = match outcome {
+            Ok(did_work) => did_work,
+            Err(payload) => {
+                self.diagnose(&format!(
+                    "afkd: unit panicked during run/wind-down: {}",
+                    panic_message(payload.as_ref())
+                ));
+                // A caught panic is not work: take the interval, do not re-poll.
+                false
+            }
+        };
         // The fire completed (success, failure, or a caught panic): the process is no
         // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
         // claim state remains on the remote is now intentional, not an abandoned claim.
         if let Some(tracker) = &self.claim_journal {
             tracker.release(&unit_key(&unit.repo, unit.number));
         }
+        did_work
     }
 
     /// Apply a lifecycle moment's actions, logging the first failure (the moment
@@ -382,14 +394,17 @@ impl GiteaIssueTrigger {
 
     /// The unit body: attempts until terminal, then the matching lifecycle —
     /// `on_done` (clean), `on_fail` (exhausted), or the **park** (a run asked for
-    /// human input via the `needs-input` marker).
+    /// human input via the `needs-input` marker). Returns whether the run **did
+    /// work**: a clean run *or* a park (both ran a unit, and a parked issue is not
+    /// immediately re-claimable, so an immediate re-poll cannot hot-loop on it) —
+    /// only an exhausted failure takes the interval.
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
         me: &str,
-    ) {
+    ) -> bool {
         let outcome = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — the `on_done`/`on_fail`/park actions and their round-trips — as
@@ -410,6 +425,8 @@ impl GiteaIssueTrigger {
             }
         }
         self.report.service_busy(started.elapsed());
+        // A clean run or a park did work (re-poll now); an exhausted failure did not.
+        matches!(outcome, Outcome::Clean | Outcome::NeedsInput)
     }
 
     /// Run up to `max_attempts` attempts, stopping on the first terminal outcome
@@ -506,47 +523,39 @@ impl Trigger for GiteaIssueTrigger {
         // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
         // needs `me` and the network, so it rides the first successful poll tick, once.
         let mut reaped = false;
-        // Strictly serial: each poll claims at most one issue and runs it to
-        // completion inline before the next `wait`, so a service provably has one
-        // live unit at a time and `drive` returns only once the loop breaks.
-        loop {
-            match wait_or_fire(
-                &self.gate,
-                clock,
-                afkd_engine::jitter::sample(&self.poll_interval),
-                stop,
-            ) {
-                FireWait::Interrupted => break,
-                // A native poll tick or an operator `[t]` force-fire both poll now: a
-                // forced fire is an immediate poll (a unit runs iff one is eligible).
-                FireWait::Elapsed | FireWait::Fired => {
-                    if me.is_none() {
-                        me = self.resolve_me();
-                    }
-                    let Some(me) = me.clone() else {
-                        continue;
-                    };
-                    // Release a crashed previous run's leftover claims once, before the
-                    // first real poll, so they are retried (ADR-0059). The journal's
-                    // frozen victim snapshot means this never touches a live claim.
-                    if !reaped {
-                        self.reap_stale_claims();
-                        reaped = true;
-                    }
-                    // Report the poll round-trip (issue list/fetch + the claim and its
-                    // `on_claim` actions) as non-fire service-thread work so a polling tick
-                    // feeds the activity sparkline. The fire and terminal lifecycle are
-                    // timed separately inside `run_unit`, so this brackets around, not over,
-                    // them — no double-count.
-                    let started = std::time::Instant::now();
-                    let unit = self.poll(&me);
-                    self.report.service_busy(started.elapsed());
-                    if let Some(unit) = unit {
-                        self.run_unit(runner, stop, &unit, &me);
-                    }
-                }
+        // Strictly serial: each poll claims at most one issue and runs it to completion
+        // inline before the next `wait`, so a service provably has one live unit at a
+        // time. `drive_poll_loop` owns the cadence — a poll that ran a unit to a
+        // non-failing finish (clean or a park) re-polls immediately, an empty poll or an
+        // exhausted failure takes the jittered interval. A native tick and an operator
+        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
+        drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
+            if me.is_none() {
+                me = self.resolve_me();
             }
-        }
+            // Claim identity not resolved yet: take the interval and retry next beat.
+            let Some(me) = me.clone() else {
+                return false;
+            };
+            // Release a crashed previous run's leftover claims once, before the first
+            // real poll, so they are retried (ADR-0059). The journal's frozen victim
+            // snapshot means this never touches a live claim.
+            if !reaped {
+                self.reap_stale_claims();
+                reaped = true;
+            }
+            // Report the poll round-trip (issue list/fetch + the claim and its `on_claim`
+            // actions) as non-fire service-thread work so a polling tick feeds the
+            // activity sparkline. The fire and terminal lifecycle are timed separately
+            // inside `run_unit`, so this brackets around, not over, them — no double-count.
+            let started = std::time::Instant::now();
+            let unit = self.poll(&me);
+            self.report.service_busy(started.elapsed());
+            match unit {
+                Some(unit) => self.run_unit(runner, stop, &unit, &me),
+                None => false,
+            }
+        });
     }
 
     fn fire(&self) {
@@ -582,19 +591,28 @@ mod tests {
 
     struct StepClock {
         ticks: Mutex<VecDeque<WaitOutcome>>,
+        /// Every duration handed to `wait`, in call order — the seam the cadence tests
+        /// read back to check a working beat re-polls (ZERO) while an idle/failed one
+        /// waits the interval.
+        waits: Mutex<Vec<Duration>>,
     }
     impl StepClock {
         fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
             Self {
                 ticks: Mutex::new(ticks.into_iter().collect()),
+                waits: Mutex::new(Vec::new()),
             }
+        }
+        fn waits(&self) -> Vec<Duration> {
+            lock(&self.waits).clone()
         }
     }
     impl Clock for StepClock {
         fn now(&self) -> Instant {
             Instant::now()
         }
-        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+        fn wait(&self, dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            lock(&self.waits).push(dur);
             lock(&self.ticks)
                 .pop_front()
                 .unwrap_or(WaitOutcome::Interrupted)
@@ -1542,6 +1560,89 @@ mod tests {
             runner.seen().len(),
             1,
             "a forced fire polls and runs one eligible issue"
+        );
+    }
+
+    // --- The poll cadence: a beat that did work re-polls immediately ---
+
+    /// The base config with a distinct 180s poll interval, so a re-poll (`ZERO`) is
+    /// unmistakable from an interval-length wait in the recorded `waits`.
+    fn cadence_cfg(on_claim: Vec<LifecycleAction>, on_done: Vec<LifecycleAction>) -> GiteaConfig {
+        GiteaConfig {
+            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
+            ..cfg("acme/widgets", 3, on_claim, on_done, vec![])
+        }
+    }
+
+    #[test]
+    fn drive_repolls_immediately_after_a_clean_run() {
+        // A poll that claimed and ran an issue to a clean finish re-polls IMMEDIATELY
+        // (a drained backlog keeps flowing) rather than sleeping the interval. With no
+        // settle wait in the forge path, the recorded waits are [poll_interval, re-poll];
+        // the re-poll is ZERO.
+        let h = Harness::new(cadence_cfg(vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        // poll (Elapsed) → claim + clean run → ZERO re-poll (Interrupted ends the loop).
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            clock.waits(),
+            vec![Duration::from_secs(180), Duration::ZERO],
+            "a clean run re-polls immediately"
+        );
+    }
+
+    #[test]
+    fn drive_repolls_immediately_after_a_needs_input_park() {
+        // The decided edge (scoped to this file, the sole `NeedsInput` trigger): a park
+        // DID run a unit — the "work found ⇒ backlog probably non-empty" signal — and a
+        // parked issue is not immediately re-claimable (the clarification gate excludes
+        // awaiting-reply items), so an immediate re-poll cannot hot-loop on it; it only
+        // drains the rest of the backlog. So `NeedsInput` re-polls, like a clean run.
+        let h = Harness::new(cadence_cfg(vec![], vec![LifecycleAction::Close]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        // MarkerRunner writes the `needs-input` marker → the run parks (not clean/failed).
+        let runner = MarkerRunner::new();
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        // The park is not closed (on_done never ran) yet the beat re-polls immediately.
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
+        assert_eq!(
+            clock.waits(),
+            vec![Duration::from_secs(180), Duration::ZERO],
+            "a needs-input park re-polls immediately"
+        );
+    }
+
+    #[test]
+    fn drive_takes_the_interval_after_a_failed_run() {
+        // The failure rule (the card's decided edge): an exhausted issue typically stays
+        // immediately re-claimable, so re-polling on failure would hot-loop the forge API.
+        // A `max_attempts` run of pure `Fault` exhausts the unit, so the next wait is the
+        // full jittered interval (180s here), never ZERO.
+        let config = GiteaConfig {
+            max_attempts: 1,
+            ..cadence_cfg(vec![], vec![])
+        };
+        let h = Harness::new(config, "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
+        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let stop = StopToken::new();
+
+        h.trigger.drive(&runner, &clock, &stop);
+
+        assert_eq!(
+            clock.waits(),
+            vec![Duration::from_secs(180), Duration::from_secs(180)],
+            "an exhausted failure takes the full interval, not an immediate re-poll"
         );
     }
 
