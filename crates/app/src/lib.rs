@@ -921,7 +921,16 @@ fn collect_reachable_refs<'a>(
             Step::Repeat { times: _, body }
             | Step::InWorktree { rev: _, body }
             | Step::InEnv { bindings: _, body }
-            | Step::InParallel { body } => {
+            | Step::InParallel { body }
+            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
+            // `Config`), but recurse the body so the exhaustive walk keeps reporting
+            // every reachable ref even if that invariant ever regresses.
+            | Step::ForEach {
+                vars: _,
+                map: _,
+                body,
+                line: _,
+            } => {
                 collect_reachable_refs(body, config, refs, seen_workflows);
             }
             Step::RunWorkflow { name } => {
@@ -2600,7 +2609,10 @@ mod tests {
                 | Step::Repeat { body, .. }
                 | Step::InWorktree { body, .. }
                 | Step::InEnv { body, .. }
-                | Step::InParallel { body } => {
+                | Step::InParallel { body }
+                // Dead post-expansion (a lowered `Config` holds no `foreach`); recurse
+                // the body for totality.
+                | Step::ForEach { body, .. } => {
                     count += count_reachable_action_steps(body, config, seen_workflows);
                 }
             }

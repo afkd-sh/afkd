@@ -2657,6 +2657,14 @@ mod alphabet {
                 timeout: _,
                 line: _,
             } => "afkd_lifecycle",
+            // Dead post-expansion: the loop pass leaves no `foreach` in a lowered
+            // `Config`; the generator never emits one either. Classified for totality.
+            Step::ForEach {
+                vars: _,
+                map: _,
+                body: _,
+                line: _,
+            } => "foreach",
         }
     }
 
@@ -2694,7 +2702,13 @@ mod alphabet {
                 | Step::Repeat { times: _, body }
                 | Step::InWorktree { rev: _, body }
                 | Step::InEnv { bindings: _, body }
-                | Step::InParallel { body } => census_steps(body, out),
+                | Step::InParallel { body }
+                | Step::ForEach {
+                    vars: _,
+                    map: _,
+                    body,
+                    line: _,
+                } => census_steps(body, out),
                 Step::RunAgent { name: _, over: _ }
                 | Step::RunWorkflow { name: _ }
                 | Step::RunCmd {

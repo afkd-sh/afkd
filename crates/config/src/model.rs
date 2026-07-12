@@ -410,6 +410,30 @@ pub enum Step {
         /// splice, then the including file's path (ADR-0039 §C).
         file: Option<PathBuf>,
     },
+    /// A workflow-body `foreach k v… in NAME { <steps> }` (ADR-0061 §4, step
+    /// position): the same static clone-and-substitute as the top-level form, but
+    /// emitting N inline steps instead of N definitions.
+    ///
+    /// A **parse-time-only** construct: the loop pass ([`crate::loops`]) expands
+    /// every `ForEach` away — splicing each entry's substituted body in place — before
+    /// the const pass, `validate`, lowering, and the interpreter ever run. So no
+    /// downstream consumer observes one; the executor's arm is `unreachable!`. Unlike
+    /// the top-level `RawForEach`, it carries no `order` (a step `foreach` lives inside
+    /// a definition, which has no merged directive order, so declare-before-use is not
+    /// enforced for it — ADR-0061 decision, mirroring order-independent `@{MAP:key}`).
+    ForEach {
+        /// The loop variables, in header order: the first binds each entry's key, the
+        /// rest its value atoms, positionally (ADR-0061 §4).
+        vars: Vec<String>,
+        /// The name of the map this loop iterates. Undefined at expansion ⇒
+        /// `UndefinedForeachMap`.
+        map: String,
+        /// The step body, cloned and substituted once per matching entry, spliced
+        /// inline in place of this node.
+        body: Vec<Step>,
+        /// Source line of the `foreach` keyword (for the header-level diagnostics).
+        line: usize,
+    },
 }
 
 /// Which per-service lifecycle verb a [`Step::AfkdLifecycle`] spells (ADR-0052 §3).

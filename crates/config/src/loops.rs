@@ -1,12 +1,21 @@
 //! `foreach` expansion: the post-merge, pre-const loop pass (ADR-0061 §7).
 //!
-//! A top-level `foreach k v… in NAME { <definitions> }` directive stamps its body
-//! definitions out once per entry of the named `map`, binding each loop variable to
-//! one atom of the entry (the first variable to the key, the rest to the value
-//! atoms, positionally). This pass performs that expansion by **pure textual
-//! substitution** at resolve time, mirroring [`crate::consts`]: after it runs the
-//! tree holds ordinary `Service`/`Workflow`/… definitions and every downstream
-//! consumer is ignorant that `foreach` was ever written (ADR-0061 §1).
+//! `foreach k v… in NAME { … }` iterates a named `map`, binding each loop variable to
+//! one atom of an entry (the first variable to the key, the rest to the value atoms,
+//! positionally) and cloning its body once per entry, in map order — **one mechanism,
+//! two body kinds** (ADR-0061 §4):
+//!
+//! - **top-level** (`expand`/`expand_collecting` → [`expand_one`]): the body is
+//!   definitions, stamped into `raw` via [`crate::resolve::stamp_definition`];
+//! - **step position, inside a workflow/service body** (phase 2,
+//!   [`expand_step_foreaches`] → [`expand_one_step_foreach`]): the body is steps,
+//!   spliced inline in place of the `foreach` node.
+//!
+//! Both are **pure textual substitution** at resolve time, mirroring [`crate::consts`]:
+//! after the pass the tree holds ordinary `Service`/`Workflow`/… definitions and
+//! ordinary `Step`s, and every downstream consumer — the const pass, `validate`, the
+//! interpreter, the TUI — is ignorant that `foreach` was ever written (ADR-0061 §1). A
+//! step `foreach` additionally enforces the §9 `break` rule and the §14 no-nesting rule.
 //!
 //! It runs **after** the include walk merges every file into one [`RawConfig`] and
 //! **immediately before** [`crate::consts::resolve`] (`resolve.rs`). The order is
@@ -46,7 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{Item, RawForEach, RawMap};
+use crate::grammar::{Item, RawConst, RawForEach, RawMap};
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::{Located, RawConfig};
 use crate::report::Finding;
@@ -76,23 +85,13 @@ pub(crate) fn expand_collecting(raw: &mut RawConfig) -> Vec<Finding> {
     let mut stamped: Vec<(Item, PathBuf)> = Vec::new();
 
     {
-        // Read-only lookups over the (untouched) merged tree. First occurrence wins
-        // for a duplicated map name, matching `consts::collect_defs`; a duplicate map
-        // is `validate`'s job, not ours.
-        let mut maps: HashMap<&str, &Located<RawMap>> = HashMap::new();
-        for located in &raw.maps {
-            maps.entry(located.item.name.as_str()).or_insert(located);
-        }
-        let const_names: HashSet<&str> = raw.consts.iter().map(|c| c.item.name.as_str()).collect();
-        let map_names: Vec<&str> = raw.maps.iter().map(|m| m.item.name.as_str()).collect();
-
+        // Read-only lookups over the (untouched) merged tree; see [`Lookups`].
+        let lookups = Lookups::new(&raw.maps, &raw.consts);
         for located in &foreaches {
             expand_one(
                 &located.item,
                 &located.file,
-                &maps,
-                &const_names,
-                &map_names,
+                &lookups,
                 &mut stamped,
                 &mut errors,
             );
@@ -102,26 +101,56 @@ pub(crate) fn expand_collecting(raw: &mut RawConfig) -> Vec<Finding> {
     for (item, file) in stamped {
         crate::resolve::stamp_definition(raw, item, &file);
     }
+
+    // Phase 2 (ADR-0061 §4, step position): expand every workflow-body `foreach` over
+    // the definition step lists — both hand-written and produced by the phase-1 stamp
+    // above (so a step `foreach` inside a top-level-`foreach`-stamped workflow expands
+    // too). It runs after the stamp loop and before returning, so downstream stays
+    // foreach-free exactly as the top-level form leaves it.
+    expand_step_foreaches(raw, &mut errors);
+
     errors
+}
+
+/// The read-only namespace snapshot a `foreach` validates against: the map lookup
+/// (first occurrence wins for a duplicated name, matching `consts::collect_defs`; a
+/// duplicate map is `validate`'s job, not ours), the defined-const names (the §6
+/// shadow check), and the map-name list (the `suggest::nearest` did-you-mean). Shared
+/// by both expansion phases.
+struct Lookups<'a> {
+    maps: HashMap<&'a str, &'a Located<RawMap>>,
+    const_names: HashSet<&'a str>,
+    map_names: Vec<&'a str>,
+}
+
+impl<'a> Lookups<'a> {
+    fn new(maps: &'a [Located<RawMap>], consts: &'a [Located<RawConst>]) -> Self {
+        let mut lookup: HashMap<&str, &Located<RawMap>> = HashMap::new();
+        for located in maps {
+            lookup.entry(located.item.name.as_str()).or_insert(located);
+        }
+        Lookups {
+            maps: lookup,
+            const_names: consts.iter().map(|c| c.item.name.as_str()).collect(),
+            map_names: maps.iter().map(|m| m.item.name.as_str()).collect(),
+        }
+    }
 }
 
 /// Expand one `foreach`: validate its header, then clone + substitute + queue its
 /// body definitions once per matching map entry (ADR-0061 §7). Header faults skip the
 /// whole directive; an entry-level arity fault skips that entry alone.
-#[allow(clippy::too_many_arguments)]
 fn expand_one(
     fe: &RawForEach,
     file: &Path,
-    maps: &HashMap<&str, &Located<RawMap>>,
-    const_names: &HashSet<&str>,
-    map_names: &[&str],
+    lookups: &Lookups,
     stamped: &mut Vec<(Item, PathBuf)>,
     errors: &mut Vec<Finding>,
 ) {
     // Shadow (§6): a loop variable may not take the name of a defined const — the
     // two namespaces must not silently overlap.
     for var in &fe.vars {
-        if const_names.contains(var.as_str()) {
+        if lookups.const_names.contains(var.as_str()) {
             errors.push(Finding {
                 file: file.to_path_buf(),
                 error: ConfigError::LoopVarShadowsConst {
@@ -134,13 +163,13 @@ fn expand_one(
     }
 
     // Undefined map (§7/§10): the named map must exist, with a did-you-mean.
-    let Some(located_map) = maps.get(fe.map.as_str()) else {
+    let Some(located_map) = lookups.maps.get(fe.map.as_str()) else {
         errors.push(Finding {
             file: file.to_path_buf(),
             error: ConfigError::UndefinedForeachMap {
                 name: fe.map.clone(),
                 line: fe.line,
-                suggestion: suggest::nearest(&fe.map, map_names),
+                suggestion: suggest::nearest(&fe.map, &lookups.map_names),
             },
         });
         return;
@@ -196,6 +225,224 @@ fn expand_one(
             stamped.push((item, file.to_path_buf()));
         }
     }
+}
+
+/// Phase 2 (ADR-0061 §4, step position): expand every workflow-body `foreach` across
+/// each definition's step lists, in place. It walks `raw.workflows` and each service's
+/// `init`/`on_trigger`/`cleanup` — disjoint fields from the `maps`/`consts` the
+/// [`Lookups`] borrow, so the read and the mutation split cleanly. Findings are
+/// located at the enclosing definition's file (an entry-arity fault at the **map's**
+/// file, mirroring phase 1).
+fn expand_step_foreaches(raw: &mut RawConfig, errors: &mut Vec<Finding>) {
+    // Split-borrow the four fields we touch: `maps`/`consts` feed the lookups
+    // (immutable), `workflows`/`services` carry the step lists (mutated).
+    let RawConfig {
+        maps,
+        consts,
+        workflows,
+        services,
+        ..
+    } = raw;
+    let lookups = Lookups::new(maps, consts);
+
+    for wf in workflows.iter_mut() {
+        expand_steps(&mut wf.item.steps, &wf.file, &lookups, errors);
+    }
+    for svc in services.iter_mut() {
+        // `svc.file` and each step body are disjoint fields of the one `&mut svc`.
+        expand_steps(&mut svc.init, &svc.file, &lookups, errors);
+        expand_steps(&mut svc.on_trigger, &svc.file, &lookups, errors);
+        expand_steps(&mut svc.cleanup, &svc.file, &lookups, errors);
+    }
+}
+
+/// Expand every `Step::ForEach` in `steps` (and inside every body-bearing wrapper),
+/// in place, so downstream sees a foreach-free step list.
+///
+/// Two passes over the list: first recurse into every **non-`foreach`** wrapper so a
+/// step `foreach` nested in a `times`/`if`/`in_*` expands; then splice each `foreach`
+/// standing at this level. A `foreach`'s own body is deliberately **not** recursed in
+/// the first pass — [`expand_one_step_foreach`] owns it, so its §14 nested-foreach scan
+/// still sees an un-expanded inner `foreach`. The splice's output is already
+/// foreach-free (§14 guarantees no nested one survived), so it needs no re-walk.
+fn expand_steps(steps: &mut Vec<Step>, file: &Path, lookups: &Lookups, errors: &mut Vec<Finding>) {
+    for step in steps.iter_mut() {
+        match step {
+            Step::If {
+                body, else_body, ..
+            } => {
+                expand_steps(body, file, lookups, errors);
+                expand_steps(else_body, file, lookups, errors);
+            }
+            Step::Repeat { body, .. }
+            | Step::InParallel { body }
+            | Step::InEnv { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. } => expand_steps(body, file, lookups, errors),
+            // A `foreach` is spliced below; a leaf has no body. A guard holds only
+            // command steps (ADR-0038), never a `foreach`, so it is not walked.
+            _ => {}
+        }
+    }
+
+    let mut i = 0;
+    while i < steps.len() {
+        if !matches!(steps[i], Step::ForEach { .. }) {
+            i += 1;
+            continue;
+        }
+        let Step::ForEach {
+            vars,
+            map,
+            body,
+            line,
+        } = steps.remove(i)
+        else {
+            unreachable!("guarded by the `matches!` above")
+        };
+        let expanded = expand_one_step_foreach(&vars, &map, line, &body, file, lookups, errors);
+        let n = expanded.len();
+        steps.splice(i..i, expanded);
+        i += n;
+    }
+}
+
+/// Validate and expand one step `foreach` into its 0..N replacement steps (empty on
+/// any header/body fault, so the faulted node vanishes — no residue for the const
+/// pass). Checks run in order: nested-foreach (§14) → break-binds (§9) → const-shadow
+/// (§6) → undefined-map (§10) → per-entry arity + clone-and-substitute (§3/§4). There
+/// is **no** declare-before-use check: a step `foreach` carries no merged order to
+/// compare, so it may name any defined map (mirroring order-independent `@{MAP:key}`).
+fn expand_one_step_foreach(
+    vars: &[String],
+    map_name: &str,
+    line: usize,
+    body: &[Step],
+    file: &Path,
+    lookups: &Lookups,
+    errors: &mut Vec<Finding>,
+) -> Vec<Step> {
+    let fault = |errors: &mut Vec<Finding>, error: ConfigError| {
+        errors.push(Finding {
+            file: file.to_path_buf(),
+            error,
+        });
+    };
+
+    // §14: a nested `foreach` anywhere in the body (through any wrapper, including
+    // `times`) is banned — reject against the inner directive and drop.
+    if let Some(inner_line) = find_nested_foreach(body) {
+        fault(errors, ConfigError::ForeachNested { line: inner_line });
+        return Vec::new();
+    }
+
+    // §9: a `break` whose nearest enclosing loop is this `foreach` has no loop to bind
+    // to. A `break` inside a nested `times` binds to that `times` and is left alone.
+    if let Some(break_line) = find_binding_break(body) {
+        fault(errors, ConfigError::BreakBindsForeach { line: break_line });
+        return Vec::new();
+    }
+
+    // §6: a loop variable may not shadow a defined const.
+    for var in vars {
+        if lookups.const_names.contains(var.as_str()) {
+            fault(
+                errors,
+                ConfigError::LoopVarShadowsConst {
+                    var: var.clone(),
+                    line,
+                },
+            );
+            return Vec::new();
+        }
+    }
+
+    // §10: the named map must exist, with a did-you-mean.
+    let Some(located_map) = lookups.maps.get(map_name) else {
+        fault(
+            errors,
+            ConfigError::UndefinedForeachMap {
+                name: map_name.to_string(),
+                line,
+                suggestion: suggest::nearest(map_name, &lookups.map_names),
+            },
+        );
+        return Vec::new();
+    };
+    let map = &located_map.item;
+
+    let expected = vars.len();
+    let mut out: Vec<Step> = Vec::new();
+    for entry in &map.entries {
+        // Arity (§3): a mismatch faults at the entry's line and skips that entry only,
+        // so the map's other entries still expand (phase-1 parity).
+        let found = 1 + entry.value.len();
+        if found != expected {
+            errors.push(Finding {
+                file: located_map.file.clone(),
+                error: ConfigError::ForeachArityMismatch {
+                    map: map_name.to_string(),
+                    key: entry.key.clone(),
+                    expected,
+                    found,
+                    line: entry.line,
+                },
+            });
+            continue;
+        }
+
+        // The per-iteration binding: first variable to the key, the rest to the value
+        // atoms, positionally. Arity matched, so every indexed variable exists.
+        let mut binding: Binding = HashMap::with_capacity(expected);
+        binding.insert(vars[0].as_str(), entry.key.as_str());
+        for (i, val) in entry.value.iter().enumerate() {
+            binding.insert(vars[i + 1].as_str(), val.as_str());
+        }
+
+        for step in body {
+            let mut cloned = step.clone();
+            subst_step(&mut cloned, &binding);
+            out.push(cloned);
+        }
+    }
+    out
+}
+
+/// The line of the first `foreach` nested anywhere in `steps` — through every wrapper,
+/// **including** `times` (a nested `foreach` at any depth is banned, §14).
+fn find_nested_foreach(steps: &[Step]) -> Option<usize> {
+    steps.iter().find_map(|step| match step {
+        Step::ForEach { line, .. } => Some(*line),
+        Step::If {
+            body, else_body, ..
+        } => find_nested_foreach(body).or_else(|| find_nested_foreach(else_body)),
+        Step::Repeat { body, .. }
+        | Step::InParallel { body }
+        | Step::InEnv { body, .. }
+        | Step::InWorktree { body, .. }
+        | Step::InSandbox { body, .. } => find_nested_foreach(body),
+        _ => None,
+    })
+}
+
+/// The line of the first `break` whose nearest enclosing loop is *this* `foreach`:
+/// recurse through non-loop wrappers, but **stop** at a `Repeat` (a `break` there binds
+/// to the `times`) and at a nested `Step::ForEach` (already faulted by §14, so its
+/// interior is not ours). §9.
+fn find_binding_break(steps: &[Step]) -> Option<usize> {
+    steps.iter().find_map(|step| match step {
+        Step::Break { line } => Some(*line),
+        // A nested loop captures its own `break`s; do not descend.
+        Step::Repeat { .. } | Step::ForEach { .. } => None,
+        Step::If {
+            body, else_body, ..
+        } => find_binding_break(body).or_else(|| find_binding_break(else_body)),
+        Step::InParallel { body }
+        | Step::InEnv { body, .. }
+        | Step::InWorktree { body, .. }
+        | Step::InSandbox { body, .. } => find_binding_break(body),
+        _ => None,
+    })
 }
 
 /// The per-iteration loop-variable binding: name → the entry atom it stands for.
@@ -363,6 +610,22 @@ fn subst_step(step: &mut Step, binding: &Binding) {
                 interp(r, binding);
             }
         }
+        Step::ForEach {
+            vars, map, body, ..
+        } => {
+            // A step `foreach` nested in a definition a **top-level** `foreach` stamps
+            // (the composition edge). The outer loop variables substitute into the
+            // inner map name and body, but an inner loop variable **shadows** the outer
+            // binding within its own body — it is rebound per entry by phase 2, which
+            // then expands this node away. So drop each inner var from the binding
+            // before recursing.
+            interp(map, binding);
+            let mut inner = binding.clone();
+            for v in vars.iter() {
+                inner.remove(v.as_str());
+            }
+            subst_steps(body, &inner);
+        }
     }
 }
 
@@ -512,6 +775,29 @@ mod tests {
             .iter()
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("no service `{name}` in {:?}", service_names(cfg)))
+    }
+
+    /// The steps of the one workflow named `name`, or a panic.
+    fn workflow_steps<'a>(cfg: &'a Config, name: &str) -> &'a [crate::Step] {
+        cfg.workflows
+            .iter()
+            .find(|w| w.name == name)
+            .map(|w| w.steps.as_slice())
+            .unwrap_or_else(|| panic!("no workflow `{name}`"))
+    }
+
+    /// The `run_cmd` command of a step, or a panic — the step body tests below emit
+    /// only `run_cmd`s, so this reads the one operand the assertion cares about.
+    fn cmd(step: &crate::Step) -> &str {
+        match step {
+            crate::Step::RunCmd { cmd, .. } => cmd,
+            other => panic!("expected a run_cmd, got {other:?}"),
+        }
+    }
+
+    /// The `run_cmd` commands of a whole step list, in order.
+    fn cmds(steps: &[crate::Step]) -> Vec<&str> {
+        steps.iter().map(cmd).collect()
     }
 
     // --- §4 stamping one definition per entry ----------------------------------
@@ -852,5 +1138,268 @@ mod tests {
         )
         .unwrap();
         assert_eq!(service_names(&cfg), vec!["s"]);
+    }
+
+    // === ADR-0061 §4 (step position) — a `foreach` in a workflow/service body ====
+
+    #[test]
+    fn step_foreach_expands_to_n_inline_steps_in_map_order() {
+        // §4: a workflow-body `foreach` expands to N inline steps, in map order — the
+        // same clone-and-substitute the top-level form uses, emitting steps not defs.
+        let cfg = load(
+            "map repos {\n  blog x\n  api y\n}\n\
+             workflow deploy_all {\n  \
+               foreach repo hook in repos {\n    run_cmd \"deploy @{repo}\"\n  }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(
+            cmds(workflow_steps(&cfg, "deploy_all")),
+            vec!["deploy blog", "deploy api"]
+        );
+    }
+
+    #[test]
+    fn step_foreach_interpolates_loop_var_then_const_fallthrough() {
+        // A body reference to a loop var resolves this pass; a const `@{OWNER}` falls
+        // through to the next pass — exactly the top-level form's boundary, in a step.
+        let cfg = load(
+            "const OWNER marisa\n\
+             map repos {\n  blog x\n}\n\
+             workflow w {\n  \
+               foreach repo hook in repos {\n    run_cmd \"@{OWNER}/@{repo}\"\n  }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(cmds(workflow_steps(&cfg, "w")), vec!["marisa/blog"]);
+    }
+
+    #[test]
+    fn step_foreach_splice_preserves_surrounding_order() {
+        // The expansion is spliced **in place**: the steps before and after the
+        // `foreach` keep their positions around the N entries.
+        let cfg = load(
+            "map m {\n  one a\n  two b\n}\n\
+             workflow w {\n  \
+               run_cmd \"before\"\n  \
+               foreach k v in m {\n    run_cmd \"@{k}\"\n  }\n  \
+               run_cmd \"after\"\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(
+            cmds(workflow_steps(&cfg, "w")),
+            vec!["before", "one", "two", "after"]
+        );
+    }
+
+    #[test]
+    fn step_foreach_nested_in_a_wrapper_expands() {
+        // A `foreach` inside a `times`/`if` expands; the wrapper is kept, its body now
+        // holding the spliced steps.
+        let cfg = load(
+            "map m {\n  one a\n}\n\
+             workflow w {\n  \
+               times 2 {\n    foreach k v in m {\n      run_cmd \"@{k}\"\n    }\n  }\n  \
+               if is_file \"p\" {\n    foreach k v in m {\n      run_cmd \"in-if @{k}\"\n    }\n  }\n\
+             }",
+        )
+        .unwrap();
+        let steps = workflow_steps(&cfg, "w");
+        match steps {
+            [Step::Repeat { times: 2, body }, Step::If { body: if_body, .. }] => {
+                assert_eq!(cmds(body), vec!["one"]);
+                assert_eq!(cmds(if_body), vec!["in-if one"]);
+            }
+            other => panic!("expected [times, if], got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn step_foreach_expands_in_a_service_lifecycle_body() {
+        // §4 is the same mechanism in a service body: an `init` step `foreach` expands
+        // just like a workflow one (the phase-2 walk covers every lifecycle list).
+        let cfg = load(
+            "map m {\n  one a\n  two b\n}\n\
+             service s {\n  \
+               trigger interval { every 1h }\n  \
+               init { foreach k v in m { run_cmd \"start @{k}\" } }\n  \
+               run { run_cmd \"true\" }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(
+            cmds(&service(&cfg, "s").init),
+            vec!["start one", "start two"]
+        );
+    }
+
+    #[test]
+    fn step_foreach_inside_a_top_level_foreach_composes() {
+        // The composition edge: a step `foreach` living in a workflow that a **top-level**
+        // `foreach` stamps. Phase 1's `subst_step` arm substitutes the outer var into the
+        // inner map name and body (shadowing the inner loop vars), then phase 2 expands
+        // the produced workflow's step `foreach`.
+        let cfg = load(
+            "map outer {\n  blog x\n}\n\
+             map inner {\n  one a\n}\n\
+             foreach repo hook in outer {\n  \
+               workflow \"@{repo}_wf\" {\n    \
+                 run_cmd \"outer @{repo}\"\n    \
+                 foreach k v in inner {\n      run_cmd \"inner @{k} @{repo}\"\n    }\n  \
+               }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(
+            cmds(workflow_steps(&cfg, "blog_wf")),
+            vec!["outer blog", "inner one blog"]
+        );
+    }
+
+    // --- §9 the `break` rule --------------------------------------------------
+
+    #[test]
+    fn break_binding_to_a_step_foreach_faults() {
+        // §9: a `break` whose nearest enclosing loop is the `foreach` has no loop to
+        // bind to — a hard error against the `break`'s line.
+        assert!(matches!(
+            load(
+                "map m {\n  one a\n}\n\
+                 workflow w {\n  \
+                   foreach k v in m {\n    break\n  }\n\
+                 }",
+            ),
+            // `break` sits on line 6 (map=1..3, workflow=4, foreach=5, break=6).
+            Err(ConfigError::BreakBindsForeach { line }) if line == 6
+        ));
+    }
+
+    #[test]
+    fn break_inside_a_nested_times_binds_to_the_times_not_the_foreach() {
+        // §9 negative: a `break` inside a `times` that is itself nested in the
+        // `foreach` binds to that `times` and loads clean.
+        let cfg = load(
+            "map m {\n  one a\n}\n\
+             workflow w {\n  \
+               foreach k v in m {\n    times 2 {\n      break\n    }\n  }\n\
+             }",
+        )
+        .unwrap();
+        match workflow_steps(&cfg, "w") {
+            [Step::Repeat { times: 2, body }] => {
+                assert!(matches!(body[..], [Step::Break { .. }]));
+            }
+            other => panic!("expected a single times, got {other:?}"),
+        }
+    }
+
+    // --- §14 no nested `foreach` ----------------------------------------------
+
+    #[test]
+    fn a_foreach_nested_in_a_step_foreach_faults() {
+        assert!(matches!(
+            load(
+                "map m {\n  one a\n}\n\
+                 map n {\n  two b\n}\n\
+                 workflow w {\n  \
+                   foreach k v in m {\n    foreach j w in n {\n      run_cmd \"@{j}\"\n    }\n  }\n\
+                 }",
+            ),
+            Err(ConfigError::ForeachNested { .. })
+        ));
+
+        // Nested at any depth (through a `times`) faults too.
+        assert!(matches!(
+            load(
+                "map m {\n  one a\n}\n\
+                 map n {\n  two b\n}\n\
+                 workflow w {\n  \
+                   foreach k v in m {\n    times 2 {\n      foreach j w in n {\n        run_cmd \"true\"\n      }\n    }\n  }\n\
+                 }",
+            ),
+            Err(ConfigError::ForeachNested { .. })
+        ));
+    }
+
+    // --- reused map faults, now in step position ------------------------------
+
+    #[test]
+    fn step_foreach_reuses_the_undefined_map_fault_with_suggestion() {
+        let o = collect(
+            "map repos {\n  blog x\n}\n\
+             workflow w {\n  foreach k v in reposs { run_cmd \"@{k}\" }\n }",
+        );
+        match &find(&o, |e| matches!(e, ConfigError::UndefinedForeachMap { .. })).error {
+            ConfigError::UndefinedForeachMap {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "reposs");
+                assert_eq!(suggestion.as_deref(), Some("repos"));
+            }
+            other => panic!("expected UndefinedForeachMap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn step_foreach_reuses_the_arity_mismatch_fault() {
+        // A two-variable `foreach` over a map whose second entry carries one atom too
+        // many faults at that entry's line; the sibling entry still expands (the fault
+        // skips one entry, best-effort, exactly as the top-level form).
+        let o = collect(
+            "map m {\n  one a\n  two b c\n}\n\
+             workflow w {\n  foreach k v in m { run_cmd \"@{k}\" }\n }",
+        );
+        match &find(&o, |e| {
+            matches!(e, ConfigError::ForeachArityMismatch { .. })
+        })
+        .error
+        {
+            ConfigError::ForeachArityMismatch {
+                key,
+                expected,
+                found,
+                line,
+                ..
+            } => {
+                assert_eq!(key, "two");
+                assert_eq!(*expected, 2);
+                assert_eq!(*found, 3);
+                assert_eq!(*line, 3);
+            }
+            other => panic!("expected ForeachArityMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn step_foreach_reuses_the_loop_var_shadows_const_fault() {
+        assert!(matches!(
+            load(
+                "const repo x\n\
+                 map m {\n  blog y\n}\n\
+                 workflow w {\n  foreach repo h in m { run_cmd \"@{repo}\" }\n }",
+            ),
+            Err(ConfigError::LoopVarShadowsConst { var, .. }) if var == "repo"
+        ));
+    }
+
+    // --- §11 collecting parity: a step-foreach fault beside a semantic one -----
+
+    #[test]
+    fn collecting_co_reports_a_step_foreach_and_a_semantic_fault() {
+        // An undefined-map step `foreach` AND an unrelated trigger-less service surface
+        // together — the loop pass drops the faulted `foreach` yet the semantic pass
+        // still runs and co-reports, both located at the (single) file.
+        let o = collect(
+            "map repos {\n  blog x\n}\n\
+             workflow w {\n  foreach k v in nope { run_cmd \"@{k}\" }\n }\n\
+             service loose { run { run_cmd \"true\" } }",
+        );
+        let undef = find(&o, |e| matches!(e, ConfigError::UndefinedForeachMap { .. }));
+        assert_eq!(undef.file, std::path::Path::new("afkd.conf"));
+        let no_trigger = find(&o, |e| {
+            matches!(e, ConfigError::ServiceWithoutTrigger { .. })
+        });
+        assert_eq!(no_trigger.file, std::path::Path::new("afkd.conf"));
     }
 }

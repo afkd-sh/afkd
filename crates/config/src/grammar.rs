@@ -97,6 +97,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "in_parallel",
     "in_env",
     "fail",
+    "foreach",
 ];
 /// The **command** step keywords (ADR-0033 §2): the fallible filesystem/shell
 /// operations that take an operand plus an optional prop bag and may stand as an
@@ -2108,6 +2109,11 @@ impl<'t> Productions<'t> {
                     file: None,
                 })
             }
+            // Extracted to a helper (not inlined here) so the header/body locals live
+            // in their own frame, keeping `parse_step`'s frame — walked once per nesting
+            // level of *any* block — from growing (the deep-nesting stack bound is
+            // calibrated against it).
+            "foreach" => self.parse_step_foreach(line, owner),
             _ => Err(ConfigError::UnknownStep {
                 suggestion: step_suggestion(&w, STEP_KEYWORDS),
                 word: w,
@@ -2115,6 +2121,26 @@ impl<'t> Productions<'t> {
                 owner: owner.to_string(),
             }),
         }
+    }
+
+    /// Parse a `foreach k v… in NAME { <steps> }` step (ADR-0061 §4, step position),
+    /// given the `foreach` keyword's already-consumed line. Reuses the top-level
+    /// header reader (`k v… in NAME`, `in` a soft keyword, NAME bare-or-quoted) and the
+    /// shared `parse_steps` body. The loop pass ([`crate::loops`]) expands this to N
+    /// inline steps before lowering; a nested `foreach`, the `break` rule, and an
+    /// undefined/mismatched map are all its concern, not the grammar's — this stays
+    /// purely structural. Kept out of [`Self::parse_step`]'s body so its locals do not
+    /// enlarge that per-nesting-level frame.
+    fn parse_step_foreach(&mut self, line: usize, owner: &str) -> Result<Step, ConfigError> {
+        let (vars, map) = self.parse_foreach_header(line)?;
+        let open = expect_open_brace(&mut self.cur, line)?;
+        let body = self.parse_steps(open, owner)?;
+        Ok(Step::ForEach {
+            vars,
+            map,
+            body,
+            line,
+        })
     }
 
     /// Parse a `run_agent NAME { … }` call-site override block (ADR-0007 §4/§6),
@@ -7410,6 +7436,18 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 Some(r) => out.push_str(&format!("fail \"{}\"", esc(r))),
                 None => out.push_str("fail"),
             },
+            // `arb_step` does **not** generate `Step::ForEach` (the loop pass expands
+            // it away before a lowered config is reached, so it never survives a
+            // generate→serialize→load→compare cycle); this arm is present for
+            // exhaustiveness and renders the parseable `foreach k v… in NAME { … }`
+            // surface. The step form is covered by the dedicated `loops` tests.
+            Step::ForEach {
+                vars, map, body, ..
+            } => {
+                out.push_str(&format!("foreach {} in {map} {{\n", vars.join(" ")));
+                ser_steps(body, out);
+                out.push('}');
+            }
         }
     }
 

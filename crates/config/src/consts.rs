@@ -972,6 +972,10 @@ fn walk_step(
                 subst_scalar(r, resolver, names, &at(*line), errors);
             }
         }
+        // Dead post-expansion: the loop pass ([`crate::loops`]) runs before this one
+        // and leaves no `Step::ForEach`. Walk the body rather than panic, so a future
+        // ordering bug degrades gracefully instead of crashing this walker.
+        Step::ForEach { body, .. } => walk_steps(body, resolver, names, file, def_line, errors),
     }
 }
 

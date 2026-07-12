@@ -164,6 +164,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::InParallel { .. } => "in_parallel",
         Step::InEnv { .. } => "in_env",
         Step::Fail { .. } => "fail",
+        Step::ForEach { .. } => "foreach",
     }
 }
 
@@ -1049,6 +1050,11 @@ impl<'a> Interpreter<'a> {
                 // carries, so `[fail]` is the only tagged surfacing of it.
                 self.narrate(ctx, "fail", &msg);
                 Flow::of(Signal::Fault(msg))
+            }
+            // The loop pass expands every `foreach` into inline steps before the config
+            // is lowered, so a `Step::ForEach` never reaches the executor (ADR-0061 §1).
+            Step::ForEach { .. } => {
+                unreachable!("foreach is expanded by the loop pass before lowering")
             }
         }
     }

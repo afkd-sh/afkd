@@ -219,6 +219,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::InParallel { .. } => "in_parallel",
         Step::InEnv { .. } => "in_env",
         Step::Fail { .. } => "fail",
+        Step::ForEach { .. } => "foreach",
     }
 }
 
@@ -260,7 +261,10 @@ fn collect_steps<'a>(
             | Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => collect_steps(body, config, seen, labels),
+            | Step::InParallel { body }
+            // Dead post-expansion (a lowered `Config` holds no `foreach`); recurse the
+            // body for totality.
+            | Step::ForEach { body, .. } => collect_steps(body, config, seen, labels),
             Step::RunAgent { .. }
             | Step::RunCmd { .. }
             | Step::PathExists { .. }
@@ -383,6 +387,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::MapUsedBeforeDeclared { .. } => "MapUsedBeforeDeclared",
         ConfigError::ForeachBodyNotDefinition { .. } => "ForeachBodyNotDefinition",
         ConfigError::ForEachMissingIn { .. } => "ForEachMissingIn",
+        ConfigError::BreakBindsForeach { .. } => "BreakBindsForeach",
+        ConfigError::ForeachNested { .. } => "ForeachNested",
         ConfigError::MissingLifecycleOperand { .. } => "MissingLifecycleOperand",
         ConfigError::UnknownService { .. } => "UnknownService",
         ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",

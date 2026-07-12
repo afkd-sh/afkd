@@ -365,6 +365,17 @@ impl StripSpans for Step {
                 *line = 0;
                 *file = None;
             }
+            // Dead post-expansion (the loop pass leaves no `Step::ForEach`); strip the
+            // body and header line anyway so the walk stays total, not panicking.
+            Step::ForEach {
+                vars: _,
+                map: _,
+                body,
+                line,
+            } => {
+                body.strip_spans();
+                *line = 0;
+            }
         }
     }
 }

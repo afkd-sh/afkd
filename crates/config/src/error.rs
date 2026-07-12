@@ -844,6 +844,27 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `break` whose nearest enclosing loop is a workflow-body `foreach` (ADR-0061
+    /// §9): a `foreach` expands to N **inline** steps, so a `break` inside it has no
+    /// loop to bind to — it would silently bind to the enclosing `times`, which is not
+    /// what the author wrote. A hard error against the `break` step. Raised by
+    /// [`crate::loops`].
+    #[error("break binds to a foreach, which has no loop to break (line {line})")]
+    BreakBindsForeach {
+        /// Line of the offending `break` step.
+        line: usize,
+    },
+
+    /// A `foreach` nested inside another `foreach`'s body (ADR-0061 §14): nested loops
+    /// are deferred as unneeded for the motivating case, so a `foreach` at any depth
+    /// inside a `foreach` body is a hard error against the inner directive. Raised by
+    /// [`crate::loops`].
+    #[error("foreach may not be nested in another foreach (line {line})")]
+    ForeachNested {
+        /// Line of the nested `foreach` keyword.
+        line: usize,
+    },
+
     /// A per-service lifecycle verb was written with no `self | <name>` operand
     /// (ADR-0052 §3). A parse-time fault: the operand is required, so the step's
     /// shape is not recognizable without it.
@@ -1039,6 +1060,8 @@ impl ConfigError {
             | ConfigError::MapUsedBeforeDeclared { line, .. }
             | ConfigError::ForeachBodyNotDefinition { line }
             | ConfigError::ForEachMissingIn { line }
+            | ConfigError::BreakBindsForeach { line }
+            | ConfigError::ForeachNested { line }
             | ConfigError::MissingLifecycleOperand { line, .. }
             | ConfigError::UnknownService { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
@@ -1262,6 +1285,10 @@ impl ConfigError {
                 "foreach body may only contain definitions".to_string()
             }
             ConfigError::ForEachMissingIn { .. } => "foreach is missing its `in <map>`".to_string(),
+            ConfigError::BreakBindsForeach { .. } => {
+                "break has no loop to bind to in a foreach".to_string()
+            }
+            ConfigError::ForeachNested { .. } => "foreach may not nest another foreach".to_string(),
             ConfigError::MissingLifecycleOperand { step, .. } => {
                 format!("`{step}` has no service operand")
             }
@@ -1424,6 +1451,12 @@ impl ConfigError {
             }
             ConfigError::ForEachMissingIn { .. } => {
                 "write `foreach k v… in <map> { … }`".to_string()
+            }
+            ConfigError::BreakBindsForeach { .. } => {
+                "wrap the `break` in a `times`, or remove it".to_string()
+            }
+            ConfigError::ForeachNested { .. } => {
+                "flatten the loops; nested foreach is unsupported".to_string()
             }
             // A bare `afkd_restart` is far more likely an un-migrated daemon step
             // than a lifecycle verb missing its operand, so the migration pointer
