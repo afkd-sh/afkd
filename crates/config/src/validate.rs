@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use crate::error::ConfigError;
 use crate::grammar::RawService;
 use crate::model::{
-    Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox, Service,
-    SparklineStyleSetting, Step, Workflow,
+    BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
+    Service, SparklineStyleSetting, Step, TopSetting, Workflow,
 };
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
@@ -162,6 +162,8 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
     let sparkline_style = collapse_sparkline_style(raw.sparkline_styles, &mut errors);
     let runs_dir = collapse_runs_dir(raw.runs_dirs, &mut errors);
+    let bind = collapse_bind(raw.binds, &mut errors);
+    let top = collapse_top(raw.tops, &mut errors);
 
     // Warnings ride alongside: lower each recorded deprecated-key occurrence, add the
     // empty-workflow nudges, then the sandbox-widening warnings. On the first-`Err`
@@ -193,6 +195,8 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             sandboxes: raw.sandboxes,
             sparkline_style,
             runs_dir,
+            bind,
+            top,
         })
     } else {
         None
@@ -285,6 +289,48 @@ fn collapse_runs_dir(
         errors.push(Finding {
             file: first.file.clone(),
             error: ConfigError::DuplicateRunsDir {
+                first_line: first.item.line,
+                second_line: second.item.line,
+            },
+        });
+    }
+    Some(first.item)
+}
+
+/// Collapse the encountered top-level `bind { … }` blocks into the single
+/// process-global server bind (ADR-0060), mirroring [`collapse_runs_dir`]: none ⇒
+/// `None`, exactly one ⇒ that setting, two or more ⇒ a hard
+/// [`ConfigError::DuplicateBind`] naming the first two source lines. The server binds
+/// one address, so a second block — in the same file or via an `include` — is a
+/// mistake, not a silent override.
+fn collapse_bind(
+    binds: Vec<Located<BindSetting>>,
+    errors: &mut Vec<Finding>,
+) -> Option<BindSetting> {
+    let mut iter = binds.into_iter();
+    let first = iter.next()?;
+    if let Some(second) = iter.next() {
+        errors.push(Finding {
+            file: first.file.clone(),
+            error: ConfigError::DuplicateBind {
+                first_line: first.item.line,
+                second_line: second.item.line,
+            },
+        });
+    }
+    Some(first.item)
+}
+
+/// Collapse the encountered top-level `top { … }` blocks into the single client
+/// endpoint (ADR-0060), the exact twin of [`collapse_bind`]: two or more ⇒ a
+/// [`ConfigError::DuplicateTop`].
+fn collapse_top(tops: Vec<Located<TopSetting>>, errors: &mut Vec<Finding>) -> Option<TopSetting> {
+    let mut iter = tops.into_iter();
+    let first = iter.next()?;
+    if let Some(second) = iter.next() {
+        errors.push(Finding {
+            file: first.file.clone(),
+            error: ConfigError::DuplicateTop {
                 first_line: first.item.line,
                 second_line: second.item.line,
             },
@@ -2454,6 +2500,136 @@ mod tests {
     fn runs_dir_substitutes_const_references() {
         let cfg = load("const HOME \"/home/x\"\nruns_dir \"@{HOME}/runs\"\n").unwrap();
         assert_eq!(cfg.runs_dir.unwrap().value, "/home/x/runs");
+    }
+
+    // ---- bind / top: the process-global client/server settings blocks (ADR-0060) ---
+
+    /// The host `bind { … }` and client `top { … }` blocks store their body as an
+    /// opaque `SettingsTree` on `Config.bind`/`Config.top == Some({ settings, line })`,
+    /// carrying the authored keys/values verbatim and the block's source line.
+    #[test]
+    fn bind_and_top_store_opaque_settings_and_line() {
+        let cfg = load(
+            "bind { listen \"0.0.0.0:8787\" }\n\
+             top { endpoint \"host:9000\" }\n",
+        )
+        .unwrap();
+        let bind = cfg.bind.expect("the bind block is stored as Some");
+        assert_eq!(bind.settings.scalar("listen").unwrap(), "0.0.0.0:8787");
+        assert_eq!(bind.line, 1, "the bind block is on line 1");
+        let top = cfg.top.expect("the top block is stored as Some");
+        assert_eq!(top.settings.scalar("endpoint").unwrap(), "host:9000");
+        assert_eq!(top.line, 2, "the top block is on line 2");
+        // A block below other content carries its actual source line.
+        let cfg = load("workflow w { break }\nbind { listen \"h:1\" }\n").unwrap();
+        assert_eq!(cfg.bind.unwrap().line, 2);
+    }
+
+    /// Config-core recognizes no key inside a `bind`/`top` block — the wiring layer
+    /// reads `listen`/`endpoint`/`password` later — so an arbitrary key parses and is
+    /// stored opaquely, exactly the trigger/sandbox stance.
+    #[test]
+    fn bind_accepts_unknown_keys_opaquely() {
+        let cfg = load("bind { whatever \"x\" }\n").unwrap();
+        assert_eq!(cfg.bind.unwrap().settings.scalar("whatever").unwrap(), "x");
+    }
+
+    /// An empty `bind { }` / `top { }` block is well-formed (the uniform settings
+    /// grammar accepts a zero-entry block) and stores an empty settings tree —
+    /// required-key meaning is a wiring concern.
+    #[test]
+    fn empty_bind_and_top_blocks_are_valid() {
+        let cfg = load("bind { }\ntop { }\n").unwrap();
+        assert!(cfg.bind.expect("stored as Some").settings.is_empty());
+        assert!(cfg.top.expect("stored as Some").settings.is_empty());
+    }
+
+    /// Omitted blocks leave `Config.bind`/`Config.top` as `None`.
+    #[test]
+    fn omitted_bind_and_top_are_none() {
+        let cfg = load("workflow w { break }\n").unwrap();
+        assert!(cfg.bind.is_none());
+        assert!(cfg.top.is_none());
+    }
+
+    /// Two `bind` blocks — in one file, or one pulled in via an `include` — are a hard
+    /// `DuplicateBind` naming the two source lines, not a silent override (the server
+    /// binds one address). Mirrors `duplicate_runs_dir_is_rejected`.
+    #[test]
+    fn duplicate_bind_is_rejected() {
+        let err = load("bind { }\nbind { }\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateBind {
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 2);
+            }
+            other => panic!("expected DuplicateBind, got {other:?}"),
+        }
+    }
+
+    /// The `top` twin of [`duplicate_bind_is_rejected`].
+    #[test]
+    fn duplicate_top_is_rejected() {
+        let err = load("top { }\ntop { }\n").unwrap_err();
+        match err {
+            ConfigError::DuplicateTop {
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 2);
+            }
+            other => panic!("expected DuplicateTop, got {other:?}"),
+        }
+    }
+
+    /// The duplicate collapse spans the whole include graph: one `bind` in the root
+    /// and one in an included file is still a `DuplicateBind`.
+    #[test]
+    fn duplicate_bind_across_include_is_rejected() {
+        let loader = MemoryLoader::new()
+            .with("afkd.conf", "bind { }\ninclude \"more.conf\"\n")
+            .with("more.conf", "bind { }\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateBind { .. }));
+    }
+
+    /// The block body is a settings tree substituted like a sandbox policy, so a
+    /// `@const` reference inside `bind`/`top` resolves (not left literal) — this is the
+    /// same seam the ADR's `password @{env:AFKD_TOP_PASSWORD}` rides.
+    #[test]
+    fn bind_substitutes_const_references() {
+        let cfg = load("const PW \"secret\"\nbind { password @PW }\n").unwrap();
+        assert_eq!(
+            cfg.bind.unwrap().settings.scalar("password").unwrap(),
+            "secret"
+        );
+    }
+
+    /// The `{ }` block is required: a bare `bind`/`top` with no brace faults through
+    /// the existing shape faults (`UnclosedBlock` at EOF, `UnexpectedBrace` before a
+    /// stray token) — no new variant, no swallowing.
+    #[test]
+    fn bind_without_block_faults() {
+        // EOF right after the keyword ⇒ the `UnclosedBlock` missing-brace fault.
+        let err = load("bind\n").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnclosedBlock { .. }),
+            "expected UnclosedBlock, got {err:?}"
+        );
+        // A non-brace operand ⇒ `UnexpectedBrace` (the "expected `{`" shape fault).
+        let err = load("bind foo\n").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnexpectedBrace { .. }),
+            "expected UnexpectedBrace, got {err:?}"
+        );
     }
 
     // --- the collecting `validate` surface (`load_collecting`) ------------------

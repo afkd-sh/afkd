@@ -40,8 +40,8 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    Agent, AgentOverride, Config, EnvBinding, Guard, LifecycleTarget, Prompt, RunsDirSetting,
-    Sandbox, Service, SparklineStyleSetting, Step, Trigger, Workflow,
+    Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleTarget, Prompt,
+    RunsDirSetting, Sandbox, Service, SparklineStyleSetting, Step, TopSetting, Trigger, Workflow,
 };
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 
@@ -112,6 +112,8 @@ impl StripSpans for Config {
             sandboxes,
             sparkline_style,
             runs_dir,
+            bind,
+            top,
         } = self;
         workflows.strip_spans();
         services.strip_spans();
@@ -119,6 +121,8 @@ impl StripSpans for Config {
         sandboxes.strip_spans();
         sparkline_style.strip_spans();
         runs_dir.strip_spans();
+        bind.strip_spans();
+        top.strip_spans();
     }
 }
 
@@ -133,6 +137,22 @@ impl StripSpans for RunsDirSetting {
     fn strip_spans(&mut self) {
         let RunsDirSetting { value: _, line } = self;
         *line = 0;
+    }
+}
+
+impl StripSpans for BindSetting {
+    fn strip_spans(&mut self) {
+        let BindSetting { settings, line } = self;
+        *line = 0;
+        settings.strip_spans();
+    }
+}
+
+impl StripSpans for TopSetting {
+    fn strip_spans(&mut self) {
+        let TopSetting { settings, line } = self;
+        *line = 0;
+        settings.strip_spans();
     }
 }
 

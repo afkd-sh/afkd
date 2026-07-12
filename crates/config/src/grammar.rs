@@ -374,6 +374,15 @@ pub(crate) enum Item {
     /// may reference other consts, resolved by the post-merge pass
     /// ([`crate::consts`]), not here.
     Const(RawConst),
+    /// A top-level host `bind { … }` block (ADR-0060): where the afkd server listens
+    /// for clients. The body is a vendor-blind [`SettingsTree`] stored opaquely (see
+    /// [`BindSetting`]); config-core reads no key — the wiring layer parses `listen`/
+    /// `password` and binds the socket, mirroring how a `sandbox` body is opaque.
+    Bind(BindSetting),
+    /// A top-level client `top { … }` block (ADR-0060): which server the local `afkd
+    /// top` client connects to. Stored opaquely like [`Item::Bind`] (see
+    /// [`TopSetting`]); the wiring layer reads `endpoint`/`password` later.
+    Top(TopSetting),
 }
 
 /// A top-level `const` directive as parsed, before the post-merge substitution
@@ -498,6 +507,8 @@ fn is_definition_keyword(word: &str) -> bool {
             | "sparkline_style"
             | "runs_dir"
             | "const"
+            | "bind"
+            | "top"
     )
 }
 
@@ -822,6 +833,31 @@ impl<'t> Productions<'t> {
                     Ok(Some(Item::Const(RawConst {
                         name,
                         atoms,
+                        line: tok.line,
+                    })))
+                }
+                // The host `bind { … }` and client `top { … }` blocks (ADR-0060):
+                // a keyword taking a required `{ }` settings body, parsed by the same
+                // uniform settings grammar a `sandbox`/`trigger` uses into a generic
+                // [`SettingsTree`]. Config-core recognizes no key inside — `listen`/
+                // `password`/`endpoint` are read by the wiring layer — so an empty
+                // block is well-formed and any key parses. A missing `{` faults
+                // through `expect_open_brace` as the existing shape fault.
+                "bind" => {
+                    self.cur.bump();
+                    let open = expect_open_brace(&mut self.cur, tok.line)?;
+                    let settings = self.parse_settings_block(open)?;
+                    Ok(Some(Item::Bind(BindSetting {
+                        settings,
+                        line: tok.line,
+                    })))
+                }
+                "top" => {
+                    self.cur.bump();
+                    let open = expect_open_brace(&mut self.cur, tok.line)?;
+                    let settings = self.parse_settings_block(open)?;
+                    Ok(Some(Item::Top(TopSetting {
+                        settings,
                         line: tok.line,
                     })))
                 }

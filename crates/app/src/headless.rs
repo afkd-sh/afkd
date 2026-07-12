@@ -351,7 +351,7 @@ fn headless_reload(
                 + result.orphaned.len()
                 + result.dropped.len();
             *cor = ConfigOfRecord {
-                config: new,
+                config: *new,
                 recipes,
                 orphan_defs: result.orphan_defs,
             };

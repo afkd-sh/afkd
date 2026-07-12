@@ -477,6 +477,14 @@ fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             file: file.to_path_buf(),
             item: c,
         }),
+        Item::Bind(b) => raw.binds.push(Located {
+            file: file.to_path_buf(),
+            item: b,
+        }),
+        Item::Top(t) => raw.tops.push(Located {
+            file: file.to_path_buf(),
+            item: t,
+        }),
         Item::Include { .. } => {
             unreachable!("includes are spliced by the caller, not stamp_definition")
         }

@@ -518,6 +518,34 @@ pub enum ConfigError {
         second_line: usize,
     },
 
+    /// The process-global top-level `bind { … }` block was declared more than once
+    /// (in one file or across an `include`), ADR-0060. A hard error rather than a
+    /// silent override — the server binds one address — mirroring
+    /// [`Self::DuplicateRunsDir`].
+    #[error(
+        "duplicate bind block: first at line {first_line}, \
+         repeated at line {second_line}"
+    )]
+    DuplicateBind {
+        /// Line of the first (kept) block.
+        first_line: usize,
+        /// Line of the repeated block.
+        second_line: usize,
+    },
+
+    /// The process-global top-level `top { … }` block was declared more than once
+    /// (ADR-0060). A hard error, the exact twin of [`Self::DuplicateBind`].
+    #[error(
+        "duplicate top block: first at line {first_line}, \
+         repeated at line {second_line}"
+    )]
+    DuplicateTop {
+        /// Line of the first (kept) block.
+        first_line: usize,
+        /// Line of the repeated block.
+        second_line: usize,
+    },
+
     /// A top-level `sparkline_style` directive named a token no glyph style serves
     /// (e.g. `sparkline_style fancy`, or a mis-cased `Block`). Raised by the wiring
     /// layer (which owns the token↔style mapping), not the grammar: the config
@@ -820,6 +848,12 @@ impl ConfigError {
             | ConfigError::DuplicateRunsDir {
                 second_line: line, ..
             }
+            | ConfigError::DuplicateBind {
+                second_line: line, ..
+            }
+            | ConfigError::DuplicateTop {
+                second_line: line, ..
+            }
             | ConfigError::InvalidSparklineStyle { line, .. }
             | ConfigError::InvalidSetting { line, .. }
             | ConfigError::MissingRequiredBlock { line, .. }
@@ -979,6 +1013,14 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!("runs_dir set twice (lines {first_line} and {second_line})"),
+            ConfigError::DuplicateBind {
+                first_line,
+                second_line,
+            } => format!("bind block set twice (lines {first_line} and {second_line})"),
+            ConfigError::DuplicateTop {
+                first_line,
+                second_line,
+            } => format!("top block set twice (lines {first_line} and {second_line})"),
             ConfigError::InvalidSparklineStyle { value, .. } => {
                 format!("unknown sparkline_style `{value}`")
             }
@@ -1123,6 +1165,8 @@ impl ConfigError {
             ConfigError::UnclosedGuardParen { .. } => "add the matching `)`".to_string(),
             ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
             ConfigError::DuplicateRunsDir { .. } => "keep one".to_string(),
+            ConfigError::DuplicateBind { .. } => "keep one".to_string(),
+            ConfigError::DuplicateTop { .. } => "keep one".to_string(),
             ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
@@ -1452,6 +1496,14 @@ mod tests {
                 second_line: 2,
             },
             ConfigError::DuplicateRunsDir {
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::DuplicateBind {
+                first_line: 1,
+                second_line: 2,
+            },
+            ConfigError::DuplicateTop {
                 first_line: 1,
                 second_line: 2,
             },

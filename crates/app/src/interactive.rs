@@ -816,7 +816,7 @@ fn reload_now(rs: &mut ReloadState, model: &mut DashboardModel, control: Option<
             // computed from. Every early return above leaves the old cor — and so the old
             // stash — untouched, which is right: nothing was orphaned or adopted.
             rs.cor = ConfigOfRecord {
-                config: new,
+                config: *new,
                 recipes,
                 orphan_defs: result.orphan_defs,
             };

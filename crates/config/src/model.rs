@@ -41,6 +41,42 @@ pub struct Config {
     /// its source line and const-substituted (`@{HOME}`) like a `work_dir`; the
     /// app resolves it to each service's `<runs_dir>/<service>` scratch root.
     pub runs_dir: Option<RunsDirSetting>,
+    /// The host-side `bind { … }` block declaring where the afkd server listens for
+    /// clients (ADR-0060); `None` (the default) when omitted. **Opaque**: the config
+    /// stores the block body as a vendor-blind [`SettingsTree`] plus its source line
+    /// and interprets no key — exactly as a [`Sandbox`] stores its policy — because
+    /// the address parsing, required-field shape, and socket binding live in the
+    /// wiring layer, not config-core.
+    pub bind: Option<BindSetting>,
+    /// The client-side `top { … }` block declaring which server the local `afkd top`
+    /// client connects to (ADR-0060); `None` (the default) when omitted. Stored
+    /// **opaquely**, exactly like [`bind`](Config::bind) — the endpoint parsing and
+    /// required-field validation are a wiring concern.
+    pub top: Option<TopSetting>,
+}
+
+/// A parsed top-level `bind { … }` block: the host server's listen settings as an
+/// opaque [`SettingsTree`] and the block's source line (ADR-0060). The body is stored
+/// verbatim (const-/env-substituted like every settings block) and never interpreted
+/// here — the wiring layer reads `listen`/`password` and validates the address, the
+/// same stance a [`Trigger`] or [`Sandbox`] takes toward its settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindSetting {
+    /// The block body, opaque to the core and read by the wiring layer.
+    pub settings: SettingsTree,
+    /// Source line of the `bind` keyword (for the duplicate diagnostic).
+    pub line: usize,
+}
+
+/// A parsed top-level `top { … }` block: the client's server-endpoint settings as an
+/// opaque [`SettingsTree`] and the block's source line (ADR-0060). Stored and treated
+/// exactly like a [`BindSetting`] — the wiring layer reads `endpoint`/`password` later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopSetting {
+    /// The block body, opaque to the core and read by the wiring layer.
+    pub settings: SettingsTree,
+    /// Source line of the `top` keyword (for the duplicate diagnostic).
+    pub line: usize,
 }
 
 /// A parsed top-level `sparkline_style` directive: the raw style token as written

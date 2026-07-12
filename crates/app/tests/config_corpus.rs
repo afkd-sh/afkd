@@ -361,6 +361,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::InvalidSetting { .. } => "InvalidSetting",
         ConfigError::DuplicateSparklineStyle { .. } => "DuplicateSparklineStyle",
         ConfigError::DuplicateRunsDir { .. } => "DuplicateRunsDir",
+        ConfigError::DuplicateBind { .. } => "DuplicateBind",
+        ConfigError::DuplicateTop { .. } => "DuplicateTop",
         ConfigError::InvalidSparklineStyle { .. } => "InvalidSparklineStyle",
         ConfigError::MissingRequiredBlock { .. } => "MissingRequiredBlock",
         ConfigError::EmptySandbox { .. } => "EmptySandbox",

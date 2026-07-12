@@ -596,6 +596,17 @@ fn substitute_tree(
         };
         subst_scalar(&mut rd.item.value, resolver, names, &site, errors);
     }
+    // The host `bind`/client `top` blocks are generic settings trees (ADR-0060), so
+    // substitute their bodies exactly like a sandbox policy — the ADR's
+    // `password @{env:AFKD_TOP_PASSWORD}` and any `@const` resolve uniformly.
+    for b in &mut raw.binds {
+        let file = b.file.clone();
+        walk_settings(&mut b.item.settings, resolver, names, &file, errors);
+    }
+    for t in &mut raw.tops {
+        let file = t.file.clone();
+        walk_settings(&mut t.item.settings, resolver, names, &file, errors);
+    }
 }
 
 /// Recurse a settings tree, substituting every entry's value and descending into

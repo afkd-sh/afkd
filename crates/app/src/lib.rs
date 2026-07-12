@@ -678,8 +678,10 @@ pub(crate) enum ReloadBuild {
     /// The reload loaded and constructed: the new config-of-record plus the built
     /// services (to be reconciled against the running set and inserted/restarted).
     Ready {
-        /// The freshly loaded config (the new config-of-record).
-        config: Config,
+        /// The freshly loaded config (the new config-of-record). Boxed to keep the
+        /// enum's variants size-balanced — `Config` is large, `Refused` is a bare
+        /// `String` — so the whole `ReloadBuild` isn't sized to the big variant.
+        config: Box<Config>,
         /// The constructed services, built against the **retained** chokepoint.
         services: Vec<SupervisedService>,
     },
@@ -741,7 +743,10 @@ pub(crate) fn build_reload(
         // shared start-up path so the reload gate and the start-up gate cannot drift.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
             let services = build_services(&config, process_groups, sink_for, reporter, format)?;
-            Ok(ReloadBuild::Ready { config, services })
+            Ok(ReloadBuild::Ready {
+                config: Box::new(config),
+                services,
+            })
         }
     }
 }
