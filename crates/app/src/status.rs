@@ -57,6 +57,13 @@ struct ServiceState {
     tokens: u64,
     turns: u64,
     cost: f64,
+    /// Cumulative wall time of completed fires, in milliseconds. Mirrors the info
+    /// view's `CardModel::busy_total`; the reader adds the in-flight tail for a
+    /// live daemon.
+    busy_ms: u64,
+    /// The start stamp (epoch ms) of an in-flight fire, `None` when idle. Mirrors
+    /// `in_flight_since`; the reader turns it into the live remainder of "busy".
+    fire_started_ms: Option<u64>,
 }
 
 /// The folded, serializable status of a running daemon.
@@ -124,6 +131,8 @@ impl StatusModel {
                     "tokens": s.tokens,
                     "turns": s.turns,
                     "cost": s.cost,
+                    "busy_ms": s.busy_ms,
+                    "fire_started_ms": s.fire_started_ms,
                 })
             })
             .collect();
@@ -197,6 +206,7 @@ impl StatusHandle {
             let s = m.service_mut(service);
             s.state = "busy".to_string();
             s.breadcrumb = None;
+            s.fire_started_ms = Some(now_ms());
         });
     }
 
@@ -213,6 +223,8 @@ impl StatusHandle {
             s.fires += 1;
             s.state = "idle".to_string();
             s.breadcrumb = None;
+            s.busy_ms += duration_ms;
+            s.fire_started_ms = None;
             s.last_fire = Some(LastFire {
                 at_ms: now,
                 outcome: "ok",
@@ -229,6 +241,8 @@ impl StatusHandle {
             s.failures += 1;
             s.state = "idle".to_string();
             s.breadcrumb = None;
+            s.busy_ms += duration_ms;
+            s.fire_started_ms = None;
             s.last_error = Some(reason.to_string());
             s.last_fire = Some(LastFire {
                 at_ms: now,
@@ -334,8 +348,21 @@ pub fn render_status(
 
     if let Some(v) = &value {
         if let Some(services) = v["services"].as_array() {
+            // Run-wide usage clause: tokens + cost summed across services, mirroring the
+            // interactive header (`total_tokens()`/`total_cost()`). Appended to the header
+            // line whenever a snapshot is present (running or stopped-with-snapshot).
+            let tokens: u64 = services
+                .iter()
+                .map(|s| s["tokens"].as_u64().unwrap_or(0))
+                .sum();
+            let cost: f64 = services
+                .iter()
+                .map(|s| s["cost"].as_f64().unwrap_or(0.0))
+                .sum();
+            lines[0].push_str(&format!(" · {tokens} tok · ${cost:.2}"));
+
             for s in services {
-                lines.push(render_service_line(s, now_ms));
+                lines.push(render_service_line(s, running, now_ms));
             }
         }
     }
@@ -343,15 +370,29 @@ pub fn render_status(
     StatusReport { lines, running }
 }
 
-/// One aligned status line for a service value.
-fn render_service_line(s: &serde_json::Value, now_ms: u64) -> String {
+/// One aligned status line for a service value. `running` gates the live in-flight tail
+/// of the "busy" figure: a frozen snapshot from a stopped daemon shows completed-fire
+/// time only, so a dead fire's clock does not keep ticking against `now`.
+fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> String {
     let name = s["name"].as_str().unwrap_or("?");
     let state = s["state"].as_str().unwrap_or("?");
     let fires = s["fires"].as_u64().unwrap_or(0);
     let failures = s["failures"].as_u64().unwrap_or(0);
     let cost = s["cost"].as_f64().unwrap_or(0.0);
 
+    // Total run time = completed-fire wall time + the live tail of an in-flight fire
+    // (only while the daemon runs), mirroring the info view's "Total run time".
+    let busy_ms = s["busy_ms"].as_u64().unwrap_or(0);
+    let tail = match (running, s["fire_started_ms"].as_u64()) {
+        (true, Some(since)) => now_ms.saturating_sub(since),
+        _ => 0,
+    };
+    let total_run = busy_ms + tail;
+
     let mut line = format!("  {name:<20} {state:<9} fires {fires}  fail {failures}");
+    if total_run > 0 {
+        line.push_str(&format!("  run {}", human_duration(total_run)));
+    }
     if cost > 0.0 {
         line.push_str(&format!("  ${cost:.2}"));
     }
@@ -416,6 +457,45 @@ mod tests {
         assert_eq!(svc["turns"], 3);
         assert_eq!(svc["tokens"], 1000);
         assert_eq!(svc["last_fire"]["outcome"], "failed");
+        // Cumulative fire time is folded (1200 ok + 300 fail); the in-flight stamp is
+        // cleared once the fire completes.
+        assert_eq!(svc["busy_ms"], 1500);
+        assert!(svc["fire_started_ms"].is_null());
+    }
+
+    #[test]
+    fn render_shows_total_run_time() {
+        // A busy service mid-fire: 5s of completed fires plus a live tail from a fire
+        // started at 1000, observed at 11000 (10s in flight).
+        let snapshot = r#"{"pid":7,"config_path":"c","started_ms":0,"updated_ms":11000,
+            "services":[{"name":"s","state":"busy","fires":2,"failures":0,"errors":0,
+              "breadcrumb":null,"last_error":null,"last_fire":null,
+              "tokens":0,"turns":0,"cost":0.0,"busy_ms":5000,"fire_started_ms":1000}]}"#;
+        // Running: completed 5s + live 10s == 15s.
+        let live = render_status(Some(snapshot), Some(7), 11_000);
+        assert!(live.lines[1].contains("run 15s"), "{:?}", live.lines);
+        // Stopped: the dead fire's clock is frozen — completed time only.
+        let dead = render_status(Some(snapshot), None, 11_000);
+        assert!(dead.lines[1].contains("run 5s"), "{:?}", dead.lines);
+        assert!(!dead.lines[1].contains("run 15s"), "{:?}", dead.lines);
+    }
+
+    #[test]
+    fn render_header_shows_aggregate_usage() {
+        let snapshot = r#"{"pid":7,"config_path":"c","started_ms":0,"updated_ms":1000,
+            "services":[
+              {"name":"a","state":"idle","fires":0,"failures":0,"errors":0,
+               "breadcrumb":null,"last_error":null,"last_fire":null,
+               "tokens":100,"turns":0,"cost":1.20,"busy_ms":0,"fire_started_ms":null},
+              {"name":"b","state":"idle","fires":0,"failures":0,"errors":0,
+               "breadcrumb":null,"last_error":null,"last_fire":null,
+               "tokens":400,"turns":0,"cost":0.55,"busy_ms":0,"fire_started_ms":null}]}"#;
+        let report = render_status(Some(snapshot), Some(7), 1000);
+        assert!(report.lines[0].contains("500 tok"), "{:?}", report.lines);
+        assert!(report.lines[0].contains("$1.75"), "{:?}", report.lines);
+        // Never-fired services stay calm: no `run` token on their lines.
+        assert!(!report.lines[1].contains("run "), "{:?}", report.lines);
+        assert!(!report.lines[2].contains("run "), "{:?}", report.lines);
     }
 
     #[test]

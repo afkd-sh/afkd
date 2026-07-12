@@ -157,6 +157,16 @@ fn afkd_status_reports_liveness_and_per_service_state() {
         "status names the pid: {stdout}"
     );
     assert!(stdout.contains('a'), "status lists the service: {stdout}");
+    // The header carries the run-wide usage clause (mirrors the interactive header)...
+    assert!(
+        stdout.lines().next().unwrap_or("").contains("tok"),
+        "status header shows aggregate usage: {stdout}"
+    );
+    // ...and a fired/in-flight service shows its total run time ("busy" figure).
+    assert!(
+        stdout.contains("run "),
+        "status shows per-service run time: {stdout}"
+    );
     assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
 
     // After the stop, the lock is free → status exits 1 (not running).
