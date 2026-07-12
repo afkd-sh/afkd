@@ -15,6 +15,50 @@
 //! up. [`spawn_captured`] then attaches `afkd top` against the **same** `HOME`, so its
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
+//!
+//! ## Ported dashboard-render coverage
+//!
+//! This suite is also the two-process home of the dashboard-render cases that used to live
+//! only in `e2e_interactive.rs` (which drives the still-shipping in-process `afkd -i`, and
+//! goes when ADR-0060 removes `-i`). Every case here that survives the
+//! client/server split has a `top_…` sibling below: rows, `s`/`x`/`r`/`t` controls,
+//! narrow-column layout, and the client-side `l`/`i` view toggles. The two files overlap on
+//! purpose — they exercise *different front-ends* of the same shared render code — until
+//! `-i` is retired.
+//!
+//! ## Retired interactive cases (lost their meaning under the split — no port)
+//!
+//! Some `e2e_interactive.rs` cases assert observables the `afkd top` client never produces,
+//! because a client `q` **detaches** (it never drains the daemon and never loads config).
+//! Each is retired here with its rationale rather than force-fit:
+//!
+//! - `interactive_reload_key_reloads_the_config` — renders a newly-added `beta` row after a
+//!   reload. **D2 limitation**: the client does not render reload deltas. The daemon-side
+//!   reconcile is already proven by [`top_ctrl_r_reloads_the_daemon_config`] via `b.marker`.
+//! - `interactive_reload_drops_a_removed_stopped_service`,
+//!   `interactive_reload_re_adds_an_orphan_verbatim_and_adopts_it`,
+//!   `interactive_reload_flipping_autostart_is_changed_but_not_stale` — all assert the
+//!   in-process **reload-summary flash** (`removed` / `1 service adopted` / `1 service
+//!   changed`) and the `*` stale sigil, computed by the reconcile front-end and not shipped
+//!   to the client. No client analogue.
+//! - `interactive_quit_drain_counts_and_styles_a_stopping_service` — asserts the **drain
+//!   frame** (`draining N in-flight`, the force-confirm modal, forced exit 130). The client
+//!   `q` detaches; `ForceConfirmed`/`AbortQuit` are client no-ops, so there is no drain path.
+//! - `interactive_abort_key_returns_to_dashboard_without_restarting`,
+//!   `interactive_abort_keeps_a_drained_service_stopping_never_busy` — both drive the `a`
+//!   **abort-a-drain** path, which has no client counterpart (`AbortQuit` is a no-op).
+//! - `interactive_restart_key_is_a_no_op_on_a_stopping_service` — the client's `top_command`
+//!   gate resolves `RestartSelected` on a `Stopping` card to `None` (`can_stop()` excludes
+//!   `Stopping`), so `r`-on-`Stopping` never reaches the wire. The daemon-side restart-gate
+//!   this asserted is unreachable through `top`; it is covered by supervisor-level tests.
+//! - `interactive_afkd_quit_and_restart_re_execs_the_installed_binary` — the re-exec seam
+//!   runs on the `q`-drain path the client lacks; firing the step over the wire would re-exec
+//!   the **daemon**, a headless concern already covered by the sentinel-observing restart
+//!   e2e, not a dashboard-render assertion.
+//! - `interactive_refused_config_shows_the_refusal_and_quits_failure` — a `FirstBuild::
+//!   Refused` config never binds a socket, so there is no daemon to attach to; `afkd top`
+//!   would hit the already-covered no-daemon exit-1 path ([`top_with_no_daemon_exits_one_
+//!   with_a_pointer`]). The refusal flash is an in-process front-end concern.
 
 mod common;
 
@@ -193,4 +237,376 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         Some(0),
         "the daemon drains cleanly after the wire reload"
     );
+}
+
+/// The shared teardown for every ported render case: the client `q` **detaches** (exit 0),
+/// and the daemon — a pure observer's quit never touches it — still drains cleanly on
+/// SIGINT (exit 0). Every render port ends here, mirroring the interactive suite's
+/// `q`-and-exit-0 tail split across the client/server boundary.
+fn detach_and_drain(tui: CapturedTui, daemon: std::process::Child) {
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0), unaffected by the client's detach; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn top_renders_both_service_rows() {
+    let dir = dir_with_config(
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service beta {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
+        "both service rows never rendered over the wire; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+#[test]
+fn top_start_key_starts_a_stopped_service() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          autostart false
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
+        "svc never rendered Stopped (autostart false seed); last screen:\n{}",
+        tui.screen()
+    );
+
+    // `s` → wire `Start` → daemon arms the service → the row folds back to `Idle`.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle")),
+        "svc never rendered Idle after `s`; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The deterministic on-disk observable is chosen over racing the transient restart badge
+/// flash.
+#[test]
+fn top_restart_key_restarts_a_service() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          init { run_cmd "touch armed.marker" }
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    let marker = dir.path().join("armed.marker");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")) && marker.exists(),
+        "svc never armed (Idle + init marker); last screen:\n{}",
+        tui.screen()
+    );
+
+    // Delete the first-arm marker so its reappearance can only come from a fresh arm.
+    std::fs::remove_file(&marker).expect("remove armed.marker");
+    tui.send(b"r");
+    assert!(
+        wait_for(&marker, BUDGET),
+        "`r` never re-ran init over the wire (armed.marker did not reappear); last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The `t` on-demand fire over the wire (from `interactive_trigger_key_fires_a_none_service_
+/// once`): a `none`-trigger service arms `Idle`, advertises the `[t] trigger` footer hint
+/// (rendered client-side from the selected card), and fires nothing on its own — `fires.log`
+/// is absent. `can_fire()` is `Idle`, so `t` is a real wire `Fire`: the daemon runs
+/// `on_trigger` once, the log appears, and over a bounded window it never grows past one line
+/// (a `none` service does not re-fire).
+#[test]
+fn top_trigger_key_fires_a_none_service_once() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          on_trigger { run_cmd "echo fired >> fires.log" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    let log = dir.path().join("fires.log");
+
+    // The `none` service arms `Idle` and advertises `[t] trigger` (selected row 0), but
+    // fires nothing on its own: the log must not exist yet.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("[t] trigger")),
+        "svc never armed Idle with the `[t] trigger` hint; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !log.exists(),
+        "a `none` service fired without `t` (fires.log exists); last screen:\n{}",
+        tui.screen()
+    );
+
+    // `t` → wire `Fire` → daemon runs `on_trigger` once: the log appears.
+    tui.send(b"t");
+    assert!(
+        wait_for(&log, BUDGET),
+        "`t` never fired the `none` service over the wire (fires.log absent); last screen:\n{}",
+        tui.screen()
+    );
+
+    // Exactly one run, and the `none` service does not re-fire: over a bounded window the
+    // line count never exceeds one, and settles at exactly one.
+    let lines = || {
+        std::fs::read_to_string(&log)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            lines() <= 1,
+            "a `none` service re-fired without `t`: {} lines",
+            lines()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(lines(), 1, "one `t` produces exactly one fire");
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The width-derived column set over the wire (from `narrow_terminal_hides_the_runs_and_
+/// errors_columns`): layout is a pure client-side render of the pinned PTY width, so it ports
+/// directly. One daemon, two **sequential** attaches — at 86 cols the list drops
+/// `Runs`/`Errors` so the `Activity` sparkline keeps its floor; the client detaches; a
+/// re-attach at 87 cols brings both columns back (also exercising the re-attach path). The
+/// boundary is inclusive (86 hides, 87 shows) — the off-by-one is the whole feature.
+#[test]
+fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // The columns that survive at every width — the header row is fully painted once the last
+    // of them lands, so this doubles as the redraw signal.
+    let painted = |s: &str| s.contains("Service") && s.contains("Elapsed") && s.contains("svc");
+
+    // First attach at 86 cols: Runs/Errors are hidden, Activity survives.
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 86, 24);
+    assert!(
+        tui.wait_until(BUDGET, painted),
+        "the list never painted at 86 cols; last screen:\n{}",
+        tui.screen()
+    );
+    let narrow = tui.screen();
+    assert!(
+        !narrow.contains("Runs"),
+        "the Runs column must be hidden at 86 cols; screen:\n{narrow}"
+    );
+    assert!(
+        !narrow.contains("Errors"),
+        "the Errors column must be hidden at 86 cols; screen:\n{narrow}"
+    );
+    assert!(
+        narrow.contains("Activity"),
+        "Activity survives the narrow layout; screen:\n{narrow}"
+    );
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the narrow client detaches with exit 0"
+    );
+
+    // Re-attach one cell wider: the eight-column layout is back (and the daemon accepted a
+    // second client after the first detached).
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 87, 24);
+    assert!(
+        tui.wait_until(BUDGET, |s| painted(s) && s.contains("Errors")),
+        "the eight-column list never painted at 87 cols on re-attach; last screen:\n{}",
+        tui.screen()
+    );
+    let wide = tui.screen();
+    assert!(
+        wide.contains("Runs"),
+        "the Runs column returns at 87 cols; screen:\n{wide}"
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The per-service **log view** over the wire (from `interactive_log_view_opens_and_renders_
+/// the_service_log`): `l` is a client-**local** `UiIntent::LogToggle` (no daemon round-trip)
+/// that flips the dashboard into a titled `afkd › svc` pane with the log-view legend
+/// (`[f] follow`) in its footer — chrome the list never shows. A second `l` toggles back to
+/// the list (whose `Service` column header the log view lacks).
+#[test]
+fn top_log_view_opens_and_renders_the_service_log() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Arm the row first (list up, `svc` selected at row 0) so `l` lands on a rendered,
+    // selected service rather than racing the first frame.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `l` opens the log view: its footer legend (`[f] follow`) is unique to this pane, and
+    // the title bar reads `afkd › svc`.
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("[f] follow")),
+        "the log view never rendered its `afkd › svc` title + `[f] follow` footer; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // `l` again toggles back to the list — the `Service` column header returns.
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")
+            && !s.contains("[f] follow")),
+        "the log view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_
+/// renders_the_service_detail`): `i` is a client-**local** `UiIntent::InfoToggle` that flips
+/// into the detail pane — the labelled rows (`Total run time`, `Diagnostics (swallowed)`)
+/// that only this view surfaces, under an `afkd › svc` title. A second `i` toggles back.
+#[test]
+fn top_info_view_opens_and_renders_the_service_detail() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `i` opens the info view: `Total run time` + `Diagnostics (swallowed)` are detail rows
+    // the list never renders.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("Total run time")
+            && s.contains("Diagnostics (swallowed)")),
+        "the info view never rendered its detail rows; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `i` again toggles back to the list.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")
+            && !s.contains("Total run time")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
 }
