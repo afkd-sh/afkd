@@ -320,6 +320,87 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 }
 
 #[test]
+fn a_headless_daemon_fans_log_lines_to_afkd_top() {
+    // ADR-0063: a running daemon fans each service's child output line out over the
+    // control socket as a `log` frame, so `afkd top` renders a live log pane. A service
+    // echoes a marker line on an interval; a client attaches (Hello → Welcome →
+    // Snapshot) and reads the stream until it sees a `{"type":"log",…,"service":"a",…}`
+    // frame carrying that text. Drives the real binary, so the whole install_log_broadcast
+    // + tap_log_broadcast + BroadcastLogSink wiring is *observed*, not just asserted.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = dir_with_config(
+        r#"service a {
+             trigger interval { every 100ms }
+             run { run_cmd "echo LOG-ON-THE-WIRE" }
+           }"#,
+    );
+    let child = spawn_headless(dir.path(), &[]);
+
+    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let bound = wait_for(&socket, Duration::from_secs(10));
+    assert!(bound, "the daemon binds the control socket");
+
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    // Drive past the Welcome and the seed Snapshot so we are fully attached.
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome: {snapshot}"
+    );
+
+    // The interval service fires and echoes; its stdout line crosses the wire as a `log`
+    // frame tagged with the service and stream.
+    let mut saw_log = false;
+    for _ in 0..200 {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.contains(r#""type":"log""#)
+            && line.contains(r#""service":"a""#)
+            && line.contains(r#""stream":"stdout""#)
+            && line.contains("LOG-ON-THE-WIRE")
+        {
+            saw_log = true;
+            break;
+        }
+    }
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        saw_log,
+        "a child log line fans out to the attached client; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGINT drains → exit 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn afkd_quit_and_restart_exits_the_restart_code_headless() {
     // The `afkd_quit_and_restart` step (ADR-0049) on the headless path drains and exits
     // the dedicated restart code (75) — it does NOT re-exec in place; the process manager

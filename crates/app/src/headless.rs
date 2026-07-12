@@ -169,6 +169,11 @@ pub fn run_headless(
         .and_then(|path| SocketHost::start(&path, control_sender.clone(), &seed))
     {
         Ok(host) => {
+            // Publish the registry as the log-broadcast target BEFORE building services,
+            // so the per-service console sinks minted in the build path fan their child
+            // lines out to attached clients as `log` frames (ADR-0063). Best-effort: on
+            // the `Err` arm below nothing is installed and the tap is a no-op.
+            host.install_log_broadcast();
             let observer = host.reporter(Arc::clone(&base));
             (observer, Some(host))
         }

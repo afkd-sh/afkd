@@ -1571,23 +1571,27 @@ fn build_service(
         }
         // Headless / hermetic: JSON emits one object per line (its own `ts` field, so no
         // outer `StampingSink`); Console keeps the `yymmdd hh:mm:ss.sss`-stamped
-        // `StdioSink`, byte-for-byte as before.
-        None => match format {
-            LogFormat::Json => (
-                Arc::new(afkd_engine::log::JsonSink::new(
+        // `StdioSink`, byte-for-byte as before. The base sink is then wrapped once with
+        // the log-broadcast tap (ADR-0063): when the headless daemon has installed its
+        // registry, the same per-service line fans out to attached `afkd top` clients;
+        // otherwise (interactive `Some(make)` never reaches here, and `validate`/`doctor`
+        // leave the global unset) the tap returns the base sink unchanged. The tap sits
+        // ABOVE the `StampingSink`/`JsonSink`, so the wire line carries the
+        // `[name]`-prefixed text WITHOUT the console date stamp — the client renders its
+        // own stamp.
+        None => {
+            let base: Arc<dyn afkd_engine::log::LogSink> = match format {
+                LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
                     &service.name,
                     Arc::clone(stamp_clock),
                 )),
-                None,
-            ),
-            LogFormat::Console => (
-                Arc::new(afkd_engine::log::StampingSink::new(
+                LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
                     Arc::clone(stamp_clock),
                     SupervisedService::stdio_sink(),
                 )),
-                None,
-            ),
-        },
+            };
+            (crate::host::tap_log_broadcast(&service.name, base), None)
+        }
     };
 
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and

@@ -18,8 +18,9 @@
 //! - **Streaming** ([`Frame`]) — phase 2, tagged on the `type` key, taxonomised
 //!   into `event` (a [`Reporter`](afkd_engine::report::Reporter) call, **1:1** —
 //!   not a TUI-shaped vocabulary), `command` (the operator subset of
-//!   [`ServiceControl`](afkd_engine::control::ServiceControl)), and `meta` (the
-//!   attach snapshot and errors).
+//!   [`ServiceControl`](afkd_engine::control::ServiceControl)), `meta` (the attach
+//!   snapshot and errors), and `log` (a [`LogSink`](afkd_engine::log::LogSink)
+//!   line, **1:1** with that third engine seam — ADR-0063).
 //!
 //! **Forward compatibility** (§3 skew rule) is built in: unknown message *types*
 //! and unknown *event*/*command* tags decode to `Unknown` catch-alls
@@ -115,8 +116,8 @@ pub enum Auth {
 
 // --- Streaming family (phase 2, `type`-tagged) --------------------------------
 
-/// A phase-2 streaming frame, internally tagged on the `type` key into the three
-/// message families of §3. An unknown `type` decodes to
+/// A phase-2 streaming frame, internally tagged on the `type` key into the four
+/// message families of §3 (as widened by ADR-0063). An unknown `type` decodes to
 /// [`Unknown`](Frame::Unknown) rather than failing, so a newer peer's message
 /// types don't break an older one (§3 skew rule).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,6 +130,11 @@ pub enum Frame {
     Command(Command),
     /// Handshake-adjacent metadata: the attach snapshot and errors.
     Meta(Meta),
+    /// A [`LogSink`](afkd_engine::log::LogSink) line carried outbound (ADR-0063):
+    /// one already-`[name]`-prefixed child output line, tagged with its owning
+    /// service and stream. **1:1** with that third engine seam, not an overload of
+    /// `event`.
+    Log(Log),
     /// An unrecognised message type — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -316,6 +322,41 @@ pub struct ServiceState {
     /// Whether the service's steps run in a sandbox (the card's confinement flag).
     #[serde(default)]
     pub confined: bool,
+}
+
+/// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
+/// mirror of the engine's `LogStream`, kept here so the codec stays
+/// engine-decoupled like the rest of this module; spelled lowercase
+/// `stdout`/`stderr` to match the ADR §1 example and the `JsonSink` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogStream {
+    /// The child's standard output.
+    Stdout,
+    /// The child's standard error (also the supervisor's fault diagnostics).
+    Stderr,
+}
+
+/// One log line crossing the wire (ADR-0063 §1): the thin transcription the
+/// [`LogSink`](afkd_engine::log::LogSink) seam produces today — the owning
+/// `service`, the source `stream`, and the already-`[name]`-prefixed `line` text,
+/// its single trailing `\r?\n` trimmed to one logical line. The client folds each
+/// into its per-service `LogRing` **exactly** as the in-process `ChannelLogSink`
+/// does, so the daemon emits **no** new render vocabulary.
+///
+/// The `line` is **un-sanitized**: ANSI/control stripping is a render concern the
+/// client applies on fold (§1 keeps the daemon render-free), so a third-party
+/// client must sanitize the raw text itself. It is JSON-escaped like any payload
+/// string, so an embedded newline never breaks the JSONL one-line invariant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Log {
+    /// The service whose output this line is.
+    pub service: String,
+    /// Which standard stream the line came from.
+    pub stream: LogStream,
+    /// The captured, `[name]`-prefixed line text (un-sanitized, trailing-newline
+    /// trimmed).
+    pub line: String,
 }
 
 // --- Codec + skew functions ---------------------------------------------------
@@ -691,5 +732,70 @@ mod tests {
         // A non-JSON line surfaces as `ProtoError::Decode`, not a panic.
         let err = from_line::<Frame>("this is not json").unwrap_err();
         assert!(matches!(err, ProtoError::Decode(_)));
+    }
+
+    #[test]
+    fn log_frame_round_trips() {
+        // The fourth `type` (ADR-0063) carries losslessly through the wire and back,
+        // for each stream.
+        for stream in [LogStream::Stdout, LogStream::Stderr] {
+            let frame = Frame::Log(Log {
+                service: "deploy_stage".into(),
+                stream,
+                line: "> workflow coder - step 2/4 implement".into(),
+            });
+            let line = to_line(&frame);
+            assert!(!line.contains('\n'), "line has interior newline: {line}");
+            assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn log_wire_shape_is_pinned() {
+        // The on-wire spelling of a log frame is locked to the ADR §1 example exactly:
+        // the `type` tag, the flattened struct fields in `service`/`stream`/`line`
+        // order, so the shape a third-party client reads cannot drift.
+        let line = to_line(&Frame::Log(Log {
+            service: "deploy_stage".into(),
+            stream: LogStream::Stdout,
+            line: "> workflow coder - step 2/4 implement".into(),
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"log","service":"deploy_stage","stream":"stdout","line":"> workflow coder - step 2/4 implement"}"#
+        );
+    }
+
+    #[test]
+    fn log_stream_spellings_are_lowercase() {
+        // The `stream` field spells lowercase `stdout`/`stderr` (the §1 example + the
+        // `JsonSink` field), so the wire matches the engine's structured stream label.
+        let out = to_line(&Frame::Log(Log {
+            service: "a".into(),
+            stream: LogStream::Stdout,
+            line: "x".into(),
+        }));
+        assert!(out.contains(r#""stream":"stdout""#), "{out}");
+        let err = to_line(&Frame::Log(Log {
+            service: "a".into(),
+            stream: LogStream::Stderr,
+            line: "x".into(),
+        }));
+        assert!(err.contains(r#""stream":"stderr""#), "{err}");
+    }
+
+    #[test]
+    fn log_line_with_a_newline_stays_one_line() {
+        // An embedded newline in the `line` text is serde-escaped, so the JSONL
+        // one-line-per-message invariant holds and it round-trips back.
+        let frame = Frame::Log(Log {
+            service: "a".into(),
+            stream: LogStream::Stderr,
+            line: "line one\nline two".into(),
+        });
+        let line = to_line(&frame);
+        assert!(!line.contains('\n'));
+        assert!(line.contains(r"line one\nline two"));
+        assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
     }
 }

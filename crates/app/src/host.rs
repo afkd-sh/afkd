@@ -1,8 +1,10 @@
 //! The daemon-side control socket for the `afkd top` client/server split
 //! (ADR-0060 §4): a per-home unix-domain listener a running daemon **always**
 //! hosts, a **broadcasting** [`Reporter`] that fans each engine event out to every
-//! attached client, and a **command mux** that funnels every client's inbound
-//! commands into the single control receiver the supervisor selects on.
+//! attached client, a **broadcasting** [`LogSink`] sibling that fans each child
+//! output line out as a `log` frame (ADR-0063), and a **command mux** that funnels
+//! every client's inbound commands into the single control receiver the supervisor
+//! selects on.
 //!
 //! This is the **backend** half of the split — it lives in the app layer, on top of
 //! the pure part-B codec ([`crate::proto`]), so `afkd-engine` stays serializer-free
@@ -40,15 +42,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use afkd_engine::control::{ControlSender, ServiceControl};
+use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::report::Reporter;
 
 use crate::proto::{
-    self, Auth, Command, Event, Frame, Handshake, Meta, ServiceState, PROTO_VERSION,
+    self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, ServiceState, PROTO_VERSION,
 };
 
 /// How long the accept loop parks between stop checks, so a flipped shutdown flag is
@@ -163,6 +166,16 @@ impl SocketHost {
             inner,
             shared: Arc::clone(&self.shared),
         })
+    }
+
+    /// Publish this host's registry as the process-global log-broadcast target
+    /// (ADR-0063), so the per-service sinks minted deep in the build path
+    /// ([`tap_log_broadcast`]) fan their lines out to attached clients. Set **once**
+    /// by the headless daemon; the `OnceLock` ignores a second call. Never set by the
+    /// interactive/`validate`/`doctor` paths, so their `build_service` stays a
+    /// transparent pass-through (see [`tap_log_broadcast`]).
+    pub fn install_log_broadcast(&self) {
+        let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
     }
 
     /// The number of currently-attached clients (test observability).
@@ -380,6 +393,102 @@ impl Reporter for BroadcastReporter {
     }
 }
 
+/// The process-global log-broadcast target (ADR-0063): the headless daemon's client
+/// registry, published once via [`SocketHost::install_log_broadcast`] and read deep in
+/// the build path by [`tap_log_broadcast`]. A `OnceLock` — not a per-service param —
+/// because `LogSink::write_line` carries no service name, so the broadcasting sink must
+/// be minted per service where the base sink already is, without threading a param
+/// through the whole `build_*` chain. Mirrors the `set_claim_journal` daemon-singleton
+/// precedent (`claims.rs`); left unset by every non-daemon path, so their taps are
+/// transparent pass-throughs.
+static LOG_BROADCAST: OnceLock<Shared> = OnceLock::new();
+
+/// Wrap `inner` in a [`BroadcastLogSink`] over the installed daemon registry, or return
+/// `inner` unchanged when no daemon has published one (ADR-0063). Minted per service in
+/// `build_service`, so the sink captures its `service` name for the wire frame. The
+/// `None` arm is the hermetic `validate`/`doctor` / interactive path (the global is
+/// never set there), a zero-behaviour-change pass-through.
+pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<dyn LogSink> {
+    match LOG_BROADCAST.get() {
+        Some(shared) => Arc::new(BroadcastLogSink {
+            service: service.to_string(),
+            inner,
+            shared: Arc::clone(shared),
+        }),
+        None => inner,
+    }
+}
+
+/// The broadcasting [`LogSink`] (ADR-0063 §3): the sibling of [`BroadcastReporter`] for
+/// the third engine seam. Each `write_line` forwards to the base `inner` sink first (so
+/// the headless console stays byte-for-byte), then fans each physical line out as a
+/// [`Frame::Log`] to every attached client. Captures `service` at construction because
+/// `LogSink::write_line` carries only `(stream, bytes)`.
+///
+/// The **one** deliberate divergence from the reporter is the prune rule: the reporter
+/// drops a client on a failed `try_send` (a lost event desyncs its fold), the log sink
+/// **retains every client** — a dropped log frame is fine (logs are lossy by ADR-0027
+/// contract), so the *frame* is dropped, not the client (§3). A backed-up client is
+/// still pruned by the next *event* or by EOF. `try_send` is non-blocking under the
+/// lock, so the supervisor hot path is never back-pressured (the `LogSink` contract).
+struct BroadcastLogSink {
+    /// The service whose lines this sink tags on the wire (captured at construction).
+    service: String,
+    /// The base sink (the daemon's per-service console `StdioSink`), preserved
+    /// byte-for-byte so headless output is unchanged.
+    inner: Arc<dyn LogSink>,
+    /// The shared client + state registry (the same one the reporter fans over).
+    shared: Shared,
+}
+
+impl BroadcastLogSink {
+    /// Frame one already-split physical `chunk` as a [`Frame::Log`] JSONL line and
+    /// `try_send` it to every client, retaining all of them (drop-the-frame-not-the
+    /// -client, §3). Lossy-decodes and trims the single trailing `\r?\n` — exactly as
+    /// `ChannelLogSink::send_one` does, minus `sanitize` (a render concern the client
+    /// applies on fold, §1). The line is built **before** the lock; only the
+    /// non-blocking `try_send` fan-out happens while it is held.
+    fn broadcast(&self, stream: LogStream, chunk: &[u8]) {
+        let text = String::from_utf8_lossy(chunk);
+        let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
+        let line = format!(
+            "{}\n",
+            proto::to_line(&Frame::Log(Log {
+                service: self.service.clone(),
+                stream,
+                line: trimmed.to_string(),
+            }))
+        );
+        let inner = lock(&self.shared);
+        for client in &inner.clients {
+            // Best-effort: a full or gone client drops this frame but keeps its slot.
+            let _ = client.tx.try_send(line.clone());
+        }
+    }
+}
+
+impl LogSink for BroadcastLogSink {
+    fn write_line(&self, stream: EngineLogStream, line: &[u8]) {
+        // 1. Preserve the base sink byte-for-byte — the headless console (or JSON
+        //    stream) is unchanged; the broadcast is purely additive.
+        self.inner.write_line(stream, line);
+        // 2. Fan each physical line out as a `log` frame. `split_inclusive` mirrors
+        //    `ChannelLogSink`/`StampingSink` so no wire frame ever holds an embedded
+        //    newline; an empty write emits one empty line, matching those sinks.
+        let stream = match stream {
+            EngineLogStream::Stdout => LogStream::Stdout,
+            EngineLogStream::Stderr => LogStream::Stderr,
+        };
+        if line.is_empty() {
+            self.broadcast(stream, b"");
+            return;
+        }
+        for chunk in line.split_inclusive(|&b| b == b'\n') {
+            self.broadcast(stream, chunk);
+        }
+    }
+}
+
 /// The accept loop: on a non-blocking listener, spawn a detached handler per accepted
 /// connection, waking every `STOP_POLL` to honour the stop flag. Mirrors
 /// `webhook::accept_loop`.
@@ -554,6 +663,18 @@ mod tests {
     use afkd_engine::report::NoopReporter;
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
+
+    /// A recording inner [`LogSink`], standing in for the daemon's per-service console
+    /// `StdioSink`: it lets a test prove the base sink is preserved byte-for-byte under
+    /// the broadcast wrapper (§3/§5), without touching the real console.
+    #[derive(Default)]
+    struct RecordingSink(Mutex<Vec<(EngineLogStream, Vec<u8>)>>);
+
+    impl LogSink for RecordingSink {
+        fn write_line(&self, stream: EngineLogStream, line: &[u8]) {
+            self.0.lock().unwrap().push((stream, line.to_vec()));
+        }
+    }
 
     /// A started host in a fresh tempdir, seeded with `seed`. Returns the host, its
     /// socket path, the control receiver client commands land on, and the tempdir
@@ -1003,5 +1124,134 @@ mod tests {
             vec!["ok:web:9".to_string(), "crashed:web:boom".to_string()],
         );
         drop(host);
+    }
+
+    /// A `BroadcastLogSink` built directly over the host registry, tagging its lines
+    /// with `service`. Built in-module (not via the process-global tap) so the
+    /// `OnceLock` never leaks into the `build_service` tests sharing this binary.
+    fn log_sink(service: &str, host: &SocketHost) -> BroadcastLogSink {
+        BroadcastLogSink {
+            service: service.to_string(),
+            inner: Arc::new(RecordingSink::default()),
+            shared: Arc::clone(&host.shared),
+        }
+    }
+
+    #[test]
+    fn log_line_fans_out_to_every_client() {
+        // §3 fan-out: a child line reaches every attached client as a `Frame::Log` with
+        // the right service/stream and the trailing-newline trimmed.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = log_sink("web", &host);
+        let mut a = TestClient::connect(&path);
+        let mut b = TestClient::connect(&path);
+        a.attach();
+        b.attach();
+
+        sink.write_line(EngineLogStream::Stdout, b"[web] building\n");
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Log(Log {
+                    service: "web".into(),
+                    stream: LogStream::Stdout,
+                    line: "[web] building".into(),
+                })
+            );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_multiline_log_write_yields_one_frame_per_physical_line() {
+        // The capture-boundary split (mirroring `ChannelLogSink`): a `write_line`
+        // carrying an interior `\n` fans out one `Frame::Log` per physical line, each
+        // trimmed and newline-free.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = log_sink("web", &host);
+        let mut c = TestClient::connect(&path);
+        c.attach();
+
+        sink.write_line(EngineLogStream::Stderr, b"[web] a\nb\n");
+        assert_eq!(
+            c.read::<Frame>(),
+            Frame::Log(Log {
+                service: "web".into(),
+                stream: LogStream::Stderr,
+                line: "[web] a".into(),
+            })
+        );
+        assert_eq!(
+            c.read::<Frame>(),
+            Frame::Log(Log {
+                service: "web".into(),
+                stream: LogStream::Stderr,
+                line: "b".into(),
+            })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn broadcast_log_sink_forwards_to_the_inner_sink() {
+        // §3/§5: the base (console) sink receives the raw bytes byte-for-byte, so the
+        // headless console output is unchanged by the broadcast wrapper. That this lives
+        // in the app-layer `host` module (not the engine) is the structural proof for §5.
+        let (host, _path, _rx, _dir) = started(&["web"]);
+        let rec = Arc::new(RecordingSink::default());
+        let sink = BroadcastLogSink {
+            service: "web".into(),
+            inner: Arc::clone(&rec) as Arc<dyn LogSink>,
+            shared: Arc::clone(&host.shared),
+        };
+        sink.write_line(EngineLogStream::Stderr, b"[web] raw bytes\n");
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![(EngineLogStream::Stderr, b"[web] raw bytes\n".to_vec())],
+            "the base sink sees the exact bytes, unframed"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_full_client_keeps_its_connection_when_its_log_frame_drops() {
+        // §3 asymmetry, the crux: a client whose queue is full loses the LOG FRAME but
+        // keeps its slot (logs are lossy by ADR-0027 contract — drop the frame, not the
+        // client), whereas the SAME full client is PRUNED by an event (a lost event
+        // desyncs its fold). Deterministic, no socket. `_rx` is kept alive so the failed
+        // `try_send` is `Full`, not `Disconnected`.
+        let (tx, _rx) = sync_channel::<String>(1);
+        tx.try_send("prefill".into()).unwrap(); // the one slot is now full
+        let shared: Shared = Arc::new(Mutex::new(Inner {
+            clients: vec![Client { id: 0, tx }],
+            services: Vec::new(),
+            next_id: 1,
+        }));
+
+        // A log frame to the full client is dropped; the client stays registered, and
+        // the non-blocking write returns promptly (never back-pressured).
+        let log = BroadcastLogSink {
+            service: "web".into(),
+            inner: Arc::new(RecordingSink::default()),
+            shared: Arc::clone(&shared),
+        };
+        log.write_line(EngineLogStream::Stdout, b"[web] flood\n");
+        assert_eq!(
+            lock(&shared).clients.len(),
+            1,
+            "a dropped log frame keeps the client"
+        );
+
+        // An event to the same full client prunes it (the reporter's retain-on-failure).
+        let reporter = BroadcastReporter {
+            inner: Arc::new(NoopReporter),
+            shared: Arc::clone(&shared),
+        };
+        reporter.service_armed("web");
+        assert_eq!(
+            lock(&shared).clients.len(),
+            0,
+            "a dropped event prunes the client"
+        );
     }
 }
