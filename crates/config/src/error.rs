@@ -688,6 +688,63 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `map NAME { }` directive with **zero entries** (ADR-0061 §3): a `foreach`
+    /// over nothing yields nothing, almost certainly a mistake. A parse-time fault,
+    /// reported against the `map` block line.
+    #[error("map `{name}` has no entries (line {line})")]
+    MapEmpty {
+        /// The empty map's name.
+        name: String,
+        /// Line of the `map` keyword.
+        line: usize,
+    },
+
+    /// A `map` entry written as a **bare key with no value** (ADR-0061 §3) — the
+    /// analogue of a bare `const` with no value. Strict arity means every entry
+    /// spells a value; a set-shaped `map` is deliberately out of scope. A parse-time
+    /// fault, reported against the entry's line.
+    #[error("map `{map}` entry `{key}` has no value (line {line})")]
+    MapEntryMissingValue {
+        /// The map the entry belongs to.
+        map: String,
+        /// The key written without a value.
+        key: String,
+        /// Line of the offending entry.
+        line: usize,
+    },
+
+    /// Two entries in one `map` share a **key** (ADR-0061 §2): the key is what makes a
+    /// map a map, and a duplicate breaks the well-defined per-entry lookup, so it is a
+    /// hard error against the second entry's line. A parse-time fault.
+    #[error(
+        "duplicate key `{key}` in map `{map}`: first at line {first_line}, \
+         repeated at line {second_line}"
+    )]
+    DuplicateMapKey {
+        /// The map the key collides in.
+        map: String,
+        /// The duplicated key.
+        key: String,
+        /// Line of the first (kept) entry.
+        first_line: usize,
+        /// Line of the repeated entry.
+        second_line: usize,
+    },
+
+    /// Two top-level `map` directives bound the same **name** — in one file or across
+    /// an `include` (ADR-0061 §10). Map names are their own namespace, so this is
+    /// map-vs-map only; a hard error mirroring [`Self::DuplicateConst`]'s first +
+    /// repeat reporting. Raised post-merge by [`crate::validate`].
+    #[error("duplicate map `{name}`: first at line {first_line}, repeated at line {second_line}")]
+    DuplicateMap {
+        /// The duplicated map name.
+        name: String,
+        /// Line of the first (kept) `map`.
+        first_line: usize,
+        /// Line of the repeated `map`.
+        second_line: usize,
+    },
+
     /// A per-service lifecycle verb was written with no `self | <name>` operand
     /// (ADR-0052 §3). A parse-time fault: the operand is required, so the step's
     /// shape is not recognizable without it.
@@ -866,6 +923,14 @@ impl ConfigError {
             | ConfigError::ConstCycle { line, .. }
             | ConfigError::ConstNotScalar { line, .. }
             | ConfigError::ConstMissingValue { line, .. }
+            | ConfigError::MapEmpty { line, .. }
+            | ConfigError::MapEntryMissingValue { line, .. }
+            | ConfigError::DuplicateMapKey {
+                second_line: line, ..
+            }
+            | ConfigError::DuplicateMap {
+                second_line: line, ..
+            }
             | ConfigError::MissingLifecycleOperand { line, .. }
             | ConfigError::UnknownService { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
@@ -1049,6 +1114,23 @@ impl ConfigError {
             ConfigError::ConstMissingValue { name, .. } => {
                 format!("const `{name}` has no value")
             }
+            ConfigError::MapEmpty { name, .. } => format!("map `{name}` has no entries"),
+            ConfigError::MapEntryMissingValue { map, key, .. } => {
+                format!("map `{map}` entry `{key}` has no value")
+            }
+            ConfigError::DuplicateMapKey {
+                map,
+                key,
+                first_line,
+                second_line,
+            } => format!(
+                "key `{key}` in map `{map}` defined twice (lines {first_line} and {second_line})"
+            ),
+            ConfigError::DuplicateMap {
+                name,
+                first_line,
+                second_line,
+            } => format!("map `{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::MissingLifecycleOperand { step, .. } => {
                 format!("`{step}` has no service operand")
             }
@@ -1189,6 +1271,12 @@ impl ConfigError {
             ConfigError::ConstMissingValue { .. } => {
                 "give it a value: `const NAME value`".to_string()
             }
+            ConfigError::MapEmpty { .. } => "add at least one `<key> <value>…` entry".to_string(),
+            ConfigError::MapEntryMissingValue { .. } => {
+                "give the key a value, or remove the entry".to_string()
+            }
+            ConfigError::DuplicateMapKey { .. } => "rename or remove one".to_string(),
+            ConfigError::DuplicateMap { .. } => "rename or remove one".to_string(),
             // A bare `afkd_restart` is far more likely an un-migrated daemon step
             // than a lifecycle verb missing its operand, so the migration pointer
             // leads; the other verbs get the operand's shape instead.

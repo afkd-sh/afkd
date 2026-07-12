@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use crate::grammar::{
-    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawService, UnknownProperty,
+    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawMap, RawService, UnknownProperty,
 };
 use crate::model::{
     Agent, BindSetting, RunsDirSetting, Sandbox, SparklineStyleSetting, TopSetting, Workflow,
@@ -83,4 +83,11 @@ pub(crate) struct RawConfig {
     /// resolve before [`crate::validate`] lowers the tree (ADR-0051). Consts are
     /// resolved away and never appear in the lowered [`Config`](crate::model::Config).
     pub consts: Vec<Located<RawConst>>,
+    /// Every top-level `map` directive, in encounter order across all files, for
+    /// [`crate::validate`] to name-check (a duplicate map name is a hard error). A
+    /// map is the raw material a later `foreach` slice stamps a block out over; this
+    /// slice collects it, checks its well-formedness, and — like a `const` before its
+    /// pass runs — carries it here without a consumer, never lowering it into the
+    /// [`Config`](crate::model::Config) (ADR-0061 §1). Intentional dead data for now.
+    pub maps: Vec<Located<RawMap>>,
 }

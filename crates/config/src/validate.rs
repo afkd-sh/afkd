@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::RawService;
+use crate::grammar::{RawMap, RawService};
 use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
     Service, SparklineStyleSetting, Step, TopSetting, Workflow,
@@ -115,6 +115,11 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
 fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<Finding> = Vec::new();
     check_unique_names(&raw, &mut errors);
+    // Map names are their own namespace (a map is not a `DEFINITION_KIND`), so this
+    // is map-vs-map only — a map may share a name with a service/const — and stays
+    // separate from `check_unique_names`. `raw.maps` is only borrowed (never lowered
+    // this slice), so ordering vs. `lower_services` is irrelevant (ADR-0061 §10).
+    check_unique_map_names(&raw.maps, &mut errors);
     reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
     // Capture each authored service's `instances` count keyed by name before
     // `lower_services` moves the vec: the lowered `Service` is deliberately
@@ -468,6 +473,31 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
             });
         } else {
             seen.insert(name, line);
+        }
+    }
+}
+
+/// Reject two top-level `map` directives that bind the same name (ADR-0061 §10) —
+/// in one file or across an `include`. Map names form their **own** namespace (a
+/// map is not a `DEFINITION_KIND`), so this is map-vs-map only and does not fold
+/// into [`check_unique_names`]: a map may share a name with a service or const.
+/// The fault is located at the *repeat*'s file — the one the user edits — with the
+/// first + repeat lines, mirroring `DuplicateConst`/`DuplicateSparklineStyle`.
+fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for located in maps {
+        let map = &located.item;
+        if let Some(&first_line) = seen.get(map.name.as_str()) {
+            errors.push(Finding {
+                file: located.file.clone(),
+                error: ConfigError::DuplicateMap {
+                    name: map.name.clone(),
+                    first_line,
+                    second_line: map.line,
+                },
+            });
+        } else {
+            seen.insert(map.name.as_str(), map.line);
         }
     }
 }
@@ -2940,5 +2970,63 @@ mod tests {
             ConfigError::DuplicateDefinition { name, .. } => assert_eq!(name, "bosse"),
             other => panic!("expected DuplicateDefinition, got {other:?}"),
         }
+    }
+
+    // --- map directives (ADR-0061 §10) -----------------------------------------
+
+    /// Two top-level `map` directives binding the same name are a `DuplicateMap`
+    /// fault — reported against the second, with the first + second lines — both
+    /// within one file and across an `include` (the post-merge, cross-file check).
+    #[test]
+    fn duplicate_map_name_faults() {
+        let err = load("map repos {\n  blog x\n}\nmap repos {\n  api y\n}").unwrap_err();
+        match err {
+            ConfigError::DuplicateMap {
+                name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(name, "repos");
+                assert_eq!(first_line, 1);
+                assert_eq!(second_line, 4);
+            }
+            other => panic!("expected DuplicateMap, got {other:?}"),
+        }
+
+        // The duplicate spans files: one in the root, one in an included file. Map
+        // names are their own namespace, so the collision is map-vs-map only.
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "map repos {\n  blog x\n}\ninclude \"more.conf\"\n",
+            )
+            .with("more.conf", "map repos {\n  api y\n}\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateMap { name, .. } if name == "repos"));
+    }
+
+    /// A well-formed `map` beside a real service loads `Ok`: the map is collected,
+    /// well-formedness-checked, and then dropped (never lowered) — the `Config`
+    /// carries the service with no map residue and no spurious fault. It also shares
+    /// its name with a service freely, since map names are their own namespace.
+    #[test]
+    fn a_valid_map_loads_and_produces_nothing() {
+        let cfg = load(
+            "map repos {\n  \
+               blog \"@{env:AFKD_HOOK_BLOG}\"\n  \
+               api  \"@{env:AFKD_HOOK_API}\"\n\
+             }\n\
+             service repos {\n  \
+               trigger interval { every 1h }\n  \
+               run { run_cmd \"true\" }\n\
+             }\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 1);
+        assert_eq!(cfg.services[0].name, "repos");
     }
 }

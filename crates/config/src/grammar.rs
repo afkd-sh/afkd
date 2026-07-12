@@ -32,6 +32,7 @@
 //! recorded — as a [`DuplicateBlock`] — and rejected by [`crate::validate`]
 //! rather than silently overwriting the first.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -378,6 +379,12 @@ pub(crate) enum Item {
     /// may reference other consts, resolved by the post-merge pass
     /// ([`crate::consts`]), not here.
     Const(RawConst),
+    /// A top-level `map NAME { <key> <atom>… }` directive (ADR-0061 §2): a keyed
+    /// table of fixed-arity atom rows, the raw material a later `foreach` stamps a
+    /// block out over. Collected into `raw.maps` beside [`Item::Const`] and, like a
+    /// `const`, never lowered into a [`Config`](crate::model::Config) — this slice
+    /// carries it and drops it (the loop pass that consumes it is a later slice).
+    Map(RawMap),
     /// A top-level host `bind { … }` block (ADR-0060): where the afkd server listens
     /// for clients. The body is a vendor-blind [`SettingsTree`] stored opaquely (see
     /// [`BindSetting`]); config-core reads no key — the wiring layer parses `listen`/
@@ -399,6 +406,43 @@ pub(crate) struct RawConst {
     /// here and resolved by [`crate::consts`].
     pub atoms: Vec<String>,
     /// Source line of the `const` keyword (for diagnostics).
+    pub line: usize,
+}
+
+/// A top-level `map` directive as parsed (ADR-0061 §2), before the loop pass that
+/// consumes it exists. A keyed table: the first atom of each entry is its unique
+/// key, the rest its fixed-arity value row, both stored **raw / pre-substitution**
+/// exactly as [`RawConst::atoms`] are — an `@{env:…}`/`@{OTHER}` atom rides through
+/// verbatim, resolved by the later const pass, never at map-parse time.
+pub(crate) struct RawMap {
+    /// The map name (a bare `Word` or quoted `Str`, via [`expect_name`], ADR-0061 §8).
+    pub name: String,
+    /// The entries in source (encounter) order; a `foreach` iterates them in order.
+    /// Collected and well-formedness-checked at parse time, but with **no reader**
+    /// this slice — the loop pass that iterates them is a later slice (ADR-0061 §7).
+    /// Annotated rather than dropped, to carry the parsed shape the future pass needs.
+    #[allow(dead_code)]
+    pub entries: Vec<MapEntry>,
+    /// Source line of the `map` keyword (for diagnostics).
+    pub line: usize,
+}
+
+/// One `<key> <atom>…` row of a [`RawMap`]. The key/value split is made at parse
+/// time — the key is the first atom, the value the remaining atoms — so the future
+/// `foreach` slice reads the value-atom count for its arity check for free.
+///
+/// The fields have **no reader** this slice (the loop pass that consumes them is a
+/// later slice, ADR-0061 §7): a well-formed entry is parsed, duplicate-key checked,
+/// and then carried unread. Annotated rather than dropped, to preserve the parsed
+/// shape — the split key/value/line the future pass expands over.
+#[allow(dead_code)]
+pub(crate) struct MapEntry {
+    /// The entry's key: the first atom, unique within the map.
+    pub key: String,
+    /// The entry's value: the remaining atoms, raw / pre-substitution, at least one
+    /// (a bare key with no value is a [`ConfigError::MapEntryMissingValue`] fault).
+    pub value: Vec<String>,
+    /// Source line of the entry's first (key) atom (for diagnostics).
     pub line: usize,
 }
 
@@ -837,6 +881,30 @@ impl<'t> Productions<'t> {
                     Ok(Some(Item::Const(RawConst {
                         name,
                         atoms,
+                        line: tok.line,
+                    })))
+                }
+                // A top-level `map NAME { <key> <atom>… }` directive (ADR-0061 §2):
+                // the name (bare or quoted, slice 1), a required `{ }` body, then
+                // one entry per line read through the same `value := atom+` reader
+                // any RHS uses. The map-intrinsic static faults — empty map, bare-key
+                // entry, duplicate key — are raised in the body/arm here (the const
+                // analogue of `ConstMissingValue`); the cross-file duplicate-*name*
+                // check is post-merge in [`crate::validate`], like `DuplicateConst`.
+                "map" => {
+                    self.cur.bump();
+                    let name = expect_name(&mut self.cur, tok.line)?;
+                    let open = expect_open_brace(&mut self.cur, tok.line)?;
+                    let entries = self.parse_map_body(&name, open)?;
+                    if entries.is_empty() {
+                        return Err(ConfigError::MapEmpty {
+                            name,
+                            line: tok.line,
+                        });
+                    }
+                    Ok(Some(Item::Map(RawMap {
+                        name,
+                        entries,
                         line: tok.line,
                     })))
                 }
@@ -1453,6 +1521,70 @@ impl<'t> Productions<'t> {
             }
         }
         Ok(atoms)
+    }
+
+    /// Parse a `map` body (ADR-0061 §2), given the map `name` (for diagnostics) and
+    /// the line of its already-consumed opening brace. Each entry is one `<key>
+    /// <atom>…` row read through [`Self::read_atoms`] — the same `value := atom+`
+    /// reader every RHS uses, so an entry inherits its `StrayComma` behaviour and
+    /// terminates at the newline/`;`/`}`. The first atom is the key, the rest the
+    /// value; the caller rejects a wholly empty map (an entry-less `map` is a fault),
+    /// while the three per-entry faults are raised here:
+    ///
+    /// - a bare key with no value ⇒ [`ConfigError::MapEntryMissingValue`];
+    /// - a key already seen in this map ⇒ [`ConfigError::DuplicateMapKey`], reported
+    ///   against the second entry (with the first entry's line);
+    /// - an unterminated body (EOF before `}`) ⇒ [`ConfigError::UnclosedBlock`].
+    fn parse_map_body(&mut self, name: &str, open: usize) -> Result<Vec<MapEntry>, ConfigError> {
+        let mut entries: Vec<MapEntry> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        loop {
+            self.cur.skip_separators();
+            let Some(tok) = self.cur.peek().cloned() else {
+                return Err(ConfigError::UnclosedBlock { line: open });
+            };
+            match &tok.kind {
+                TokKind::RBrace => {
+                    self.cur.bump();
+                    break;
+                }
+                // A stray `,` where an entry key was expected (ADR-0007 §2.1).
+                TokKind::Comma => return Err(ConfigError::StrayComma { line: tok.line }),
+                TokKind::Word(_) | TokKind::Str(_) | TokKind::Prompt(_) => {
+                    let entry_line = tok.line;
+                    // The peek guaranteed a value atom, so `read_atoms` yields a
+                    // non-empty run: the first atom is the key, the rest the value.
+                    let mut atoms = self.read_atoms()?.into_iter();
+                    let key = atoms.next().unwrap_or_default();
+                    let value: Vec<String> = atoms.collect();
+                    if value.is_empty() {
+                        return Err(ConfigError::MapEntryMissingValue {
+                            map: name.to_string(),
+                            key,
+                            line: entry_line,
+                        });
+                    }
+                    if let Some(&first_line) = seen.get(&key) {
+                        return Err(ConfigError::DuplicateMapKey {
+                            map: name.to_string(),
+                            key,
+                            first_line,
+                            second_line: entry_line,
+                        });
+                    }
+                    seen.insert(key.clone(), entry_line);
+                    entries.push(MapEntry {
+                        key,
+                        value,
+                        line: entry_line,
+                    });
+                }
+                // Any other lead where an entry (or `}`) was expected — a stray brace
+                // most likely — is the same shape fault `env` bindings raise.
+                _ => return Err(ConfigError::UnexpectedBrace { line: tok.line }),
+            }
+        }
+        Ok(entries)
     }
 
     /// Parse the value side of one settings entry, after its key was consumed:
@@ -7763,5 +7895,92 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             cfg.services[0].trigger.settings.opt_scalar("const"),
             Some("foo")
         );
+    }
+
+    // --- map directives (ADR-0061 §2/§3) ---------------------------------------
+
+    /// A `map NAME { <key> <atom>… }` parses to an [`Item::Map`] with the key split
+    /// off each entry's first atom and the value the rest, stored **raw** — a value
+    /// atom `@{env:…}` or `@{OWNER}` rides through verbatim (resolution is a later
+    /// pass), and a one-atom value is a scalar-shaped row.
+    #[test]
+    fn map_parses_to_keyed_entries() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        // `@{…}` is string-only (ADR-0051 §4: bare `@{` mis-lexes), so an
+        // interpolated value atom is quoted, exactly as the ADR-0061 examples write.
+        let src = "map repos {\n  \
+                   blog \"@{env:AFKD_HOOK_BLOG}\"\n  \
+                   docs-site \"@{OWNER}/docs\" \"@{REPOS}/docs\"\n\
+                   }";
+        match items(src).as_slice() {
+            [super::Item::Map(m)] => {
+                assert_eq!(m.name, "repos");
+                assert_eq!(m.line, 1);
+                assert_eq!(m.entries.len(), 2);
+
+                assert_eq!(m.entries[0].key, "blog");
+                assert_eq!(m.entries[0].value, vec!["@{env:AFKD_HOOK_BLOG}"]);
+                assert_eq!(m.entries[0].line, 2);
+
+                assert_eq!(m.entries[1].key, "docs-site");
+                assert_eq!(m.entries[1].value, vec!["@{OWNER}/docs", "@{REPOS}/docs"]);
+                assert_eq!(m.entries[1].line, 3);
+            }
+            other => panic!("expected one Item::Map, got {} items", other.len()),
+        }
+    }
+
+    /// An empty `map NAME { }` faults at parse time as `MapEmpty`, located at the
+    /// `map` keyword line — a `foreach` over nothing is almost certainly a mistake.
+    #[test]
+    fn map_without_entries_faults() {
+        assert!(matches!(
+            load("map repos { }"),
+            Err(ConfigError::MapEmpty { name, line: 1 }) if name == "repos"
+        ));
+    }
+
+    /// A bare key with no value (`blog` alone) faults as `MapEntryMissingValue`,
+    /// naming the map, the key, and the offending entry's line — strict arity means
+    /// every entry spells a value (ADR-0061 §3).
+    #[test]
+    fn map_entry_without_value_faults() {
+        assert!(matches!(
+            load("map repos {\n  blog\n}"),
+            Err(ConfigError::MapEntryMissingValue { map, key, line: 2 })
+                if map == "repos" && key == "blog"
+        ));
+    }
+
+    /// Two entries sharing a key fault as `DuplicateMapKey`, reported against the
+    /// second entry (with the first entry's line) — the key must be unique within
+    /// the map (ADR-0061 §2).
+    #[test]
+    fn map_duplicate_key_faults() {
+        assert!(matches!(
+            load("map repos {\n  blog x\n  api y\n  blog z\n}"),
+            Err(ConfigError::DuplicateMapKey {
+                map,
+                key,
+                first_line: 2,
+                second_line: 4,
+            }) if map == "repos" && key == "blog"
+        ));
+    }
+
+    /// A map name may be a quoted string (the slice-1 `expect_name` widening reaches
+    /// the map arm): `map "weird name" { … }` parses with the decoded name.
+    #[test]
+    fn map_name_may_be_quoted() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        match items("map \"weird name\" {\n  k v\n}").as_slice() {
+            [super::Item::Map(m)] => {
+                assert_eq!(m.name, "weird name");
+                assert_eq!(m.entries.len(), 1);
+                assert_eq!(m.entries[0].key, "k");
+                assert_eq!(m.entries[0].value, vec!["v"]);
+            }
+            other => panic!("expected one Item::Map, got {} items", other.len()),
+        }
     }
 }

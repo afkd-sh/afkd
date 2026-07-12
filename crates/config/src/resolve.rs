@@ -477,6 +477,12 @@ fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             file: file.to_path_buf(),
             item: c,
         }),
+        // A map carries no service body / `fail` step (like a `const`), so no
+        // `stamp_fail_file` recursion — just the provenance wrapper.
+        Item::Map(m) => raw.maps.push(Located {
+            file: file.to_path_buf(),
+            item: m,
+        }),
         Item::Bind(b) => raw.binds.push(Located {
             file: file.to_path_buf(),
             item: b,
