@@ -160,6 +160,7 @@ pub fn run_headless(
             trigger_label: trigger_label(svc),
             trigger_detail: trigger_detail(svc),
             confined: uses_in_sandbox(&config, svc, &registry),
+            busy_ms: 0,
         })
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;

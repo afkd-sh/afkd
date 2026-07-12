@@ -41,6 +41,7 @@
 //! dropped, never back-pressures the supervisor hot path (the fire-and-forget
 //! [`Reporter`] contract: methods must not block or fault).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -51,7 +52,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_config::BindSetting;
 use afkd_engine::control::{ControlSender, ServiceControl};
@@ -249,6 +250,12 @@ struct Inner {
     /// dashboard cards). The immutable trigger/sandbox fields come from the app-side
     /// seed; only each entry's coarse `state` is folded from the events the host sees.
     services: Vec<ServiceState>,
+    /// When each currently-firing service's fire started, keyed by name — set on
+    /// `fire_started`, cleared when the fire settles (`fire_ok`/`fire_failed`/crash).
+    /// The snapshot reads it to stamp each busy service's in-flight elapsed so a late
+    /// client seeds the fire at its real start (a drain keeps the marker — a stopping
+    /// service may still be firing).
+    fire_started_at: HashMap<String, Instant>,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
 }
@@ -312,6 +319,7 @@ impl SocketHost {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
             services: seed.to_vec(),
+            fire_started_at: HashMap::new(),
             next_id: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -467,7 +475,23 @@ impl BroadcastReporter {
                     trigger_label: String::new(),
                     trigger_detail: String::new(),
                     confined: false,
+                    busy_ms: 0,
                 }),
+            }
+            // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
+            // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`; `stopping`
+            // (a drain) leaves the marker, since the fire may still be running.
+            match state {
+                "busy" => {
+                    inner
+                        .fire_started_at
+                        .entry(service.to_string())
+                        .or_insert_with(Instant::now);
+                }
+                "armed" | "stopped" | "crashed" => {
+                    inner.fire_started_at.remove(service);
+                }
+                _ => {}
             }
         }
         // Prune-on-failure: a full or disconnected client is dropped (best-effort).
@@ -835,7 +859,20 @@ fn handle_connection(
 
     let id = {
         let mut inner = lock(&shared);
-        let services = inner.services.clone();
+        let now = Instant::now();
+        let services: Vec<ServiceState> = inner
+            .services
+            .iter()
+            .map(|s| {
+                let busy_ms = inner.fire_started_at.get(&s.name).map_or(0, |start| {
+                    now.saturating_duration_since(*start).as_millis() as u64
+                });
+                ServiceState {
+                    busy_ms,
+                    ..s.clone()
+                }
+            })
+            .collect();
         let snapshot = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot { services }))
@@ -973,6 +1010,7 @@ mod tests {
                 trigger_label: String::new(),
                 trigger_detail: String::new(),
                 confined: false,
+                busy_ms: 0,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1004,6 +1042,7 @@ mod tests {
                 trigger_label: String::new(),
                 trigger_detail: String::new(),
                 confined: false,
+                busy_ms: 0,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1219,6 +1258,7 @@ mod tests {
             trigger_label: "interval 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
+            busy_ms: 0,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1246,6 +1286,7 @@ mod tests {
             trigger_label: "interval 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
+            busy_ms: 0,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1300,6 +1341,42 @@ mod tests {
                     reason: "boom".into(),
                 })
             );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_snapshot_stamps_the_in_flight_fire_elapsed() {
+        // A fire in flight when a client attaches carries a non-zero `busy_ms` in the
+        // seed snapshot (so the client can back-date the graph); once the fire settles the
+        // next attacher's snapshot reads `0` again.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.fire_started("web");
+
+        let mut mid = TestClient::connect(&path);
+        mid.hello(PROTO_VERSION);
+        let _welcome: Handshake = mid.read();
+        match mid.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                let web = &services[0];
+                assert_eq!(web.state, "busy");
+                assert!(web.busy_ms < 60_000, "a freshly-started fire is bounded");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
+        observer.fire_ok("web", Duration::from_millis(5));
+        let mut after = TestClient::connect(&path);
+        after.hello(PROTO_VERSION);
+        let _welcome: Handshake = after.read();
+        match after.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                let web = &services[0];
+                assert_eq!(web.state, "armed");
+                assert_eq!(web.busy_ms, 0, "a settled fire clears the elapsed");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
         }
         drop(host);
     }
@@ -1604,6 +1681,7 @@ mod tests {
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
+            fire_started_at: HashMap::new(),
             next_id: 1,
         }));
 

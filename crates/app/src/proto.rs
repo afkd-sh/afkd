@@ -328,6 +328,13 @@ pub struct ServiceState {
     /// Whether the service's steps run in a sandbox (the card's confinement flag).
     #[serde(default)]
     pub confined: bool,
+    /// The in-flight fire's elapsed milliseconds at snapshot time, `0` when the service
+    /// is not firing. Lets a late-attaching client seed the fire's *real* start (rather
+    /// than the attach instant), so an already-running fire shows on the activity graph
+    /// from the moment `top` connects. `#[serde(default)]` so an older daemon's snapshot
+    /// (no field) still decodes to `0` (§3 forward-compat).
+    #[serde(default)]
+    pub busy_ms: u64,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -613,6 +620,7 @@ mod tests {
                     trigger_label: "interval 30s".into(),
                     trigger_detail: "interval · every 30s".into(),
                     confined: true,
+                    busy_ms: 0,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -620,6 +628,7 @@ mod tests {
                     trigger_label: "watch".into(),
                     trigger_detail: "watch · paths src".into(),
                     confined: false,
+                    busy_ms: 4200,
                 },
             ],
         });
@@ -634,27 +643,28 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`) — which a client seeds its dashboard from — cannot drift.
+        // `confined`/`busy_ms`) — which a client seeds its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
-                state: "armed".into(),
+                state: "busy".into(),
                 trigger_label: "interval 30s".into(),
                 trigger_detail: "interval · every 30s".into(),
                 confined: true,
+                busy_ms: 4200,
             }],
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true}]}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200}]}"#
         );
     }
 
     #[test]
     fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
-        // three seed fields this change added default (empty strings, `false`) — the
-        // additive `#[serde(default)]` forward-compat rule, missing-field direction.
+        // seed fields this change added default (empty strings, `false`, `busy_ms` `0`) —
+        // the additive `#[serde(default)]` forward-compat rule, missing-field direction.
         let line =
             r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}]}"#;
         assert_eq!(
@@ -666,6 +676,7 @@ mod tests {
                     trigger_label: String::new(),
                     trigger_detail: String::new(),
                     confined: false,
+                    busy_ms: 0,
                 }],
             })
         );

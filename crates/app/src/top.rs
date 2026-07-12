@@ -890,6 +890,18 @@ fn seed_from_snapshot(services: &[ServiceState], target: &Target) -> DashboardMo
                 CardModel::seed(svc.name.clone(), svc.trigger_label.clone(), svc.confined);
             card.trigger_detail = svc.trigger_detail.clone();
             card.badge = badge_from_state(&svc.state);
+            // Seed the in-flight marker for a fire already running at attach, back-dated to
+            // its real start (`started − busy_ms`) so the activity graph shows the ongoing
+            // fire from the moment `top` connects — not only fires that begin afterwards. An
+            // older daemon sends no `busy_ms`; fall back to the attach instant for a busy
+            // card so the graph still moves (it just cannot recover the pre-attach span).
+            if svc.busy_ms > 0 {
+                card.in_flight_since = started
+                    .checked_sub(Duration::from_millis(svc.busy_ms))
+                    .or(Some(started));
+            } else if matches!(card.badge, Badge::Busy) {
+                card.in_flight_since = Some(started);
+            }
             card
         })
         .collect();
@@ -1187,13 +1199,15 @@ mod tests {
                 trigger_label: "interval 30s".into(),
                 trigger_detail: "interval · every 30s".into(),
                 confined: true,
+                busy_ms: 0,
             },
             ServiceState {
                 name: "worker".into(),
-                state: "starting".into(),
+                state: "busy".into(),
                 trigger_label: "watch".into(),
                 trigger_detail: "watch · paths src".into(),
                 confined: false,
+                busy_ms: 5_000,
             },
         ];
         let model = seed_from_snapshot(&services, &Target::Uds("/tmp/afkd.sock".into()));
@@ -1208,11 +1222,22 @@ mod tests {
         assert_eq!(web.trigger_detail, "interval · every 30s");
         assert!(web.confined);
         assert_eq!(web.badge, Badge::Stopped);
+        // A non-firing card carries no in-flight marker.
+        assert_eq!(web.in_flight_since, None);
         let worker = &model.cards[1];
         assert_eq!(worker.name, "worker");
         assert_eq!(worker.trigger_detail, "watch · paths src");
         assert!(!worker.confined);
-        assert_eq!(worker.badge, Badge::Starting);
+        assert_eq!(worker.badge, Badge::Busy);
+        // The busy card's fire is back-dated ~5s so the graph shows it from attach — the
+        // marker sits at least `busy_ms` before the model's launch instant.
+        let elapsed = model
+            .started
+            .saturating_duration_since(worker.in_flight_since.expect("a busy card is in flight"));
+        assert!(
+            elapsed >= Duration::from_millis(5_000),
+            "the in-flight marker is back-dated by busy_ms, got {elapsed:?}"
+        );
     }
 
     #[test]
@@ -1431,6 +1456,7 @@ mod tests {
             trigger_label: "interval 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             confined: false,
+            busy_ms: 0,
         }];
         let ok = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -1556,6 +1582,7 @@ mod tests {
             trigger_label: "interval 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             confined: false,
+            busy_ms: 0,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
