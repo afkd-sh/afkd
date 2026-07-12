@@ -209,7 +209,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
-        Step::AfkdQuitAndRestart { .. } => "afkd_quit_and_restart",
+        Step::AfkdQuit { .. } => "afkd_quit",
         Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
@@ -271,7 +271,7 @@ fn collect_steps<'a>(
             | Step::CreateDir { .. }
             | Step::Sleep { .. }
             | Step::Break { .. }
-            | Step::AfkdQuitAndRestart { .. }
+            | Step::AfkdQuit { .. }
             | Step::AfkdLifecycle { .. }
             | Step::Fail { .. } => {}
         }

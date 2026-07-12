@@ -395,7 +395,7 @@ fn footer(
             n => format!("draining {n} services"),
         };
         // A restart-flavored drain (ADR-0049 §5, as revised) swaps the verb and nothing
-        // else: `afkd_quit_and_restart` is a nullary step any service can fire, so the TUI
+        // else: `afkd_quit` is a nullary step any service can fire, so the TUI
         // has no basis to say anything about binary versions.
         let verb = if model.is_restarting() {
             "Restarting"
@@ -1532,7 +1532,7 @@ mod tests {
         // ADR-0049 §5, as revised: a restart-flavored drain re-labels the same `Quitting`
         // surface and nothing more. The header reads `◓ Restarting`, and the footer is the
         // quit footer with the verb swapped — no prose about binary versions, because
-        // `afkd_quit_and_restart` is a nullary step any service can fire.
+        // `afkd_quit` is a nullary step any service can fire.
         let drain = |restart: bool| {
             let mut m = model();
             for event in [

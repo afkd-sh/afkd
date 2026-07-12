@@ -606,7 +606,7 @@ of steps.
 | `afkd_stop <self\|name>`       | drain, clean up, and park a service                   |
 | `afkd_restart <self\|name>`    | stop one service and re-arm it                        |
 | `afkd_trigger <self\|name>`    | force one run of a service, as `t` does               |
-| `afkd_quit_and_restart`        | re-exec **afkd itself** into the freshly-installed binary |
+| `afkd_quit`                    | drain **afkd itself** and exit 0; the process manager relaunches it |
 
 ### `run_cmd`
 
@@ -707,9 +707,9 @@ service running the step. `afkd_start`/`afkd_restart` complete when the service 
 *re-armed*, not when its `init` finished; `afkd_trigger` completes when the fire is
 *delivered*, not when the forced run ends.
 
-`afkd_quit_and_restart` is a **different step**. It takes no operand and re-execs
-the whole afkd process into the freshly-installed binary. Do not reach for
-`afkd_restart` expecting that.
+`afkd_quit` is a **different step**. It takes no operand and drains the whole afkd
+daemon, then exits 0; the process manager (`Restart=always`) relaunches it into the
+freshly-installed binary. Do not reach for `afkd_restart` expecting that.
 
 ```conf
 service watchdog {
@@ -731,7 +731,7 @@ service self_update {
   work_dir "/srv/afkd"
   trigger monthly { day last; at "03:00" }
   run {
-    if run_cmd "cargo install --path crates/cli" { afkd_quit_and_restart }
+    if run_cmd "cargo install --path crates/cli" { afkd_quit }
   }
 }
 ```
@@ -1082,8 +1082,8 @@ DSL.
 10. **`timeout` on a lifecycle verb with no wait to bound**, or `wait true` on the
     service running the step. Both are load errors. Remember `wait` already defaults
     to `true` for another service and to `false` for `self`.
-11. **Confusing `afkd_restart` with `afkd_quit_and_restart`.** The first restarts
-    one service; the second re-execs the whole daemon.
+11. **Confusing `afkd_restart` with `afkd_quit`.** The first restarts
+    one service; the second quits the whole daemon (the process manager relaunches it).
 12. **Reading a green `validate` as "it will run".** `validate` never touches the
     filesystem. Run `doctor` to learn whether the agent runtime and the sandbox
     backend are actually available; a missing `work_dir` neither command catches.

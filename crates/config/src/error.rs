@@ -692,11 +692,11 @@ pub enum ConfigError {
     /// (ADR-0052 §3). A parse-time fault: the operand is required, so the step's
     /// shape is not recognizable without it.
     ///
-    /// For `afkd_restart` the `suggestion` is `afkd_quit_and_restart` — the
+    /// For `afkd_restart` the `suggestion` is `afkd_quit` — the
     /// migration pointer ADR-0052 §2 mandates, since the old daemon-wide keyword is
     /// now this per-service verb and a bare `afkd_restart` is exactly what an
     /// un-migrated config writes. It is named directly rather than computed by
-    /// [`crate::suggest::nearest`] (the rename is nine edits, far past the
+    /// [`crate::suggest::nearest`] (the rename is far past the
     /// near-typo bound). The other three verbs carry no hint.
     #[error("`{step}` needs a `self` or service-name operand (line {line})")]
     MissingLifecycleOperand {
@@ -1288,10 +1288,10 @@ mod tests {
             ConfigError::MissingLifecycleOperand {
                 step: "afkd_restart",
                 line: 1,
-                suggestion: Some("afkd_quit_and_restart".into()),
+                suggestion: Some("afkd_quit".into()),
             }
             .suggestion(),
-            Some("afkd_quit_and_restart"),
+            Some("afkd_quit"),
         );
         assert_eq!(
             ConfigError::UnknownService {
@@ -1755,16 +1755,13 @@ mod tests {
         let bare_restart = ConfigError::MissingLifecycleOperand {
             step: "afkd_restart",
             line: 2,
-            suggestion: Some("afkd_quit_and_restart".into()),
+            suggestion: Some("afkd_quit".into()),
         };
         assert_eq!(
             bare_restart.card_message(),
             "`afkd_restart` has no service operand"
         );
-        assert_eq!(
-            bare_restart.fix_note(),
-            "did you mean `afkd_quit_and_restart`?"
-        );
+        assert_eq!(bare_restart.fix_note(), "did you mean `afkd_quit`?");
 
         let bare_stop = ConfigError::MissingLifecycleOperand {
             step: "afkd_stop",

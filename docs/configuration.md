@@ -796,7 +796,7 @@ sequence of steps. The complete set of step keywords:
 | `afkd_stop <self\|name>`      | drain, clean up, and park a running service                |
 | `afkd_restart <self\|name>`   | stop **one service** and re-arm it                         |
 | `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
-| `afkd_quit_and_restart`       | restart the **whole daemon** into the freshly-installed binary |
+| `afkd_quit`                   | drain the **whole daemon** and exit 0; the process manager relaunches it |
 
 Notes:
 
@@ -827,8 +827,8 @@ Notes:
 - The four **per-service** lifecycle verbs take a required operand: `self` (the
   service running the step) or the name of a defined `service`. `afkd_start` takes a
   name only — a `self` start is meaningless, and rejected at load, as is an operand
-  naming no service. Don't confuse them with **`afkd_quit_and_restart`**, which takes
-  no operand and restarts *afkd itself*.
+  naming no service. Don't confuse them with **`afkd_quit`**, which takes
+  no operand and quits *afkd itself* (the process manager relaunches it).
 - A `self` action **defers**: it is queued and runs once the current body has
   returned, so `afkd_stop self` finishes the run (through `cleanup`) and then parks
   the service. A parked service stays parked across a reload, until an `afkd_start`.

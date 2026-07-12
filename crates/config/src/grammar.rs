@@ -70,7 +70,7 @@ const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// `in_worktree` (ADR-0015 §3): a config still using `worktree` faults as an
 /// unknown step, earning an `in_worktree` "did you mean …?" hint. The `afkd_`
 /// prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): nullary
-/// `afkd_quit_and_restart` restarts *afkd*; the four operand-taking verbs each act
+/// `afkd_quit` quits *afkd*; the four operand-taking verbs each act
 /// on *one service*.
 const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
@@ -83,7 +83,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
     "break",
-    "afkd_quit_and_restart",
+    "afkd_quit",
     "afkd_start",
     "afkd_stop",
     "afkd_restart",
@@ -119,7 +119,11 @@ pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
 /// `worktree` → `in_worktree` (ADR-0015 §3) is deliberately **absent**: it
 /// landed long enough ago that no config still carries it, and an unbounded
 /// table would grow without end.
-const RENAMED_STEPS: &[(&str, &str)] = &[("file_exists", "is_file"), ("dir_exists", "is_dir")];
+const RENAMED_STEPS: &[(&str, &str)] = &[
+    ("file_exists", "is_file"),
+    ("dir_exists", "is_dir"),
+    ("afkd_quit_and_restart", "afkd_quit"),
+];
 
 /// The "did you mean …?" candidate for an unrecognized step `word`, from either
 /// the [`RENAMED_STEPS`] migration table or — failing that — the nearest
@@ -1663,12 +1667,11 @@ impl<'t> Productions<'t> {
             // a `break` escaping an enclosing `in_parallel` is rejected later
             // (`validate::reject_break_escaping_parallel`), never here.
             "break" => Ok(Step::Break { line }),
-            // `afkd_quit_and_restart` parses to `Step::AfkdQuitAndRestart` wherever
-            // it appears — a nullary keyword step like `break`, with no operand and
-            // no block (ADR-0049 §3, renamed by ADR-0052 §2). Any "only meaningful
-            // under a live supervisor" judgement is a validate/runtime concern, not
-            // a grammar one.
-            "afkd_quit_and_restart" => Ok(Step::AfkdQuitAndRestart { line }),
+            // `afkd_quit` parses to `Step::AfkdQuit` wherever it appears — a nullary
+            // keyword step like `break`, with no operand and no block (ADR-0049 §3,
+            // renamed by ADR-0052 §2). Any "only meaningful under a live supervisor"
+            // judgement is a validate/runtime concern, not a grammar one.
+            "afkd_quit" => Ok(Step::AfkdQuit { line }),
             // The four per-service lifecycle verbs (ADR-0052 §3), one shape:
             // `keyword <self|name> { wait <bool>; timeout <dur> }?`. Parse stays
             // purely structural — `afkd_start self`, an unknown service name, and a
@@ -2038,7 +2041,7 @@ impl<'t> Productions<'t> {
     ///
     /// A missing operand does **not** replay `expect_value`'s faults: ADR-0052 §2
     /// requires a bare `afkd_restart` — the un-migrated daemon step — to fault with a
-    /// hint pointing at `afkd_quit_and_restart`, and neither `UnexpectedTopLevel` nor
+    /// hint pointing at `afkd_quit`, and neither `UnexpectedTopLevel` nor
     /// `UnexpectedBrace` carries a suggestion. So absence raises the verb-specific
     /// [`ConfigError::MissingLifecycleOperand`] instead.
     ///
@@ -2058,10 +2061,10 @@ impl<'t> Productions<'t> {
                 step: action.keyword(),
                 line,
                 // The one migration pointer ADR-0052 §2 mandates. Named directly, not
-                // computed: `afkd_restart` → `afkd_quit_and_restart` is nine edits,
-                // far past `suggest::nearest`'s distance-2 near-typo bound.
+                // computed: `afkd_restart` → `afkd_quit` is far past `suggest::nearest`'s
+                // distance-2 near-typo bound.
                 suggestion: match action {
-                    LifecycleAction::Restart => Some("afkd_quit_and_restart".to_string()),
+                    LifecycleAction::Restart => Some("afkd_quit".to_string()),
                     _ => None,
                 },
             });
@@ -3422,7 +3425,11 @@ mod tests {
     /// outside `suggest::nearest`'s edit bound).
     #[test]
     fn removed_predicates_fault_as_unknown_steps_hinting_the_replacement() {
-        for (old, new) in [("file_exists", "is_file"), ("dir_exists", "is_dir")] {
+        for (old, new) in [
+            ("file_exists", "is_file"),
+            ("dir_exists", "is_dir"),
+            ("afkd_quit_and_restart", "afkd_quit"),
+        ] {
             match load(&format!(r#"workflow w {{ {old} "p" }}"#)).unwrap_err() {
                 ConfigError::UnknownStep {
                     word, suggestion, ..
@@ -6463,43 +6470,40 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert!(matches!(steps("break")[0], Step::Break { .. }));
     }
 
-    /// ADR-0049 §3 (renamed by ADR-0052 §2): `afkd_quit_and_restart` is a nullary
-    /// keyword step like `break` — it parses to `Step::AfkdQuitAndRestart` on its
+    /// ADR-0049 §3 (renamed by ADR-0052 §2): `afkd_quit` is a nullary
+    /// keyword step like `break` — it parses to `Step::AfkdQuit` on its
     /// own, and mid-body between two steps it needs no separator (it is value-less,
     /// so no missing-separator fault).
     #[test]
-    fn afkd_quit_and_restart_parses_as_a_nullary_step() {
-        assert!(matches!(
-            steps("afkd_quit_and_restart")[0],
-            Step::AfkdQuitAndRestart { .. }
-        ));
+    fn afkd_quit_parses_as_a_nullary_step() {
+        assert!(matches!(steps("afkd_quit")[0], Step::AfkdQuit { .. }));
 
-        let body = steps("run_cmd \"echo hi\"\nafkd_quit_and_restart\nbreak");
+        let body = steps("run_cmd \"echo hi\"\nafkd_quit\nbreak");
         assert!(
             matches!(
                 body.as_slice(),
                 [
                     Step::RunCmd { .. },
-                    Step::AfkdQuitAndRestart { .. },
+                    Step::AfkdQuit { .. },
                     Step::Break { .. }
                 ]
             ),
-            "afkd_quit_and_restart parses cleanly between two steps: {body:?}"
+            "afkd_quit parses cleanly between two steps: {body:?}"
         );
     }
 
     /// The keyword string is not compiler-checked: `ser_step` and the `parse_step`
-    /// arm are independent literals. `AfkdQuitAndRestart` is excluded from
+    /// arm are independent literals. `AfkdQuit` is excluded from
     /// `arb_step` (its parser-filled `line` would not survive the `line: 0`
     /// round-trip), so the `wellformed_configs_roundtrip` proptest never pins them
     /// against each other — this test does.
     #[test]
-    fn afkd_quit_and_restart_round_trips_through_the_serializer() {
+    fn afkd_quit_round_trips_through_the_serializer() {
         let mut out = String::new();
-        ser_step(&Step::AfkdQuitAndRestart { line: 0 }, &mut out);
-        assert_eq!(out, "afkd_quit_and_restart");
+        ser_step(&Step::AfkdQuit { line: 0 }, &mut out);
+        assert_eq!(out, "afkd_quit");
 
-        assert!(matches!(steps(&out)[0], Step::AfkdQuitAndRestart { .. }));
+        assert!(matches!(steps(&out)[0], Step::AfkdQuit { .. }));
     }
 
     // --- The per-service lifecycle verbs (ADR-0052 §3) ------------------------
@@ -6641,7 +6645,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     /// ADR-0052 §2: after the rename, keyword `afkd_restart` **is** the per-service
     /// verb and requires an operand, so an un-migrated daemon-wide `afkd_restart`
     /// faults as a missing operand carrying the migration pointer. (The hint is named
-    /// directly, not computed: nine edits is far past `suggest::nearest`'s bound.)
+    /// directly, not computed: it is far past `suggest::nearest`'s bound.)
     ///
     /// Replaces `afkd_restart_keyword_now_faults_as_an_unknown_step`, exactly as that
     /// test's doc comment foretold.
@@ -6652,7 +6656,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 step, suggestion, ..
             } => {
                 assert_eq!(step, "afkd_restart");
-                assert_eq!(suggestion.as_deref(), Some("afkd_quit_and_restart"));
+                assert_eq!(suggestion.as_deref(), Some("afkd_quit"));
             }
             other => panic!("expected a missing-operand fault, got {other:?}"),
         }
@@ -7013,11 +7017,11 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             Step::DeleteDir { path, .. } => out.push_str(&format!("delete_dir \"{}\"", esc(path))),
             Step::CreateDir { path, .. } => out.push_str(&format!("create_dir \"{}\"", esc(path))),
             Step::Break { .. } => out.push_str("break"),
-            // Like `Step::Fail`, `afkd_quit_and_restart` is excluded from `arb_step`
+            // Like `Step::Fail`, `afkd_quit` is excluded from `arb_step`
             // (its parser-filled `line` would not survive the `line: 0` round-trip),
             // so the proptest never reaches this arm; it is pinned instead by the
-            // dedicated `afkd_quit_and_restart_round_trips_through_the_serializer`.
-            Step::AfkdQuitAndRestart { .. } => out.push_str("afkd_quit_and_restart"),
+            // dedicated `afkd_quit_round_trips_through_the_serializer`.
+            Step::AfkdQuit { .. } => out.push_str("afkd_quit"),
             // Excluded from `arb_step` for two reasons: the parser-filled `line`
             // would not survive the `line: 0` round-trip, and a generated `Named`
             // operand would name no service, tripping the `UnknownService` check the

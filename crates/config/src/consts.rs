@@ -720,7 +720,7 @@ fn walk_step(
             subst_scalar(path, resolver, names, &at(def_line), errors);
             walk_settings(props, resolver, names, file, errors);
         }
-        Step::Break { .. } | Step::AfkdQuitAndRestart { .. } | Step::Sleep { .. } => {}
+        Step::Break { .. } | Step::AfkdQuit { .. } | Step::Sleep { .. } => {}
         Step::AfkdLifecycle { target, .. } => {
             // A `Named` operand is a definition-name reference (like `in_sandbox
             // NAME`), so `@CONST` substitutes here and `validate` — which runs after

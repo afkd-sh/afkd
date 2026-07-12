@@ -57,10 +57,10 @@
 //!   gate resolves `RestartSelected` on a `Stopping` card to `None` (`can_stop()` excludes
 //!   `Stopping`), so `r`-on-`Stopping` never reaches the wire. The daemon-side restart-gate
 //!   this asserted is unreachable through `top`; it is covered by supervisor-level tests.
-//! - `interactive_afkd_quit_and_restart_re_execs_the_installed_binary` — the re-exec seam
-//!   runs on the `q`-drain path the client lacks; firing the step over the wire would re-exec
-//!   the **daemon**, a headless concern already covered by the sentinel-observing restart
-//!   e2e, not a dashboard-render assertion.
+//! - `interactive_afkd_quit_drains_the_daemon` — the drain runs on the `q`-drain path the
+//!   client lacks; firing the step over the wire would quit the **daemon**, a headless
+//!   concern already covered by the sentinel-observing self-quit e2e, not a dashboard-render
+//!   assertion.
 //! - `interactive_refused_config_shows_the_refusal_and_quits_failure` — a `FirstBuild::
 //!   Refused` config never binds a socket, so there is no daemon to attach to; `afkd top`
 //!   would hit the already-covered no-daemon exit-1 path ([`top_with_no_daemon_exits_one_

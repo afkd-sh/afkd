@@ -324,7 +324,7 @@ impl StripSpans for Step {
             Step::DeleteDir { path: _, props } => props.strip_spans(),
             Step::CreateDir { path: _, props } => props.strip_spans(),
             Step::Break { line } => *line = 0,
-            Step::AfkdQuitAndRestart { line } => *line = 0,
+            Step::AfkdQuit { line } => *line = 0,
             Step::AfkdLifecycle {
                 action: _,
                 target,
@@ -457,7 +457,7 @@ mod tests {
             delete_file "/tmp/x" { force true }
             delete_dir "/tmp/y" { recurse true }
             is_dir "/tmp"
-            afkd_quit_and_restart
+            afkd_quit
           }
         }
     "#;
@@ -560,7 +560,7 @@ mod tests {
     }
 
     /// The nested-body span carriers — `Step::Fail`'s `line`/`file`,
-    /// `Step::AfkdQuitAndRestart`, `Step::AfkdLifecycle`, and the guard's boxed step —
+    /// `Step::AfkdQuit`, `Step::AfkdLifecycle`, and the guard's boxed step —
     /// are reached through the recursion, not just the top level.
     #[test]
     fn nested_step_spans_are_reached() {
@@ -592,7 +592,7 @@ mod tests {
         assert!(matches!(run[2], Step::AfkdLifecycle { line: 0, .. }));
 
         let cleanup = &cfg.services[0].cleanup;
-        assert!(matches!(cleanup[3], Step::AfkdQuitAndRestart { line: 0 }));
+        assert!(matches!(cleanup[3], Step::AfkdQuit { line: 0 }));
     }
 
     /// A guard's boxed command step is reached through the recursion: its prop bag's

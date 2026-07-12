@@ -2646,7 +2646,7 @@ mod alphabet {
                 line: _,
                 file: _,
             } => "fail", // not semantic: control flow only
-            Step::AfkdQuitAndRestart { line: _ } => "afkd_quit_and_restart", // not semantic: daemon control
+            Step::AfkdQuit { line: _ } => "afkd_quit",     // not semantic: daemon control
             // The four `afkd_start`/`afkd_stop`/`afkd_restart`/`afkd_trigger` verbs are one
             // variant. Its `target` names a *service*, which is not a shared resource an
             // effective def closes over.
@@ -2709,7 +2709,7 @@ mod alphabet {
                 | Step::DeleteDir { path: _, props: _ }
                 | Step::CreateDir { path: _, props: _ }
                 | Step::Break { line: _ }
-                | Step::AfkdQuitAndRestart { line: _ }
+                | Step::AfkdQuit { line: _ }
                 | Step::AfkdLifecycle {
                     action: _,
                     target: _,
@@ -3700,7 +3700,7 @@ mod props {
     /// strategy never draws, and a variant the generator emits without listing it.
     ///
     /// The ten `Step` variants deliberately **left out** are `PathExists`, `IsDir`,
-    /// `DeleteFile`, `DeleteDir`, `CreateDir`, `Break`, `AfkdQuitAndRestart`,
+    /// `DeleteFile`, `DeleteDir`, `CreateDir`, `Break`, `AfkdQuit`,
     /// `AfkdLifecycle`, `Sleep` and `Fail`: each neither names a shared resource nor carries
     /// a body, so it can neither widen nor narrow a service's reaching set (see the
     /// exclusion rule in [`super::alphabet`]).

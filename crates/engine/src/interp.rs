@@ -154,7 +154,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::DeleteDir { .. } => "delete_dir",
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
-        Step::AfkdQuitAndRestart { .. } => "afkd_quit_and_restart",
+        Step::AfkdQuit { .. } => "afkd_quit",
         Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
@@ -779,13 +779,14 @@ impl<'a> Interpreter<'a> {
                 }
             }
             Step::Break { .. } => Flow::of(Signal::Break),
-            Step::AfkdQuitAndRestart { .. } => {
-                // Raise daemon-wide restart intent and return immediately
-                // (ADR-0049 §4). The step must NOT drain-and-exec inline: its own
+            Step::AfkdQuit { .. } => {
+                // Raise daemon-wide quit intent and return immediately
+                // (ADR-0049 §4). The step must NOT drain-and-exit inline: its own
                 // service is a member of the drain set, so blocking on the drain
-                // would wait for itself — a self-deadlock. It only breadcrumbs;
-                // the interactive drive loop folds the observer event onto the
-                // same interrupt/StopToken path `q` uses.
+                // would wait for itself — a self-deadlock. It only breadcrumbs; the
+                // drive loop folds the observer event onto the same interrupt/StopToken
+                // path `q` uses. The daemon drains and exits 0; the process manager
+                // (`Restart=always`) relaunches it into the freshly-installed binary.
                 ctx.report.restart_requested();
                 Flow::proceed()
             }
@@ -2292,8 +2293,8 @@ mod tests {
     }
 
     #[test]
-    fn afkd_quit_and_restart_raises_intent_and_proceeds_without_blocking() {
-        // ADR-0049 §4: `afkd_quit_and_restart` breadcrumbs restart intent (via the
+    fn afkd_quit_raises_intent_and_proceeds_without_blocking() {
+        // ADR-0049 §4: `afkd_quit` breadcrumbs quit intent (via the
         // observer) and returns `Proceed` immediately — it must NOT block on a
         // drain (its own service is in the drain set), so the sequence continues.
         use crate::report::ReportHandle;
@@ -2305,7 +2306,7 @@ mod tests {
         let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
         let signal = p.interp().run(
             &[
-                Step::AfkdQuitAndRestart { line: 0 },
+                Step::AfkdQuit { line: 0 },
                 Step::RunCmd {
                     cmd: "after".into(),
                     timeout: None,

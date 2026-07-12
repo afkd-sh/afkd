@@ -229,17 +229,18 @@ pub enum Step {
         /// Source line of the `break` keyword (for the §5 diagnostic only).
         line: usize,
     },
-    /// Restart the whole afkd daemon into the freshly-installed binary
-    /// (ADR-0049 §3, renamed by ADR-0052 §2). A **nullary keyword step**
-    /// modelled on [`Step::Break`]: `afkd_quit_and_restart` parses to this with
-    /// no operands and no block. It is daemon-wide (unlike the per-service
-    /// `RestartSelected` control or the `r` reload key) and unconditional — it
-    /// always raises restart intent.
+    /// Quit the whole afkd daemon: drain every service and exit 0
+    /// (ADR-0049 §3, renamed by ADR-0052 §2, semantics amended). A **nullary
+    /// keyword step** modelled on [`Step::Break`]: `afkd_quit` parses to this
+    /// with no operands and no block. It is daemon-wide (unlike the per-service
+    /// `RestartSelected` control or the `r` reload key) and unconditional. The
+    /// daemon drains and exits cleanly; the process manager (`Restart=always`)
+    /// is what relaunches it into the freshly-installed binary.
     ///
     /// `line` is carried purely for the codebase's per-construct line idiom
     /// (like `Break`); it plays no part in execution.
-    AfkdQuitAndRestart {
-        /// Source line of the `afkd_quit_and_restart` keyword (unused at execution).
+    AfkdQuit {
+        /// Source line of the `afkd_quit` keyword (unused at execution).
         line: usize,
     },
     /// Drive **one service's** lifecycle from a running body (ADR-0052 §3):
@@ -249,7 +250,7 @@ pub enum Step {
     /// One variant carrying an [`action`](LifecycleAction) — not four near-duplicate
     /// variants: the four verbs share grammar, validation, and dispatch, and differ
     /// only in the `ServiceControl` the engine emits (§5). Not to be confused with
-    /// the nullary, daemon-wide [`Step::AfkdQuitAndRestart`] (§2).
+    /// the nullary, daemon-wide [`Step::AfkdQuit`] (§2).
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`

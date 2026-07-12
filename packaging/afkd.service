@@ -20,9 +20,10 @@ EnvironmentFile=-/etc/afkd/afkd.env
 ExecStart=/usr/local/bin/afkd --log-format json
 ExecReload=/bin/kill -HUP $MAINPID
 
-# Exit 75 is a clean restart request; respawn it, back off real crashes.
-Restart=on-failure
-RestartForceExitStatus=75
+# Relaunch on a clean exit (the `afkd_quit` self-update drains and exits 0) and on
+# a crash, but never after an explicit `systemctl stop` (systemd does not restart an
+# explicitly-stopped unit).
+Restart=always
 RestartSec=2
 
 # SIGTERM drains in-flight agents; raise if yours run long.

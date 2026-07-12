@@ -46,27 +46,6 @@ fn main() -> ExitCode {
             Outcome::Failure
         }
     };
-    // ADR-0049 §6: the `afkd_quit_and_restart` step drained the supervisor and asked to re-exec
-    // into the freshly-installed binary on the same TTY, so `execve` the install path with the
-    // stashed argv: same PID/fds/controlling-TTY, so the new image comes up attached to the same
-    // terminal with no re-attach handshake. `exec` returns only on failure (bad path / `ENOEXEC`
-    // / …), which we log and exit nonzero. This in-place re-exec is the self-update path for a
-    // TTY-attached run; the headless daemon instead exits `RESTART_EXIT_CODE` for its process
-    // manager to relaunch, so `Outcome::Restart` is currently unreached at runtime but stays
-    // wired for a future ADR-0049 (self-update) revival.
-    if let Outcome::Restart { exe, argv } = &outcome {
-        use std::os::unix::process::CommandExt;
-        let mut cmd = std::process::Command::new(exe);
-        // Preserve the original `argv[0]` so the new image comes up with the same
-        // invocation. An empty argv never happens for a real process, but guard it: fall
-        // back to no `arg0`/args rather than indexing out of bounds.
-        if let Some((arg0, rest)) = argv.split_first() {
-            cmd.arg0(arg0).args(rest);
-        }
-        let err = cmd.exec();
-        eprintln!("afkd: restart failed to exec {}: {err}", exe.display());
-        return ExitCode::from(1);
-    }
     ExitCode::from(outcome.exit_code())
 }
 
@@ -304,7 +283,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome
             // plain-console form prints the `[name]`-prefixed service plan first; JSON
             // suppresses it (the stream must be pure JSON). Then hand off: a first
             // SIGINT/SIGTERM drains gracefully -> Success; a second forces -> exit 130;
-            // a SIGHUP reloads the config; `afkd_quit_and_restart` exits the restart code.
+            // a SIGHUP reloads the config; `afkd_quit` drains and exits 0.
             if matches!(format, afkd_app::LogFormat::Console) {
                 render::service_plan(&services);
             }

@@ -88,14 +88,14 @@ pub trait Reporter: Send + Sync {
     /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
     fn service_crashed(&self, service: &str, reason: &str);
 
-    /// The `afkd_quit_and_restart` step ran and raised **daemon-wide** restart intent
-    /// (ADR-0049 §4): the interactive front-end folds this onto the same
-    /// interrupt/`StopToken` drain `q` uses and re-execs into the freshly-installed
-    /// binary after the drain. `service` is the service whose body ran the step,
-    /// carried only for the bound-name idiom; the intent is process-wide, not
-    /// per-service. Defaulted to a no-op so every existing `Reporter` (and
-    /// test-double) keeps compiling untouched — only the interactive
-    /// `ChannelReporter` overrides it.
+    /// The `afkd_quit` step ran and raised **daemon-wide** quit intent
+    /// (ADR-0049 §4): the drive loop folds this onto the same interrupt/`StopToken`
+    /// drain `q` uses. The daemon drains and exits 0; the process manager
+    /// (`Restart=always`) relaunches it into the freshly-installed binary.
+    /// `service` is the service whose body ran the step, carried only for the
+    /// bound-name idiom; the intent is process-wide, not per-service. Defaulted to
+    /// a no-op so every existing `Reporter` (and test-double) keeps compiling
+    /// untouched — only the observing `ChannelReporter` overrides it.
     fn restart_requested(&self, service: &str) {
         let _ = service;
     }

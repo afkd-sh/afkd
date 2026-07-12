@@ -299,10 +299,9 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 [PATH]` and `afkd doctor [PATH]` check a config offline. When `PATH` is omitted, afkd uses
 `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
 
-**Exit codes:** `0` success · `1` failure (config, bootstrap, or runtime) ·
-`2` usage error · `3` host not ready (`doctor`) · `75` clean restart requested
-(`afkd_quit_and_restart` drained; `EX_TEMPFAIL`, bring it back up) ·
-`130` forced shutdown.
+**Exit codes:** `0` success (a clean drain, including an `afkd_quit` self-update —
+the process manager relaunches it) · `1` failure (config, bootstrap, or runtime) ·
+`2` usage error · `3` host not ready (`doctor`) · `130` forced shutdown.
 
 ### Run on a server
 

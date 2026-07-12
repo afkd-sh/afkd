@@ -37,7 +37,7 @@ Two kinds of example live here:
 | [`17-github-workflow.conf`](gallery/17-github-workflow.conf) | A `github` issue trigger + `github_pr_review`, running a workflow per issue and acting on review feedback via the bundled `github` skill. |
 | [`18-gitlab-workflow.conf`](gallery/18-gitlab-workflow.conf) | A `gitlab` issue trigger + `gitlab_mr_review`, running a workflow per issue and acting on review notes via the bundled `gitlab` skill. |
 | [`19-monthly-report.conf`](gallery/19-monthly-report.conf) | `trigger monthly { day … ; at … ; timezone … }` — fire on given day(s)-of-month, including the `last` day. |
-| [`20-self-update.conf`](gallery/20-self-update.conf) | `afkd_quit_and_restart` — pull, re-install, and restart the whole daemon into the freshly-built binary. |
+| [`20-self-update.conf`](gallery/20-self-update.conf) | `afkd_quit` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly-built binary. |
 | [`21-webhook-doorbell.conf`](gallery/21-webhook-doorbell.conf) | `trigger webhook { id ; listen }` — fire on an authenticated inbound HTTP request (a capability-URL doorbell). |
 | [`22-on-demand.conf`](gallery/22-on-demand.conf) | `trigger none` — a service with no schedule that fires only on the operator's `[t]` key. |
 | [`23-service-control.conf`](gallery/23-service-control.conf) | `afkd_stop` / `afkd_start` / `afkd_restart` / `afkd_trigger` — one service orchestrating others by name. |

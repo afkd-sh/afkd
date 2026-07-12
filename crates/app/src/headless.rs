@@ -17,15 +17,15 @@
 //!   set, and apply — add new services, drop removed ones, and drain-and-re-arm
 //!   changed running services onto their new recipe.
 //!
-//! The `afkd_quit_and_restart` step (ADR-0049) drains and exits with
-//! [`RESTART_EXIT_CODE`](crate::RESTART_EXIT_CODE) here rather than re-execing in
-//! place: headless has no terminal to hand back to, and leaving the re-launch to
-//! the process manager (systemd `Restart=on-failure`) is the more robust story.
+//! The `afkd_quit` step (ADR-0049) drains the supervisor and exits 0 here — the
+//! same clean-shutdown path a `systemctl stop` takes. The re-launch is left to the
+//! process manager (systemd `Restart=always`), which relaunches on a clean exit
+//! into the freshly-installed binary but leaves an explicit `systemctl stop`
+//! stopped.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -64,7 +64,8 @@ enum Wake {
 /// sink → the console `StdioSink`), runs it on a background thread, and blocks on
 /// the wake loop until it drains. A first SIGINT/SIGTERM drains gracefully
 /// (`Outcome::Success`); a second forces (`Outcome::Interrupted`, exit 130); the
-/// `afkd_quit_and_restart` step exits [`RESTART_EXIT_CODE`](crate::RESTART_EXIT_CODE).
+/// `afkd_quit` step drains and exits 0 (`Outcome::Success`) — the process manager
+/// owns relaunch.
 pub fn run_headless(
     config: Config,
     config_path: &Path,
@@ -123,7 +124,7 @@ pub fn run_headless(
     }
 
     // The headless reporter tracks the running set (for reload reconciliation) and
-    // latches the `afkd_quit_and_restart` request, raising the inbox to drain.
+    // raises the inbox to drain on an `afkd_quit` request.
     let reporter = Arc::new(HeadlessReporter::new(Arc::clone(&inbox)));
 
     // The control seam (ADR-0026): the supervisor owns the receiver; the app (and the
@@ -313,15 +314,11 @@ pub fn run_headless(
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
 
-    // The `afkd_quit_and_restart` step (ADR-0049) drained the supervisor and asked to
-    // restart. Headless does NOT re-exec in place (no TTY to reattach); it exits with a
-    // dedicated code the process manager re-launches on. Otherwise map the drain to its
-    // normal graceful/forced outcome.
-    if reporter.restart_requested() {
-        Ok(Outcome::RestartExit)
-    } else {
-        Ok(outcome_of(shutdown, None))
-    }
+    // Whether the drain was raised by `afkd_quit` (ADR-0049), a SIGINT/SIGTERM, or a
+    // `systemctl stop`, it maps through the same graceful/forced outcome: `afkd_quit`
+    // exits 0 (Graceful → Success), and the process manager (`Restart=always`) owns
+    // the relaunch into the freshly-installed binary.
+    Ok(outcome_of(shutdown))
 }
 
 /// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
@@ -517,7 +514,7 @@ fn trigger_detail(service: &Service) -> String {
 /// A counting interrupt inbox the headless run raises and the supervisor drains on:
 /// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
 /// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM and from
-/// the `afkd_quit_and_restart` latch alike. One shutdown mechanism, not several.
+/// an `afkd_quit` request alike. One shutdown mechanism, not several.
 struct InterruptInbox {
     pending: Mutex<usize>,
     woken: Condvar,
@@ -558,10 +555,12 @@ impl SignalSource for InterruptInbox {
 /// state the run loop needs:
 ///
 /// - the **running set** — updated from arm / pause / crash events — so a SIGHUP
-///   reload can reconcile the new config against what is actually running; and
-/// - the **restart latch** — set by `afkd_quit_and_restart` (ADR-0049), which also
-///   raises the interrupt inbox so the supervisor drains, after which the run loop
-///   maps the latch to [`Outcome::RestartExit`].
+///   reload can reconcile the new config against what is actually running.
+///
+/// The `afkd_quit` step (ADR-0049) simply raises the interrupt inbox so the
+/// supervisor drains; the run loop then maps the graceful drain to
+/// [`Outcome::Success`] like any clean shutdown, and the process manager owns the
+/// relaunch. No dedicated latch or exit code.
 ///
 /// It also owns the deferred **re-arm on stop** map: a reload registers a service's
 /// new recipe here and stops it; when the stop completes (`service_paused(true)`)
@@ -572,9 +571,7 @@ struct HeadlessReporter {
     running: Mutex<HashSet<String>>,
     /// Services a reload asked to re-arm onto a new recipe once their stop completes.
     pending_rearm: Mutex<HashMap<String, Box<SupervisedService>>>,
-    /// Whether `afkd_quit_and_restart` ran (ADR-0049) — the run loop reads it after drain.
-    restart: AtomicBool,
-    /// The interrupt inbox the restart request raises to begin the drain.
+    /// The interrupt inbox an `afkd_quit` request raises to begin the drain.
     inbox: Arc<InterruptInbox>,
     /// The control sender, set once the supervisor is built, so a deferred re-arm can
     /// reach it. `OnceLock` because the reporter is constructed before the sender exists.
@@ -590,7 +587,6 @@ impl HeadlessReporter {
         Self {
             running: Mutex::new(HashSet::new()),
             pending_rearm: Mutex::new(HashMap::new()),
-            restart: AtomicBool::new(false),
             inbox,
             control: OnceLock::new(),
             status: OnceLock::new(),
@@ -627,11 +623,6 @@ impl HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(name.to_string(), recipe);
-    }
-
-    /// Whether `afkd_quit_and_restart` ran during this run.
-    fn restart_requested(&self) -> bool {
-        self.restart.load(Ordering::Acquire)
     }
 }
 
@@ -737,9 +728,9 @@ impl Reporter for HeadlessReporter {
     }
 
     fn restart_requested(&self, _service: &str) {
-        // Latch the request and raise the inbox so the supervisor drains; the run loop
-        // maps the latch to `Outcome::RestartExit` after the drain (ADR-0049, headless).
-        self.restart.store(true, Ordering::Release);
+        // Raise the inbox so the supervisor drains; the run loop maps the graceful drain
+        // to `Outcome::Success` (exit 0) and the process manager relaunches us (ADR-0049,
+        // headless).
         self.inbox.raise();
     }
 }

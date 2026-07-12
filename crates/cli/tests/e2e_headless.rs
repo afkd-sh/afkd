@@ -11,10 +11,6 @@ use std::time::Duration;
 
 use common::*;
 
-/// The restart-request exit code the headless `afkd_quit_and_restart` maps to
-/// (ADR-0049) — kept in sync with `afkd_app::RESTART_EXIT_CODE`.
-const RESTART_EXIT_CODE: i32 = 75;
-
 /// A guarded interval service named `name` that touches `<name>.marker` exactly once.
 fn guarded_service(name: &str) -> String {
     format!(
@@ -476,17 +472,18 @@ fn a_headless_daemon_fans_log_lines_to_afkd_top() {
 }
 
 #[test]
-fn afkd_quit_and_restart_exits_the_restart_code_headless() {
-    // The `afkd_quit_and_restart` step (ADR-0049) on the headless path drains and exits
-    // the dedicated restart code (75) — it does NOT re-exec in place; the process manager
-    // owns the re-launch. No signal is needed: the step itself ends the run.
+fn afkd_quit_drains_and_exits_zero() {
+    // The `afkd_quit` step (ADR-0049) on the headless path drains the supervisor and
+    // exits 0 — the same clean-shutdown path a `systemctl stop` takes; the process
+    // manager (`Restart=always`) owns the re-launch. No signal is needed: the step
+    // itself ends the run.
     let dir = dir_with_config(
         r#"service r {
              trigger interval { every 100ms }
              on_trigger {
                if run_cmd "test ! -f fired.marker" {
                  run_cmd "touch fired.marker"
-                 afkd_quit_and_restart
+                 afkd_quit
                }
              }
            }"#,
@@ -495,8 +492,8 @@ fn afkd_quit_and_restart_exits_the_restart_code_headless() {
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
-        Some(RESTART_EXIT_CODE),
-        "afkd_quit_and_restart drains then exits the restart code; stderr=\n{}",
+        Some(0),
+        "afkd_quit drains then exits 0; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
