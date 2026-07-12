@@ -92,6 +92,8 @@ pub use status::{now_ms, render_status, StatusHandle, StatusReport};
 mod claims;
 pub use claims::{set_claim_journal, FileClaimJournal};
 
+mod host;
+
 pub mod proto;
 
 pub use afkd_config;
@@ -2285,6 +2287,12 @@ pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
 /// The per-home claim-journal path, `~/.afkd/afkd.claims.json` (ADR-0059).
 pub fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
+}
+
+/// The per-home control-socket path, `~/.afkd/afkd.sock` (ADR-0060 §4). `pub` so the
+/// `afkd top` client card can resolve the same default local endpoint the daemon binds.
+pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
+    Ok(paths::afkd_home_dir()?.join(paths::SOCKET_FILENAME))
 }
 
 /// Repo-wide proptest sample count: every `proptest!` block in this crate draws this

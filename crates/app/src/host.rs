@@ -1,0 +1,928 @@
+//! The daemon-side control socket for the `afkd top` client/server split
+//! (ADR-0060 §4): a per-home unix-domain listener a running daemon **always**
+//! hosts, a **broadcasting** [`Reporter`] that fans each engine event out to every
+//! attached client, and a **command mux** that funnels every client's inbound
+//! commands into the single control receiver the supervisor selects on.
+//!
+//! This is the **backend** half of the split — it lives in the app layer, on top of
+//! the pure part-B codec ([`crate::proto`]), so `afkd-engine` stays serializer-free
+//! (ADR-0059). It speaks the two seams the engine already exposes as-is: the
+//! read-only [`Reporter`](afkd_engine::report::Reporter) outbound, and the
+//! write-side [`ServiceControl`](afkd_engine::control::ServiceControl) inbound.
+//!
+//! **UDS-only, no auth.** The listener binds `~/.afkd/afkd.sock` `0600`
+//! and trusts the per-home dir + socket perms as the authority (§6 "the local UDS
+//! does not need the password"), so a `Hello` is welcomed with `auth: none` and its
+//! carried password is ignored. TCP `bind`, the constant-time password check, the
+//! `bind`/`top` afkd.conf blocks, and the `afkd top` CLI route are later changes.
+//!
+//! ## Attach is atomic w.r.t. events
+//!
+//! A **single** mutex covers both the client list and the coarse per-service state
+//! map ([`Inner`]). An event (update the state + broadcast) and an attach (build the
+//! seed snapshot from the states + register the client) can never interleave, so a
+//! newly-attached client's snapshot reflects every event up to its registration and
+//! it then receives every event after — no gap, no duplicate. `try_send` under the
+//! lock is non-blocking, so no socket I/O ever happens while it is held.
+//!
+//! ## Best-effort per client
+//!
+//! Each client has a dedicated writer thread draining a bounded
+//! [`sync_channel`](std::sync::mpsc::sync_channel); the broadcaster `try_send`s and
+//! **prunes** any client whose queue is full or gone. A slow or dead client is
+//! dropped, never back-pressures the supervisor hot path (the fire-and-forget
+//! [`Reporter`] contract: methods must not block or fault).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use afkd_engine::control::{ControlSender, ServiceControl};
+use afkd_engine::report::Reporter;
+
+use crate::proto::{
+    self, Auth, Command, Event, Frame, Handshake, Meta, ServiceState, PROTO_VERSION,
+};
+
+/// How long the accept loop parks between stop checks, so a flipped shutdown flag is
+/// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// The bound depth of each client's outbound queue. A client that falls this far
+/// behind is pruned on the next broadcast rather than buffered unboundedly — the
+/// ADR's stated posture (a slow client is dropped, never trades the supervisor's
+/// memory for a laggard). Reconnect is the client card's story.
+const CLIENT_QUEUE: usize = 1024;
+
+/// One attached client: its stable id (for pruning by identity on disconnect) and the
+/// sender onto its writer thread's queue. Lines are **pre-framed** (`\n`-terminated).
+struct Client {
+    /// A monotonic id assigned at registration, used to prune this client on EOF.
+    id: u64,
+    /// The bounded queue its dedicated writer thread drains to the socket.
+    tx: SyncSender<String>,
+}
+
+/// The shared registry: the attached clients plus the coarse per-service state the
+/// seed snapshot is built from. One lock covers both so attach is atomic w.r.t. an
+/// event (see the module docs).
+struct Inner {
+    /// The currently-attached clients, in attach order.
+    clients: Vec<Client>,
+    /// Each service's coarse state as an opaque codec label, folded from the events
+    /// the host already sees. Seeded at `stopped` for each config service.
+    states: BTreeMap<String, String>,
+    /// The next client id to hand out (monotonic; never reused).
+    next_id: u64,
+}
+
+/// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
+/// thread's per-connection handlers, and the [`BroadcastReporter`].
+type Shared = Arc<Mutex<Inner>>;
+
+/// The per-home control-socket host (ADR-0060 §4): the bound listener, its accept
+/// loop, and the shared client/state registry. Constructed only inside the run
+/// wiring, so the hermetic `validate`/`doctor` build never binds a socket.
+pub struct SocketHost {
+    /// The client + state registry the accept handlers and the broadcaster share.
+    shared: Shared,
+    /// Flipped on drop to wind the accept loop down.
+    stop: Arc<AtomicBool>,
+    /// The accept thread, joined on drop.
+    handle: Mutex<Option<JoinHandle<()>>>,
+    /// The bound socket path, unlinked on clean shutdown.
+    socket_path: PathBuf,
+}
+
+impl SocketHost {
+    /// Bind the control socket at `socket_path` and start accepting clients, seeding
+    /// each name in `seed` at the `stopped` coarse state. Client commands are funneled
+    /// into `control`.
+    ///
+    /// Creates the parent dir, unlinks any stale socket first (the same rebind
+    /// discipline the run-lock uses — safe because `run_headless` already holds the
+    /// per-home run-lock, so no live daemon owns it), binds, and `chmod`s the socket
+    /// `0600` (local trust is the authority, §6). The accept loop runs on its own
+    /// thread; per-connection handlers are spawned detached.
+    pub fn start(
+        socket_path: &Path,
+        control: ControlSender,
+        seed: &[String],
+    ) -> io::Result<SocketHost> {
+        if let Some(parent) = socket_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Stale-rebind: a crashed daemon leaves its socket behind; bind cannot reuse a
+        // path, so unlink it first (best-effort — a missing path is fine).
+        let _ = fs::remove_file(socket_path);
+        let listener = UnixListener::bind(socket_path)?;
+        fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+
+        let states = seed
+            .iter()
+            .map(|name| (name.clone(), "stopped".to_string()))
+            .collect();
+        let shared: Shared = Arc::new(Mutex::new(Inner {
+            clients: Vec::new(),
+            states,
+            next_id: 0,
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let handle = {
+            let shared = Arc::clone(&shared);
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new()
+                .name("afkd-host".into())
+                .spawn(move || accept_loop(listener, &shared, &control, &stop))
+                .ok()
+        };
+
+        Ok(SocketHost {
+            shared,
+            stop,
+            handle: Mutex::new(handle),
+            socket_path: socket_path.to_path_buf(),
+        })
+    }
+
+    /// Wrap `inner` in a [`BroadcastReporter`] over this host's registry: it forwards
+    /// every event to `inner` (so the daemon's `HeadlessReporter` — status file,
+    /// running set, restart latch — keeps working) and fans it out to every attached
+    /// client. This is the one `Reporter` the run wires to **both** `build_first` and
+    /// the supervisor, so trigger-origin diagnostics and fire/lifecycle events alike
+    /// reach clients.
+    pub fn reporter(&self, inner: Arc<dyn Reporter>) -> Arc<dyn Reporter> {
+        Arc::new(BroadcastReporter {
+            inner,
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    /// The number of currently-attached clients (test observability).
+    #[cfg(test)]
+    fn client_count(&self) -> usize {
+        lock(&self.shared).clients.len()
+    }
+}
+
+impl Drop for SocketHost {
+    /// Wind the accept loop down, join it, and unlink the socket (clean-shutdown
+    /// removal, §4). Per-connection handlers are detached and die on client EOF /
+    /// process exit.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = lock(&self.handle).take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
+/// The broadcasting [`Reporter`] (§4 fan-out): each call forwards to the daemon's base
+/// reporter, then folds the coarse per-service state and broadcasts the framed
+/// [`Frame::Event`] line to every attached client — pruning any whose queue is full or
+/// gone (best-effort, never blocking).
+struct BroadcastReporter {
+    /// The daemon's base reporter (the `HeadlessReporter`), forwarded to untouched.
+    inner: Arc<dyn Reporter>,
+    /// The shared client + state registry.
+    shared: Shared,
+}
+
+impl BroadcastReporter {
+    /// Frame `event` as a JSONL line, then under the one lock apply the optional coarse
+    /// state update for `service` and broadcast to every client, pruning on a failed
+    /// `try_send`. The line is built **before** the lock; only the non-blocking
+    /// state-insert + `try_send` fan-out happen while it is held.
+    fn emit(&self, service: &str, state: Option<&str>, event: Event) {
+        let line = format!("{}\n", proto::to_line(&Frame::Event(event)));
+        let mut inner = lock(&self.shared);
+        if let Some(state) = state {
+            inner.states.insert(service.to_string(), state.to_string());
+        }
+        // Prune-on-failure: a full or disconnected client is dropped (best-effort).
+        inner
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+}
+
+impl Reporter for BroadcastReporter {
+    fn service_armed(&self, service: &str) {
+        self.inner.service_armed(service);
+        self.emit(
+            service,
+            Some("armed"),
+            Event::ServiceArmed {
+                service: service.to_string(),
+            },
+        );
+    }
+
+    fn service_paused(&self, service: &str, paused: bool) {
+        self.inner.service_paused(service, paused);
+        let state = if paused { "stopped" } else { "armed" };
+        self.emit(
+            service,
+            Some(state),
+            Event::ServicePaused {
+                service: service.to_string(),
+                paused,
+            },
+        );
+    }
+
+    fn service_stopping(&self, service: &str) {
+        self.inner.service_stopping(service);
+        self.emit(
+            service,
+            Some("stopping"),
+            Event::ServiceStopping {
+                service: service.to_string(),
+            },
+        );
+    }
+
+    fn fire_started(&self, service: &str) {
+        self.inner.fire_started(service);
+        self.emit(
+            service,
+            Some("busy"),
+            Event::FireStarted {
+                service: service.to_string(),
+            },
+        );
+    }
+
+    fn step_entered(&self, service: &str, breadcrumb: &str) {
+        self.inner.step_entered(service, breadcrumb);
+        // A step within a fire does not move the coarse state (it stays `busy`).
+        self.emit(
+            service,
+            None,
+            Event::StepEntered {
+                service: service.to_string(),
+                breadcrumb: breadcrumb.to_string(),
+            },
+        );
+    }
+
+    fn fire_ok(&self, service: &str, elapsed: Duration) {
+        self.inner.fire_ok(service, elapsed);
+        self.emit(
+            service,
+            Some("armed"),
+            Event::FireOk {
+                service: service.to_string(),
+                elapsed_ms: elapsed.as_millis() as u64,
+            },
+        );
+    }
+
+    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.inner.fire_failed(service, reason, elapsed);
+        // A failed fire leaves the service armed and idle (not crashed).
+        self.emit(
+            service,
+            Some("armed"),
+            Event::FireFailed {
+                service: service.to_string(),
+                reason: reason.to_string(),
+                elapsed_ms: elapsed.as_millis() as u64,
+            },
+        );
+    }
+
+    fn agent_finished(
+        &self,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
+    ) {
+        self.inner.agent_finished(service, turns, tokens, cost);
+        self.emit(
+            service,
+            None,
+            Event::AgentFinished {
+                service: service.to_string(),
+                turns,
+                tokens,
+                cost,
+            },
+        );
+    }
+
+    fn service_error(&self, service: &str, reason: &str) {
+        self.inner.service_error(service, reason);
+        self.emit(
+            service,
+            None,
+            Event::ServiceError {
+                service: service.to_string(),
+                reason: reason.to_string(),
+            },
+        );
+    }
+
+    fn service_crashed(&self, service: &str, reason: &str) {
+        self.inner.service_crashed(service, reason);
+        self.emit(
+            service,
+            Some("crashed"),
+            Event::ServiceCrashed {
+                service: service.to_string(),
+                reason: reason.to_string(),
+            },
+        );
+    }
+
+    fn restart_requested(&self, service: &str) {
+        self.inner.restart_requested(service);
+        self.emit(
+            service,
+            None,
+            Event::RestartRequested {
+                service: service.to_string(),
+            },
+        );
+    }
+
+    fn service_busy(&self, service: &str, elapsed: Duration) {
+        self.inner.service_busy(service, elapsed);
+        self.emit(
+            service,
+            None,
+            Event::ServiceBusy {
+                service: service.to_string(),
+                elapsed_ms: elapsed.as_millis() as u64,
+            },
+        );
+    }
+}
+
+/// The accept loop: on a non-blocking listener, spawn a detached handler per accepted
+/// connection, waking every `STOP_POLL` to honour the stop flag. Mirrors
+/// `webhook::accept_loop`.
+fn accept_loop(
+    listener: UnixListener,
+    shared: &Shared,
+    control: &ControlSender,
+    stop: &AtomicBool,
+) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let shared = Arc::clone(shared);
+                let control = control.clone();
+                std::thread::Builder::new()
+                    .name("afkd-host-conn".into())
+                    .spawn(move || handle_connection(stream, shared, control))
+                    .ok();
+            }
+            // No connection this window: loop and re-check the stop flag.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
+            // A fatal accept error ends the loop (the socket is gone).
+            Err(_) => return,
+        }
+    }
+}
+
+/// Serve one client: handshake, register + seed atomically, then mux its inbound
+/// commands into `control` until it disconnects.
+fn handle_connection(stream: UnixStream, shared: Shared, control: ControlSender) {
+    // The writer thread takes a clone; the reader half keeps the original.
+    let Ok(write_half) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+
+    // 1. Handshake. Read one line, expect a `Hello` at a matching version. A non-Hello,
+    //    a malformed line, or a version skew is refused with a `Reject` and the stream
+    //    is closed (no snapshot). The carried password is ignored — UDS trusts locally.
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return; // EOF before the handshake
+    }
+    let their_proto = match proto::from_line::<Handshake>(line.trim_end()) {
+        Ok(Handshake::Hello { proto, .. }) => proto,
+        _ => {
+            refuse(&write_half, "expected a hello handshake");
+            return;
+        }
+    };
+    if let Err(err) = proto::check_proto(their_proto) {
+        refuse(&write_half, &err.to_string());
+        return;
+    }
+
+    // 2. Register + seed. Spawn the writer thread, enqueue the `Welcome`, then under the
+    //    one lock enqueue the seed `Snapshot` and register this client — atomically, so
+    //    Welcome→Snapshot→events ordering holds and no event slips between the snapshot
+    //    and registration.
+    let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE);
+    std::thread::Builder::new()
+        .name("afkd-host-write".into())
+        .spawn(move || writer_loop(write_half, rx))
+        .ok();
+
+    let welcome = format!(
+        "{}\n",
+        proto::to_line(&Handshake::Welcome {
+            proto: PROTO_VERSION,
+            daemon: env!("CARGO_PKG_VERSION").to_string(),
+            auth: Auth::None,
+        })
+    );
+    if tx.try_send(welcome).is_err() {
+        return; // the writer already went away — abandon this connection
+    }
+
+    let id = {
+        let mut inner = lock(&shared);
+        let services = inner
+            .states
+            .iter()
+            .map(|(name, state)| ServiceState {
+                name: name.clone(),
+                state: state.clone(),
+            })
+            .collect();
+        let snapshot = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::Snapshot { services }))
+        );
+        if tx.try_send(snapshot).is_err() {
+            return; // the writer already went away — do not register
+        }
+        let id = inner.next_id;
+        inner.next_id += 1;
+        inner.clients.push(Client { id, tx });
+        id
+    };
+
+    // 3. Read/mux loop: decode each inbound line; a `Command` is mapped to a
+    //    `ServiceControl` and funneled into the shared receiver, everything else
+    //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule).
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break, // EOF: the client disconnected
+            Ok(_) => {
+                if let Ok(Frame::Command(command)) = proto::from_line::<Frame>(line.trim_end()) {
+                    if let Some(control_command) = to_service_control(command) {
+                        control.send(control_command);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    // The client is gone: remove it by id. Dropping its `tx` disconnects the writer
+    // thread's `rx`, which exits its loop.
+    lock(&shared).clients.retain(|c| c.id != id);
+}
+
+/// Drain a client's pre-framed line queue to its socket, exiting when the queue
+/// disconnects (the client was pruned / disconnected) or a write faults. Runs on its
+/// own detached thread, off the supervisor's hot path.
+fn writer_loop(mut socket: UnixStream, rx: std::sync::mpsc::Receiver<String>) {
+    for line in rx {
+        if socket.write_all(line.as_bytes()).is_err() || socket.flush().is_err() {
+            break;
+        }
+    }
+}
+
+/// Write a `Reject` line to a refused connection (version skew or a malformed
+/// handshake), best-effort, then let the caller drop the stream to close it.
+fn refuse(mut stream: &UnixStream, message: &str) {
+    let line = format!(
+        "{}\n",
+        proto::to_line(&Handshake::Reject {
+            proto: PROTO_VERSION,
+            message: message.to_string(),
+        })
+    );
+    let _ = stream.write_all(line.as_bytes());
+    let _ = stream.flush();
+}
+
+/// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] (§2 operator
+/// subset). An unknown command is `None` (ignored, the skew rule); `Start` carries no
+/// `recipe` (recipe-bearing arms stay daemon-internal, §2).
+fn to_service_control(command: Command) -> Option<ServiceControl> {
+    match command {
+        Command::Start { service } => Some(ServiceControl::Start {
+            name: service,
+            recipe: None,
+        }),
+        Command::Stop { service } => Some(ServiceControl::Stop(service)),
+        Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
+        Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
+        Command::AbortShutdown => Some(ServiceControl::AbortShutdown),
+        Command::Unknown => None,
+    }
+}
+
+/// Lock a mutex, recovering the guard if a previous holder panicked. The registry
+/// carries no torn invariant, so recovering is correct (mirrors `webhook::lock`).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_engine::control::{control_channel, ControlRequest};
+    use afkd_engine::report::NoopReporter;
+    use std::sync::mpsc::Receiver;
+    use std::time::Instant;
+
+    /// A started host in a fresh tempdir, seeded with `seed`. Returns the host, its
+    /// socket path, the control receiver client commands land on, and the tempdir
+    /// (kept alive for the socket's lifetime).
+    fn started(
+        seed: &[&str],
+    ) -> (
+        SocketHost,
+        PathBuf,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, rx) = control_channel();
+        let names: Vec<String> = seed.iter().map(|s| s.to_string()).collect();
+        let host = SocketHost::start(&path, sender, &names).unwrap();
+        (host, path, rx, dir)
+    }
+
+    /// A hand-rolled test client speaking the part-B codec over the UDS.
+    struct TestClient {
+        reader: BufReader<UnixStream>,
+        writer: UnixStream,
+    }
+
+    impl TestClient {
+        /// Connect to the host's socket, with a read timeout so a stuck test fails fast
+        /// rather than hanging.
+        fn connect(path: &Path) -> Self {
+            let stream = UnixStream::connect(path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let writer = stream.try_clone().unwrap();
+            Self {
+                reader: BufReader::new(stream),
+                writer,
+            }
+        }
+
+        /// Send a `Hello` at `proto`.
+        fn hello(&mut self, proto: u32) {
+            self.send(&Handshake::Hello {
+                proto,
+                password: None,
+            });
+        }
+
+        /// Send any serializable wire message as one JSONL line.
+        fn send<T: serde::Serialize>(&mut self, msg: &T) {
+            self.writer
+                .write_all(proto::to_line(msg).as_bytes())
+                .unwrap();
+            self.writer.write_all(b"\n").unwrap();
+            self.writer.flush().unwrap();
+        }
+
+        /// Read one line, or `None` on EOF / timeout.
+        fn read_line(&mut self) -> Option<String> {
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(line.trim_end().to_string()),
+            }
+        }
+
+        /// Decode the next line as `T`.
+        fn read<T: serde::de::DeserializeOwned>(&mut self) -> T {
+            proto::from_line(&self.read_line().expect("a line")).unwrap()
+        }
+
+        /// Drive past the Welcome + Snapshot so the client is fully attached (reading
+        /// the snapshot proves registration — it and the client push share the lock).
+        fn attach(&mut self) {
+            self.hello(PROTO_VERSION);
+            let _welcome: Handshake = self.read();
+            let snapshot: Frame = self.read();
+            assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+        }
+    }
+
+    /// Receive one control command within a bounded window.
+    fn recv(rx: &Receiver<ControlRequest>) -> ServiceControl {
+        rx.recv_timeout(Duration::from_secs(2)).unwrap().command
+    }
+
+    /// Poll `cond` until it holds or a 2s deadline passes (then panic).
+    fn wait_until(mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if cond() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition not met within the timeout");
+    }
+
+    #[test]
+    fn binds_0600_and_unlinks_on_drop() {
+        let (host, path, _rx, _dir) = started(&[]);
+        assert!(path.exists(), "the socket is bound");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the socket is 0600");
+        drop(host);
+        assert!(!path.exists(), "a clean shutdown unlinks the socket");
+    }
+
+    #[test]
+    fn stale_socket_is_rebound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        // A leftover plain file at the path (a crashed daemon's stale socket).
+        fs::write(&path, b"stale").unwrap();
+        let (sender, _rx) = control_channel();
+        // Bind succeeds: the stale path is unlinked then re-bound.
+        let host = SocketHost::start(&path, sender, &[]).unwrap();
+        assert!(path.exists());
+        drop(host);
+    }
+
+    #[test]
+    fn handshake_welcomes_a_matching_client() {
+        let (host, path, _rx, _dir) = started(&[]);
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let welcome: Handshake = client.read();
+        assert!(
+            matches!(welcome, Handshake::Welcome { proto, auth: Auth::None, .. } if proto == PROTO_VERSION),
+            "a matching client is welcomed with auth none, got {welcome:?}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn handshake_rejects_version_skew() {
+        let (host, path, _rx, _dir) = started(&[]);
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION + 1);
+        let reject: Handshake = client.read();
+        assert!(
+            matches!(reject, Handshake::Reject { .. }),
+            "a skewed client is refused, got {reject:?}"
+        );
+        // The stream then closes with no snapshot.
+        assert!(client.read_line().is_none(), "no frame follows a reject");
+        drop(host);
+    }
+
+    #[test]
+    fn attach_replays_a_seed_snapshot() {
+        let (host, path, _rx, _dir) = started(&["web", "worker"]);
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        let snapshot: Frame = client.read();
+        match snapshot {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+                assert!(names.contains(&"web"), "snapshot names web: {names:?}");
+                assert!(
+                    names.contains(&"worker"),
+                    "snapshot names worker: {names:?}"
+                );
+                // The seed state is the coarse `stopped` label.
+                assert!(services.iter().all(|s| s.state == "stopped"));
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn event_fans_out_to_every_client() {
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut a = TestClient::connect(&path);
+        let mut b = TestClient::connect(&path);
+        a.attach();
+        b.attach();
+
+        // Both clients received their snapshot, so both are registered: an event drives
+        // out to each, in order, 1:1 with the codec vocabulary.
+        observer.fire_ok("web", Duration::from_millis(42));
+        observer.service_crashed("web", "boom");
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Event(Event::FireOk {
+                    service: "web".into(),
+                    elapsed_ms: 42,
+                })
+            );
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Event(Event::ServiceCrashed {
+                    service: "web".into(),
+                    reason: "boom".into(),
+                })
+            );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_dead_client_is_pruned_and_never_blocks() {
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut live = TestClient::connect(&path);
+        live.attach();
+        {
+            let mut dead = TestClient::connect(&path);
+            dead.attach();
+            assert_eq!(host.client_count(), 2, "both clients attached");
+            // The dead client vanishes: its connection thread hits EOF and prunes it.
+        }
+
+        // The reporter call returns promptly (no back-pressure) and the live client
+        // keeps receiving.
+        observer.fire_started("web");
+        observer.fire_ok("web", Duration::from_millis(5));
+        assert_eq!(
+            live.read::<Frame>(),
+            Frame::Event(Event::FireStarted {
+                service: "web".into(),
+            })
+        );
+        assert_eq!(
+            live.read::<Frame>(),
+            Frame::Event(Event::FireOk {
+                service: "web".into(),
+                elapsed_ms: 5,
+            })
+        );
+        // The dead client's slot is eventually gone.
+        wait_until(|| host.client_count() == 1);
+        drop(host);
+    }
+
+    #[test]
+    fn each_command_verb_muxes_into_the_control_receiver() {
+        let (host, path, rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Start {
+            service: "web".into(),
+        }));
+        assert!(matches!(recv(&rx), ServiceControl::Start { name, recipe: None } if name == "web"));
+
+        client.send(&Frame::Command(Command::Stop {
+            service: "web".into(),
+        }));
+        assert!(matches!(recv(&rx), ServiceControl::Stop(name) if name == "web"));
+
+        client.send(&Frame::Command(Command::Restart {
+            service: "web".into(),
+        }));
+        assert!(matches!(recv(&rx), ServiceControl::Restart { name } if name == "web"));
+
+        client.send(&Frame::Command(Command::Fire {
+            service: "web".into(),
+        }));
+        assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+
+        client.send(&Frame::Command(Command::AbortShutdown));
+        assert!(matches!(recv(&rx), ServiceControl::AbortShutdown));
+        drop(host);
+    }
+
+    #[test]
+    fn unknown_command_is_ignored() {
+        let (host, path, rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        // An unknown command tag muxes to nothing (the skew rule).
+        client.send(&serde_json::json!({
+            "type": "command",
+            "command": "nuke",
+            "service": "web",
+        }));
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "an unknown command reaches the control receiver as nothing"
+        );
+        // And the stream stays open: a valid command still muxes.
+        client.send(&Frame::Command(Command::Fire {
+            service: "web".into(),
+        }));
+        assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+        drop(host);
+    }
+
+    #[test]
+    fn two_clients_commands_both_arrive() {
+        let (host, path, rx, _dir) = started(&["web"]);
+        let mut a = TestClient::connect(&path);
+        let mut b = TestClient::connect(&path);
+        a.attach();
+        b.attach();
+
+        a.send(&Frame::Command(Command::Stop {
+            service: "web".into(),
+        }));
+        b.send(&Frame::Command(Command::Fire {
+            service: "web".into(),
+        }));
+        // Both land on the single receiver (order among clients is arrival order).
+        let got = [recv(&rx), recv(&rx)];
+        assert!(
+            got.iter()
+                .any(|c| matches!(c, ServiceControl::Stop(n) if n == "web")),
+            "client a's stop arrived"
+        );
+        assert!(
+            got.iter()
+                .any(|c| matches!(c, ServiceControl::Fire { name } if name == "web")),
+            "client b's fire arrived"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn reporter_forwards_to_the_inner_reporter() {
+        // The broadcaster must forward to the daemon's base reporter too, so the
+        // `HeadlessReporter`'s status/running-set/restart-latch path is preserved.
+        #[derive(Default)]
+        struct Recorder {
+            events: Mutex<Vec<String>>,
+        }
+        impl Reporter for Recorder {
+            fn service_armed(&self, _service: &str) {}
+            fn service_paused(&self, _service: &str, _paused: bool) {}
+            fn service_stopping(&self, _service: &str) {}
+            fn fire_started(&self, _service: &str) {}
+            fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+            fn fire_ok(&self, service: &str, elapsed: Duration) {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("ok:{service}:{}", elapsed.as_millis()));
+            }
+            fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+            fn agent_finished(
+                &self,
+                _service: &str,
+                _turns: Option<u32>,
+                _tokens: Option<u64>,
+                _cost: Option<f64>,
+            ) {
+            }
+            fn service_error(&self, _service: &str, _reason: &str) {}
+            fn service_crashed(&self, service: &str, reason: &str) {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("crashed:{service}:{reason}"));
+            }
+        }
+
+        let (host, _path, _rx, _dir) = started(&["web"]);
+        let recorder = Arc::new(Recorder::default());
+        let observer = host.reporter(Arc::clone(&recorder) as Arc<dyn Reporter>);
+        observer.fire_ok("web", Duration::from_millis(9));
+        observer.service_crashed("web", "boom");
+        assert_eq!(
+            *recorder.events.lock().unwrap(),
+            vec!["ok:web:9".to_string(), "crashed:web:boom".to_string()],
+        );
+        drop(host);
+    }
+}

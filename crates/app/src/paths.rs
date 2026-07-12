@@ -100,6 +100,11 @@ pub(crate) const STATUS_FILENAME: &str = "afkd.status.json";
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "afkd.claims.json";
 
+/// The per-home control-socket filename, `~/.afkd/afkd.sock` (ADR-0060 §4): the
+/// unix-domain listener a running daemon hosts for `afkd top` to attach to, in the
+/// same per-home file family as the run lock / status snapshot / claim journal.
+pub(crate) const SOCKET_FILENAME: &str = "afkd.sock";
+
 /// The freshly-installed afkd binary's path, `$HOME/.local/bin/afkd` (ADR-0049 §6.1)
 /// — the target the `afkd_quit_and_restart` re-exec `execve`s into.
 ///

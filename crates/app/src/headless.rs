@@ -23,6 +23,7 @@
 //! the process manager (systemd `Restart=on-failure`) is the more robust story.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -38,6 +39,7 @@ use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_system::{ChildProcessGroups, SignalListener};
 
 use crate::factories::BuiltinSchema;
+use crate::host::SocketHost;
 use crate::interactive::InterruptInbox;
 use crate::status::StatusHandle;
 use crate::{
@@ -123,28 +125,57 @@ pub fn run_headless(
     // latches the `afkd_quit_and_restart` request, raising the inbox to drain.
     let reporter = Arc::new(HeadlessReporter::new(Arc::clone(&inbox)));
 
-    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
-    // a reload can reconcile against a recipe map). `None` sink → the console
-    // `StdioSink`; the reporter is attached so trigger diagnostics and running-set
-    // tracking flow. Its `?` is defensive: `run_mode` validated + constructed this same
-    // config up front, so a construct fault is caught before this is reached.
-    let (process_groups, services) = match build_first(
-        &config,
-        None,
-        Some(Arc::clone(&reporter) as Arc<dyn Reporter>),
-        format,
-    )? {
-        FirstBuild::Ready {
-            process_groups,
-            services,
-        } => (process_groups, services),
-        // A declared sandbox cannot be honored on this host: refuse to start rather
-        // than run unconfined (ADR-0011 §5 fail-closed).
-        FirstBuild::Refused(why) => {
-            eprintln!("{why}");
-            return Ok(Outcome::Failure);
+    // The control seam (ADR-0026): the supervisor owns the receiver; the app (and the
+    // reporter, for deferred reload re-arms) holds the sender. Minted **before** the
+    // services are built so the control socket — which multiplexes client commands into
+    // this same sender — can start first and wrap the reporter passed to `build_first`.
+    let (control_sender, control_rx) = control_channel();
+    reporter.set_control(control_sender.clone());
+
+    // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
+    // UDS at `~/.afkd/afkd.sock` that `afkd top` attaches to. Best-effort — a missing
+    // home or a failed bind degrades to no socket (observability, not run state), exactly
+    // like the status file below. When it starts, `observer` is a broadcasting reporter
+    // that fans every engine event out to attached clients while still forwarding to the
+    // `HeadlessReporter` (status file + running set + restart latch); it is the one Arc
+    // handed to BOTH `build_first` (trigger-origin diagnostics) and `Supervisor` (the
+    // fire/lifecycle events), so neither seam bypasses clients. `_socket_host` is kept in
+    // scope for the whole run; its `Drop` unlinks the socket after a clean drain.
+    let names: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
+    let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
+    let (observer, _socket_host) = match crate::socket_path()
+        .map_err(io::Error::other)
+        .and_then(|path| SocketHost::start(&path, control_sender.clone(), &names))
+    {
+        Ok(host) => {
+            let observer = host.reporter(Arc::clone(&base));
+            (observer, Some(host))
+        }
+        Err(err) => {
+            eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
+            (base, None)
         }
     };
+
+    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
+    // a reload can reconcile against a recipe map). `None` sink → the console
+    // `StdioSink`; the broadcasting reporter is attached so trigger diagnostics and
+    // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
+    // validated + constructed this same config up front, so a construct fault is caught
+    // before this is reached.
+    let (process_groups, services) =
+        match build_first(&config, None, Some(Arc::clone(&observer)), format)? {
+            FirstBuild::Ready {
+                process_groups,
+                services,
+            } => (process_groups, services),
+            // A declared sandbox cannot be honored on this host: refuse to start rather
+            // than run unconfined (ADR-0011 §5 fail-closed).
+            FirstBuild::Refused(why) => {
+                eprintln!("{why}");
+                return Ok(Outcome::Failure);
+            }
+        };
 
     // Retain one arm-recipe per service before the services move into the supervisor —
     // the cold-reload config-of-record (ADR-0028).
@@ -152,11 +183,6 @@ pub fn run_headless(
         .iter()
         .map(|svc| (svc.name.clone(), svc.clone()))
         .collect();
-
-    // The control seam (ADR-0026): the supervisor owns the receiver; the app (and the
-    // reporter, for deferred reload re-arms) holds the sender.
-    let (control_sender, control_rx) = control_channel();
-    reporter.set_control(control_sender.clone());
 
     // Attach the per-home status snapshot (ADR-0059), seeded with the service list so
     // `afkd status` can report per-service state from the first event. A home-path fault
@@ -172,7 +198,7 @@ pub fn run_headless(
     }
 
     let supervisor = Supervisor::new(services)
-        .with_reporter(Arc::clone(&reporter) as Arc<dyn Reporter>)
+        .with_reporter(Arc::clone(&observer))
         .with_control(Some(control_rx));
     let signals: Arc<dyn SignalSource + Send + Sync> =
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;

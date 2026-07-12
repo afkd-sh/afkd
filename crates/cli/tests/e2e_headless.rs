@@ -224,6 +224,91 @@ fn log_format_json_emits_one_json_object_per_line() {
 }
 
 #[test]
+fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
+    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/afkd.sock`
+    // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
+    // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
+    // `auth: none` (local trust) — receives the seed snapshot and the live event stream,
+    // and a graceful drain unlinks the socket. This drives the real binary, so the whole
+    // `run_headless` wiring (bind + broadcasting reporter) is *observed*, not just asserted.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+
+    // The socket appears under the per-home `.afkd` dir once the daemon is up.
+    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let bound = wait_for(&socket, Duration::from_secs(10));
+    assert!(bound, "the daemon binds the control socket");
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
+
+    // Attach and speak the codec: Hello → Welcome(auth none), then the seed snapshot,
+    // then the live event stream.
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    assert!(
+        welcome.contains(r#""auth":"none""#),
+        "UDS auth is none: {welcome}"
+    );
+
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome: {snapshot}"
+    );
+    assert!(
+        snapshot.contains(r#""name":"a""#),
+        "the snapshot names the configured service: {snapshot}"
+    );
+
+    // The interval service fires on its own; a live engine event fans out to the client.
+    let mut saw_event = false;
+    for _ in 0..100 {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if line.contains(r#""type":"event""#) && line.contains(r#""service":"a""#) {
+            saw_event = true;
+            break;
+        }
+    }
+    assert!(
+        saw_event,
+        "a live engine event fans out to the attached client"
+    );
+
+    // A graceful drain exits 0 and unlinks the socket (clean-shutdown removal).
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGINT drains → exit 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!socket.exists(), "a clean shutdown unlinks the socket");
+}
+
+#[test]
 fn afkd_quit_and_restart_exits_the_restart_code_headless() {
     // The `afkd_quit_and_restart` step (ADR-0049) on the headless path drains and exits
     // the dedicated restart code (75) — it does NOT re-exec in place; the process manager
