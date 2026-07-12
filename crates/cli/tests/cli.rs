@@ -950,11 +950,12 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
         .stdout(predicate::str::contains("✗ not ready"));
 }
 
-/// A controlled home whose config declares a `claude` agent naming the `tg` skill,
-/// but with **no** skill planted — the caller plants `tg` in whichever tier is under
-/// test (`skills` override or `skills_system` system) via [`plant_tg_skill`]. Rooted
-/// at the home so the skill resolves from `<home>/.afkd/<tier>/tg/`.
-fn home_declaring_tg_skill() -> TempDir {
+/// A controlled home whose config declares a `claude` agent naming the bundled
+/// `trello` skill, with **no** override planted — so `trello` resolves from the
+/// compiled-in embed (the lowest-precedence virtual root, ADR-0062 amendment) unless
+/// the caller plants an override with [`plant_skill`]. Rooted at the home so a planted
+/// override resolves from `<home>/.afkd/skills/trello/`.
+fn home_declaring_trello_skill() -> TempDir {
     let home = TempDir::new().expect("tempdir");
     let conf = home.path().join(".afkd").join("afkd.conf");
     std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
@@ -962,7 +963,7 @@ fn home_declaring_tg_skill() -> TempDir {
         &conf,
         format!(
             r#"
-            agent a {{ worker claude {{ skills tg }} }}
+            agent a {{ worker claude {{ skills trello }} }}
             service s {{
               root "{root}"
               trigger interval {{ }}
@@ -976,28 +977,27 @@ fn home_declaring_tg_skill() -> TempDir {
     home
 }
 
-/// Plant a skill `tg` under `<home>/.afkd/<tier>/tg/` declaring
+/// Plant an override skill `<name>` under `<home>/.afkd/skills/<name>/` declaring
 /// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
-/// written — `doctor` reads the declaration, no `.py` is needed. `tier` is the
-/// leaf `skills` (override, root 2) or `skills_system` (system, root 3).
-fn plant_tg_skill(home: &TempDir, tier: &str, exe: &str) {
-    let skill = home.path().join(".afkd").join(tier).join("tg");
+/// written — `doctor` reads the declaration, no `.py` is needed.
+fn plant_skill(home: &TempDir, name: &str, exe: &str) {
+    let skill = home.path().join(".afkd").join("skills").join(name);
     std::fs::create_dir_all(&skill).expect("mk skill dir");
     std::fs::write(
         skill.join("SKILL.md"),
-        format!("---\nname: tg\nrequires-executables: [{exe}]\n---\n"),
+        format!("---\nname: {name}\nrequires-executables: [{exe}]\n---\n"),
     )
     .expect("write SKILL.md");
 }
 
 #[test]
-fn doctor_resolves_a_skill_from_the_system_tier() {
-    // ADR-0062 §3 through the WHOLE binary: a skill planted ONLY in the system tier
-    // (`~/.afkd/skills_system`, search root 3) is resolved by `doctor` and its
-    // declared `python3` probed — proving root 3 is searched end-to-end. With both
-    // `claude` and `python3` stubbed the host is ready (exit 0).
-    let home = home_declaring_tg_skill();
-    plant_tg_skill(&home, "skills_system", "python3");
+fn doctor_resolves_a_bundled_skill_from_the_embed() {
+    // ADR-0062 amendment through the WHOLE binary: a bundled skill (`trello`) named by
+    // a config with NO override planted is resolved by `doctor` straight from the
+    // embed, and its declared `python3` probed — proving the embed participates in the
+    // host-requirement pass end-to-end. With both `claude` and `python3` stubbed the
+    // host is ready (exit 0).
+    let home = home_declaring_trello_skill();
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1010,15 +1010,14 @@ fn doctor_resolves_a_skill_from_the_system_tier() {
 }
 
 #[test]
-fn doctor_override_tier_shadows_the_system_tier() {
-    // ADR-0062 §3 precedence through the binary: the SAME skill name in both tiers —
-    // system `tg` requires `python3`, override `tg` requires `git` — resolves from the
-    // OVERRIDE tier (root 2 beats root 3), so `doctor` probes `git`, NOT `python3`.
-    // A PATH holding `claude` + `git` (no `python3`) is therefore ready (exit 0);
-    // were the system copy resolved instead, the missing `python3` would fail it.
-    let home = home_declaring_tg_skill();
-    plant_tg_skill(&home, "skills_system", "python3");
-    plant_tg_skill(&home, "skills", "git");
+fn doctor_override_shadows_the_bundled_skill() {
+    // ADR-0062 amendment precedence through the binary: an override `skills/trello`
+    // requiring `git` shadows the bundled `trello` (which requires `python3`), so
+    // `doctor` probes `git`, NOT `python3`. A PATH holding `claude` + `git` (no
+    // `python3`) is therefore ready (exit 0); were the embed resolved instead, the
+    // missing `python3` would fail it.
+    let home = home_declaring_trello_skill();
+    plant_skill(&home, "trello", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1029,6 +1028,45 @@ fn doctor_override_tier_shadows_the_system_tier() {
         .stdout(predicate::str::contains("git"))
         .stdout(predicate::str::contains("python3").not())
         .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+}
+
+#[test]
+fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
+    // ADR-0062 amendment through the WHOLE binary: `afkd unpack-skills` into a fresh
+    // home exits 0 and lands `skills/trello/SKILL.md` + an executable helper; a second
+    // run (now non-empty) exits 1 with a refusal and leaves the tree untouched.
+    let home = empty_home();
+    cmd_with_home(&home)
+        .arg("unpack-skills")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("Unpacked"))
+        .stdout(predicate::str::contains("skills"));
+
+    let trello = home.path().join(".afkd").join("skills").join("trello");
+    assert!(
+        trello.join("SKILL.md").is_file(),
+        "the manifest was unpacked"
+    );
+    let helper = trello.join("post_comment.py");
+    let mode = std::fs::metadata(&helper)
+        .expect("helper metadata")
+        .permissions()
+        .mode();
+    assert!(
+        mode & 0o111 != 0,
+        "the helper is executable (mode {mode:o})"
+    );
+
+    // A second run: the tier is now non-empty ⇒ git-clone-style refusal, exit 1.
+    cmd_with_home(&home)
+        .arg("unpack-skills")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("refusing to unpack"))
+        .stderr(predicate::str::contains("not empty"));
+    // The already-unpacked manifest is untouched.
+    assert!(trello.join("SKILL.md").is_file());
 }
 
 #[test]
@@ -1554,23 +1592,18 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
 }
 
 #[test]
-fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
-    // ADR-0020 §3/§4, ADR-0062 §3: a bare `afkd` against a temp `$HOME` with no
-    // pre-existing `~/.afkd` seeds the embedded config template and reconciles the
-    // bundled skill into the SYSTEM tier BEFORE loading (and before the supervisor
-    // arms). We pin HOME at a fresh temp dir (never the developer's real `$HOME`)
-    // and give no `[PATH]`, so the run bootstraps, then loads the just-seeded default
-    // config. We spawn it, wait for the files to appear, then kill it (deterministic;
-    // the seeding precedes any load or supervise).
+fn run_bootstraps_a_fresh_home_seeding_config_and_empty_skills() {
+    // ADR-0020 §3/§4, ADR-0062 amendment: a bare `afkd` against a temp `$HOME` with no
+    // pre-existing `~/.afkd` seeds the embedded config template and ensures an empty
+    // `skills/` tier BEFORE loading (and before the supervisor arms) — and creates NO
+    // `skills_system` tier (that reconcile apparatus is retired; bundled skills are
+    // sourced from the binary). We pin HOME at a fresh temp dir (never the developer's
+    // real `$HOME`) and give no `[PATH]`, so the run bootstraps, then loads the
+    // just-seeded default config. We spawn it, wait for the config to appear, then kill
+    // it (the seeding precedes any load or supervise).
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
-    let skill = home
-        .path()
-        .join(".afkd")
-        .join("skills_system")
-        .join("trello");
-    let helper = skill.join("post_comment.py");
-    let reader = skill.join("list_comments.py");
+    let skills = home.path().join(".afkd").join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
     // Null the child's stdout/stderr — we only assert on the seeded files on disk, so
@@ -1584,11 +1617,11 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
         .spawn()
         .expect("spawn afkd");
 
-    // Poll for the seeded files (the bootstrap runs at the very top of the run, before
+    // Poll for the seeded config (the bootstrap runs at the very top of the run, before
     // any config load or supervise).
     let mut seeded = false;
     for _ in 0..50 {
-        if conf.is_file() && helper.is_file() {
+        if conf.is_file() {
             seeded = true;
             break;
         }
@@ -1597,21 +1630,12 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
     let _ = child.kill();
     let _ = child.wait();
 
+    assert!(seeded, "run seeded the config into a fresh home");
+    assert!(skills.is_dir(), "the skills/ tier was ensured");
     assert!(
-        seeded,
-        "run seeded the config + bundled skill into a fresh home"
+        !home.path().join(".afkd").join("skills_system").exists(),
+        "the retired skills_system tier is not created"
     );
-    // Both bundled helper scripts carry the executable bit (ADR-0020 §4).
-    for (name, path) in [("post_comment.py", &helper), ("list_comments.py", &reader)] {
-        let mode = std::fs::metadata(path)
-            .expect("helper metadata")
-            .permissions()
-            .mode();
-        assert!(
-            mode & 0o111 != 0,
-            "{name} must be executable (mode {mode:o})"
-        );
-    }
 }
 
 #[test]
@@ -1619,18 +1643,11 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
     // ADR-0020 §9: the `$HOME`-less escape hatch — the case that used to WRONGLY exit
     // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, a bare `afkd`
     // (no `[PATH]`) bootstraps `<AFKD_HOME>/.afkd/...` then loads the seeded
-    // default. We spawn, poll for the seeded files, then kill it (the seeding precedes
-    // any supervise). Output is nulled; we assert only on the on-disk seed. The
-    // bundled skill is reconciled into the SYSTEM tier (ADR-0062 §3).
+    // default. We spawn, poll for the seeded config, then kill it (the seeding precedes
+    // any supervise). Output is nulled; we assert only on the on-disk seed.
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
-    let skill = home
-        .path()
-        .join(".afkd")
-        .join("skills_system")
-        .join("trello");
-    let helper = skill.join("post_comment.py");
-    let reader = skill.join("list_comments.py");
+    let skills = home.path().join(".afkd").join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
     let mut child = StdCommand::new(bin_path())
@@ -1644,7 +1661,7 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
 
     let mut seeded = false;
     for _ in 0..50 {
-        if conf.is_file() && helper.is_file() {
+        if conf.is_file() {
             seeded = true;
             break;
         }
@@ -1657,16 +1674,11 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
         seeded,
         "run seeded `$AFKD_HOME/.afkd` even with `$HOME` removed (the §9 escape hatch)"
     );
-    for (name, path) in [("post_comment.py", &helper), ("list_comments.py", &reader)] {
-        let mode = std::fs::metadata(path)
-            .expect("helper metadata")
-            .permissions()
-            .mode();
-        assert!(
-            mode & 0o111 != 0,
-            "{name} must be executable (mode {mode:o})"
-        );
-    }
+    assert!(skills.is_dir(), "the skills/ tier was ensured");
+    assert!(
+        !home.path().join(".afkd").join("skills_system").exists(),
+        "the retired skills_system tier is not created"
+    );
 }
 
 #[test]

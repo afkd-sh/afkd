@@ -1248,13 +1248,13 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     );
 }
 
-/// The first-run bootstrap reconciles the afkd-owned system-skills tier on a real
-/// `run` (ADR-0062 §3), through `main.rs`'s `bootstrap_home`: after a graceful quit
-/// the bundled `trello` skill and the ownership marker exist under
-/// `~/.afkd/skills_system`, while the override tier `~/.afkd/skills` is present and a
-/// user file pre-planted there survives the run untouched (never seeded/overwritten).
+/// The first-run bootstrap ensures the user `skills` tier and never touches it on a
+/// real `run` (ADR-0062 amendment), through `main.rs`'s `bootstrap_home`: after a
+/// graceful quit the override tier `~/.afkd/skills` is present, a user file pre-planted
+/// there survives untouched, and NO persistent `~/.afkd/skills_system` tier is created
+/// (bundled skills are sourced from the binary, not reconciled to disk).
 #[test]
-fn run_reconciles_the_system_skills_tier_and_spares_the_override() {
+fn run_ensures_the_skills_tier_and_spares_a_user_file() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -1282,16 +1282,10 @@ fn run_reconciles_the_system_skills_tier_and_spares_the_override() {
     let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    let system = dir.path().join(".afkd").join("skills_system");
+    // The retired system tier is never created.
     assert!(
-        system.join("trello").join("SKILL.md").is_file(),
-        "the bundled trello skill is reconciled into the system tier"
-    );
-    assert!(
-        system
-            .join(".WARNING-afkd-will-override-all-changes-in-this-directory")
-            .is_file(),
-        "the ownership marker exists at the system-tier root"
+        !dir.path().join(".afkd").join("skills_system").exists(),
+        "no persistent skills_system tier is created"
     );
 
     // The override tier is present and the user's file is byte-identical.

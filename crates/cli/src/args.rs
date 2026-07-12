@@ -60,6 +60,10 @@ pub enum Route {
         /// The optional `<ip:port>` TCP endpoint; `None` ⇒ local UDS / configured default.
         endpoint: Option<String>,
     },
+    /// Bulk-unpack every compiled-in bundled skill into `~/.afkd/skills` (ADR-0062
+    /// amendment). A flat single-word command like `status`: takes no positional and
+    /// no `--log-format`; a surplus positional or unknown flag refuses.
+    UnpackSkills,
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.
     Unrecognized(Vec<String>),
@@ -79,6 +83,9 @@ enum Command {
     Status,
     /// Live-dashboard client attaching to a running daemon (`top`, ADR-0060).
     Top,
+    /// Bulk-unpack the bundled skills into `~/.afkd/skills` (`unpack-skills`, ADR-0062
+    /// amendment).
+    UnpackSkills,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -139,6 +146,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "doctor" => command = Some(Command::Doctor),
                         "status" => command = Some(Command::Status),
                         "top" => command = Some(Command::Top),
+                        "unpack-skills" => command = Some(Command::UnpackSkills),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -163,16 +171,18 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             | Some(Command::Doctor)
             | Some(Command::Status)
             | Some(Command::Top)
+            | Some(Command::UnpackSkills)
     ) {
-        // `--log-format` is run-only; with a read-only diagnostic or the `top` client
-        // it is unrecognized, refused with the flag name.
+        // `--log-format` is run-only; with a read-only diagnostic, the `top` client, or
+        // `unpack-skills` it is unrecognized, refused with the flag name.
         if let Some(flag) = log_format_seen {
             unrecognized.push(flag);
         }
     }
-    // `status` takes no positional (the snapshot is per-home, not per-config): a value after
-    // it is a surplus refusal. (`top` DOES take one optional `<ip:port>` positional, §7.)
-    if matches!(command, Some(Command::Status)) {
+    // `status` and `unpack-skills` take no positional (both act on the per-home tree, not
+    // a config file): a value after either is a surplus refusal. (`top` DOES take one
+    // optional `<ip:port>` positional, §7.)
+    if matches!(command, Some(Command::Status) | Some(Command::UnpackSkills)) {
         if let Some(surplus) = positional.take() {
             unrecognized.push(surplus);
         }
@@ -212,6 +222,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Top) => Ok(Route::Top {
             endpoint: positional,
         }),
+        // `unpack-skills` carries no positional (surplus already refused above).
+        Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
     }
 }
 
@@ -397,6 +409,35 @@ mod tests {
         assert_eq!(
             route(&["top", "--log-format=json"]),
             Route::Unrecognized(vec!["--log-format".into()])
+        );
+    }
+
+    #[test]
+    fn unpack_skills_word_routes_to_unpack_skills() {
+        // ADR-0062 amendment: a flat single-word command like `status`.
+        assert_eq!(route(&["unpack-skills"]), Route::UnpackSkills);
+    }
+
+    #[test]
+    fn unpack_skills_with_a_positional_is_unrecognized() {
+        // `unpack-skills` acts on the per-home skills tree, not a config file — a value
+        // after it is a surplus refusal (like `status`).
+        assert_eq!(
+            route(&["unpack-skills", "x.conf"]),
+            Route::Unrecognized(vec!["x.conf".into()])
+        );
+    }
+
+    #[test]
+    fn unpack_skills_rejects_the_run_only_flags() {
+        // `--log-format` is run-only; with `unpack-skills` it is unrecognized.
+        assert_eq!(
+            route(&["unpack-skills", "--log-format=json"]),
+            Route::Unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["unpack-skills", "--bogus"]),
+            Route::Unrecognized(vec!["--bogus".into()])
         );
     }
 

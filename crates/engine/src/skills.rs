@@ -1,13 +1,21 @@
 //! The pure skill-preparation step (ADR-0017 §5/§6, ADR-0062 amendment
-//! 2026-07-12): resolve named skills to directories and **stage** each as a flat
+//! 2026-07-12): resolve named skills to a source and **stage** each as a flat
 //! entry, by **copy**, under the run's scratch plugin area.
 //!
-//! Vendor-blind and OS-free: resolution walks the search roots through the
-//! [`FileSystem`] seam (never `std::fs`), and the one vendor-specific input — the
-//! relative subdir, **beneath the run's scratch**, a worker stages its skills into
-//! — arrives as an **opaque relative path** assembled by the wiring ([`SkillPrep`]).
-//! This module names no `.claude` literal, no `plugin.json`, no `--plugin-dir`, and
-//! no OS API; it is unit-tested against a fake [`FileSystem`].
+//! Vendor-blind and OS-free: resolution walks the physical search roots through the
+//! [`FileSystem`] seam (never `std::fs`), then consults the compiled-in bundled
+//! skills through the injected [`BundledSkills`] seam (the engine names no
+//! `include_dir!`). The one vendor-specific input — the relative subdir, **beneath
+//! the run's scratch**, a worker stages its skills into — arrives as an **opaque
+//! relative path** assembled by the wiring ([`SkillPrep`]). This module names no
+//! `.claude` literal, no `plugin.json`, no `--plugin-dir`, and no OS API; it is
+//! unit-tested against a fake [`FileSystem`] and a fake [`BundledSkills`].
+//!
+//! **Bundled skills are a virtual lowest-precedence root (ADR-0062 amendment).** The
+//! embed is consulted *after* every physical root misses, so an override in a
+//! physical root always shadows a bundled skill; only the resolved skill is
+//! materialized (no per-run extract-all). This replaces the retired persistent
+//! `~/.afkd/skills_system` reconcile — the embed now reaches resolution directly.
 //!
 //! **Where skills land (ADR-0019 §2/§5).** afkd never writes into the project's
 //! tracked tree or a `.claude/` directory. The staged skills live under the run's
@@ -55,9 +63,35 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
+
+/// A provider of skills **compiled into the binary** (ADR-0020 §4, ADR-0062
+/// amendment), injected into [`SkillPrep`] the same way [`FileSystem`] is: the engine
+/// names no `include_dir!`, only this trait, so it stays vendor-blind and OS-free.
+///
+/// The embed acts as the **lowest-precedence virtual search root** — consulted only
+/// after every physical root misses (an override always shadows a bundled skill).
+/// A bundled skill is materialized into the run's scratch **only when it actually
+/// resolves** ([`extract`](BundledSkills::extract)); its manifest is read without
+/// touching disk ([`manifest`](BundledSkills::manifest)) so the `validate`/`doctor`
+/// host-requirement pass stays hermetic.
+pub trait BundledSkills: std::fmt::Debug + Send + Sync {
+    /// Whether the embed carries a skill named `name` (a cheap membership probe used
+    /// in resolution — hot in `doctor`, which resolves every agent's skills).
+    fn contains(&self, name: &str) -> bool;
+    /// The bundled skill's `SKILL.md` text, or `None` when the embed carries no such
+    /// skill (or it has no manifest). Read from the compiled-in bytes, never disk,
+    /// so a build-time probe stays hermetic.
+    fn manifest(&self, name: &str) -> Option<String>;
+    /// Materialize the bundled skill `name` as a flat unit under `dst`,
+    /// mode-preserving (executable helpers keep their bit) and **never overwriting**
+    /// an existing `dst` — mirroring [`FileSystem::link_skill`]'s copy contract for a
+    /// physical root.
+    fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()>;
+}
 
 /// The manifest file whose presence marks a directory as a resolvable skill
 /// (ADR-0017 §2/§5): a hit is `<root>/<name>/SKILL.md`.
@@ -120,27 +154,43 @@ fn flatten_name(name: &str) -> String {
 /// path is now **beneath scratch** (ADR-0019), not beneath the working dir.
 #[derive(Debug, Clone, Default)]
 pub struct SkillPrep {
-    /// The ordered roots a skill name is resolved under (ADR-0017 §5): the
-    /// project-local `.afkd/skills` then the user-home `.afkd/skills` — first hit
-    /// wins. (Bundled skills are seeded INTO the user-home root by the first-run
-    /// bootstrap, ADR-0020 §3, so they reach resolution there rather than as a separate
-    /// root.) Spelled by the wiring as call-site constants; this module only walks them
-    /// in order.
+    /// The ordered **physical** roots a skill name is resolved under (ADR-0017 §5):
+    /// the project-local `.afkd/skills` then the user-home `.afkd/skills` — first hit
+    /// wins. Spelled by the wiring as call-site constants; this module only walks them
+    /// in order. The compiled-in bundled skills ([`bundled`](Self::bundled)) are a
+    /// **virtual** root consulted after these all miss (ADR-0062 amendment).
     roots: Vec<PathBuf>,
     /// Each worker kind's staging subdir (Revision §2): the opaque relative path,
     /// beneath the run's **scratch**, a worker of that kind stages skills into. A
     /// kind absent here has no skills concept (staging is a no-op).
     staging_subdirs: HashMap<String, PathBuf>,
+    /// The compiled-in bundled skills, injected by the wiring (which owns
+    /// `include_dir!`) as the **lowest-precedence virtual root** (ADR-0062
+    /// amendment): consulted only after every physical root misses, so an override
+    /// always shadows a bundled skill. `None` when no embed is attached (skill prep
+    /// then resolves against the physical roots alone — the engine's own test seams).
+    bundled: Option<Arc<dyn BundledSkills>>,
 }
 
 impl SkillPrep {
     /// Build a skill-prep config from the ordered search `roots` and the
-    /// `kind → staging-subdir` map (Revision §2, ADR-0017 §4/§5/§8).
+    /// `kind → staging-subdir` map (Revision §2, ADR-0017 §4/§5/§8). No bundled-skill
+    /// embed is attached; use [`with_bundled`](Self::with_bundled) to add one.
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
             roots,
             staging_subdirs,
+            bundled: None,
         }
+    }
+
+    /// Attach the compiled-in bundled skills as the lowest-precedence virtual root
+    /// (ADR-0062 amendment), injected by the wiring the same way the [`FileSystem`]
+    /// is. Additive builder so the existing [`new`](Self::new)/[`Default`] callers
+    /// (the engine's own test seams) keep working with no embed.
+    pub fn with_bundled(mut self, bundled: Arc<dyn BundledSkills>) -> Self {
+        self.bundled = Some(bundled);
+        self
     }
 
     /// The staging subdir a worker of `kind` stages its skills into (beneath the
@@ -150,15 +200,17 @@ impl SkillPrep {
         self.staging_subdirs.get(kind).map(PathBuf::as_path)
     }
 
-    /// Resolve each name in `skills` to a directory by searching the configured
-    /// roots **in order**, first hit wins (ADR-0017 §5).
+    /// Resolve each name in `skills` to a source by searching the configured
+    /// physical roots **in order** (first hit wins, ADR-0017 §5), then falling
+    /// through to the bundled-skill embed (ADR-0062 amendment).
     ///
-    /// A hit is a root under which `<root>/<name>/SKILL.md` exists (probed through
-    /// the [`FileSystem`] seam). A name is a **relative path**, single-segment
-    /// (`review`) or namespaced (`code/review`), joined under each root. A name
-    /// that resolves nowhere is **silently dropped** — never fatal. The result
-    /// pairs each resolved name with its resolved directory (`<root>/<name>`), in
-    /// the input order of the names that resolved.
+    /// A physical hit is a root under which `<root>/<name>/SKILL.md` exists (probed
+    /// through the [`FileSystem`] seam). A name is a **relative path**, single-segment
+    /// (`review`) or namespaced (`code/review`), joined under each root. When no
+    /// physical root holds the name, the embed is consulted, so a bundled skill
+    /// resolves only if no override shadowed it. A name that resolves nowhere is
+    /// **silently dropped** — never fatal. The result pairs each resolved name with
+    /// its source, in the input order of the names that resolved.
     pub fn resolve(&self, skills: &[String], fs: &dyn FileSystem) -> Vec<ResolvedSkill> {
         skills
             .iter()
@@ -166,8 +218,10 @@ impl SkillPrep {
             .collect()
     }
 
-    /// Resolve one skill `name` against the roots in order; `None` if it resolves
-    /// nowhere (silently dropped, never fatal).
+    /// Resolve one skill `name`: physical roots in order first, then the bundled
+    /// embed; `None` if it resolves nowhere (silently dropped, never fatal). The
+    /// embed is consulted last, so it is the lowest-precedence virtual root and an
+    /// override always shadows a bundled skill (ADR-0062 amendment).
     fn resolve_one(&self, name: &str, fs: &dyn FileSystem) -> Option<ResolvedSkill> {
         let rel = Path::new(name);
         for root in &self.roots {
@@ -175,23 +229,90 @@ impl SkillPrep {
             if fs.exists(&dir.join(SKILL_MANIFEST)) {
                 return Some(ResolvedSkill {
                     name: name.to_string(),
-                    dir,
+                    source: SkillSource::Root(dir),
                 });
             }
         }
+        // Every physical root missed: fall through to the compiled-in embed, if one is
+        // attached. This is what makes bundled skills the lowest-precedence root.
+        if self.bundled.as_ref().is_some_and(|b| b.contains(name)) {
+            return Some(ResolvedSkill {
+                name: name.to_string(),
+                source: SkillSource::Bundled,
+            });
+        }
         None
+    }
+
+    /// The host executables a resolved skill declares in its `SKILL.md` frontmatter
+    /// (ADR-0044), read through the source it resolved to (ADR-0062 amendment): a
+    /// physical [`Root`](SkillSource::Root) reads its `dir/SKILL.md` through the
+    /// [`FileSystem`] seam; a [`Bundled`](SkillSource::Bundled) skill parses the
+    /// embed's manifest text (never touching disk, so a build-time probe stays
+    /// hermetic). Both branch onto the same parse; errors carry the skill's identity
+    /// (its `dir` for a root, its name for a bundled skill) so the caller can map it
+    /// onto its own config error. See [`declared_executables`] for the parse contract.
+    pub fn skill_executables(
+        &self,
+        resolved: &ResolvedSkill,
+        fs: &dyn FileSystem,
+    ) -> Result<Vec<String>, ManifestError> {
+        match &resolved.source {
+            SkillSource::Root(dir) => declared_executables(dir, fs),
+            SkillSource::Bundled => {
+                // Synthetic dir = the skill name, so a malformed bundled manifest still
+                // names the offending skill in the error the app maps onto its config.
+                let dir = PathBuf::from(&resolved.name);
+                let text = self
+                    .bundled
+                    .as_ref()
+                    .and_then(|b| b.manifest(&resolved.name))
+                    .ok_or_else(|| ManifestError {
+                        dir: dir.clone(),
+                        problem: format!(
+                            "could not read {SKILL_MANIFEST}: bundled skill '{}' has no manifest",
+                            resolved.name
+                        ),
+                    })?;
+                declared_executables_from_text(&dir, &text)
+            }
+        }
     }
 }
 
-/// One resolved skill: the name as written (a relative path) and the directory it
-/// resolved to (`<root>/<name>`), ready to be staged flat, by copy, under the
-/// scratch plugin area (ADR-0017 §6, Revision §3, ADR-0062 amendment).
+/// Where a resolved skill's content comes from (ADR-0062 amendment): a physical
+/// search [`Root`](SkillSource::Root) directory, or the compiled-in [`Bundled`](SkillSource::Bundled)
+/// embed. Drives both staging ([`prepare_skills`]) and manifest reads
+/// ([`SkillPrep::skill_executables`]) from the single resolve pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillSource {
+    /// A physical root under a search path: the directory `<root>/<name>` the name
+    /// resolved to, staged by copy (`link_skill`).
+    Root(PathBuf),
+    /// The compiled-in bundled-skill embed, staged by [`BundledSkills::extract`].
+    Bundled,
+}
+
+/// One resolved skill: the name as written (a relative path) and the source it
+/// resolved to, ready to be staged flat, by copy, under the scratch plugin area
+/// (ADR-0017 §6, Revision §3, ADR-0062 amendment).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSkill {
     /// The skill name as written, a relative path (single-segment or namespaced).
     pub name: String,
-    /// The directory the name resolved to under a search root.
-    pub dir: PathBuf,
+    /// Where the name resolved — a physical root dir or the bundled embed.
+    pub source: SkillSource,
+}
+
+impl ResolvedSkill {
+    /// The physical directory this skill resolved to, or `None` for a bundled skill
+    /// (which has no on-disk dir). The seam physical consumers read.
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.source {
+            SkillSource::Root(dir) => Some(dir),
+            SkillSource::Bundled => None,
+        }
+    }
 }
 
 /// The host executables a resolved skill declares in its `SKILL.md` frontmatter
@@ -218,9 +339,19 @@ pub fn declared_executables(dir: &Path, fs: &dyn FileSystem) -> Result<Vec<Strin
         dir: dir.to_path_buf(),
         problem: format!("could not read {SKILL_MANIFEST}: {err}"),
     })?;
+    declared_executables_from_text(dir, &text)
+}
+
+/// Parse the `requires-executables` declaration out of an already-read manifest
+/// `text` (ADR-0044, ADR-0062 amendment), the shared core behind both
+/// [`declared_executables`] (which reads `dir/SKILL.md` from disk) and
+/// [`SkillPrep::skill_executables`]'s bundled branch (which parses the embed's
+/// manifest text). `dir` names the skill only for the error path. Parse contract as
+/// [`declared_executables`].
+fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>, ManifestError> {
     // The value after `requires-executables:` in the frontmatter block, or `None`
     // when the field is absent (the common case — most skills declare nothing).
-    let Some(value) = frontmatter_block(&text).lines().find_map(|line| {
+    let Some(value) = frontmatter_block(text).lines().find_map(|line| {
         line.trim()
             .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
             .strip_prefix(':')
@@ -375,7 +506,18 @@ pub fn prepare_skills(
             claimed.insert(flat.clone(), skill.name.clone());
         }
         let dst = staged_skills_dir.join(&flat);
-        if let Err(err) = fs.link_skill(&skill.dir, &dst) {
+        // Stage from the source the name resolved to (ADR-0062 amendment): a physical
+        // root by copy (`link_skill`), the embed by extract — sharing the same
+        // best-effort, never-overwrite, log-and-skip policy. A `Bundled` hit with no
+        // embed attached (only the engine's own test seams) is a silent no-op.
+        let result = match &skill.source {
+            SkillSource::Root(dir) => fs.link_skill(dir, &dst),
+            SkillSource::Bundled => match &prep.bundled {
+                Some(bundled) => bundled.extract(&skill.name, &dst),
+                None => Ok(()),
+            },
+        };
+        if let Err(err) = result {
             // Best-effort: a copy that cannot be made does not stop the run.
             log_link_failure(ctx, skill, &dst, &err);
         }
@@ -394,10 +536,13 @@ pub fn prepare_skills(
 /// frame. The default console sink prints it byte-for-byte (the old `eprintln!` line +
 /// newline); an interactive sink captures it into the service's scrollback.
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
+    let source = match &resolved.source {
+        SkillSource::Root(dir) => dir.display().to_string(),
+        SkillSource::Bundled => "the bundled skills".to_string(),
+    };
     ctx.log_diagnostic(&format!(
-        "skill '{}' from {} could not be staged into {}: {err} (skipped)",
+        "skill '{}' from {source} could not be staged into {}: {err} (skipped)",
         resolved.name,
-        resolved.dir.display(),
         dst.display(),
     ));
 }
@@ -445,6 +590,51 @@ mod tests {
         fs.touch(format!("{root}/{name}/SKILL.md"));
     }
 
+    /// A fake [`BundledSkills`] embed: it "carries" one named skill, returns a canned
+    /// manifest for it, and records every `extract(name, dst)` call so a test can
+    /// assert exactly what was materialized where (ADR-0062 amendment).
+    #[derive(Debug, Default)]
+    struct MockBundled {
+        /// The one skill name this embed carries.
+        name: String,
+        /// The manifest text `manifest` returns for that skill (its `SKILL.md`).
+        manifest: String,
+        /// The `(name, dst)` extract calls, in order.
+        extracted: Mutex<Vec<(String, PathBuf)>>,
+    }
+
+    impl MockBundled {
+        fn new(name: &str, manifest: &str) -> Arc<Self> {
+            Arc::new(Self {
+                name: name.to_string(),
+                manifest: manifest.to_string(),
+                extracted: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn extracted(&self) -> Vec<(String, PathBuf)> {
+            self.extracted.lock().expect("lock").clone()
+        }
+    }
+
+    impl BundledSkills for MockBundled {
+        fn contains(&self, name: &str) -> bool {
+            name == self.name
+        }
+        fn manifest(&self, name: &str) -> Option<String> {
+            (name == self.name).then(|| self.manifest.clone())
+        }
+        fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()> {
+            self.extracted
+                .lock()
+                .expect("lock")
+                .push((name.to_string(), dst.to_path_buf()));
+            Ok(())
+        }
+    }
+
+    use std::sync::Mutex;
+
     #[test]
     fn flatten_name_collapses_namespaces_to_one_segment() {
         // `/` → `-`; a single-segment name is unchanged; nested separators each map.
@@ -464,7 +654,7 @@ mod tests {
             resolved,
             vec![ResolvedSkill {
                 name: "review".into(),
-                dir: PathBuf::from("/root1/review"),
+                source: SkillSource::Root(PathBuf::from("/root1/review")),
             }]
         );
     }
@@ -475,7 +665,7 @@ mod tests {
         let fs = MockFs::new();
         plant(&fs, "/root2", "review");
         let resolved = prep(&["/root1", "/root2"]).resolve(&["review".into()], &fs);
-        assert_eq!(resolved[0].dir, PathBuf::from("/root2/review"));
+        assert_eq!(resolved[0].dir(), Some(Path::new("/root2/review")));
     }
 
     #[test]
@@ -490,7 +680,7 @@ mod tests {
             resolved,
             vec![ResolvedSkill {
                 name: "code/review".into(),
-                dir: PathBuf::from("/root1/code/review"),
+                source: SkillSource::Root(PathBuf::from("/root1/code/review")),
             }]
         );
     }
@@ -515,6 +705,130 @@ mod tests {
             prep(&["/root1"]).resolve(&["missing".into(), "present".into(), "gone".into()], &fs);
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].name, "present");
+    }
+
+    #[test]
+    fn resolve_falls_through_to_the_bundled_embed() {
+        // ADR-0062 amendment: a name no physical root holds resolves from the embed
+        // (the lowest-precedence virtual root) when the embed carries it.
+        let fs = MockFs::new();
+        let bundled = MockBundled::new("trello", "---\n---\n");
+        let resolved = prep(&["/root1"])
+            .with_bundled(bundled)
+            .resolve(&["trello".into()], &fs);
+        assert_eq!(
+            resolved,
+            vec![ResolvedSkill {
+                name: "trello".into(),
+                source: SkillSource::Bundled,
+            }]
+        );
+    }
+
+    #[test]
+    fn resolve_physical_root_shadows_the_bundled_embed() {
+        // Precedence: a physical root that holds the name wins over the embed, so an
+        // override always shadows a bundled skill (the embed is consulted last).
+        let fs = MockFs::new();
+        plant(&fs, "/root1", "trello");
+        let bundled = MockBundled::new("trello", "---\n---\n");
+        let resolved = prep(&["/root1"])
+            .with_bundled(bundled)
+            .resolve(&["trello".into()], &fs);
+        assert_eq!(
+            resolved[0].source,
+            SkillSource::Root(PathBuf::from("/root1/trello")),
+            "the physical root shadows the bundled embed"
+        );
+    }
+
+    #[test]
+    fn prepare_stages_a_bundled_skill_by_extract() {
+        // A `Bundled` hit is materialized by the embed's `extract(name, dst)` into the
+        // flat scratch dest — never `link_skill` — and the staging dir is handed back.
+        let fs = MockFs::new();
+        let bundled = MockBundled::new("trello", "---\n---\n");
+        let staging = prepare_skills(
+            &prep(&["/root1"]).with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>),
+            "w",
+            &["trello".into()],
+            &ctx(),
+            &fs,
+        );
+        assert_eq!(
+            bundled.extracted(),
+            vec![(
+                "trello".to_string(),
+                PathBuf::from("/scratch/run1/stage-here/skills/trello"),
+            )]
+        );
+        // A bundled skill triggers no `link_skill` copy (that is the physical path).
+        assert!(fs.linked().is_empty());
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
+    }
+
+    #[test]
+    fn prepare_override_wins_and_the_bundled_skill_is_not_extracted() {
+        // Only-resolved / override-wins: a physical override of the SAME name yields
+        // exactly one `link_skill` and ZERO `extract` — the embed is never touched.
+        let fs = MockFs::new();
+        plant(&fs, "/root1", "trello");
+        let bundled = MockBundled::new("trello", "---\n---\n");
+        let staging = prepare_skills(
+            &prep(&["/root1"]).with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>),
+            "w",
+            &["trello".into()],
+            &ctx(),
+            &fs,
+        );
+        assert_eq!(
+            fs.linked(),
+            vec![(
+                PathBuf::from("/root1/trello"),
+                PathBuf::from("/scratch/run1/stage-here/skills/trello"),
+            )]
+        );
+        assert!(
+            bundled.extracted().is_empty(),
+            "the override shadows the embed: nothing extracted"
+        );
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
+    }
+
+    #[test]
+    fn skill_executables_reads_a_bundled_manifest() {
+        // `skill_executables` on a `Bundled` resolution parses the embed's manifest
+        // text (no disk), returning its `requires-executables` in order (ADR-0044).
+        let fs = MockFs::new();
+        let bundled =
+            MockBundled::new("trello", "---\nrequires-executables: [python3, git]\n---\n");
+        let prep = prep(&["/root1"]).with_bundled(bundled);
+        let resolved = prep.resolve(&["trello".into()], &fs);
+        assert_eq!(resolved[0].source, SkillSource::Bundled);
+        assert_eq!(
+            prep.skill_executables(&resolved[0], &fs).expect("parses"),
+            vec!["python3".to_string(), "git".to_string()]
+        );
+    }
+
+    #[test]
+    fn skill_executables_reads_the_overriding_physical_manifest() {
+        // When a physical root shadows the embed, `skill_executables` reads the
+        // OVERRIDE's `SKILL.md` from disk, not the bundled manifest.
+        let fs = MockFs::new();
+        fs.put(
+            "/root1/trello/SKILL.md",
+            "---\nrequires-executables: [git]\n---\n",
+        );
+        let bundled = MockBundled::new("trello", "---\nrequires-executables: [python3]\n---\n");
+        let prep = prep(&["/root1"]).with_bundled(bundled);
+        let resolved = prep.resolve(&["trello".into()], &fs);
+        assert!(matches!(resolved[0].source, SkillSource::Root(_)));
+        assert_eq!(
+            prep.skill_executables(&resolved[0], &fs).expect("parses"),
+            vec!["git".to_string()],
+            "the physical override's manifest is read, not the bundled one"
+        );
     }
 
     #[test]

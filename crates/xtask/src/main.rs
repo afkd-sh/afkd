@@ -148,9 +148,10 @@ fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
 /// - `on_path`: predicate telling whether `dest_dir` is on `$PATH`, used for the
 ///   best-effort hint.
 ///
-/// The install is **binary-only** (ADR-0020 §6): the bundled skills reach the user
-/// through afkd's first-run bootstrap, which reconciles them into the afkd-owned
-/// system tier `~/.afkd/skills_system` (ADR-0062 §3), not the installer.
+/// The install is **binary-only** (ADR-0020 §6): the bundled skills ship inside the
+/// binary and are sourced straight from the embed at run time (ADR-0062 amendment),
+/// not written to disk by the installer. `afkd unpack-skills` writes a copy into
+/// `~/.afkd/skills` on demand.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
     source: &Path,

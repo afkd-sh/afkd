@@ -5,7 +5,7 @@
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    ServiceDescription, StatusReport, ValidationReport,
+    ServiceDescription, StatusReport, UnpackReport, UnpackSkillsError, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
@@ -102,6 +102,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Attach the live dashboard to a running daemon (local, or a TCP endpoint).",
         ITEM_WIDTH,
     )?;
+    row(
+        out,
+        "unpack-skills",
+        "Unpack the bundled skills into ~/.afkd/skills to inspect or modify them.",
+        ITEM_WIDTH,
+    )?;
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
@@ -195,6 +201,31 @@ pub(crate) fn run_alias_deprecation_notice() -> &'static str {
 /// The run-mode refusal when no runnable service is configured.
 pub fn no_service() {
     eprintln!("No runnable service is configured.");
+}
+
+/// Print the `afkd unpack-skills` confirmation to stdout: how many bundled skills were
+/// unpacked and where (ADR-0062 amendment). The wording is split into
+/// [`unpack_skills_success_line`] so a unit test pins it without capturing stdout.
+pub fn unpack_skills_success(report: &UnpackReport) {
+    println!("{}", unpack_skills_success_line(report));
+}
+
+/// The exact `afkd unpack-skills` success line.
+pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
+    format!(
+        "Unpacked {} bundled skill{} into {}",
+        report.count,
+        plural(report.count),
+        report.dest.display()
+    )
+}
+
+/// Render an `afkd unpack-skills` failure to stderr (ADR-0062 amendment): a refusal
+/// (non-empty tier / HOME-unset) or I/O fault, worded by the error's own `Display`
+/// (which names the offending path). Plain `afkd: <message>`, matching the
+/// unrecognized-input refusal idiom; the caller exits 1.
+pub fn unpack_skills_error(err: &UnpackSkillsError) {
+    eprintln!("afkd: {err}");
 }
 
 /// Print the `afkd status` report (ADR-0059): the header line to stdout, then one line

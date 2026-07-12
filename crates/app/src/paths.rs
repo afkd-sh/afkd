@@ -135,20 +135,11 @@ pub fn installed_binary_path() -> Result<PathBuf, DefaultConfigPathError> {
 /// the `.afkd/skills` path. Plain `~/.afkd`, no XDG vocabulary (owner
 /// instruction).
 ///
-/// This is now the **override** tier (ADR-0062 §3): the bootstrap only *ensures it
-/// exists*, never seeds or overwrites it; the afkd-owned bundled tree lives one
-/// leaf over in [`SKILLS_SYSTEM_SUBDIR_LEAF`], and an override here always wins.
+/// The bootstrap only *ensures it exists*, never seeds or overwrites it. Bundled
+/// skills are sourced from the binary at run time (a virtual lowest-precedence
+/// root, ADR-0062 amendment) and an override placed here always wins; `afkd
+/// unpack-skills` writes the full bundled set into this tier on demand.
 pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
-
-/// The bare `skills_system` leaf under the user's home — search root 3 (ADR-0062 §3,
-/// amending ADR-0017 §5): the **afkd-owned** bundled skills tree, at
-/// `~/.afkd/skills_system`. Joined onto `$HOME` **beneath** [`AFKD_HOME_SUBDIR`]
-/// exactly like [`SKILLS_SUBDIR_LEAF`] — this constant is only the trailing leaf.
-/// Unlike the override tier, the bootstrap **reconciles** this tree to the binary's
-/// embedded `skills/` on every `run` (write-if-diff + prune + ownership marker), so
-/// it must never be edited by hand. It is the **lowest**-precedence search root, so
-/// an override in `skills` shadows the copy here. Plain `~/.afkd`, no XDG vocabulary.
-pub(crate) const SKILLS_SYSTEM_SUBDIR_LEAF: &str = "skills_system";
 
 /// The afkd home anchor (search root 2's base, ADR-0017 §5; the bootstrap +
 /// default-config root, ADR-0020 §2/§3/§9) — the single place any home/`.afkd`

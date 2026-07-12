@@ -111,6 +111,25 @@ fn run() -> Result<Outcome> {
         Route::Doctor(path) => doctor_mode(path),
         Route::Status => status_mode(),
         Route::Top { endpoint } => top_mode(endpoint),
+        Route::UnpackSkills => unpack_skills_mode(),
+    }
+}
+
+/// The `afkd unpack-skills` mode (ADR-0062 amendment): bulk-unpack every bundled skill
+/// into `~/.afkd/skills`. All the extraction + git-clone-semantics logic lives in
+/// `afkd-app::unpack_skills`; the CLI only routes here and renders the outcome. A
+/// successful unpack prints one confirmation line (count + dest) and exits 0; a refusal
+/// (non-empty tier / HOME-unset) or I/O fault renders to stderr and exits 1.
+fn unpack_skills_mode() -> Result<Outcome> {
+    match afkd_app::unpack_skills() {
+        Ok(report) => {
+            render::unpack_skills_success(&report);
+            Ok(Outcome::Success)
+        }
+        Err(err) => {
+            render::unpack_skills_error(&err);
+            Ok(Outcome::Failure)
+        }
     }
 }
 
