@@ -503,8 +503,9 @@ fn write_findings_card(
 /// Write the warnings-only `✓` path's notices to a color-aware sink, colouring each
 /// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
 /// in the established stderr order, the deprecation card, widening lines, empty-workflow
-/// nudges, unknown-model lines, monthly-overshoot lines, then the deprecation caveat (if
-/// any). On a piped/non-TTY sink this is the byte-for-byte plain block those helpers
+/// nudges, unknown-model lines, monthly-overshoot lines, weak-webhook-id lines,
+/// map-env-shadow lines, then the deprecation caveat (if any). On a piped/non-TTY sink
+/// this is the byte-for-byte plain block those helpers
 /// return (AC D), the same way [`write_findings_card`] degrades.
 fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
     for line in deprecation_lines(warnings) {
@@ -523,6 +524,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
         write_severity_line(out, &line)?;
     }
     for line in weak_webhook_id_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in map_named_env_lines(warnings) {
         write_severity_line(out, &line)?;
     }
     if let Some(caveat) = deprecation_caveat(warnings) {
@@ -728,6 +732,19 @@ pub(crate) fn weak_webhook_id_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
         .filter(|w| matches!(w, ConfigWarning::WeakWebhookId { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each `map env` shadow warning ([`ConfigWarning::MapNamedEnv`], ADR-0061 §5)
+/// as a standalone `  ⚠ <message>` line (its own [`Display`] owns the wording, incl. the
+/// `→ … rename to avoid confusion` tail), for the warnings-only `✓` path. Empty for a
+/// config with no `map env`, so a config that raises none is byte-for-byte unchanged.
+/// Mirrors [`weak_webhook_id_lines`].
+pub(crate) fn map_named_env_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::MapNamedEnv { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1850,6 +1867,27 @@ mod tests {
             monthly_overshoot_lines(&[w, dep("a.conf", 1, "root", "work_dir", "s")]).len(),
             1
         );
+    }
+
+    #[test]
+    fn map_named_env_lines_renders_the_variant() {
+        // A `MapNamedEnv` (ADR-0061 §5) renders as one self-contained `  ⚠ …` line whose
+        // text is the variant's own `Display` (location, body, `→ fix`), prefixed with the
+        // glyph — the warnings-only `✓` path for a `map env` shadow.
+        let w = ConfigWarning::MapNamedEnv {
+            line: 1,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            map_named_env_lines(&[w]),
+            vec![
+                "  ⚠ afkd.conf:1  map named `env` shadows the environment namespace  → \
+                 a @{env:…} key falls through to the real environment; rename to avoid confusion"
+                    .to_string()
+            ]
+        );
+        // A slice with no `map env` contributes nothing.
+        assert!(map_named_env_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
     }
 
     #[test]

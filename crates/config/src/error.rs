@@ -760,6 +760,25 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// A `@{MAP:key}` lookup named a `key` that the defined `map` does not hold
+    /// (ADR-0061 §5/§10). A hard load error carrying a "did you mean …?" when a
+    /// defined key of that map is a plausible typo, reusing `suggest::nearest`
+    /// exactly as [`Self::UndefinedConst`]. Reported against the **reference**.
+    /// Raised by [`crate::consts`] (the const pass gained the map namespace beside
+    /// `env:`). A `@{env:key}` against an absent key is **not** this — it falls
+    /// through to the real environment (map first, then env).
+    #[error("undefined key `{key}` in map `{map}` (line {line})")]
+    UndefinedMapKey {
+        /// The map the key was looked up in.
+        map: String,
+        /// The unresolved key written inside `@{MAP:key}`.
+        key: String,
+        /// Line on which the reference appears.
+        line: usize,
+        /// The nearest defined key of `map`, when `key` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
     /// A `map` entry's atom count does not match the consuming `foreach`'s variable
     /// count (ADR-0061 §3): strict arity means every entry is exactly N atoms, N the
     /// loop-variable count. A mismatch in either direction is a hard error naming the
@@ -913,6 +932,7 @@ impl ConfigError {
             | ConfigError::UnknownStep { suggestion, .. }
             | ConfigError::UndefinedConst { suggestion, .. }
             | ConfigError::UndefinedForeachMap { suggestion, .. }
+            | ConfigError::UndefinedMapKey { suggestion, .. }
             | ConfigError::MissingLifecycleOperand { suggestion, .. }
             | ConfigError::UnknownService { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
@@ -1013,6 +1033,7 @@ impl ConfigError {
                 second_line: line, ..
             }
             | ConfigError::UndefinedForeachMap { line, .. }
+            | ConfigError::UndefinedMapKey { line, .. }
             | ConfigError::ForeachArityMismatch { line, .. }
             | ConfigError::LoopVarShadowsConst { line, .. }
             | ConfigError::MapUsedBeforeDeclared { line, .. }
@@ -1221,6 +1242,9 @@ impl ConfigError {
             ConfigError::UndefinedForeachMap { name, .. } => {
                 format!("undefined map `{name}` in foreach")
             }
+            ConfigError::UndefinedMapKey { map, key, .. } => {
+                format!("undefined key `{key}` in map `{map}`")
+            }
             ConfigError::ForeachArityMismatch {
                 map,
                 key,
@@ -1385,6 +1409,7 @@ impl ConfigError {
             ConfigError::DuplicateMapKey { .. } => "rename or remove one".to_string(),
             ConfigError::DuplicateMap { .. } => "rename or remove one".to_string(),
             ConfigError::UndefinedForeachMap { .. } => did_you_mean(),
+            ConfigError::UndefinedMapKey { .. } => did_you_mean(),
             ConfigError::ForeachArityMismatch { expected, .. } => {
                 format!("give the entry exactly {expected} atom(s) (key + value)")
             }

@@ -184,6 +184,12 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         &services,
         &raw.sandboxes,
     ));
+    // ADR-0061 §5: a `map` named `env` shadows the environment namespace for
+    // `@{env:key}` lookups — legal, but a footgun, so it warns (the record's only
+    // warning). Static, off `raw.maps` (borrowed above by `check_unique_map_names`),
+    // and pushed here so it rides both the run and `validate` paths — the operator
+    // sees the shadow when running, not only under `afkd validate`.
+    warnings.extend(collect_map_env_warnings(&raw.maps));
 
     let config = if errors.is_empty() {
         // Unwrap the `Located` provenance the raw DTO carried for the fault locations:
@@ -500,6 +506,21 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
             seen.insert(map.name.as_str(), map.line);
         }
     }
+}
+
+/// Collect one [`ConfigWarning::MapNamedEnv`] per top-level `map` named `env`
+/// (ADR-0061 §5). A `map env` is legal but shadows the `@{env:…}` namespace, so it
+/// warns — the record's one warning. Static and config-only: located at the `map`
+/// block line, in its source file, never touching the environment (that shadow is
+/// the const pass's concern; this only nudges).
+fn collect_map_env_warnings(maps: &[Located<RawMap>]) -> Vec<ConfigWarning> {
+    maps.iter()
+        .filter(|located| located.item.name == "env")
+        .map(|located| ConfigWarning::MapNamedEnv {
+            line: located.item.line,
+            file: located.file.clone(),
+        })
+        .collect()
 }
 
 /// Lower each parsed service into a validated [`Service`], enforcing that every
@@ -3028,5 +3049,26 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.services.len(), 1);
         assert_eq!(cfg.services[0].name, "repos");
+    }
+
+    /// A `map` named `env` is legal and loads `✓`, but warns — the one warning
+    /// ADR-0061 defines (§5): it shadows the `@{env:…}` namespace. Located at the
+    /// `map` block line, and no fault.
+    #[test]
+    fn a_map_named_env_warns() {
+        let (cfg, warnings) = load_with_warnings(
+            "map env {\n  AFKD_X secret\n}\n\
+             service s { trigger interval { every 1h }\nrun { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 1);
+        let w = warnings
+            .iter()
+            .find(|w| matches!(w, ConfigWarning::MapNamedEnv { .. }))
+            .unwrap_or_else(|| panic!("expected a MapNamedEnv warning in {warnings:?}"));
+        match w {
+            ConfigWarning::MapNamedEnv { line, .. } => assert_eq!(*line, 1),
+            other => panic!("expected MapNamedEnv, got {other:?}"),
+        }
     }
 }

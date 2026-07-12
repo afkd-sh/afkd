@@ -159,6 +159,20 @@ pub enum ConfigWarning {
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
+    /// A top-level `map` was named `env`, which **shadows the environment namespace**
+    /// for `@{env:key}` lookups (ADR-0061 §5): a key present in the map wins, and only
+    /// an absent key falls through to the real environment. Legal — reserving the word
+    /// would be a second special case — but a footgun, so it warns. This is the **only**
+    /// warning ADR-0061 defines; every other map/foreach fault is a hard error. Emitted
+    /// statically off `raw.maps` by [`crate::validate`], reported against the `map` block
+    /// line, so it surfaces on both the run and `validate` paths.
+    MapNamedEnv {
+        /// Line of the `map env` keyword.
+        line: usize,
+        /// The source file the `map env` was written in, stamped through `include`s
+        /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
+        file: PathBuf,
+    },
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -246,7 +260,8 @@ impl ConfigWarning {
             | ConfigWarning::UnknownModel { file, line, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
-            | ConfigWarning::WeakWebhookId { file, line, .. } => {
+            | ConfigWarning::WeakWebhookId { file, line, .. }
+            | ConfigWarning::MapNamedEnv { file, line } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -266,7 +281,8 @@ impl ConfigWarning {
             | ConfigWarning::UnknownModel { file, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
-            | ConfigWarning::WeakWebhookId { file, .. } => *file = source,
+            | ConfigWarning::WeakWebhookId { file, .. }
+            | ConfigWarning::MapNamedEnv { file, .. } => *file = source,
         }
         self
     }
@@ -301,6 +317,9 @@ impl ConfigWarning {
             ConfigWarning::WeakWebhookId {
                 service, id_len, ..
             } => format!("webhook id in `{service}` is short ({id_len} chars) — a weak id is an unauthenticated trigger"),
+            ConfigWarning::MapNamedEnv { .. } => {
+                "map named `env` shadows the environment namespace".to_string()
+            }
         }
     }
 
@@ -330,6 +349,10 @@ impl ConfigWarning {
             }
             ConfigWarning::WeakWebhookId { .. } => {
                 "use a random id of at least 32 characters".to_string()
+            }
+            ConfigWarning::MapNamedEnv { .. } => {
+                "a @{env:…} key falls through to the real environment; rename to avoid confusion"
+                    .to_string()
             }
         }
     }
@@ -509,6 +532,16 @@ impl std::fmt::Display for ConfigWarning {
             // chars) — a weak id is an unauthenticated trigger  → use a random id of at
             // least 32 characters` — the same body→fix shape as the monthly overshoots.
             ConfigWarning::WeakWebhookId { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // A `map env` shadow reads `<file>:<line>  map named `env` shadows the
+            // environment namespace  → a @{env:…} key falls through to the real
+            // environment; rename to avoid confusion` — the same body→fix shape.
+            ConfigWarning::MapNamedEnv { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -818,6 +851,34 @@ mod tests {
         assert_eq!(unstamped.location(), ":9");
         let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
         assert_eq!(stamped.location(), "afkd.conf:9");
+    }
+
+    /// The `map env` shadow warning (ADR-0061 §5) names the shadow and points at the
+    /// `@{env:…}` fall-through in its fix. `location()` is the shared `<file>:<line>`;
+    /// the deprecation-only accessors stay empty.
+    #[test]
+    fn map_named_env_renders() {
+        let w = ConfigWarning::MapNamedEnv {
+            line: 1,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:1");
+        assert_eq!(
+            w.card_body(),
+            "map named `env` shadows the environment namespace"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "a @{env:…} key falls through to the real environment; rename to avoid confusion"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:1  map named `env` shadows the environment namespace  → \
+             a @{env:…} key falls through to the real environment; rename to avoid confusion",
+        );
+        assert_eq!(w.deprecation_note(), "");
+        assert_eq!(w.fix_note(), "");
+        assert_eq!(w.mapping(), "");
     }
 
     /// A warning produced without a source path (the vendor crate builds `UnknownModel`

@@ -377,6 +377,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::DuplicateMapKey { .. } => "DuplicateMapKey",
         ConfigError::DuplicateMap { .. } => "DuplicateMap",
         ConfigError::UndefinedForeachMap { .. } => "UndefinedForeachMap",
+        ConfigError::UndefinedMapKey { .. } => "UndefinedMapKey",
         ConfigError::ForeachArityMismatch { .. } => "ForeachArityMismatch",
         ConfigError::LoopVarShadowsConst { .. } => "LoopVarShadowsConst",
         ConfigError::MapUsedBeforeDeclared { .. } => "MapUsedBeforeDeclared",

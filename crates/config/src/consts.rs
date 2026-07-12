@@ -77,6 +77,12 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     // The defined names, for `did you mean …?` suggestions on an undefined ref.
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
 
+    // Snapshot the `@{MAP:key}` namespace (ADR-0061 §5) before phase 3 takes `&mut
+    // raw`: the resolver borrows this owned data, never `raw`, so it coexists with the
+    // mutable tree walk. Phase-2 `DefResolver` is untouched — const-position map refs
+    // are out of scope (a `@{MAP:key}` in a `const` value stays `UndefinedConst`).
+    let map_data = collect_maps(raw);
+
     // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
     let (resolved, cyclic) = resolve_defs(&defs, &names, env, &mut errors);
 
@@ -85,6 +91,8 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
         resolved: &resolved,
         cyclic: &cyclic,
         env,
+        maps: &map_data,
+        resolving: HashSet::new(),
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
 
@@ -179,6 +187,19 @@ enum Lookup {
     /// An `@{env:NAME}` reference whose variable is unset or empty. Distinct from
     /// [`Lookup::Undefined`] so the fault names the environment, not a typo'd const.
     UndefinedEnv(String),
+    /// A `@{MAP:key}` reference (ADR-0061 §5) whose map is defined but does not hold
+    /// `key`. Distinct from [`Lookup::Undefined`] so the fault names the *map* (and
+    /// carries a did-you-mean against that map's keys), not a typo'd const. Never
+    /// raised for a `map env` key absent from the map — that falls through to the real
+    /// environment (map first, then env).
+    UndefinedMapKey {
+        /// The map the lookup missed in.
+        map: String,
+        /// The absent key.
+        key: String,
+        /// The nearest defined key of `map`, when `key` is a plausible typo.
+        suggestion: Option<String>,
+    },
     /// The name is part of an already-reported reference cycle.
     Cycle,
 }
@@ -197,6 +218,110 @@ fn env_lookup(name: &str, env: &dyn EnvLookup) -> Option<Lookup> {
     })
 }
 
+/// The `map` namespace the phase-3 resolver reads for `@{MAP:key}` lookups
+/// (ADR-0061 §5). Snapshotted out of `raw.maps` **before** [`substitute_tree`]
+/// takes `&mut raw`, so the resolver borrows this owned data (the atoms are tiny)
+/// and never `raw` — it coexists with the mutable tree walk.
+struct MapData {
+    /// Map name → its entries. First-occurrence-wins on a duplicate map name (a
+    /// duplicate `map` is [`crate::validate`]'s fault, not this pass's).
+    maps: HashMap<String, MapEntries>,
+}
+
+/// One map's entries: key → its raw value atoms + the entry's site, plus the key
+/// order so a missing-key fault can offer a `suggest::nearest` did-you-mean.
+struct MapEntries {
+    /// The entries keyed for lookup, each carrying its raw (pre-substitution) value
+    /// atoms and the entry's own source site (so a value's fault points at the entry).
+    entries: HashMap<String, (Vec<String>, Site)>,
+    /// The keys in declaration order, for the did-you-mean candidate set.
+    keys: Vec<String>,
+}
+
+/// Snapshot the `map` namespace out of `raw`, keeping each map's entries by key.
+/// First-occurrence-wins on both a duplicate map name and a duplicate key within a
+/// map — each is a `validate`/parse fault this pass does not re-report.
+fn collect_maps(raw: &RawConfig) -> MapData {
+    let mut maps: HashMap<String, MapEntries> = HashMap::new();
+    for located in &raw.maps {
+        let m = &located.item;
+        if maps.contains_key(&m.name) {
+            continue;
+        }
+        let mut entries: HashMap<String, (Vec<String>, Site)> = HashMap::new();
+        let mut keys: Vec<String> = Vec::new();
+        for entry in &m.entries {
+            if entries.contains_key(&entry.key) {
+                continue;
+            }
+            keys.push(entry.key.clone());
+            entries.insert(
+                entry.key.clone(),
+                (
+                    entry.value.clone(),
+                    Site {
+                        file: located.file.clone(),
+                        line: entry.line,
+                    },
+                ),
+            );
+        }
+        maps.insert(m.name.clone(), MapEntries { entries, keys });
+    }
+    MapData { maps }
+}
+
+/// The classification of a `@{name}` reference against the [`MapData`] namespace.
+enum MapClass<'a> {
+    /// `name` is `<map>:<key>` naming a defined map that holds `key`: the entry's
+    /// raw value atoms + its source site.
+    Value {
+        /// The entry's raw (pre-substitution) value atoms.
+        atoms: &'a [String],
+        /// The entry's site, so a fault in the value points at the entry's line.
+        site: &'a Site,
+    },
+    /// `name` is `<map>:<key>` naming a defined map (**not** `env`) that lacks `key`.
+    MissingKey {
+        /// The map the key was missing from.
+        map: String,
+        /// The absent key.
+        key: String,
+        /// The nearest defined key of `map`, when `key` is a plausible typo.
+        suggestion: Option<String>,
+    },
+    /// `name` is not a map reference: it has no `:`, names no defined map, or names
+    /// `env` with the key absent — the last of which falls through to the real
+    /// environment (a `map env` shadow: map first, then env, §5).
+    NotAMap,
+}
+
+/// Classify `name` against the map namespace, splitting on the first `:` into
+/// `<map>:<key>`. A bare const name (no `:`) is [`MapClass::NotAMap`]; a defined
+/// `map env` missing its key is too (the env fall-through, §5).
+fn classify_map<'a>(maps: &'a MapData, name: &str) -> MapClass<'a> {
+    let Some((ns, key)) = name.split_once(':') else {
+        return MapClass::NotAMap;
+    };
+    let Some(map) = maps.maps.get(ns) else {
+        return MapClass::NotAMap;
+    };
+    if let Some((atoms, site)) = map.entries.get(key) {
+        return MapClass::Value { atoms, site };
+    }
+    // A defined map lacks the key. A `map env` falls through to the real environment
+    // (map first, then env); any other map is a hard `UndefinedMapKey`.
+    if ns == ENV_PREFIX.trim_end_matches(':') {
+        return MapClass::NotAMap;
+    }
+    let candidates: Vec<&str> = map.keys.iter().map(String::as_str).collect();
+    MapClass::MissingKey {
+        map: ns.to_string(),
+        key: key.to_string(),
+        suggestion: suggest::nearest(key, &candidates),
+    }
+}
+
 /// The lookup seam the substitution primitives call to resolve a referenced
 /// name — a plain map read in phase 3, an on-demand DFS in phase 2.
 trait Resolver {
@@ -213,10 +338,50 @@ struct MapResolver<'a> {
     resolved: &'a HashMap<String, Vec<String>>,
     cyclic: &'a HashSet<String>,
     env: &'a dyn EnvLookup,
+    /// The `@{MAP:key}` namespace (ADR-0061 §5), snapshotted from `raw.maps` before
+    /// the mutable tree walk.
+    maps: &'a MapData,
+    /// The `@{MAP:key}` references currently being resolved — a cycle bound. A
+    /// pathological self/mutual map value (`map m { a "@{m:a}" }`, out of scope §14)
+    /// leaves the ref literal via [`Lookup::Cycle`] rather than recursing forever.
+    resolving: HashSet<String>,
 }
 
 impl Resolver for MapResolver<'_> {
-    fn lookup(&mut self, name: &str, _names: &[&str], _errors: &mut Vec<Finding>) -> Lookup {
+    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+        // The map namespace is checked **before** env so a `map env` entry shadows a
+        // real environment variable of the same name (ADR-0061 §5, map first).
+        match classify_map(self.maps, name) {
+            MapClass::Value { atoms, site } => {
+                // Clone the value + site out so the `MapData` borrow drops before the
+                // recursive resolve of the value's own `@{env:…}`/`@{CONST}` refs.
+                let atoms = atoms.to_vec();
+                let site = Site {
+                    file: site.file.clone(),
+                    line: site.line,
+                };
+                if !self.resolving.insert(name.to_string()) {
+                    return Lookup::Cycle; // already resolving `name` — a map value cycle.
+                }
+                // Resolve the entry's own references, pointing faults at the entry's
+                // line (§7: an entry's `@{env:…}`/`@{CONST}` resolves once, here).
+                let resolved = splice_atoms(&atoms, self, names, &site, errors);
+                self.resolving.remove(name);
+                return Lookup::Found(resolved);
+            }
+            MapClass::MissingKey {
+                map,
+                key,
+                suggestion,
+            } => {
+                return Lookup::UndefinedMapKey {
+                    map,
+                    key,
+                    suggestion,
+                };
+            }
+            MapClass::NotAMap => {}
+        }
         if let Some(found) = env_lookup(name, self.env) {
             return found;
         }
@@ -328,6 +493,14 @@ fn splice_atoms(
                     errors.push(undefined_env_finding(&var, site));
                     out.push(atom.clone());
                 }
+                Lookup::UndefinedMapKey {
+                    map,
+                    key,
+                    suggestion,
+                } => {
+                    errors.push(undefined_map_key_finding(map, key, suggestion, site));
+                    out.push(atom.clone());
+                }
                 Lookup::Cycle => out.push(atom.clone()),
             },
             None => out.push(interpolate(atom, resolver, names, site, errors)),
@@ -378,6 +551,11 @@ fn subst_scalar(
             Lookup::Found(_) => errors.push(not_scalar_finding(name, site)),
             Lookup::Undefined => errors.push(undefined_finding(name, names, site)),
             Lookup::UndefinedEnv(var) => errors.push(undefined_env_finding(&var, site)),
+            Lookup::UndefinedMapKey {
+                map,
+                key,
+                suggestion,
+            } => errors.push(undefined_map_key_finding(map, key, suggestion, site)),
             Lookup::Cycle => {}
         }
         return;
@@ -432,6 +610,14 @@ fn interpolate(
                         }
                         Lookup::UndefinedEnv(var) => {
                             errors.push(undefined_env_finding(&var, site));
+                            push_literal_ref(&mut out, &name);
+                        }
+                        Lookup::UndefinedMapKey {
+                            map,
+                            key,
+                            suggestion,
+                        } => {
+                            errors.push(undefined_map_key_finding(map, key, suggestion, site));
                             push_literal_ref(&mut out, &name);
                         }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
@@ -497,6 +683,25 @@ fn undefined_env_finding(var: &str, site: &Site) -> Finding {
         error: ConfigError::UndefinedEnv {
             name: var.to_string(),
             line: site.line,
+        },
+    }
+}
+
+/// A finding for a `@{MAP:key}` whose map lacks the key (ADR-0061 §5), located at
+/// the reference and carrying a did-you-mean against that map's keys.
+fn undefined_map_key_finding(
+    map: String,
+    key: String,
+    suggestion: Option<String>,
+    site: &Site,
+) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::UndefinedMapKey {
+            map,
+            key,
+            line: site.line,
+            suggestion,
         },
     }
 }
@@ -1358,6 +1563,126 @@ mod tests {
         assert_eq!(trigger_scalar(&cfg, "token"), "$HOME/x");
         assert_eq!(cfg.services[0].env[0].value, "a/b:c");
         assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("opus"));
+    }
+
+    // --- @{MAP:key} lookup (ADR-0061 §5) --------------------------------------
+
+    /// The one run_cmd operand of the (single) loaded service.
+    fn run_cmd(cfg: &Config) -> &str {
+        match &cfg.services[0].on_trigger[0] {
+            Step::RunCmd { cmd, .. } => cmd,
+            other => panic!("expected a run_cmd, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_map_key_lookup_resolves_to_the_entry_value() {
+        // `@{repos:blog}` interpolates the entry's value into the surrounding string.
+        let cfg = load(
+            "map repos { blog x }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"curl @{repos:blog}\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "curl x");
+    }
+
+    #[test]
+    fn a_map_value_env_reference_resolves_once() {
+        // The entry's own `@{env:…}` is resolved by the same pass (not left literal).
+        let cfg = load_env(
+            "map repos { blog \"@{env:HOOK}\" }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"id @{repos:blog}\" } }",
+            &[("HOOK", "s3cr3t")],
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "id s3cr3t");
+    }
+
+    #[test]
+    fn a_map_value_const_reference_resolves() {
+        // A `@{CONST}` inside a map value resolves through the same pass too.
+        let cfg = load(
+            "const OWNER marisa\n\
+             map repos { blog \"@{OWNER}/blog\" }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"clone @{repos:blog}\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "clone marisa/blog");
+    }
+
+    #[test]
+    fn an_undefined_map_key_faults_with_a_did_you_mean() {
+        // A near key earns a suggestion against the map's own keys.
+        let o = collect(
+            "map repos { blog x }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{repos:blogg}\" } }",
+        );
+        match &find(&o, |e| matches!(e, ConfigError::UndefinedMapKey { .. })).error {
+            ConfigError::UndefinedMapKey {
+                map,
+                key,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(map, "repos");
+                assert_eq!(key, "blogg");
+                assert_eq!(suggestion.as_deref(), Some("blog"));
+            }
+            other => panic!("expected UndefinedMapKey, got {other:?}"),
+        }
+
+        // A wild key earns no suggestion.
+        let o = collect(
+            "map repos { blog x }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{repos:zzzzzz}\" } }",
+        );
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::UndefinedMapKey { key, suggestion, .. }
+                if key == "zzzzzz" && suggestion.is_none()
+        )));
+    }
+
+    #[test]
+    fn an_undefined_map_namespace_stays_an_undefined_const() {
+        // A colon-name whose namespace is neither a defined map nor `env` is left to
+        // the const path — regression lock that a non-map colon-name is untouched.
+        let o = collect(
+            "service s { trigger interval { every 1h } run { run_cmd \"@{nomap:blog}\" } }",
+        );
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::UndefinedConst { name, .. } if name == "nomap:blog"
+        )));
+    }
+
+    #[test]
+    fn a_map_env_shadows_then_falls_through() {
+        // `map env` wins over a real env var of the same name (map first, §5); a key
+        // absent from the map falls through to the real environment.
+        let cfg = load_env(
+            "map env { PRESENT fromMap }\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"@{env:PRESENT}/@{env:OTHER}\" } }",
+            &[("PRESENT", "fromEnv"), ("OTHER", "fromEnv")],
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "fromMap/fromEnv");
+    }
+
+    #[test]
+    fn a_multi_atom_map_value_is_not_scalar() {
+        // A `@{MAP:key}` lives inside a string, so a >1-atom value has no single-value
+        // form there — a `ConstNotScalar`, exactly as a list const in a string
+        // (decided: multi-atom values are for `foreach`, not lookup).
+        let o = collect(
+            "map m { k a b }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{m:k}\" } }",
+        );
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::ConstNotScalar { name, .. } if name == "m:k"
+        )));
     }
 
     // --- load_collecting co-reporting -----------------------------------------
