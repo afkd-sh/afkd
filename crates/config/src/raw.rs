@@ -10,7 +10,8 @@
 use std::path::PathBuf;
 
 use crate::grammar::{
-    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawMap, RawService, UnknownProperty,
+    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService,
+    UnknownProperty,
 };
 use crate::model::{
     Agent, BindSetting, RunsDirSetting, Sandbox, SparklineStyleSetting, TopSetting, Workflow,
@@ -88,6 +89,20 @@ pub(crate) struct RawConfig {
     /// map is the raw material a later `foreach` slice stamps a block out over; this
     /// slice collects it, checks its well-formedness, and — like a `const` before its
     /// pass runs — carries it here without a consumer, never lowering it into the
-    /// [`Config`](crate::model::Config) (ADR-0061 §1). Intentional dead data for now.
+    /// [`Config`](crate::model::Config) (ADR-0061 §1). The loop pass
+    /// ([`crate::loops`]) reads it (never draining it) to expand each `foreach`.
     pub maps: Vec<Located<RawMap>>,
+    /// Every top-level `foreach` directive, in encounter order across all files, for
+    /// the loop pass ([`crate::loops`]) to expand — clone each body definition once
+    /// per entry of its named [`RawMap`], substitute the loop variables, and stamp
+    /// the results back into the definition vecs — **before** the const pass runs
+    /// (ADR-0061 §7). The pass drains this vec, so no `foreach` residue survives into
+    /// [`crate::validate`].
+    pub foreaches: Vec<Located<RawForEach>>,
+    /// A monotonic counter stamping the **merged order** of each `map`/`foreach`
+    /// directive as [`crate::resolve::stamp_definition`] splices it in. It is what
+    /// lets the loop pass tell a map declared *before* a `foreach` from one declared
+    /// *after* it (ADR-0061 §7, the deliberate divergence from order-independent
+    /// `const`), across the whole include graph.
+    pub directive_order: usize,
 }

@@ -49,6 +49,7 @@ mod error;
 mod grammar;
 mod lexer;
 mod loader;
+mod loops;
 mod model;
 mod raw;
 mod report;

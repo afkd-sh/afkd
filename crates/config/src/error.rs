@@ -745,6 +745,86 @@ pub enum ConfigError {
         second_line: usize,
     },
 
+    /// A `foreach … in NAME` named a map that no `map NAME { … }` declares
+    /// (ADR-0061 §7/§10). A hard load error carrying a "did you mean …?" when a
+    /// defined map name is a plausible typo, reusing `suggest::nearest` exactly as
+    /// [`Self::UndefinedConst`]. Reported against the `foreach` header. Raised by
+    /// [`crate::loops`].
+    #[error("undefined map `{name}` in foreach (line {line})")]
+    UndefinedForeachMap {
+        /// The unresolved map name written in the `foreach` header.
+        name: String,
+        /// Line of the `foreach` keyword.
+        line: usize,
+        /// The nearest defined map name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A `map` entry's atom count does not match the consuming `foreach`'s variable
+    /// count (ADR-0061 §3): strict arity means every entry is exactly N atoms, N the
+    /// loop-variable count. A mismatch in either direction is a hard error naming the
+    /// offending **entry's** line (not the `foreach`). Raised by [`crate::loops`].
+    #[error(
+        "map `{map}` entry `{key}` has {found} atom(s), but the foreach binds \
+         {expected} variable(s) (line {line})"
+    )]
+    ForeachArityMismatch {
+        /// The map the entry belongs to.
+        map: String,
+        /// The offending entry's key.
+        key: String,
+        /// The `foreach`'s loop-variable count (the required atom count).
+        expected: usize,
+        /// The entry's actual atom count (key + value atoms).
+        found: usize,
+        /// Line of the offending entry.
+        line: usize,
+    },
+
+    /// A `foreach` loop variable has the same name as a defined `const` (ADR-0061 §6):
+    /// a loop variable takes N values across N iterations and must not silently shadow
+    /// the immutable const namespace, so the overlap is a hard error against the
+    /// `foreach` header. Raised by [`crate::loops`].
+    #[error("foreach loop variable `{var}` shadows a defined const (line {line})")]
+    LoopVarShadowsConst {
+        /// The loop-variable name that collides with a const.
+        var: String,
+        /// Line of the `foreach` keyword.
+        line: usize,
+    },
+
+    /// A `foreach` names a `map` declared **after** it in merged order (ADR-0061 §7):
+    /// a map is data an author reads top-down, so a forward reference is a hard error
+    /// against the `foreach` header — the deliberate divergence from order-independent
+    /// `const`. Raised by [`crate::loops`].
+    #[error("map `{name}` is used before it is declared (line {line})")]
+    MapUsedBeforeDeclared {
+        /// The map named before its `map` block.
+        name: String,
+        /// Line of the `foreach` keyword.
+        line: usize,
+    },
+
+    /// A top-level `foreach` body holds an item that is not a definition (ADR-0061
+    /// §14): only `service`/`workflow`/`agent`/`sandbox` may appear — a `const`,
+    /// `map`, nested `foreach`, or `include` in the body is a hard error against the
+    /// body item's line. A parse-time fault (the body reader recognizes only the four
+    /// definition kinds).
+    #[error("foreach body may only contain definitions (line {line})")]
+    ForeachBodyNotDefinition {
+        /// Line of the offending body item.
+        line: usize,
+    },
+
+    /// A `foreach` header reached its `{` (or EOF) without an `in NAME` (ADR-0061 §4):
+    /// the map to iterate was never named, so the directive's shape is unrecognizable.
+    /// A parse-time shape fault, like `UnexpectedBrace`.
+    #[error("foreach is missing its `in <map>` (line {line})")]
+    ForEachMissingIn {
+        /// Line of the `foreach` keyword.
+        line: usize,
+    },
+
     /// A per-service lifecycle verb was written with no `self | <name>` operand
     /// (ADR-0052 §3). A parse-time fault: the operand is required, so the step's
     /// shape is not recognizable without it.
@@ -832,6 +912,7 @@ impl ConfigError {
             | ConfigError::UnknownSandbox { suggestion, .. }
             | ConfigError::UnknownStep { suggestion, .. }
             | ConfigError::UndefinedConst { suggestion, .. }
+            | ConfigError::UndefinedForeachMap { suggestion, .. }
             | ConfigError::MissingLifecycleOperand { suggestion, .. }
             | ConfigError::UnknownService { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
@@ -931,6 +1012,12 @@ impl ConfigError {
             | ConfigError::DuplicateMap {
                 second_line: line, ..
             }
+            | ConfigError::UndefinedForeachMap { line, .. }
+            | ConfigError::ForeachArityMismatch { line, .. }
+            | ConfigError::LoopVarShadowsConst { line, .. }
+            | ConfigError::MapUsedBeforeDeclared { line, .. }
+            | ConfigError::ForeachBodyNotDefinition { line }
+            | ConfigError::ForEachMissingIn { line }
             | ConfigError::MissingLifecycleOperand { line, .. }
             | ConfigError::UnknownService { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
@@ -1131,6 +1218,26 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!("map `{name}` defined twice (lines {first_line} and {second_line})"),
+            ConfigError::UndefinedForeachMap { name, .. } => {
+                format!("undefined map `{name}` in foreach")
+            }
+            ConfigError::ForeachArityMismatch {
+                map,
+                key,
+                expected,
+                found,
+                ..
+            } => format!("map `{map}` entry `{key}` has {found} atom(s), foreach binds {expected}"),
+            ConfigError::LoopVarShadowsConst { var, .. } => {
+                format!("foreach loop variable `{var}` shadows a const")
+            }
+            ConfigError::MapUsedBeforeDeclared { name, .. } => {
+                format!("map `{name}` used before it is declared")
+            }
+            ConfigError::ForeachBodyNotDefinition { .. } => {
+                "foreach body may only contain definitions".to_string()
+            }
+            ConfigError::ForEachMissingIn { .. } => "foreach is missing its `in <map>`".to_string(),
             ConfigError::MissingLifecycleOperand { step, .. } => {
                 format!("`{step}` has no service operand")
             }
@@ -1277,6 +1384,22 @@ impl ConfigError {
             }
             ConfigError::DuplicateMapKey { .. } => "rename or remove one".to_string(),
             ConfigError::DuplicateMap { .. } => "rename or remove one".to_string(),
+            ConfigError::UndefinedForeachMap { .. } => did_you_mean(),
+            ConfigError::ForeachArityMismatch { expected, .. } => {
+                format!("give the entry exactly {expected} atom(s) (key + value)")
+            }
+            ConfigError::LoopVarShadowsConst { .. } => {
+                "rename the loop variable, or the const".to_string()
+            }
+            ConfigError::MapUsedBeforeDeclared { .. } => {
+                "move the `map` above the `foreach`".to_string()
+            }
+            ConfigError::ForeachBodyNotDefinition { .. } => {
+                "keep only `service`/`workflow`/`agent`/`sandbox` in the body".to_string()
+            }
+            ConfigError::ForEachMissingIn { .. } => {
+                "write `foreach k v… in <map> { … }`".to_string()
+            }
             // A bare `afkd_restart` is far more likely an un-migrated daemon step
             // than a lifecycle verb missing its operand, so the migration pointer
             // leads; the other verbs get the operand's shape instead.

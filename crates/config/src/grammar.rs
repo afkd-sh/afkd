@@ -345,6 +345,11 @@ pub(crate) struct DuplicateBlock {
 /// Returning definitions and includes interleaved in source order lets the
 /// driver splice an included file's definitions in at the exact point of
 /// reference, preserving encounter order across the whole include graph.
+///
+/// `Clone` is derived so the loop pass ([`crate::loops`]) can stamp a `foreach`
+/// body's definitions out once per map entry (ADR-0061 §7) — every payload
+/// (`Workflow`/`Step`/`SettingsTree`/…) already derives it.
+#[derive(Clone)]
 pub(crate) enum Item {
     /// A workflow definition.
     Workflow(Workflow),
@@ -385,6 +390,13 @@ pub(crate) enum Item {
     /// `const`, never lowered into a [`Config`](crate::model::Config) — this slice
     /// carries it and drops it (the loop pass that consumes it is a later slice).
     Map(RawMap),
+    /// A top-level `foreach k v… in NAME { <definitions> }` directive (ADR-0061 §4,
+    /// top-level position): a body of definitions stamped out once per entry of the
+    /// named [`RawMap`], captured **un-stamped** here and expanded by the loop pass
+    /// ([`crate::loops`]) before the const pass runs. Like [`Item::Map`], it never
+    /// lowers into a [`Config`](crate::model::Config) — the pass replaces it with the
+    /// ordinary definitions its body produces.
+    ForEach(RawForEach),
     /// A top-level host `bind { … }` block (ADR-0060): where the afkd server listens
     /// for clients. The body is a vendor-blind [`SettingsTree`] stored opaquely (see
     /// [`BindSetting`]); config-core reads no key — the wiring layer parses `listen`/
@@ -398,6 +410,7 @@ pub(crate) enum Item {
 
 /// A top-level `const` directive as parsed, before the post-merge substitution
 /// pass resolves its references (ADR-0051).
+#[derive(Clone)]
 pub(crate) struct RawConst {
     /// The const identifier (a bare `Word`; uppercase is convention, not enforced).
     pub name: String,
@@ -414,28 +427,27 @@ pub(crate) struct RawConst {
 /// key, the rest its fixed-arity value row, both stored **raw / pre-substitution**
 /// exactly as [`RawConst::atoms`] are — an `@{env:…}`/`@{OTHER}` atom rides through
 /// verbatim, resolved by the later const pass, never at map-parse time.
+#[derive(Clone)]
 pub(crate) struct RawMap {
     /// The map name (a bare `Word` or quoted `Str`, via [`expect_name`], ADR-0061 §8).
     pub name: String,
-    /// The entries in source (encounter) order; a `foreach` iterates them in order.
-    /// Collected and well-formedness-checked at parse time, but with **no reader**
-    /// this slice — the loop pass that iterates them is a later slice (ADR-0061 §7).
-    /// Annotated rather than dropped, to carry the parsed shape the future pass needs.
-    #[allow(dead_code)]
+    /// The entries in source (encounter) order; a `foreach` iterates them in order,
+    /// read by the loop pass ([`crate::loops`]) to bind its per-iteration variables.
     pub entries: Vec<MapEntry>,
     /// Source line of the `map` keyword (for diagnostics).
     pub line: usize,
+    /// The map's position in **merged directive order** — a single counter ticked
+    /// per `map`/`foreach` at splice ([`crate::resolve::stamp_definition`]), `0` at
+    /// parse. The loop pass compares it against a `foreach`'s `order` to enforce
+    /// "a map must be declared before it is used" (ADR-0061 §7); a forward reference
+    /// (map `order` greater than the `foreach`'s) is a `MapUsedBeforeDeclared` fault.
+    pub order: usize,
 }
 
 /// One `<key> <atom>…` row of a [`RawMap`]. The key/value split is made at parse
-/// time — the key is the first atom, the value the remaining atoms — so the future
-/// `foreach` slice reads the value-atom count for its arity check for free.
-///
-/// The fields have **no reader** this slice (the loop pass that consumes them is a
-/// later slice, ADR-0061 §7): a well-formed entry is parsed, duplicate-key checked,
-/// and then carried unread. Annotated rather than dropped, to preserve the parsed
-/// shape — the split key/value/line the future pass expands over.
-#[allow(dead_code)]
+/// time — the key is the first atom, the value the remaining atoms — so the loop
+/// pass reads the value-atom count for its arity check for free.
+#[derive(Clone)]
 pub(crate) struct MapEntry {
     /// The entry's key: the first atom, unique within the map.
     pub key: String,
@@ -446,11 +458,39 @@ pub(crate) struct MapEntry {
     pub line: usize,
 }
 
+/// A top-level `foreach k v… in NAME { <definitions> }` directive as parsed
+/// (ADR-0061 §4, top-level position), before the loop pass ([`crate::loops`])
+/// expands it. The loop variables and the map name form the header; the body is a
+/// run of ordinary [`Item`] definitions captured **un-stamped**, cloned and
+/// interpolated once per map entry at expansion time.
+#[derive(Clone)]
+pub(crate) struct RawForEach {
+    /// The loop variables, in header order: the first binds each entry's key, the
+    /// rest its value atoms, positionally (ADR-0061 §4). Zero variables parse and
+    /// fault downstream as an arity mismatch against every (non-empty) entry.
+    pub vars: Vec<String>,
+    /// The name of the [`RawMap`] this loop iterates (a bare `Word` or quoted `Str`
+    /// via [`expect_name`]). Undefined at expansion ⇒ `UndefinedForeachMap`.
+    pub map: String,
+    /// The body definitions, un-stamped and pre-substitution. Only the four
+    /// definition kinds parse here (a non-definition lead is a
+    /// [`ConfigError::ForeachBodyNotDefinition`] fault, ADR-0061 §14); the loop pass
+    /// clones this list per entry, substitutes the loop variables, and stamps the
+    /// results into `raw`.
+    pub body: Vec<Item>,
+    /// Source line of the `foreach` keyword (for the header-level diagnostics).
+    pub line: usize,
+    /// The directive's position in **merged order**, assigned at splice from the
+    /// same counter as [`RawMap::order`] (`0` at parse); see that field.
+    pub order: usize,
+}
+
 /// A service as parsed, before semantic validation.
 ///
 /// The trigger is optional here: the "a service must have a trigger" rule is a
 /// semantic check enforced by [`crate::validate`] over the merged config, not by
 /// the grammar.
+#[derive(Clone)]
 pub(crate) struct RawService {
     /// The service's top-level name.
     pub name: String,
@@ -906,6 +946,30 @@ impl<'t> Productions<'t> {
                         name,
                         entries,
                         line: tok.line,
+                        // Assigned from the shared directive counter at splice.
+                        order: 0,
+                    })))
+                }
+                // A top-level `foreach k v… in NAME { <definitions> }` directive
+                // (ADR-0061 §4): the loop-variable header (bare words up to the soft
+                // keyword `in`, then the map name), a required `{ }` body of
+                // definitions only. The header-shape fault (`in` missing) and the
+                // body-shape fault (a non-definition lead) are raised in the reader
+                // below; every map-dependent fault (undefined map, arity, shadowing,
+                // used-before-declared) is the loop pass's ([`crate::loops`]), which
+                // expands the un-stamped body once per map entry.
+                "foreach" => {
+                    self.cur.bump();
+                    let (vars, map) = self.parse_foreach_header(tok.line)?;
+                    let open = expect_open_brace(&mut self.cur, tok.line)?;
+                    let body = self.parse_foreach_body(open)?;
+                    Ok(Some(Item::ForEach(RawForEach {
+                        vars,
+                        map,
+                        body,
+                        line: tok.line,
+                        // Assigned from the shared directive counter at splice.
+                        order: 0,
                     })))
                 }
                 // The host `bind { … }` and client `top { … }` blocks (ADR-0060):
@@ -1585,6 +1649,80 @@ impl<'t> Productions<'t> {
             }
         }
         Ok(entries)
+    }
+
+    /// Parse a `foreach` header — the loop variables and the map name — after the
+    /// `foreach` keyword was consumed (ADR-0061 §4). Loop variables are bare `Word`s
+    /// read until the **soft keyword** `in` (an operand-position word, no lexer
+    /// change, exactly as `self` is a lifecycle operand, ADR-0052); the map name that
+    /// follows is read through [`expect_name`] (bare or quoted, ADR-0061 §8). A header
+    /// that reaches a `{`, EOF, or any non-`Word` before an `in` is a
+    /// [`ConfigError::ForEachMissingIn`] shape fault located at the `foreach` line.
+    ///
+    /// A loop variable literally named `in` is therefore unrepresentable — acceptable,
+    /// since `in` is a keyword only in this operand position. Zero variables parse
+    /// (`foreach in m { }`) and are caught downstream by the loop pass as an arity
+    /// mismatch.
+    fn parse_foreach_header(&mut self, line: usize) -> Result<(Vec<String>, String), ConfigError> {
+        let mut vars: Vec<String> = Vec::new();
+        loop {
+            match self.cur.peek().map(|t| &t.kind) {
+                Some(TokKind::Word(w)) if w == "in" => {
+                    self.cur.bump();
+                    break;
+                }
+                Some(TokKind::Word(w)) => {
+                    vars.push(w.clone());
+                    self.cur.bump();
+                }
+                // A `{`/EOF/any other token before an `in` means the header never
+                // named its map — a shape fault, not a semantic one.
+                _ => return Err(ConfigError::ForEachMissingIn { line }),
+            }
+        }
+        let map = expect_name(&mut self.cur, line)?;
+        Ok((vars, map))
+    }
+
+    /// Parse a top-level `foreach` body (ADR-0061 §4/§14), given the line of its
+    /// already-consumed opening brace. A **definitions-only** loop mirroring
+    /// [`Self::parse_map_body`]'s brace/`UnclosedBlock` handling: only the four
+    /// [`DEFINITION_KINDS`] parse (dispatched to the same production functions the top
+    /// level uses), so the body captures ordinary un-stamped [`Item`]s. Any other lead
+    /// — `const`, `map`, a nested `foreach`, `include`, a bare string/brace — is a
+    /// [`ConfigError::ForeachBodyNotDefinition`] fault against that item's line: a
+    /// purely syntactic constraint needing no merged state, and it never parses a
+    /// banned nested construct (§14).
+    fn parse_foreach_body(&mut self, open: usize) -> Result<Vec<Item>, ConfigError> {
+        let mut body: Vec<Item> = Vec::new();
+        loop {
+            self.cur.skip_separators();
+            let Some(tok) = self.cur.peek().cloned() else {
+                return Err(ConfigError::UnclosedBlock { line: open });
+            };
+            match &tok.kind {
+                TokKind::RBrace => {
+                    self.cur.bump();
+                    break;
+                }
+                TokKind::Word(w) if DEFINITION_KINDS.contains(&w.as_str()) => {
+                    self.cur.bump();
+                    let item = match w.as_str() {
+                        "workflow" => Item::Workflow(self.parse_workflow_def(tok.line)?),
+                        "service" => Item::Service(self.parse_service_def(tok.line)?),
+                        "agent" => Item::Agent(self.parse_agent_def(tok.line)?),
+                        "sandbox" => Item::Sandbox(self.parse_sandbox_def(tok.line)?),
+                        // `DEFINITION_KINDS` has exactly these four members.
+                        _ => unreachable!("guarded by DEFINITION_KINDS.contains"),
+                    };
+                    body.push(item);
+                }
+                // A non-definition lead (a directive, a nested `foreach`, a stray
+                // brace/comma) is not a legal body item (§14).
+                _ => return Err(ConfigError::ForeachBodyNotDefinition { line: tok.line }),
+            }
+        }
+        Ok(body)
     }
 
     /// Parse the value side of one settings entry, after its key was consumed:
@@ -7982,5 +8120,69 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             }
             other => panic!("expected one Item::Map, got {} items", other.len()),
         }
+    }
+
+    // --- foreach directives (ADR-0061 §4/§14) ----------------------------------
+
+    /// A `foreach k v… in NAME { <definitions> }` parses to an [`Item::ForEach`] with
+    /// the loop variables, the map name, and its body captured **un-stamped** — the
+    /// `@{repo}` in a templated service name is kept verbatim for the loop pass.
+    #[test]
+    fn foreach_parses_to_an_item() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        let src = "foreach repo hook in repos {\n  \
+                   service \"@{repo}\" { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+                   }";
+        match items(src).as_slice() {
+            [super::Item::ForEach(fe)] => {
+                assert_eq!(fe.vars, vec!["repo", "hook"]);
+                assert_eq!(fe.map, "repos");
+                assert_eq!(fe.line, 1);
+                match fe.body.as_slice() {
+                    [super::Item::Service(svc)] => assert_eq!(svc.name, "@{repo}"),
+                    other => panic!("expected one Item::Service body, got {} items", other.len()),
+                }
+            }
+            other => panic!("expected one Item::ForEach, got {} items", other.len()),
+        }
+    }
+
+    /// Zero loop variables parse (`foreach in m { … }`) — the arity mismatch is the
+    /// loop pass's to catch, not the grammar's.
+    #[test]
+    fn foreach_with_no_variables_parses() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        match items("foreach in m {\n  sandbox b { network none }\n}").as_slice() {
+            [super::Item::ForEach(fe)] => {
+                assert!(fe.vars.is_empty());
+                assert_eq!(fe.map, "m");
+            }
+            other => panic!("expected one Item::ForEach, got {} items", other.len()),
+        }
+    }
+
+    /// A `foreach` header that reaches its `{` without an `in <map>` faults as
+    /// `ForEachMissingIn`, located at the `foreach` keyword line.
+    #[test]
+    fn foreach_missing_in_faults() {
+        assert!(matches!(
+            load("foreach repo hook {\n  service s { }\n}"),
+            Err(ConfigError::ForEachMissingIn { line: 1 })
+        ));
+    }
+
+    /// A non-definition body item — a `const`, or a nested `foreach` — faults as
+    /// `ForeachBodyNotDefinition` against that item's line (ADR-0061 §14).
+    #[test]
+    fn foreach_body_non_definition_faults() {
+        assert!(matches!(
+            load("map m {\n  blog x\n}\nforeach repo hook in m {\n  const X 1\n}"),
+            Err(ConfigError::ForeachBodyNotDefinition { line: 5 })
+        ));
+        // A nested `foreach` is likewise not a definition.
+        assert!(matches!(
+            load("foreach a b in m {\n  foreach c d in n { service s { } }\n}"),
+            Err(ConfigError::ForeachBodyNotDefinition { line: 2 })
+        ));
     }
 }

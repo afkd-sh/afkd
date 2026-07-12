@@ -120,6 +120,11 @@ impl ConfigLoaderBuilder {
             raw: RawConfig::default(),
         };
         walk.parse_file(&root, Origin::Root)?;
+        // Expand every top-level `foreach` over the merged tree (ADR-0061 §7) **before**
+        // the const pass, so an entry's `@{env:…}`/`@{CONST}` atoms and a body's
+        // `@{CONST}` references are resolved once, later, by the single const/env pass —
+        // the loop pass substitutes only the loop variables and is otherwise `@`-blind.
+        crate::loops::expand(&mut walk.raw)?;
         // Resolve `const` references across the merged tree (ADR-0051) before the
         // semantic pass lowers it — the first-`Err` path returns the first const
         // fault (duplicate → cycle → undefined/not-scalar) before `validate` runs.
@@ -177,6 +182,12 @@ impl ConfigLoaderBuilder {
             };
         }
 
+        // Expand every top-level `foreach` before the const pass (ADR-0061 §7),
+        // gathering every loop fault as a `Finding` located at its file. Best-effort:
+        // an un-expandable `foreach` is skipped (or an offending entry alone), so the
+        // const and semantic passes still run and co-report their own findings.
+        walk.errors
+            .extend(crate::loops::expand_collecting(&mut walk.raw));
         // Resolve `const` references across the merged tree (ADR-0051), gathering
         // every fault as a `Finding` located at its file. Best-effort: an
         // unresolved reference is left literal so the semantic pass still runs and
@@ -437,7 +448,10 @@ fn stamp_flat_signals(raw: &mut RawConfig, parsed: grammar::ParsedFile, file: &P
 /// or sandbox's own inline `file`, and the [`Located`] wrapper carrying a workflow /
 /// agent / sparkline directive's origin. Shared by both splice paths; the `Include`
 /// arm is handled by the caller (its recursion differs between the two walks).
-fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
+///
+/// Also the re-stamp seam the loop pass ([`crate::loops`]) drives: each definition a
+/// `foreach` body expands out is stamped through here, exactly as if hand-written.
+pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
     match item {
         Item::Workflow(mut wf) => {
             stamp_fail_file(&mut wf.steps, file);
@@ -478,11 +492,27 @@ fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             item: c,
         }),
         // A map carries no service body / `fail` step (like a `const`), so no
-        // `stamp_fail_file` recursion — just the provenance wrapper.
-        Item::Map(m) => raw.maps.push(Located {
-            file: file.to_path_buf(),
-            item: m,
-        }),
+        // `stamp_fail_file` recursion — just the provenance wrapper and its merged
+        // order (the shared counter the loop pass reads to enforce declare-before-use).
+        Item::Map(mut m) => {
+            m.order = raw.directive_order;
+            raw.directive_order += 1;
+            raw.maps.push(Located {
+                file: file.to_path_buf(),
+                item: m,
+            });
+        }
+        // A `foreach` is carried un-stamped for the loop pass ([`crate::loops`]) to
+        // expand; it takes the next merged-order slot beside `map` so the two are
+        // comparable for the declare-before-use check (ADR-0061 §7).
+        Item::ForEach(mut fe) => {
+            fe.order = raw.directive_order;
+            raw.directive_order += 1;
+            raw.foreaches.push(Located {
+                file: file.to_path_buf(),
+                item: fe,
+            });
+        }
         Item::Bind(b) => raw.binds.push(Located {
             file: file.to_path_buf(),
             item: b,
