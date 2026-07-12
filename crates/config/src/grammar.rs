@@ -4042,6 +4042,42 @@ mod tests {
     }
 
     #[test]
+    fn quoted_definition_names_round_trip_through_load() {
+        // ADR-0061 §8 (the widening ADR-0047's `service "bosse (2)"` assumes): a
+        // definition may be named with a quoted string, letting a name carry
+        // spaces and parens that a bare word cannot express.
+        let cfg =
+            load(r#"service "bosse (2)" { trigger interval { } on_trigger { run_cmd "true" } }"#)
+                .unwrap();
+        assert_eq!(cfg.services[0].name, "bosse (2)");
+
+        // A second definition kind, and a bare-vs-quoted equivalence for a plain
+        // name: `workflow "hello"` reads identically to `workflow hello`.
+        let cfg = load(r#"workflow "wf name" { run_cmd "true" }"#).unwrap();
+        assert_eq!(cfg.workflows[0].name, "wf name");
+        assert_eq!(
+            load(r#"workflow "hello" { run_cmd "true" }"#)
+                .unwrap()
+                .workflows[0]
+                .name,
+            load(r#"workflow hello { run_cmd "true" }"#)
+                .unwrap()
+                .workflows[0]
+                .name,
+        );
+    }
+
+    #[test]
+    fn quoted_name_keeps_an_interpolation_marker_verbatim() {
+        // Slice 1 does no substitution: an `@{…}` marker inside a quoted name is
+        // stored literally, ready for the later ADR-0061 loop pass.
+        let cfg =
+            load(r#"service "@{repo}_pr" { trigger interval { } on_trigger { run_cmd "true" } }"#)
+                .unwrap();
+        assert_eq!(cfg.services[0].name, "@{repo}_pr");
+    }
+
+    #[test]
     fn service_on_trigger_init_and_cleanup_parse_into_their_fields() {
         // ADR-0012 §2: `init`/`on_trigger`/`cleanup` each read a `{ body }` via the
         // exact step-body grammar. Here all three are present and parse into the

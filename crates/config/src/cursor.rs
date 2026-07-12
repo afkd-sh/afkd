@@ -175,6 +175,13 @@ impl<'t> Cursor<'t> {
 
 // --- small token helpers ---------------------------------------------------
 
+/// Read a required definition-name token — a bare `Word` or a quoted `Str`
+/// (ADR-0061 §8, the same widening ADR-0047's `service "bosse (2)"` assumes).
+/// A `Str` carries text already decoded by `lex_string`, so a quoted name is
+/// returned as its literal content (`"bosse (2)"` ⇒ `bosse (2)`); any `@{…}`
+/// marker inside the quotes is kept verbatim for a later loop pass, not resolved
+/// here. The fault arms are unchanged: a `{` ⇒ UnexpectedBrace, another token ⇒
+/// UnexpectedTopLevel, EOF ⇒ UnclosedBlock at the def line.
 pub(crate) fn expect_name(cur: &mut Cursor, line: usize) -> Result<String, ConfigError> {
     match cur.peek().cloned() {
         Some(Token {
@@ -183,6 +190,13 @@ pub(crate) fn expect_name(cur: &mut Cursor, line: usize) -> Result<String, Confi
         }) => {
             cur.bump();
             Ok(w)
+        }
+        Some(Token {
+            kind: TokKind::Str(s),
+            ..
+        }) => {
+            cur.bump();
+            Ok(s)
         }
         Some(Token {
             kind: TokKind::LBrace,
@@ -366,14 +380,22 @@ mod tests {
         tok(TokKind::Word(w.into()), line)
     }
 
-    /// `expect_name` returns the word, and raises the right fault for each
-    /// non-word lead: a `{` ⇒ UnexpectedBrace, another token ⇒ UnexpectedTopLevel,
-    /// EOF ⇒ UnclosedBlock at the def line.
+    /// `expect_name` returns a bare word *or* a quoted string's decoded content
+    /// (ADR-0061 §8), and raises the right fault for each non-name lead: a `{` ⇒
+    /// UnexpectedBrace, another token ⇒ UnexpectedTopLevel, EOF ⇒ UnclosedBlock
+    /// at the def line.
     #[test]
-    fn expect_name_reads_a_word_and_faults_otherwise() {
+    fn expect_name_reads_a_word_or_string_and_faults_otherwise() {
         let toks = [word("hello", 3)];
         let mut cur = Cursor::new(&toks);
         assert_eq!(expect_name(&mut cur, 1).unwrap(), "hello");
+
+        // A quoted string is now accepted, returning its decoded content and
+        // advancing the cursor past it.
+        let toks = [tok(TokKind::Str("x".into()), 5), word("next", 5)];
+        let mut cur = Cursor::new(&toks);
+        assert_eq!(expect_name(&mut cur, 1).unwrap(), "x");
+        assert!(matches!(cur.peek(), Some(Token { line: 5, .. })));
 
         // A leading `{` is an UnexpectedBrace at the brace's line.
         let toks = [tok(TokKind::LBrace, 4)];
@@ -383,13 +405,14 @@ mod tests {
             Err(ConfigError::UnexpectedBrace { line: 4 })
         ));
 
-        // Another non-word token is an UnexpectedTopLevel carrying its describe.
-        let toks = [tok(TokKind::Str("x".into()), 5)];
+        // A genuine non-name token (a triple-quoted prompt) is still an
+        // UnexpectedTopLevel carrying its describe.
+        let toks = [tok(TokKind::Prompt("p".into()), 6)];
         let mut cur = Cursor::new(&toks);
         match expect_name(&mut cur, 1) {
             Err(ConfigError::UnexpectedTopLevel { word, line }) => {
-                assert_eq!(word, "\"x\"");
-                assert_eq!(line, 5);
+                assert_eq!(word, "\"\"\"…\"\"\"");
+                assert_eq!(line, 6);
             }
             other => panic!("expected UnexpectedTopLevel, got {other:?}"),
         }
