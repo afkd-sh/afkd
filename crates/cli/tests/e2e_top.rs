@@ -22,9 +22,11 @@
 //! only in `e2e_interactive.rs` (which drives the still-shipping in-process `afkd -i`, and
 //! goes when ADR-0060 removes `-i`). Every case here that survives the
 //! client/server split has a `top_…` sibling below: rows, `s`/`x`/`r`/`t` controls,
-//! narrow-column layout, and the client-side `l`/`i` view toggles. The two files overlap on
-//! purpose — they exercise *different front-ends* of the same shared render code — until
-//! `-i` is retired.
+//! narrow-column layout, and the client-side `l`/`i` view toggles. `interactive_stop_key_
+//! stops_a_running_service` is the one control without a same-named sibling — its `x`-stop
+//! port is the stop leg of [`top_attaches_seeds_and_round_trips_a_control`]. The two files
+//! overlap on purpose — they exercise *different front-ends* of the same shared render code
+//! — until `-i` is retired.
 //!
 //! ## Retired interactive cases (lost their meaning under the split — no port)
 //!
@@ -41,6 +43,10 @@
 //!   in-process **reload-summary flash** (`removed` / `1 service adopted` / `1 service
 //!   changed`) and the `*` stale sigil, computed by the reconcile front-end and not shipped
 //!   to the client. No client analogue.
+//! - `interactive_quit_key_drains_and_exits_zero` — asserts the in-process `q`-**drain**
+//!   followed by a clean exit 0. The client `q` **detaches** (no daemon drain), so the drain
+//!   half is `-i`-only; the clean-exit tail is the `detach_and_drain` assertion every `top_…`
+//!   test already carries.
 //! - `interactive_quit_drain_counts_and_styles_a_stopping_service` — asserts the **drain
 //!   frame** (`draining N in-flight`, the force-confirm modal, forced exit 130). The client
 //!   `q` detaches; `ForceConfirmed`/`AbortQuit` are client no-ops, so there is no drain path.
