@@ -278,6 +278,17 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
         snapshot.contains(r#""name":"a""#),
         "the snapshot names the configured service: {snapshot}"
     );
+    // ADR-0060 §3 / card [D1]: the seed is a *full* dashboard, so it carries the
+    // per-service fields the afkd-tui model needs — trigger label + expanded detail —
+    // computed from the config app-side, not just the host relaying a name.
+    assert!(
+        snapshot.contains(r#""trigger_label":"interval 100ms""#),
+        "the snapshot carries the trigger label from config: {snapshot}"
+    );
+    assert!(
+        snapshot.contains(r#""trigger_detail":"interval · every 100ms""#),
+        "the snapshot carries the expanded trigger detail from config: {snapshot}"
+    );
 
     // The interval service fires on its own; a live engine event fans out to the client.
     let mut saw_event = false;

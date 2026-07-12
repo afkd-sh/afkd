@@ -279,11 +279,12 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
-    /// The current service set and each service's state, replayed on attach —
-    /// exactly "the current service set and each service's state" (§3); trigger
-    /// labels and sandbox flags are left to a later, forward-compatible card.
+    /// The current service set replayed on attach, each entry carrying the
+    /// per-service fields the afkd-tui model seeds from — name, coarse state,
+    /// trigger label/detail, and the sandbox flag (§3: a late client renders a
+    /// full dashboard immediately, mirroring the in-process config seed).
     Snapshot {
-        /// The attached daemon's services and their states.
+        /// The attached daemon's services and their seed state.
         services: Vec<ServiceState>,
     },
     /// An out-of-band error message the server sends to a client.
@@ -293,15 +294,28 @@ pub enum Meta {
     },
 }
 
-/// One service's identity and state in the attach [`Snapshot`](Meta::Snapshot).
-/// The `state` is an opaque render label (the daemon's Badge/state string); the
-/// codec does not interpret it.
+/// One service's identity and seed fields in the attach
+/// [`Snapshot`](Meta::Snapshot): everything the afkd-tui model needs to render a
+/// service's card without reading the daemon config. The `state` is an opaque
+/// render label (the daemon's Badge/state string); the codec does not interpret
+/// it. The `trigger_label`/`trigger_detail`/`confined` fields mirror the
+/// in-process card seed and are `#[serde(default)]` so an older daemon's bare
+/// `{name,state}` snapshot still decodes (§3 forward-compat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceState {
     /// The service's name.
     pub name: String,
     /// The service's current state as an opaque label.
     pub state: String,
+    /// The trigger label shown on the card (e.g. `"interval 100ms"`).
+    #[serde(default)]
+    pub trigger_label: String,
+    /// The expanded trigger string for the info view (e.g. `"interval · every 100ms"`).
+    #[serde(default)]
+    pub trigger_detail: String,
+    /// Whether the service's steps run in a sandbox (the card's confinement flag).
+    #[serde(default)]
+    pub confined: bool,
 }
 
 // --- Codec + skew functions ---------------------------------------------------
@@ -539,10 +553,16 @@ mod tests {
                 ServiceState {
                     name: "web".into(),
                     state: "armed".into(),
+                    trigger_label: "interval 30s".into(),
+                    trigger_detail: "interval · every 30s".into(),
+                    confined: true,
                 },
                 ServiceState {
                     name: "worker".into(),
                     state: "busy".into(),
+                    trigger_label: "watch".into(),
+                    trigger_detail: "watch · paths src".into(),
+                    confined: false,
                 },
             ],
         });
@@ -551,6 +571,47 @@ mod tests {
             message: "no such service".into(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
+    }
+
+    #[test]
+    fn snapshot_wire_shape_is_pinned() {
+        // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
+        // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
+        // `confined`) — which a client seeds its dashboard from — cannot drift.
+        let line = to_line(&Frame::Meta(Meta::Snapshot {
+            services: vec![ServiceState {
+                name: "web".into(),
+                state: "armed".into(),
+                trigger_label: "interval 30s".into(),
+                trigger_detail: "interval · every 30s".into(),
+                confined: true,
+            }],
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true}]}"#
+        );
+    }
+
+    #[test]
+    fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
+        // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
+        // three seed fields this change added default (empty strings, `false`) — the
+        // additive `#[serde(default)]` forward-compat rule, missing-field direction.
+        let line =
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}]}"#;
+        assert_eq!(
+            from_line::<Frame>(line).unwrap(),
+            Frame::Meta(Meta::Snapshot {
+                services: vec![ServiceState {
+                    name: "web".into(),
+                    state: "armed".into(),
+                    trigger_label: String::new(),
+                    trigger_detail: String::new(),
+                    confined: false,
+                }],
+            })
+        );
     }
 
     #[test]

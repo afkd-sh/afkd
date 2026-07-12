@@ -1168,7 +1168,7 @@ fn seed_dashboard(config: &Config, config_path: &Path) -> DashboardModel {
 /// The cadence is the raw `every` scalar echoed exactly as written (`30s`, `1h`),
 /// matching `trigger_detail`; when `every` is absent the label degrades to the
 /// bare kind (`"interval"`).
-fn trigger_label(service: &Service) -> String {
+pub(crate) fn trigger_label(service: &Service) -> String {
     let kind = &service.trigger.kind;
     if kind == INTERVAL_KIND {
         if let Some(every) = service.trigger.settings.opt_scalar("every") {
@@ -1185,7 +1185,7 @@ fn trigger_label(service: &Service) -> String {
 /// degrades to the bare kind — the same value those info-view rows show today.
 /// Formatted app-side so the settings tree never enters the pure core (the
 /// ADR-0030/ADR-0024 boundary).
-fn trigger_detail(service: &Service) -> String {
+pub(crate) fn trigger_detail(service: &Service) -> String {
     let kind = service.trigger.kind.as_str();
     // (key, is_list) in display order, per kind. An empty slice ⇒ the bare-kind fallback.
     let keys: &[(&str, bool)] = if kind == INTERVAL_KIND {

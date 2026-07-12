@@ -18,8 +18,8 @@
 //!
 //! ## Attach is atomic w.r.t. events
 //!
-//! A **single** mutex covers both the client list and the coarse per-service state
-//! map ([`Inner`]). An event (update the state + broadcast) and an attach (build the
+//! A **single** mutex covers both the client list and the per-service seed state
+//! ([`Inner`]). An event (update the state + broadcast) and an attach (build the
 //! seed snapshot from the states + register the client) can never interleave, so a
 //! newly-attached client's snapshot reflects every event up to its registration and
 //! it then receives every event after — no gap, no duplicate. `try_send` under the
@@ -33,7 +33,6 @@
 //! dropped, never back-pressures the supervisor hot path (the fire-and-forget
 //! [`Reporter`] contract: methods must not block or fault).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -71,15 +70,16 @@ struct Client {
     tx: SyncSender<String>,
 }
 
-/// The shared registry: the attached clients plus the coarse per-service state the
-/// seed snapshot is built from. One lock covers both so attach is atomic w.r.t. an
-/// event (see the module docs).
+/// The shared registry: the attached clients plus the per-service seed the snapshot
+/// is built from. One lock covers both so attach is atomic w.r.t. an event (see the
+/// module docs).
 struct Inner {
     /// The currently-attached clients, in attach order.
     clients: Vec<Client>,
-    /// Each service's coarse state as an opaque codec label, folded from the events
-    /// the host already sees. Seeded at `stopped` for each config service.
-    states: BTreeMap<String, String>,
+    /// Each service's seed entry, in config order (a faithful mirror of the in-process
+    /// dashboard cards). The immutable trigger/sandbox fields come from the app-side
+    /// seed; only each entry's coarse `state` is folded from the events the host sees.
+    services: Vec<ServiceState>,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
 }
@@ -104,8 +104,9 @@ pub struct SocketHost {
 
 impl SocketHost {
     /// Bind the control socket at `socket_path` and start accepting clients, seeding
-    /// each name in `seed` at the `stopped` coarse state. Client commands are funneled
-    /// into `control`.
+    /// the snapshot registry from `seed` (one entry per config service, in config
+    /// order, each carrying its dashboard fields and initial coarse state). Client
+    /// commands are funneled into `control`.
     ///
     /// Creates the parent dir, unlinks any stale socket first (the same rebind
     /// discipline the run-lock uses — safe because `run_headless` already holds the
@@ -115,7 +116,7 @@ impl SocketHost {
     pub fn start(
         socket_path: &Path,
         control: ControlSender,
-        seed: &[String],
+        seed: &[ServiceState],
     ) -> io::Result<SocketHost> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
@@ -127,13 +128,9 @@ impl SocketHost {
         fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
 
-        let states = seed
-            .iter()
-            .map(|name| (name.clone(), "stopped".to_string()))
-            .collect();
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
-            states,
+            services: seed.to_vec(),
             next_id: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -189,9 +186,9 @@ impl Drop for SocketHost {
 }
 
 /// The broadcasting [`Reporter`] (§4 fan-out): each call forwards to the daemon's base
-/// reporter, then folds the coarse per-service state and broadcasts the framed
-/// [`Frame::Event`] line to every attached client — pruning any whose queue is full or
-/// gone (best-effort, never blocking).
+/// reporter, then folds the coarse per-service state onto its seed entry and broadcasts
+/// the framed [`Frame::Event`] line to every attached client — pruning any whose queue
+/// is full or gone (best-effort, never blocking).
 struct BroadcastReporter {
     /// The daemon's base reporter (the `HeadlessReporter`), forwarded to untouched.
     inner: Arc<dyn Reporter>,
@@ -208,7 +205,19 @@ impl BroadcastReporter {
         let line = format!("{}\n", proto::to_line(&Frame::Event(event)));
         let mut inner = lock(&self.shared);
         if let Some(state) = state {
-            inner.states.insert(service.to_string(), state.to_string());
+            // Fold onto the matching entry's coarse state, leaving its immutable seed
+            // metadata intact. A reload-added service the seed never saw is appended
+            // with default metadata (name + state only) so its events still surface.
+            match inner.services.iter_mut().find(|s| s.name == service) {
+                Some(entry) => entry.state = state.to_string(),
+                None => inner.services.push(ServiceState {
+                    name: service.to_string(),
+                    state: state.to_string(),
+                    trigger_label: String::new(),
+                    trigger_detail: String::new(),
+                    confined: false,
+                }),
+            }
         }
         // Prune-on-failure: a full or disconnected client is dropped (best-effort).
         inner
@@ -453,14 +462,7 @@ fn handle_connection(stream: UnixStream, shared: Shared, control: ControlSender)
 
     let id = {
         let mut inner = lock(&shared);
-        let services = inner
-            .states
-            .iter()
-            .map(|(name, state)| ServiceState {
-                name: name.clone(),
-                state: state.clone(),
-            })
-            .collect();
+        let services = inner.services.clone();
         let snapshot = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot { services }))
@@ -567,8 +569,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("afkd.sock");
         let (sender, rx) = control_channel();
-        let names: Vec<String> = seed.iter().map(|s| s.to_string()).collect();
-        let host = SocketHost::start(&path, sender, &names).unwrap();
+        // Seed default metadata + the `stopped` coarse state, mirroring how the old
+        // name-only seed presented; tests needing real metadata build their own.
+        let states: Vec<ServiceState> = seed
+            .iter()
+            .map(|name| ServiceState {
+                name: name.to_string(),
+                state: "stopped".to_string(),
+                trigger_label: String::new(),
+                trigger_detail: String::new(),
+                confined: false,
+            })
+            .collect();
+        let host = SocketHost::start(&path, sender, &states).unwrap();
         (host, path, rx, dir)
     }
 
@@ -719,6 +732,72 @@ mod tests {
                 );
                 // The seed state is the coarse `stopped` label.
                 assert!(services.iter().all(|s| s.state == "stopped"));
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn attach_replays_the_full_dashboard_seed() {
+        // A seed carrying real dashboard fields (trigger label/detail + sandbox flag)
+        // is replayed intact, so a client can render a full card without the config.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, _rx) = control_channel();
+        let seed = vec![ServiceState {
+            name: "web".into(),
+            state: "starting".into(),
+            trigger_label: "interval 100ms".into(),
+            trigger_detail: "interval · every 100ms".into(),
+            confined: true,
+        }];
+        let host = SocketHost::start(&path, sender, &seed).unwrap();
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read() {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                assert_eq!(services, seed, "the full seed round-trips over the socket");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_folded_event_preserves_the_seed_metadata() {
+        // Folding a live event mutates only the coarse state; the immutable seed
+        // metadata (trigger label/detail, sandbox flag) survives untouched.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, _rx) = control_channel();
+        let seed = vec![ServiceState {
+            name: "web".into(),
+            state: "stopped".into(),
+            trigger_label: "interval 100ms".into(),
+            trigger_detail: "interval · every 100ms".into(),
+            confined: true,
+        }];
+        let host = SocketHost::start(&path, sender, &seed).unwrap();
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.service_armed("web");
+
+        // A client attaching after the event sees the folded state atop the seed.
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read() {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                assert_eq!(services.len(), 1);
+                let web = &services[0];
+                assert_eq!(web.state, "armed", "the event folded onto the state");
+                assert_eq!(
+                    web.trigger_label, "interval 100ms",
+                    "the seed metadata is intact"
+                );
+                assert_eq!(web.trigger_detail, "interval · every 100ms");
+                assert!(web.confined);
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }

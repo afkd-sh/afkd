@@ -40,11 +40,13 @@ use afkd_system::{ChildProcessGroups, SignalListener};
 
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
-use crate::interactive::InterruptInbox;
+use crate::interactive::{trigger_detail, trigger_label, InterruptInbox};
+use crate::proto::ServiceState;
 use crate::status::StatusHandle;
 use crate::{
     acquire_instance_lock, behaves_the_same, build_first, build_reload, outcome_of, reconcile,
-    status_file_path, ConfigOfRecord, FirstBuild, LogFormat, Outcome, ReloadBuild,
+    sandbox_registry, status_file_path, uses_in_sandbox, ConfigOfRecord, FirstBuild, LogFormat,
+    Outcome, ReloadBuild,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -141,11 +143,30 @@ pub fn run_headless(
     // handed to BOTH `build_first` (trigger-origin diagnostics) and `Supervisor` (the
     // fire/lifecycle events), so neither seam bypasses clients. `_socket_host` is kept in
     // scope for the whole run; its `Drop` unlinks the socket after a clean drain.
-    let names: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
+    // Compute the attach seed app-side from the same helpers `seed_dashboard` uses
+    // (ADR-0060 §3): one entry per service in config order carrying its trigger
+    // label/detail, sandbox flag, and autostart-aware initial state, so a late
+    // client renders a full dashboard without reading the daemon config. The host
+    // stays a pure relay — it folds live state onto these entries but never derives
+    // any of the config-shaped fields itself.
+    let registry = sandbox_registry(&config.sandboxes);
+    let seed: Vec<ServiceState> = config
+        .services
+        .iter()
+        .map(|svc| ServiceState {
+            name: svc.name.clone(),
+            // Mirror `seed_dashboard`: an autostart service seeds `starting` (the
+            // coarse label for `Badge::Starting`), a non-autostart one `stopped`.
+            state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
+            trigger_label: trigger_label(svc),
+            trigger_detail: trigger_detail(svc),
+            confined: uses_in_sandbox(&config, svc, &registry),
+        })
+        .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
     let (observer, _socket_host) = match crate::socket_path()
         .map_err(io::Error::other)
-        .and_then(|path| SocketHost::start(&path, control_sender.clone(), &names))
+        .and_then(|path| SocketHost::start(&path, control_sender.clone(), &seed))
     {
         Ok(host) => {
             let observer = host.reporter(Arc::clone(&base));
