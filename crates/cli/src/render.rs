@@ -100,6 +100,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Report a running daemon's liveness and per-service state.",
         ITEM_WIDTH,
     )?;
+    row(
+        out,
+        "top",
+        "Attach the live dashboard to a running daemon.",
+        ITEM_WIDTH,
+    )?;
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
@@ -142,6 +148,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd doctor",
         "Check this host can run afkd.conf.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd top",
+        "Attach the dashboard to a running daemon.",
         EXAMPLE_WIDTH,
     )?;
     row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;

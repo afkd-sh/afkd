@@ -1,0 +1,964 @@
+//! The `afkd top` client (ADR-0060 §1/§3/§7): attach to a running daemon's local
+//! control socket, seed the afkd-tui dashboard from the attach snapshot, fold the
+//! wire event + log stream into that same model, and send the operator-subset
+//! controls back over the wire.
+//!
+//! This is the **client** half of the client/server split — the mirror of
+//! [`crate::host`]. It is a **pure observer** (ADR-0060 §1): `q`/`Ctrl-C` detach the
+//! client (exit 0) without ever draining the daemon, and a daemon that goes away is
+//! not the client's failure (also exit 0). The one failure exit is
+//! *no-daemon-at-startup* — a clear pointer at how to start one, exit 1.
+//!
+//! The heavy lifting is reused, not re-implemented: the dashboard model, its fold
+//! reducer, and the terminal shell are the **same** [`afkd_tui`] surface the
+//! in-process `run_interactive` drives; the log fold reuses the tested
+//! [`afkd_tui::log_channel`] `ChannelLogSink` path. What is client-specific is the
+//! wire seam — the handshake, the reader thread, and the two testable decision
+//! halves ([`top_command`] / [`dispatch_top_control`]) plus the small pure
+//! conversions ([`badge_from_state`] / [`event_to_service_event`]).
+//!
+//! **UDS-only.** The TCP endpoint, the `top { endpoint }` config, and
+//! password auth are card [E]; this attaches to the same default local socket the
+//! daemon binds ([`crate::socket_path`]).
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
+use afkd_engine::wallclock::WallClock;
+use afkd_system::{SystemLogClock, SystemWallClock};
+use afkd_tui::{
+    Badge, CardModel, Control, DashboardModel, LogLine, ServiceEvent, Shell, DEFAULT_SPARK_STYLE,
+};
+
+use crate::proto::{
+    self, Command, Event, Frame, Handshake, LogStream, Meta, ServiceState, PROTO_VERSION,
+};
+use crate::{socket_path, DefaultConfigPathError, Outcome};
+
+/// How often the shell redraws / polls for a key when idle (mirrors
+/// `interactive::TICK`).
+const TICK: Duration = Duration::from_millis(100);
+
+/// How long the dashboard sits with **no key input** before it goes dormant (idle
+/// "naked" mode) — mirrors `interactive::IDLE_TIMEOUT`, so the client is a faithful
+/// reuse of the same dashboard.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the pre-TUI handshake reads wait before giving up: a stuck daemon must
+/// not hang the client on plain stderr before the dashboard is ever entered. Cleared
+/// once streaming begins (streaming reads block).
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Attach to the local daemon and drive the dashboard as a pure observer (ADR-0060
+/// §1), returning the exit intent.
+///
+/// The failure paths are deliberate (see the module docs): *no daemon at startup*
+/// prints a start-a-daemon pointer and exits **1**; a handshake fault (skew / reject /
+/// malformed) exits 1 with a clear line; a clean detach (`q`) or a daemon that goes
+/// away exits **0**. HOME-unset propagates through `socket_path`'s `?` (a
+/// [`DefaultConfigPathError`]) to `main`'s config banner (exit 1), like every other mode.
+pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
+    // coverage: Category-A effectful exclusion — this body needs a live daemon socket
+    // and a real raw-mode TTY (`Shell::enter`), so it is not hermetically testable. The
+    // liftable decision logic is in `top_command` / `dispatch_top_control` and the pure
+    // seed/conversion free fns (unit-tested); the `cli` e2e suite covers the attach path
+    // end-to-end (a headless daemon + a PTY-driven `afkd top`).
+    let path = socket_path()?;
+
+    // Connect first, before any raw-mode entry, so a no-daemon refusal is plain stderr.
+    let stream = match UnixStream::connect(&path) {
+        Ok(stream) => stream,
+        Err(_) => {
+            eprintln!(
+                "afkd top: no afkd daemon reachable at {} - start one with `afkd` \
+                 (or its systemd unit)",
+                path.display()
+            );
+            return Ok(Outcome::Failure);
+        }
+    };
+    // A short read timeout for the handshake only — a stuck daemon must not hang the
+    // client before the TUI is up. Cleared below once streaming begins.
+    let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+    let mut write_half = match stream.try_clone() {
+        Ok(write_half) => write_half,
+        Err(err) => {
+            eprintln!("afkd top: cannot use the daemon socket: {err}");
+            return Ok(Outcome::Failure);
+        }
+    };
+    let mut reader = BufReader::new(stream);
+
+    // Handshake (still no TTY): open with a `Hello`, expect a `Welcome` at a matching
+    // version, then the seed `Snapshot`. Any skew / reject / malformed / EOF is a clear
+    // line and exit 1.
+    if let Err(err) = write_frame(
+        &mut write_half,
+        &Handshake::Hello {
+            proto: PROTO_VERSION,
+            password: None,
+        },
+    ) {
+        eprintln!("afkd top: cannot send the handshake: {err}");
+        return Ok(Outcome::Failure);
+    }
+    match read_frame::<Handshake>(&mut reader) {
+        Ok(Handshake::Welcome { proto, .. }) => {
+            if let Err(err) = proto::check_proto(proto) {
+                eprintln!("afkd top: {err}");
+                return Ok(Outcome::Failure);
+            }
+        }
+        Ok(Handshake::Reject { message, .. }) => {
+            eprintln!("afkd top: daemon refused connection: {message}");
+            return Ok(Outcome::Failure);
+        }
+        _ => {
+            eprintln!("afkd top: unexpected handshake reply from the daemon");
+            return Ok(Outcome::Failure);
+        }
+    }
+    let services = match read_frame::<Frame>(&mut reader) {
+        Ok(Frame::Meta(Meta::Snapshot { services })) => services,
+        _ => {
+            eprintln!("afkd top: daemon did not send an attach snapshot");
+            return Ok(Outcome::Failure);
+        }
+    };
+    // Streaming reads block from here on (an idle daemon is silent for long stretches).
+    let _ = reader.get_ref().set_read_timeout(None);
+
+    // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
+    // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
+    // exit 1, mirroring `run_interactive`'s guard.
+    let mut model = seed_from_snapshot(&services, &path);
+    let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
+        Ok(shell) => shell,
+        Err(_) => {
+            eprintln!("afkd top requires a terminal");
+            return Ok(Outcome::Failure);
+        }
+    };
+
+    // The reader thread owns the buffered reader (any bytes read past the snapshot carry
+    // over): decode each line to a `Frame` and forward it; skip a lone malformed line
+    // (best-effort, §3 skew rule); exit on EOF / read error, dropping its `Sender` so the
+    // drive loop sees `Disconnected`. Detached — it dies on process exit, like the
+    // daemon's per-connection threads.
+    let (frame_tx, frame_rx) = mpsc::channel::<Frame>();
+    thread::Builder::new()
+        .name("afkd-top-read".into())
+        .spawn(move || read_loop(reader, frame_tx))
+        .ok();
+
+    // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` sanitizes,
+    // stamps, and physical-line-splits each `log` frame's text exactly as the in-process
+    // capture does, and the shell drains `log_rx` into the model's per-service `LogRing`.
+    let (log_sink_for, log_rx) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
+
+    // The wire writer: each operator command is framed and written on the write half; a
+    // broken write ends the loop (`Step::Stop`).
+    let mut writer = move |command: &proto::Command| {
+        write_frame(&mut write_half, &Frame::Command(command.clone()))
+    };
+
+    Ok(drive_top(
+        &mut shell,
+        &mut model,
+        &frame_rx,
+        &log_rx,
+        log_sink_for,
+        &mut writer,
+    ))
+}
+
+/// The client drive loop: fold the wire event + log stream into the model, paint on
+/// change, and dispatch each polled control back over the wire. The parallel of
+/// `interactive::drive_shell`, minus the supervisor/interrupt/reload machinery a pure
+/// client has no counterpart for.
+///
+/// It ends — always exit 0 — on a clean detach (`q`, an abort key mapping to
+/// `Step::Stop`, or a terminal read error) or a daemon disconnect (the reader thread's
+/// `Sender` dropped): a watched daemon going away is not the client's failure.
+fn drive_top<F>(
+    shell: &mut Shell,
+    model: &mut DashboardModel,
+    frames: &Receiver<Frame>,
+    log_lines: &Receiver<LogLine>,
+    log_sink_for: F,
+    writer: &mut dyn FnMut(&proto::Command) -> io::Result<()>,
+) -> Outcome
+where
+    F: Fn(&str) -> Arc<dyn LogSink>,
+{
+    // coverage: Category-A effectful exclusion — the loop scaffold (draw/poll) needs a
+    // real shell; the dispatch decision it calls is `dispatch_top_control` (unit-tested).
+    // A tiny per-service sink cache avoids re-minting a `ChannelLogSink` per log line.
+    let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+    let mut pending_redraw = true;
+    let mut last_input = Instant::now();
+    loop {
+        // Fold every pending wire frame into the model (an event → the shared reducer, a
+        // log → the reused sink, a meta-error → a flash). A frame is visible change, so it
+        // paints this iteration; a disconnected reader ends the loop (decision 5).
+        let mut folded_frame = false;
+        let mut disconnected = false;
+        loop {
+            match frames.try_recv() {
+                Ok(frame) => {
+                    folded_frame = true;
+                    apply_frame(frame, model, &log_sink_for, &mut sinks);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        // Drain every captured log line into its service's scrollback ring (ADR-0027),
+        // exactly as the interactive drive loop does.
+        let mut got_line = false;
+        while let Ok(line) = log_lines.try_recv() {
+            got_line = true;
+            model.apply_log(line);
+        }
+        if disconnected {
+            return Outcome::Success;
+        }
+
+        let now = Instant::now();
+        let heartbeat = shell.heartbeat_due(now);
+        let log_visible = got_line && model.is_log_view();
+        // Idle → dormant after `IDLE_TIMEOUT` with no key (mirrors `run_interactive`).
+        let entered_dormant = should_go_dormant(now, last_input, model);
+        if entered_dormant {
+            model.go_dormant();
+        }
+        if pending_redraw || folded_frame || log_visible || heartbeat || entered_dormant {
+            let _ = shell.draw(model, now);
+        }
+
+        let polled = shell
+            .poll_control(
+                TICK,
+                model.is_confirming_force(),
+                model.is_help_open(),
+                model.is_filter_typing(),
+                model.is_log_view(),
+                model.is_info_view(),
+                model.is_quitting(),
+                model.is_dormant(),
+            )
+            .map_err(|_| ());
+        let is_key = matches!(polled, Ok(ref c) if *c != Control::Continue);
+        let d = dispatch_top_control(polled, model, writer, now);
+        if d.step == Step::Stop {
+            return Outcome::Success;
+        }
+        if is_key {
+            last_input = now;
+        }
+        pending_redraw = d.redraw;
+    }
+}
+
+/// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
+/// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
+/// routes through the reused `ChannelLogSink` (drained separately into the ring), a
+/// meta-`Error` flashes, and every other frame (snapshot / command / unknown) is
+/// ignored.
+fn apply_frame<F>(
+    frame: Frame,
+    model: &mut DashboardModel,
+    log_sink_for: &F,
+    sinks: &mut HashMap<String, Arc<dyn LogSink>>,
+) where
+    F: Fn(&str) -> Arc<dyn LogSink>,
+{
+    match frame {
+        Frame::Event(event) => {
+            if let Some(se) = event_to_service_event(event) {
+                model.apply(se, Instant::now());
+            }
+        }
+        Frame::Log(log) => {
+            let sink = sinks
+                .entry(log.service.clone())
+                .or_insert_with(|| log_sink_for(&log.service));
+            sink.write_line(engine_stream(log.stream), log.line.as_bytes());
+        }
+        Frame::Meta(Meta::Error { message }) => model.flash(message, Instant::now()),
+        Frame::Meta(Meta::Snapshot { .. }) | Frame::Command(_) | Frame::Unknown => {}
+    }
+}
+
+/// The reader thread body: decode each `\n`-delimited line to a [`Frame`] and forward
+/// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
+/// once the receiver is gone.
+fn read_loop(mut reader: BufReader<UnixStream>, frames: mpsc::Sender<Frame>) {
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => return, // EOF: the daemon closed the connection
+            Ok(_) => {
+                if let Ok(frame) = proto::from_line::<Frame>(line.trim_end()) {
+                    if frames.send(frame).is_err() {
+                        return; // the drive loop is gone
+                    }
+                }
+                // A malformed line is skipped best-effort (the §3 skew rule).
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// The drive loop's control-flow outcome, lifted out so the dispatch is testable
+/// (mirrors `interactive::Step`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Keep driving the shell.
+    Continue,
+    /// Detach and exit (a `q`, an abort key, a broken write, or a terminal read error).
+    Stop,
+}
+
+/// The result of dispatching one polled control: the loop [`Step`] and whether the
+/// control mutated visible model state (`redraw`) — the next iteration's paint trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dispatched {
+    step: Step,
+    redraw: bool,
+}
+
+/// Map a polled [`Control`] to the wire [`Command`] it sends (if any) plus the
+/// optimistic model edge to fold, gated by the selected card's state — the **decision**
+/// half, pure and testable (no socket, no shell).
+///
+/// Mirrors `interactive::send_control`/`fire_selected` gating but emits a **wire**
+/// command (no `ControlSender`, no recipe): the operator subset carries only
+/// `Start`/`Stop`/`Fire`/`Restart` plus the global `Reload`. `Reload` fires regardless
+/// of selection (it is daemon-global); every other verb needs a selected card in the
+/// right state, else it is a gated no-op (`None`).
+fn top_command(
+    control: &Control,
+    model: &DashboardModel,
+) -> Option<(proto::Command, Option<ServiceEvent>)> {
+    // Reload is the one global verb — no selected card required.
+    if matches!(control, Control::Reload) {
+        return Some((Command::Reload, None));
+    }
+    let card = model.selected_card()?;
+    let name = card.name.clone();
+    match control {
+        Control::StartSelected if card.badge.can_start() => Some((
+            Command::Start {
+                service: name.clone(),
+            },
+            Some(ServiceEvent::Starting { service: name }),
+        )),
+        Control::StopSelected if card.badge.can_stop() => Some((
+            Command::Stop {
+                service: name.clone(),
+            },
+            Some(ServiceEvent::Stopping { service: name }),
+        )),
+        Control::FireSelected if card.badge.can_fire() => {
+            Some((Command::Fire { service: name }, None))
+        }
+        // A running service restarts through the stop edge (optimistic `Stopping`); a
+        // stopped/crashed one re-arms with no local edge (the daemon settles it via
+        // events). Mid-transition (starting/stopping) is a gated no-op, as in `interactive`.
+        Control::RestartSelected if card.badge.can_stop() => Some((
+            Command::Restart {
+                service: name.clone(),
+            },
+            Some(ServiceEvent::Stopping { service: name }),
+        )),
+        Control::RestartSelected if matches!(card.badge, Badge::Stopped | Badge::Crashed) => {
+            Some((Command::Restart { service: name }, None))
+        }
+        _ => None,
+    }
+}
+
+/// The effectful half of the dispatch: apply one polled control's model/wire effect and
+/// return the loop [`Step`] + redraw. `Quit` (and a terminal read error) detach; a pure
+/// selection/filter `Intent` mutates the model; the five operator keys route through
+/// [`top_command`], write the wire command (a broken write detaches), and fold the
+/// optimistic edge; everything else is a no-op.
+fn dispatch_top_control(
+    ctl: Result<Control, ()>,
+    model: &mut DashboardModel,
+    writer: &mut dyn FnMut(&proto::Command) -> io::Result<()>,
+    now: Instant,
+) -> Dispatched {
+    let redraw = match &ctl {
+        // `q`/`Ctrl-C` detach the client (exit 0) — a pure observer never drains the
+        // daemon (§1). A terminal read error detaches too, so the RAII guard restores the
+        // terminal rather than spinning on broken input.
+        Ok(Control::Quit) | Err(()) => {
+            return Dispatched {
+                step: Step::Stop,
+                redraw: false,
+            }
+        }
+        // A pure selection/filter intent applies to the local model (the client is not
+        // quitting, so there is no drain frame to gate against).
+        Ok(Control::Intent(intent)) => {
+            model.apply_intent(intent.clone());
+            true
+        }
+        // A key while dormant re-arms interaction (clears naked mode); the shell already
+        // swallowed it into a wake.
+        Ok(Control::Wake) => {
+            model.wake();
+            true
+        }
+        // The operator subset: resolve the wire command + optimistic edge, write it, fold.
+        Ok(
+            control @ (Control::StartSelected
+            | Control::StopSelected
+            | Control::FireSelected
+            | Control::RestartSelected
+            | Control::Reload),
+        ) => match top_command(control, model) {
+            Some((command, edge)) => {
+                if writer(&command).is_err() {
+                    return Dispatched {
+                        step: Step::Stop,
+                        redraw: false,
+                    };
+                }
+                if let Some(edge) = edge {
+                    model.apply(edge, now);
+                }
+                true
+            }
+            None => false,
+        },
+        // The drain/force/abort controls have no client counterpart (§1), and an idle
+        // tick changes nothing — nothing to paint.
+        Ok(
+            Control::ForceConfirmed
+            | Control::ForceCancelled
+            | Control::AbortQuit
+            | Control::Continue,
+        ) => false,
+    };
+    Dispatched {
+        step: Step::Continue,
+        redraw,
+    }
+}
+
+/// Seed the dashboard model from the attach snapshot (ADR-0060 §3): one card per
+/// service (name, trigger label/detail, sandbox flag, and a badge derived from the
+/// coarse state), the header labelled with the socket path (there is no config path on
+/// the wire), and the wall-clock anchor read once via [`SystemWallClock`] (as
+/// `seed_dashboard` does).
+fn seed_from_snapshot(services: &[ServiceState], path: &Path) -> DashboardModel {
+    let started = Instant::now();
+    let cards = services
+        .iter()
+        .map(|svc| {
+            let mut card =
+                CardModel::seed(svc.name.clone(), svc.trigger_label.clone(), svc.confined);
+            card.trigger_detail = svc.trigger_detail.clone();
+            card.badge = badge_from_state(&svc.state);
+            card
+        })
+        .collect();
+    let mut model = DashboardModel::seed(path.display().to_string(), started, cards);
+    // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
+    let civil = SystemWallClock::new().civil_now("");
+    let started_tod =
+        u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
+    model.set_started_tod(started_tod);
+    model
+}
+
+/// Map a coarse wire state label ([`ServiceState::state`], the daemon's Badge string)
+/// to a [`Badge`] — the inverse of `host::BroadcastReporter::emit`'s state folding. An
+/// unknown label degrades to [`Badge::Idle`] (a live, waiting service) rather than
+/// faulting.
+fn badge_from_state(state: &str) -> Badge {
+    match state {
+        "starting" => Badge::Starting,
+        "armed" => Badge::Idle,
+        "busy" => Badge::Busy,
+        "stopping" => Badge::Stopping,
+        "stopped" => Badge::Stopped,
+        "crashed" => Badge::Crashed,
+        _ => Badge::Idle,
+    }
+}
+
+/// Map a wire [`Event`] to the afkd-tui [`ServiceEvent`] the model folds — the inverse
+/// of [`afkd_tui::ChannelReporter`] (host side). The three timed variants convert ms →
+/// [`Duration`]; usage passes through on `AgentFinished`. An unknown event decodes to
+/// nothing (§3 skew rule) so a newer daemon's event never faults an older client.
+fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
+    Some(match event {
+        Event::ServiceArmed { service } => ServiceEvent::Armed { service },
+        Event::ServicePaused { service, paused } => ServiceEvent::Paused { service, paused },
+        Event::ServiceStopping { service } => ServiceEvent::Draining { service },
+        Event::FireStarted { service } => ServiceEvent::FireStarted { service },
+        Event::StepEntered {
+            service,
+            breadcrumb,
+        } => ServiceEvent::StepEntered {
+            service,
+            breadcrumb,
+        },
+        Event::FireOk {
+            service,
+            elapsed_ms,
+        } => ServiceEvent::FireOk {
+            service,
+            elapsed: Duration::from_millis(elapsed_ms),
+        },
+        Event::FireFailed {
+            service,
+            reason,
+            elapsed_ms,
+        } => ServiceEvent::FireFailed {
+            service,
+            reason,
+            elapsed: Duration::from_millis(elapsed_ms),
+        },
+        Event::AgentFinished {
+            service,
+            turns,
+            tokens,
+            cost,
+        } => ServiceEvent::AgentFinished {
+            service,
+            turns,
+            tokens,
+            cost,
+        },
+        Event::ServiceError { service, reason } => ServiceEvent::Errored { service, reason },
+        Event::ServiceCrashed { service, reason } => ServiceEvent::Crashed { service, reason },
+        Event::RestartRequested { service } => ServiceEvent::RestartRequested { service },
+        Event::ServiceBusy {
+            service,
+            elapsed_ms,
+        } => ServiceEvent::Busy {
+            service,
+            elapsed: Duration::from_millis(elapsed_ms),
+        },
+        Event::Unknown => return None,
+    })
+}
+
+/// Map the proto-local [`LogStream`] to the engine's `LogStream` (a 2-arm mirror) so
+/// the reused sink sees the right stream tag.
+fn engine_stream(stream: LogStream) -> EngineLogStream {
+    match stream {
+        LogStream::Stdout => EngineLogStream::Stdout,
+        LogStream::Stderr => EngineLogStream::Stderr,
+    }
+}
+
+/// Whether the dashboard should **enter** dormant (idle "naked") mode this iteration —
+/// the client's copy of `interactive::should_go_dormant`. `is_quitting` is always false
+/// for a pure client, but kept in the guard so the two stay in lockstep.
+fn should_go_dormant(now: Instant, last_input: Instant, model: &DashboardModel) -> bool {
+    !model.is_dormant()
+        && !model.is_log_view()
+        && !model.is_info_view()
+        && !model.is_help_open()
+        && !model.is_confirming_force()
+        && !model.is_filter_typing()
+        && !model.is_quitting()
+        && now.saturating_duration_since(last_input) >= IDLE_TIMEOUT
+}
+
+/// Frame `msg` as a JSONL line and write it (`to_line` + `\n` + flush) — the framing
+/// the codec leaves to the I/O layer.
+fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+    w.write_all(proto::to_line(msg).as_bytes())?;
+    w.write_all(b"\n")?;
+    w.flush()
+}
+
+/// Read one `\n`-delimited line and decode it as `T`. Maps EOF and a read fault to a
+/// [`ProtoError::Decode`](crate::proto::ProtoError::Decode)-adjacent error via a plain
+/// `io::Error`, so the handshake's caller reports a clear line either way.
+fn read_frame<T: serde::de::DeserializeOwned>(
+    reader: &mut BufReader<UnixStream>,
+) -> Result<T, io::Error> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "daemon closed the connection during the handshake",
+        ));
+    }
+    proto::from_line::<T>(line.trim_end()).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_tui::UiIntent;
+
+    /// A card in a named badge state (bypassing `CardModel::seed`'s `Starting` default).
+    fn card(name: &str, badge: Badge) -> CardModel {
+        let mut card = CardModel::seed(name, "interval 1h", false);
+        card.badge = badge;
+        card
+    }
+
+    /// A model whose selection sits on row 0, for the control-gating tests.
+    fn model_with(cards: Vec<CardModel>) -> DashboardModel {
+        DashboardModel::seed("afkd.sock", Instant::now(), cards)
+    }
+
+    #[test]
+    fn badge_from_state_maps_every_label_and_defaults() {
+        assert_eq!(badge_from_state("starting"), Badge::Starting);
+        assert_eq!(badge_from_state("armed"), Badge::Idle);
+        assert_eq!(badge_from_state("busy"), Badge::Busy);
+        assert_eq!(badge_from_state("stopping"), Badge::Stopping);
+        assert_eq!(badge_from_state("stopped"), Badge::Stopped);
+        assert_eq!(badge_from_state("crashed"), Badge::Crashed);
+        // An unknown label degrades to a live, waiting service.
+        assert_eq!(badge_from_state("who-knows"), Badge::Idle);
+    }
+
+    #[test]
+    fn event_to_service_event_is_the_inverse_of_the_reporter() {
+        // Each wire event maps to the right `ServiceEvent`; the three timed variants
+        // convert ms → Duration, and usage passes through on `AgentFinished`.
+        assert_eq!(
+            event_to_service_event(Event::ServiceArmed {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::Armed {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServicePaused {
+                service: "a".into(),
+                paused: true
+            }),
+            Some(ServiceEvent::Paused {
+                service: "a".into(),
+                paused: true
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceStopping {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::Draining {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::FireStarted {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::FireStarted {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::StepEntered {
+                service: "a".into(),
+                breadcrumb: "in_worktree".into()
+            }),
+            Some(ServiceEvent::StepEntered {
+                service: "a".into(),
+                breadcrumb: "in_worktree".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::FireOk {
+                service: "a".into(),
+                elapsed_ms: 29
+            }),
+            Some(ServiceEvent::FireOk {
+                service: "a".into(),
+                elapsed: Duration::from_millis(29)
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::FireFailed {
+                service: "a".into(),
+                reason: "boom".into(),
+                elapsed_ms: 7
+            }),
+            Some(ServiceEvent::FireFailed {
+                service: "a".into(),
+                reason: "boom".into(),
+                elapsed: Duration::from_millis(7)
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::AgentFinished {
+                service: "a".into(),
+                turns: Some(3),
+                tokens: Some(20_078),
+                cost: Some(0.05)
+            }),
+            Some(ServiceEvent::AgentFinished {
+                service: "a".into(),
+                turns: Some(3),
+                tokens: Some(20_078),
+                cost: Some(0.05)
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceError {
+                service: "a".into(),
+                reason: "board unreachable".into()
+            }),
+            Some(ServiceEvent::Errored {
+                service: "a".into(),
+                reason: "board unreachable".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceCrashed {
+                service: "a".into(),
+                reason: "init faulted".into()
+            }),
+            Some(ServiceEvent::Crashed {
+                service: "a".into(),
+                reason: "init faulted".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::RestartRequested {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::RestartRequested {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceBusy {
+                service: "a".into(),
+                elapsed_ms: 13
+            }),
+            Some(ServiceEvent::Busy {
+                service: "a".into(),
+                elapsed: Duration::from_millis(13)
+            })
+        );
+        // An unknown event folds to nothing (the §3 skew rule).
+        assert_eq!(event_to_service_event(Event::Unknown), None);
+    }
+
+    #[test]
+    fn seed_from_snapshot_builds_one_card_per_service() {
+        let services = vec![
+            ServiceState {
+                name: "web".into(),
+                state: "stopped".into(),
+                trigger_label: "interval 30s".into(),
+                trigger_detail: "interval · every 30s".into(),
+                confined: true,
+            },
+            ServiceState {
+                name: "worker".into(),
+                state: "starting".into(),
+                trigger_label: "watch".into(),
+                trigger_detail: "watch · paths src".into(),
+                confined: false,
+            },
+        ];
+        let model = seed_from_snapshot(&services, Path::new("/tmp/afkd.sock"));
+        assert_eq!(model.cards.len(), 2);
+        let web = &model.cards[0];
+        assert_eq!(web.name, "web");
+        assert_eq!(web.trigger_label, "interval 30s");
+        assert_eq!(web.trigger_detail, "interval · every 30s");
+        assert!(web.confined);
+        assert_eq!(web.badge, Badge::Stopped);
+        let worker = &model.cards[1];
+        assert_eq!(worker.name, "worker");
+        assert_eq!(worker.trigger_detail, "watch · paths src");
+        assert!(!worker.confined);
+        assert_eq!(worker.badge, Badge::Starting);
+    }
+
+    #[test]
+    fn top_command_gates_the_operator_subset() {
+        // An Idle selected card: stop + fire fire; start is gated out.
+        let idle = model_with(vec![card("a", Badge::Idle)]);
+        assert_eq!(
+            top_command(&Control::StopSelected, &idle),
+            Some((
+                Command::Stop {
+                    service: "a".into()
+                },
+                Some(ServiceEvent::Stopping {
+                    service: "a".into()
+                })
+            ))
+        );
+        assert_eq!(
+            top_command(&Control::FireSelected, &idle),
+            Some((
+                Command::Fire {
+                    service: "a".into()
+                },
+                None
+            ))
+        );
+        assert_eq!(top_command(&Control::StartSelected, &idle), None);
+        // A running Idle card restarts through the stop edge.
+        assert_eq!(
+            top_command(&Control::RestartSelected, &idle),
+            Some((
+                Command::Restart {
+                    service: "a".into()
+                },
+                Some(ServiceEvent::Stopping {
+                    service: "a".into()
+                })
+            ))
+        );
+
+        // A Stopped selected card: start fires with a `Starting` edge; restart re-arms
+        // with no local edge; stop/fire are gated out.
+        let stopped = model_with(vec![card("a", Badge::Stopped)]);
+        assert_eq!(
+            top_command(&Control::StartSelected, &stopped),
+            Some((
+                Command::Start {
+                    service: "a".into()
+                },
+                Some(ServiceEvent::Starting {
+                    service: "a".into()
+                })
+            ))
+        );
+        assert_eq!(
+            top_command(&Control::RestartSelected, &stopped),
+            Some((
+                Command::Restart {
+                    service: "a".into()
+                },
+                None
+            ))
+        );
+        assert_eq!(top_command(&Control::StopSelected, &stopped), None);
+        assert_eq!(top_command(&Control::FireSelected, &stopped), None);
+
+        // Reload is global — it fires regardless of selection (even with no cards).
+        assert_eq!(
+            top_command(&Control::Reload, &idle),
+            Some((Command::Reload, None))
+        );
+        let empty = model_with(vec![]);
+        assert_eq!(
+            top_command(&Control::Reload, &empty),
+            Some((Command::Reload, None))
+        );
+    }
+
+    #[test]
+    fn dispatch_stop_writes_one_command_and_folds_the_edge() {
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::StopSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+            assert!(d.redraw, "a real transition redraws");
+        }
+        assert_eq!(
+            recorded,
+            vec![Command::Stop {
+                service: "a".into()
+            }]
+        );
+        // The optimistic `Stopping` edge folded onto the card.
+        assert_eq!(model.selected_card().unwrap().badge, Badge::Stopping);
+    }
+
+    #[test]
+    fn dispatch_quit_stops_the_loop() {
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let mut writer = |_: &proto::Command| -> io::Result<()> { Ok(()) };
+        let d = dispatch_top_control(Ok(Control::Quit), &mut model, &mut writer, Instant::now());
+        assert_eq!(d.step, Step::Stop);
+    }
+
+    #[test]
+    fn dispatch_intent_mutates_selection_without_writing() {
+        let mut model = model_with(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::Intent(UiIntent::SelectDown)),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+        }
+        assert!(recorded.is_empty(), "an intent writes no wire command");
+        assert_eq!(
+            model.selected_card().unwrap().name,
+            "b",
+            "the selection moved down a row"
+        );
+    }
+
+    #[test]
+    fn dispatch_reload_writes_a_reload_command() {
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            dispatch_top_control(Ok(Control::Reload), &mut model, &mut writer, Instant::now());
+        }
+        assert_eq!(recorded, vec![Command::Reload]);
+    }
+
+    #[test]
+    fn dispatch_broken_write_stops_the_loop() {
+        // A broken socket write ends the drive loop (`Step::Stop`) so the terminal is
+        // restored rather than spinning on a dead socket.
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let mut writer =
+            |_: &proto::Command| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
+        let d = dispatch_top_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            &mut writer,
+            Instant::now(),
+        );
+        assert_eq!(d.step, Step::Stop);
+    }
+}

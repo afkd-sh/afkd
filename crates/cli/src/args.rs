@@ -59,6 +59,11 @@ pub enum Route {
     /// and the run-lock, and report liveness + per-service state. Takes no positional
     /// (the snapshot is per-home, not per-config).
     Status,
+    /// Attach the live dashboard to a running daemon over the local control socket
+    /// (ADR-0060 §1): the `afkd top` client. Takes no positional in this UDS-only build
+    /// — the §7 optional `<ip:port>` is the TCP endpoint (card [E]), so a value after
+    /// `top` is a surplus refusal, like `status`.
+    Top,
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.
     Unrecognized(Vec<String>),
@@ -76,6 +81,8 @@ enum Command {
     Doctor,
     /// Running-daemon status query (`status`).
     Status,
+    /// Live-dashboard client attaching to a running daemon (`top`, ADR-0060).
+    Top,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -141,6 +148,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "validate" => command = Some(Command::Validate),
                         "doctor" => command = Some(Command::Doctor),
                         "status" => command = Some(Command::Status),
+                        "top" => command = Some(Command::Top),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -162,10 +170,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let interactive_flag = interactive.is_some();
     if matches!(
         command,
-        Some(Command::Validate) | Some(Command::Doctor) | Some(Command::Status)
+        Some(Command::Validate)
+            | Some(Command::Doctor)
+            | Some(Command::Status)
+            | Some(Command::Top)
     ) {
-        // `-i` and `--log-format` are run-only; with a read-only diagnostic they are
-        // unrecognized, refused with the exact spelling typed.
+        // `-i` and `--log-format` are run-only; with a read-only diagnostic or the
+        // `top` client they are unrecognized, refused with the exact spelling typed.
         if let Some(flag) = interactive {
             unrecognized.push(flag);
         }
@@ -173,9 +184,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push(flag);
         }
     }
-    // `status` takes no positional (the snapshot is per-home, not per-config): a value
-    // after it is a surplus refusal.
-    if matches!(command, Some(Command::Status)) {
+    // `status` takes no positional (the snapshot is per-home, not per-config), and `top`
+    // takes none in this UDS-only build (the §7 `<ip:port>` is TCP, card [E]): a value
+    // after either is a surplus refusal.
+    if matches!(command, Some(Command::Status) | Some(Command::Top)) {
         if let Some(surplus) = positional.take() {
             unrecognized.push(surplus);
         }
@@ -212,6 +224,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Doctor) => Ok(Route::Doctor(positional)),
         // `status` carries no positional (surplus already refused above).
         Some(Command::Status) => Ok(Route::Status),
+        // `top` carries no positional in D2 (surplus already refused above).
+        Some(Command::Top) => Ok(Route::Top),
     }
 }
 
@@ -426,6 +440,37 @@ mod tests {
         assert_eq!(
             route(&["status", "x.conf"]),
             Route::Unrecognized(vec!["x.conf".into()])
+        );
+    }
+
+    #[test]
+    fn top_word_routes_to_top() {
+        // ADR-0060: `top` attaches the live dashboard to a running daemon; it takes no
+        // positional in this UDS-only build.
+        assert_eq!(route(&["top"]), Route::Top);
+    }
+
+    #[test]
+    fn top_with_a_positional_is_unrecognized() {
+        // The §7 `<ip:port>` is the TCP endpoint (card [E]); in D2 a value after `top` is
+        // a surplus refusal, like `status` — never silently misrouted to the local socket.
+        assert_eq!(
+            route(&["top", "x.conf"]),
+            Route::Unrecognized(vec!["x.conf".into()])
+        );
+    }
+
+    #[test]
+    fn top_rejects_the_run_only_flags() {
+        // `-i` and `--log-format` are run-only; with the `top` client they are
+        // unrecognized, refused with the exact spelling typed.
+        assert_eq!(
+            route(&["top", "-i"]),
+            Route::Unrecognized(vec!["-i".into()])
+        );
+        assert_eq!(
+            route(&["top", "--log-format=json"]),
+            Route::Unrecognized(vec!["--log-format".into()])
         );
     }
 

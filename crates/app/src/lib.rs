@@ -94,6 +94,9 @@ pub use claims::{set_claim_journal, FileClaimJournal};
 
 mod host;
 
+mod top;
+pub use top::run_top;
+
 pub mod proto;
 
 pub use afkd_config;
