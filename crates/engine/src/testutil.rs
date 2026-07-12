@@ -218,7 +218,7 @@ impl FileSystem for MockFs {
             return Err(io::Error::other("mock link failure"));
         }
         // Never overwrite a leaf the project already placed (ADR-0017 §6): leave a
-        // present dest untouched, exactly as the real symlink adapter does.
+        // present dest untouched, exactly as the real copy adapter does.
         if !lock(&self.present).contains(dst) {
             lock(&self.present).insert(dst.to_path_buf());
         }

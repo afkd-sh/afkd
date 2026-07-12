@@ -32,7 +32,7 @@ pub trait FileSystem {
     fn create_dir(&self, path: &Path) -> io::Result<()>;
     /// Create `path` and all missing parents.
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
-    /// Link a resolved skill directory `src` into `dst` so the worker discovers
-    /// it (leaving an existing leaf untouched).
+    /// Copy a resolved skill directory `src` into `dst` so the worker discovers
+    /// it (leaving an existing leaf untouched, preserving file modes).
     fn link_skill(&self, src: &Path, dst: &Path) -> io::Result<()>;
 }

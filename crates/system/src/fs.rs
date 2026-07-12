@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs as unix_fs;
 use std::path::Path;
 
 use afkd_engine::filesystem::FileSystem;
@@ -64,8 +63,29 @@ impl FileSystem for RealFileSystem {
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)?;
         }
-        unix_fs::symlink(src, dst)
+        copy_dir_all(src, dst)
     }
+}
+
+/// Recursively copy the directory tree `src` into `dst`, creating `dst` and its
+/// contents. Files go through [`fs::copy`], which **copies the source's
+/// permission bits**, so a skill's executable helpers (e.g. a `*.py`/`*.sh`)
+/// keep their exec bit without a manual `set_permissions`. Non-directory,
+/// non-regular entries (an internal symlink, rare in a skill) fall to `fs::copy`
+/// too, which follows and copies content.
+fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -135,12 +155,19 @@ mod tests {
     }
 
     #[test]
-    fn link_skill_symlinks_and_never_overwrites() {
+    fn link_skill_copies_the_tree_preserving_exec_and_never_overwrites() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = TempDir::new().unwrap();
         let fs = RealFileSystem::new();
         let src = dir.path().join("skill-src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("SKILL.md"), "do a thing").unwrap();
+        // An executable helper (skills ship these, e.g. a trello `*.py`); the exec
+        // bit must survive the copy or the helper silently stops running.
+        let helper = src.join("helper.py");
+        std::fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let dst = dir.path().join(".skills/my-skill");
         fs.link_skill(&src, &dst).unwrap();
@@ -148,6 +175,27 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dst.join("SKILL.md")).unwrap(),
             "do a thing"
+        );
+        // The helper's content and exec bit both came across.
+        let staged_helper = dst.join("helper.py");
+        assert_eq!(
+            std::fs::read_to_string(&staged_helper).unwrap(),
+            "#!/usr/bin/env python3\n"
+        );
+        let mode = std::fs::metadata(&staged_helper)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(
+            mode & 0o111,
+            0,
+            "exec bit must survive the copy, got {mode:o}"
+        );
+        // A real copy, not a symlink (the staging dir points at nothing outside
+        // the run dir).
+        assert!(
+            !dst.symlink_metadata().unwrap().file_type().is_symlink(),
+            "staged skill must be a real directory, not a symlink"
         );
 
         // A second link to a different src must not overwrite the existing leaf.
@@ -166,7 +214,7 @@ mod tests {
     fn link_skill_propagates_a_parent_create_failure() {
         // When the leaf's parent cannot be materialized — here a regular file
         // stands where the parent directory must be — `create_dir_all(parent)?`
-        // fails and the error propagates rather than a symlink being planted over a
+        // fails and the error propagates rather than a copy being planted over a
         // broken path.
         let dir = TempDir::new().unwrap();
         let fs = RealFileSystem::new();
@@ -185,7 +233,7 @@ mod tests {
         );
         assert!(
             dst.symlink_metadata().is_err(),
-            "no symlink is planted when the parent create fails"
+            "no copy is planted when the parent create fails"
         );
     }
 }

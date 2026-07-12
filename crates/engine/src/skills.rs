@@ -1,6 +1,6 @@
-//! The pure skill-preparation step (ADR-0017 §5/§6, **Revision 2026-06-24**):
-//! resolve named skills to directories, **stage** each as a flat entry under the
-//! run's scratch plugin area, and grant the resolved dir reachable **read-only**.
+//! The pure skill-preparation step (ADR-0017 §5/§6, ADR-0062 amendment
+//! 2026-07-12): resolve named skills to directories and **stage** each as a flat
+//! entry, by **copy**, under the run's scratch plugin area.
 //!
 //! Vendor-blind and OS-free: resolution walks the search roots through the
 //! [`FileSystem`] seam (never `std::fs`), and the one vendor-specific input — the
@@ -12,9 +12,18 @@
 //! **Where skills land (ADR-0019 §2/§5).** afkd never writes into the project's
 //! tracked tree or a `.claude/` directory. The staged skills live under the run's
 //! `.afkd/` **scratch** area, as a plugin the vendor CLI is pointed at. The engine
-//! stages the resolved dirs flat under `<scratch>/<staging-subdir>/skills/`; the
+//! **copies** the resolved dirs flat under `<scratch>/<staging-subdir>/skills/`; the
 //! provider owns the plugin manifest + the launch flag (it knows the staged path as
 //! a vendor-blind value on the [`WorkerTask`](crate::worker::WorkerTask)).
+//!
+//! **Copy, not symlink; no separate grant (ADR-0062 amendment).** Staging copies the
+//! resolved dir (mode bits preserved, so executable helpers keep their exec bit)
+//! rather than symlinking it. Because the copy physically lives inside the run's
+//! scratch — which the interpreter already grants read-write — the agent reaches and
+//! runs it with **no** extra reachable/read-only grant. Skills are therefore
+//! writable-but-throwaway per run: a mutation dies with the run and cannot poison the
+//! source (the source is no longer reachable at all). This is a deliberate departure
+//! from ADR-0017 §6's outside-tree read-only carve-out.
 //!
 //! **Flat staging + name flattening (Revision §3).** A `--plugin-dir` plugin
 //! discovers skills only as **direct** children of `skills/` (`skills/<name>/SKILL.md`);
@@ -37,14 +46,11 @@
 //! later one is **skipped with a loud warning** that names both skill names and the
 //! shared segment — a config smell worth surfacing. This is deliberately distinct
 //! from the benign never-overwrite case (a skill already present in the working
-//! tree), which is silent. The read-only **grant** still covers *every* resolved dir
-//! (grants do not collide — only the single staged plugin symlink does), so the
-//! later skill is reachable read-only even though its plugin entry was dropped.
+//! tree), which is silent.
 //!
-//! The shape mirrors the established grant ownership: `skills` is a typed core
+//! The shape mirrors the established ownership: `skills` is a typed core
 //! [`Agent`](afkd_config::Agent) fact (like `timeout`), the resolution is pure
-//! logic the engine owns, and the resolved dirs join the existing granted set the
-//! interpreter assembles at the `run_agent` chokepoint — flowing through the
+//! logic the engine owns, and the staged plugin dir flows to the provider on the
 //! unchanged [`WorkerTask`](crate::worker::WorkerTask).
 
 use std::collections::HashMap;
@@ -178,8 +184,8 @@ impl SkillPrep {
 }
 
 /// One resolved skill: the name as written (a relative path) and the directory it
-/// resolved to (`<root>/<name>`), ready to be staged flat under the scratch plugin
-/// and granted reachable read-only (ADR-0017 §6, Revision §3).
+/// resolved to (`<root>/<name>`), ready to be staged flat, by copy, under the
+/// scratch plugin area (ADR-0017 §6, Revision §3, ADR-0062 amendment).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSkill {
     /// The skill name as written, a relative path (single-segment or namespaced).
@@ -300,73 +306,49 @@ impl std::fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// The directories a skill-prep step contributes at the `run_agent` chokepoint
-/// (ADR-0017 §6, Revision §1/§2): the resolved skill dirs are each reachable
-/// **and** a **read-only carve-out** (so a confined agent can read and run a
-/// shared/bundled skill but cannot mutate it), and the **staged plugin dir** under
-/// scratch is handed to the provider so it can point the vendor CLI at it. The
-/// plugin dir is already under scratch (read-write reachable), so it needs no extra
-/// grant — but it is returned so the provider can emit its launch flag + manifest.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SkillGrants {
-    /// Resolved skill dirs to make reachable (appended to the task's granted dirs).
-    pub reachable: Vec<PathBuf>,
-    /// The same dirs, forced **read-only** (appended to the task's read-only
-    /// carve-outs) — reachable but not writable (ADR-0015 §6 reuse).
-    pub read_only: Vec<PathBuf>,
-    /// The staged plugin dir under scratch (`<scratch>/<staging-subdir>`), or
-    /// `None` when nothing was staged (no skills, or a kind with no staging subdir).
-    /// Handed to the provider on the [`WorkerTask`](crate::worker::WorkerTask) as a
-    /// vendor-blind value: the engine knows it staged skills there, not that it is a
-    /// "plugin". The provider owns the manifest + the launch flag (Revision §2/§4).
-    pub staging_dir: Option<PathBuf>,
-}
-
 /// Prepare an agent's skills at the `run_agent` chokepoint (ADR-0017 §6, Revision
-/// §1/§2/§3): resolve each name, **stage** the resolved dir flat under the run's
-/// scratch plugin area, and return the dirs to **grant reachable read-only** plus
-/// the staged plugin dir.
+/// §1/§2/§3, ADR-0062 amendment): resolve each name, **copy** the resolved dir flat
+/// under the run's scratch plugin area, and return the staged plugin dir for the
+/// provider.
 ///
 /// For each resolved skill of a worker whose `kind` declares a staging subdir:
-/// 1. `link_skill` it as a **unit** into `<scratch>/<staging-subdir>/skills/<flat>`
+/// 1. `link_skill` copies it as a **unit** into `<scratch>/<staging-subdir>/skills/<flat>`
 ///    (the flat name with `/` → `-`; creating missing parents; `link_skill`
 ///    **never overwrites** an existing leaf, so a skill already staged under that
 ///    flat name wins). The staging dir is under **scratch**, never under
 ///    `working_dir`, never `.claude/` (ADR-0019 §2/§5).
-/// 2. Add the resolved dir to the returned [`SkillGrants`] — reachable **and**
-///    read-only (ADR-0015 §6 carve-out reuse).
-/// 3. A link that cannot be made is **logged and skipped** — never fatal.
+/// 2. A copy that cannot be made is **logged and skipped** — never fatal.
+///
+/// No separate grant is contributed (ADR-0062 amendment): the copy lives inside the
+/// run's scratch, which the interpreter already grants read-write, so the agent
+/// reaches and runs it with no reachable/read-only carve-out. Skills are thus
+/// writable-but-throwaway per run — a departure from ADR-0017 §6's read-only stance.
 ///
 /// **Flatten collisions are loud, not silent (Revision §3).** `flatten_name` is
 /// non-injective, so two distinct resolved names can map to the same staged segment
 /// within this one set (e.g. `a/b` and `a\b` → `a-b`). The **first** name to claim a
 /// segment is staged; a later name claiming the **same** segment is **skipped with a
-/// warning** that names both skills and the shared segment (a config smell). The
-/// later skill is still **granted reachable read-only** — grants do not collide, only
-/// the single plugin symlink does — so the agent can reach its dir, just not under a
-/// distinct plugin entry. This is distinct from step 1's benign never-overwrite (a
-/// skill already present in the working tree), which stays silent.
+/// warning** that names both skills and the shared segment (a config smell). This is
+/// distinct from step 1's benign never-overwrite (a skill already present in the
+/// working tree), which stays silent.
 ///
 /// When at least one skill resolved, the staged plugin dir
-/// (`<scratch>/<staging-subdir>`) is returned in [`SkillGrants::staging_dir`] for
-/// the provider to point the vendor CLI at. A `kind` with no staging subdir (no
-/// skills concept) is a **no-op**: empty grants, no staging dir. Inside a worktree
-/// body the scratch is still the run's scratch (outside the worktree copy), so the
-/// plugin stages there — never in the copy's `.claude/`.
+/// (`<scratch>/<staging-subdir>`) is returned for the provider to point the vendor
+/// CLI at; `None` otherwise. A `kind` with no staging subdir (no skills concept) is a
+/// **no-op**: `None`, nothing staged. Inside a worktree body the scratch is still the
+/// run's scratch (outside the worktree copy), so the plugin stages there — never in
+/// the copy's `.claude/`.
 pub fn prepare_skills(
     prep: &SkillPrep,
     worker_kind: &str,
     skills: &[String],
     ctx: &RunContext,
     fs: &dyn FileSystem,
-) -> SkillGrants {
+) -> Option<PathBuf> {
     let scratch_dir = ctx.scratch_dir.as_path();
     // Silence by omission: a worker that declared no staging subdir has no skills
-    // concept, so there is nothing to stage or grant.
-    let Some(subdir) = prep.staging_subdir(worker_kind) else {
-        return SkillGrants::default();
-    };
-    let mut grants = SkillGrants::default();
+    // concept, so there is nothing to stage.
+    let subdir = prep.staging_subdir(worker_kind)?;
     // The plugin dir lives under the run's scratch (ADR-0019 §2/§5), and the staged
     // skills are flat direct children of its `skills/` dir (Revision §3).
     let plugin_dir = scratch_dir.join(subdir);
@@ -375,45 +357,32 @@ pub fn prepare_skills(
     // to the SAME segment is detected (the flatten is non-injective) and skipped loudly
     // rather than silently lost to the never-overwrite rule (Revision §3).
     let mut claimed: HashMap<String, String> = HashMap::new();
-    for resolved in prep.resolve(skills, fs) {
-        // Stage the whole resolved dir as a unit, FLAT, under the (flattened) name.
+    let resolved = prep.resolve(skills, fs);
+    for skill in &resolved {
+        // Copy the whole resolved dir as a unit, FLAT, under the (flattened) name.
         // A namespaced `code/review` becomes one staged segment `code-review`
-        // (Revision §3). A failure is logged and skipped — never fatal (ADR-0017
-        // §6) — but the dir is still granted so an already-staged sibling remains
-        // reachable.
-        let flat = flatten_name(&resolved.name);
+        // (Revision §3). A failure is logged and skipped — never fatal (ADR-0017 §6).
+        let flat = flatten_name(&skill.name);
         // Detect a within-set flatten collision: a distinct earlier name already
         // staged this exact segment. Keep the first, skip-with-warning the later — a
-        // config smell, distinct from the benign never-overwrite below. The grant is
-        // still added (grants do not collide), so the dir stays reachable read-only.
+        // config smell, distinct from the benign never-overwrite below.
         if let Some(first) = claimed.get(&flat) {
-            if *first != resolved.name {
-                log_flatten_collision(ctx, first, &resolved.name, &flat);
-                grants.reachable.push(resolved.dir.clone());
-                grants.read_only.push(resolved.dir);
+            if *first != skill.name {
+                log_flatten_collision(ctx, first, &skill.name, &flat);
                 continue;
             }
         } else {
-            claimed.insert(flat.clone(), resolved.name.clone());
+            claimed.insert(flat.clone(), skill.name.clone());
         }
         let dst = staged_skills_dir.join(&flat);
-        if let Err(err) = fs.link_skill(&resolved.dir, &dst) {
-            // Best-effort: a link that cannot be made does not stop the run.
-            log_link_failure(ctx, &resolved, &dst, &err);
+        if let Err(err) = fs.link_skill(&skill.dir, &dst) {
+            // Best-effort: a copy that cannot be made does not stop the run.
+            log_link_failure(ctx, skill, &dst, &err);
         }
-        // Grant the resolved dir reachable AND read-only (ADR-0017 §6 / ADR-0015 §6
-        // carve-out reuse): the symlink target lives outside the working tree, so a
-        // confined agent could not otherwise traverse it; read-only means it cannot
-        // mutate a shared or bundled skill (a read-only script is still executable).
-        grants.reachable.push(resolved.dir.clone());
-        grants.read_only.push(resolved.dir);
     }
-    // Hand the provider the staged plugin dir only when something was staged, so a
-    // run that resolves no skill leaves the provider with nothing to point at.
-    if !grants.reachable.is_empty() {
-        grants.staging_dir = Some(plugin_dir);
-    }
-    grants
+    // Hand the provider the staged plugin dir only when at least one skill resolved,
+    // so a run that resolves no skill leaves the provider with nothing to point at.
+    (!resolved.is_empty()).then_some(plugin_dir)
 }
 
 /// Log a non-fatal skill-link failure (ADR-0017 §6). Factored out so the
@@ -436,15 +405,15 @@ fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err:
 /// Log a within-set flatten collision (Revision §3): two distinct skill names flatten
 /// to the same staged segment. Named loudly (both names + the shared segment) because
 /// it is a config smell — distinct from the silent benign never-overwrite. The `kept`
-/// name was staged; the `dropped` name is skipped (but still granted reachable).
+/// name was staged; the `dropped` name is skipped.
 ///
 /// Routed through the run's [`LogSink`](crate::log::LogSink) on `ctx` (ADR-0027), not a
 /// raw `eprintln!`, for the same alternate-screen reason as [`log_link_failure`].
 fn log_flatten_collision(ctx: &RunContext, kept: &str, dropped: &str, segment: &str) {
     ctx.log_diagnostic(&format!(
         "skill '{dropped}' flattens to the same staged name '{segment}' as skill '{kept}' \
-         (already staged): '{dropped}' is not staged as a plugin skill, though it stays \
-         reachable - rename one to avoid the collision (skipped)",
+         (already staged): '{dropped}' is not staged as a plugin skill - rename one to \
+         avoid the collision (skipped)",
     ));
 }
 
@@ -549,14 +518,14 @@ mod tests {
     }
 
     #[test]
-    fn prepare_stages_flat_under_scratch_and_grants_read_only() {
-        // The end-to-end chokepoint step (Revision §1/§2/§3): a resolved namespaced
-        // skill is staged FLAT into <scratch>/<subdir>/skills/<flat> — never under a
-        // working dir or `.claude/` — and the resolved dir is granted BOTH reachable
-        // and read-only (ADR-0017 §6). The staged plugin dir is returned.
+    fn prepare_stages_flat_under_scratch() {
+        // The end-to-end chokepoint step (Revision §1/§2/§3, ADR-0062 amendment): a
+        // resolved namespaced skill is staged FLAT into <scratch>/<subdir>/skills/<flat>
+        // by copy — never under a working dir or `.claude/`. The staged plugin dir is
+        // returned; no separate reachable/read-only grant is contributed.
         let fs = MockFs::new();
         plant(&fs, "/root1", "code/review");
-        let grants = prepare_skills(
+        let staging = prepare_skills(
             &prep(&["/root1"]),
             "w",
             &["code/review".into()],
@@ -566,7 +535,7 @@ mod tests {
         // Staged FLAT under scratch: the namespaced `code/review` became the single
         // flat segment `code-review` as a direct child of the plugin's `skills/`.
         assert!(fs.exists(Path::new("/scratch/run1/stage-here/skills/code-review")));
-        // The link records source → flat scratch dest (under scratch, not working dir).
+        // The copy records source → flat scratch dest (under scratch, not working dir).
         assert_eq!(
             fs.linked(),
             vec![(
@@ -574,91 +543,77 @@ mod tests {
                 PathBuf::from("/scratch/run1/stage-here/skills/code-review"),
             )]
         );
-        // The resolved dir (NOT the staged link) is granted reachable and read-only.
-        assert_eq!(grants.reachable, vec![PathBuf::from("/root1/code/review")]);
-        assert_eq!(grants.read_only, vec![PathBuf::from("/root1/code/review")]);
         // The staged plugin dir under scratch is handed back for the provider.
-        assert_eq!(
-            grants.staging_dir,
-            Some(PathBuf::from("/scratch/run1/stage-here"))
-        );
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]
     fn prepare_is_a_no_op_for_a_kind_with_no_staging_subdir() {
         // A worker kind absent from the map declares no skills concept: even a
-        // resolvable skill produces no links, no grants, and no staging dir.
+        // resolvable skill produces no copies and no staging dir.
         let fs = MockFs::new();
         plant(&fs, "/root1", "review");
-        let grants = prepare_skills(
+        let staging = prepare_skills(
             &prep(&["/root1"]),
             "other-kind", // not in the staging map
             &["review".into()],
             &ctx(),
             &fs,
         );
-        assert_eq!(grants, SkillGrants::default());
-        assert!(grants.staging_dir.is_none());
+        assert!(staging.is_none());
         assert!(fs.linked().is_empty());
     }
 
     #[test]
     fn prepare_with_no_resolved_skill_yields_no_staging_dir() {
         // A kind WITH a staging subdir but whose only name resolves nowhere stages
-        // nothing: no grants and, crucially, no staging dir to hand the provider.
+        // nothing: no staging dir to hand the provider.
         let fs = MockFs::new();
-        let grants = prepare_skills(&prep(&["/root1"]), "w", &["missing".into()], &ctx(), &fs);
-        assert_eq!(grants, SkillGrants::default());
-        assert!(grants.staging_dir.is_none());
+        let staging = prepare_skills(&prep(&["/root1"]), "w", &["missing".into()], &ctx(), &fs);
+        assert!(staging.is_none());
     }
 
     #[test]
     fn prepare_never_overwrites_an_already_staged_skill() {
         // link_skill never overwrites an existing leaf, so a skill already staged
-        // under that flat name is left untouched; the resolved dir is still granted.
+        // under that flat name is left untouched; the staging dir is still returned.
         let fs = MockFs::new();
         plant(&fs, "/root1", "review");
         // Something already at the flat staged dest.
         fs.touch("/scratch/run1/stage-here/skills/review");
-        let grants = prepare_skills(&prep(&["/root1"]), "w", &["review".into()], &ctx(), &fs);
+        let staging = prepare_skills(&prep(&["/root1"]), "w", &["review".into()], &ctx(), &fs);
         assert!(fs.exists(Path::new("/scratch/run1/stage-here/skills/review")));
-        assert_eq!(grants.reachable, vec![PathBuf::from("/root1/review")]);
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]
     fn prepare_is_non_fatal_when_a_link_fails() {
-        // A link that cannot be made is logged and skipped, never fatal: the grant is
-        // still returned so the agent can reach the resolved dir, and the staging dir
-        // is still handed back (the plugin area exists even if one link failed).
+        // A copy that cannot be made is logged and skipped, never fatal: the staging
+        // dir is still handed back (the plugin area exists even if one copy failed).
         let fs = MockFs::new().failing_links();
         plant(&fs, "/root1", "review");
-        let grants = prepare_skills(&prep(&["/root1"]), "w", &["review".into()], &ctx(), &fs);
-        assert_eq!(grants.reachable, vec![PathBuf::from("/root1/review")]);
-        assert_eq!(grants.read_only, vec![PathBuf::from("/root1/review")]);
-        assert_eq!(
-            grants.staging_dir,
-            Some(PathBuf::from("/scratch/run1/stage-here"))
-        );
+        let staging = prepare_skills(&prep(&["/root1"]), "w", &["review".into()], &ctx(), &fs);
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]
-    fn prepare_skips_a_later_flatten_collision_but_still_grants_it() {
+    fn prepare_skips_a_later_flatten_collision() {
         // The flatten is non-injective (Revision §3): `a/b` and `a\b` both flatten to
         // the staged segment `a-b`. The FIRST listed name claims the segment and is
-        // staged; the later colliding name is SKIPPED (no second link) but STILL granted
-        // reachable read-only — so a collision is loud (warned), never a silent drop.
+        // staged; the later colliding name is SKIPPED (no second copy) — so a collision
+        // is loud (warned), never a silent drop.
         let fs = MockFs::new();
         plant(&fs, "/root1", "a/b");
         plant(&fs, "/root1", "a\\b");
-        let grants = prepare_skills(
+        let staging = prepare_skills(
             &prep(&["/root1"]),
             "w",
             &["a/b".into(), "a\\b".into()],
             &ctx(),
             &fs,
         );
-        // Exactly ONE link was attempted — the first name to claim `a-b`. The later
-        // colliding name produced no link (it was skipped, not silently overwritten).
+        // Exactly ONE copy was attempted — the first name to claim `a-b`. The later
+        // colliding name produced no copy (it was skipped, not silently overwritten).
         assert_eq!(
             fs.linked(),
             vec![(
@@ -666,39 +621,26 @@ mod tests {
                 PathBuf::from("/scratch/run1/stage-here/skills/a-b"),
             )]
         );
-        // Both resolved dirs are STILL granted reachable and read-only — grants do not
-        // collide, only the single staged plugin symlink does.
-        assert_eq!(
-            grants.reachable,
-            vec![PathBuf::from("/root1/a/b"), PathBuf::from("/root1/a\\b")]
-        );
-        assert_eq!(
-            grants.read_only,
-            vec![PathBuf::from("/root1/a/b"), PathBuf::from("/root1/a\\b")]
-        );
         // The plugin dir is still handed back (something staged).
-        assert_eq!(
-            grants.staging_dir,
-            Some(PathBuf::from("/scratch/run1/stage-here"))
-        );
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]
     fn prepare_does_not_flag_a_repeated_identical_name_as_a_collision() {
         // The SAME name listed twice is not a flatten collision (only DISTINCT names
-        // sharing a segment are): the second occurrence re-links the same segment and
+        // sharing a segment are): the second occurrence re-copies the same segment and
         // the never-overwrite rule leaves the first staged — no warning, no skip.
         let fs = MockFs::new();
         plant(&fs, "/root1", "review");
-        let grants = prepare_skills(
+        let staging = prepare_skills(
             &prep(&["/root1"]),
             "w",
             &["review".into(), "review".into()],
             &ctx(),
             &fs,
         );
-        // Both occurrences attempt the same link (the second is a no-op overwrite, not
-        // a collision skip), and both are granted.
+        // Both occurrences attempt the same copy (the second is a no-op overwrite, not
+        // a collision skip).
         assert_eq!(
             fs.linked(),
             vec![
@@ -712,7 +654,7 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(grants.reachable.len(), 2);
+        assert_eq!(staging, Some(PathBuf::from("/scratch/run1/stage-here")));
     }
 
     #[test]

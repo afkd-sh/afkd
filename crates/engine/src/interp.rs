@@ -414,7 +414,7 @@ impl<'a> Interpreter<'a> {
                 // no skills, yields empty grants and no staging dir (a no-op). The
                 // scratch dir is outside any worktree copy, so even inside a worktree
                 // body the plugin stages in the run's scratch — not the copy's tree.
-                let skill_grants = prepare_skills(
+                let skill_staging_dir = prepare_skills(
                     self.skill_prep,
                     &variant.worker_kind,
                     &variant.skills,
@@ -425,20 +425,17 @@ impl<'a> Interpreter<'a> {
                 // lives outside any worktree copy). The granted reachable dirs are the
                 // scratch dir plus, inside a worktree body, the copy's backing store
                 // (ADR-0015 §5): granting it read-write lets the agent persist its work
-                // (commit) past teardown. The resolved skill dirs join the set —
-                // reachable AND forced read-only (ADR-0017 §6, reusing the ADR-0015 §6
-                // carve-out mechanism) so a confined agent reads/runs a shared or
-                // bundled skill but cannot mutate it. The store's own read-only
-                // carve-outs (ADR-0015 §6) ride alongside so a confined agent cannot
-                // plant a hook / inject config to escape the sandbox. Outside a worktree
-                // body the store is empty (scratch + any skills only). The task carries
-                // only generic facts — the provider already holds the variant's
-                // validated vendor settings (ADR-0006 §5).
+                // (commit) past teardown. Skills need no extra grant of their own
+                // (ADR-0062 amendment): they are copied into scratch, which is already
+                // granted read-write, so the agent reaches and runs them there. The
+                // store's own read-only carve-outs (ADR-0015 §6) ride alongside so a
+                // confined agent cannot plant a hook / inject config to escape the
+                // sandbox. Outside a worktree body the store is empty (scratch only).
+                // The task carries only generic facts — the provider already holds the
+                // variant's validated vendor settings (ADR-0006 §5).
                 let mut granted = vec![ctx.scratch_dir.clone()];
                 granted.extend(ctx.backing_store.read_write.iter().cloned());
-                granted.extend(skill_grants.reachable);
-                let mut carveouts = ctx.backing_store.read_only.clone();
-                carveouts.extend(skill_grants.read_only);
+                let carveouts = ctx.backing_store.read_only.clone();
                 let task = WorkerTask::new(
                     &variant.name,
                     &variant.worker_kind,
@@ -452,7 +449,7 @@ impl<'a> Interpreter<'a> {
                 // Hand the provider the staged skill plugin dir under scratch
                 // (vendor-blind: the engine names no plugin/--plugin-dir literal,
                 // ADR-0017 Revision §2). `None` when no skill resolved.
-                .with_skill_staging_dir(skill_grants.staging_dir)
+                .with_skill_staging_dir(skill_staging_dir)
                 // Carry the run's confinement stack onto the task, beside the
                 // other structural facts, so the worker spawn reaches the same
                 // chokepoint the `run_cmd` path does (ADR-0011 §7).
@@ -1618,12 +1615,13 @@ mod tests {
     }
 
     #[test]
-    fn run_agent_stages_skills_under_scratch_and_grants_them_read_only_on_the_task() {
-        // ADR-0017 Revision §1/§2/§3: a resolved skill is staged FLAT under the run's
-        // scratch plugin area (never under the working dir or `.claude/`), the
-        // resolved dir reaches the WorkerTask as BOTH a granted (reachable) dir AND a
-        // read-only carve-out, and the staged plugin dir reaches the task's
-        // (vendor-blind) `skill_staging_dir`. A capturing worker records the task.
+    fn run_agent_stages_skills_under_scratch_and_hands_the_staging_dir() {
+        // ADR-0017 Revision §1/§2/§3, ADR-0062 amendment: a resolved skill is staged
+        // (by copy) FLAT under the run's scratch plugin area (never under the working
+        // dir or `.claude/`), and the staged plugin dir reaches the task's
+        // (vendor-blind) `skill_staging_dir`. No separate reachable/read-only grant is
+        // contributed — the copy lives in already-granted scratch. A capturing worker
+        // records the task.
         use std::collections::HashMap;
         use std::sync::Mutex;
 
@@ -1682,16 +1680,17 @@ mod tests {
         assert!(!fs.exists(std::path::Path::new("/work/.claude/skills/code/review")));
 
         let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
-        // The resolved dir is granted reachable (beside the scratch dir) AND a
-        // read-only carve-out.
+        // The resolved dir is NOT granted separately (ADR-0062 amendment): the copy
+        // lives inside scratch, which is already a granted read-write dir, so no
+        // reachable or read-only carve-out is added for it.
         let resolved = std::path::PathBuf::from("/skills-root/code/review");
         assert!(
-            task.granted_dirs.contains(&resolved),
+            !task.granted_dirs.contains(&resolved),
             "{:?}",
             task.granted_dirs
         );
         assert!(
-            task.read_only_carveouts.contains(&resolved),
+            task.read_only_carveouts.is_empty(),
             "{:?}",
             task.read_only_carveouts
         );
