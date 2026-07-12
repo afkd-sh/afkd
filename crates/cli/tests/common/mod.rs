@@ -1,25 +1,26 @@
 //! Shared helpers for the end-to-end **service-run** tests (`e2e_*.rs`).
 //!
 //! Unlike `cli.rs` (which asserts routing/usage/config-fault behaviour without
-//! ever letting a service do work), these suites spawn the real `afkd -i`
+//! ever letting a service do work), these suites spawn the real `afkd`
 //! binary against a seeded `afkd.conf` and prove the supervisor actually
 //! **fires a trigger, executes steps, and produces observable side effects** —
 //! the layer that was previously untested end-to-end.
 //!
-//! ## Driving the interactive dashboard from a non-TTY test
+//! ## Driving a headless run from a non-TTY test
 //!
-//! Running now requires `-i` (the headless streaming mode was removed), so the
-//! child is the interactive TUI. crossterm reads key events from **stdin when
-//! stdin is a TTY** and paints frames to `io::stdout()`, so the harness gives the
-//! child a **pseudo-terminal slave as its stdin only** ([`spawn_pty`]) and leaves
-//! stdout/stderr as ordinary pipes. The child also makes that slave its
-//! **controlling terminal** (a `setsid` + `TIOCSCTTY` `pre_exec` hook) and opens it
-//! with a known non-zero size, so crossterm's `size()` / `/dev/tty` path resolves even
-//! on a CI runner with no ambient controlling tty and no `$TERM` — exactly the terminal
-//! a real `afkd -i` session owns. The alternate-screen paint just lands on the drained
-//! stdout pipe, so it never back-pressures. Tests drive the run by writing keystrokes
-//! to the master ([`PtyMaster::write_all`]): `q` quits gracefully (drain → exit 0), and
-//! `q`,`q`,`y` forces a quit (exit 130).
+//! None of these tests assert anything about the rendered dashboard — they need a
+//! supervised run that fires a trigger and a clean shutdown. That is exactly what the
+//! **headless** path (a bare `afkd`, no `-i`) provides, and its shutdown is
+//! signal-driven, so the whole PTY / controlling-terminal apparatus is unnecessary
+//! here. The harness spawns bare `afkd` with `HOME` pinned to the run dir and stdin
+//! wired to `/dev/null` ([`spawn_headless`]), waits for the run to touch an on-disk
+//! **sentinel**, then delivers `SIGINT` to drive the supervisor's graceful drain
+//! (→ exit 0); a **second `SIGINT` forces** the quit (→ exit 130). This is the same
+//! supervisor teardown the TUI's `q` / `q`,`q`,`y` sequence raises — cleanup,
+//! in-flight completion, and `kill_all` all live in the supervisor, not the
+//! front-end — so an on-disk assertion is invariant to which front-end drove it.
+//! (The dashboard-render suites that genuinely need a TUI use the separate
+//! frame-capturing [`spawn_captured`] path.)
 //!
 //! ## Beating interval non-determinism
 //!
@@ -43,7 +44,6 @@
 pub mod loopback;
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -94,15 +94,6 @@ pub fn dir_with_named_config(name: &str, config: &str) -> TempDir {
     dir
 }
 
-/// Spawn `afkd -i` in `dir` on a PTY, returning the child and the terminal master
-/// so a test can drive the TUI with keystrokes (graceful `q`, forced `q`,`q`,`y`).
-/// Running requires `-i` now (the headless mode is gone), so the child is the
-/// interactive dashboard; [`spawn_pty`] wires its stdin to the PTY slave and leaves
-/// stdout/stderr as pipes.
-pub fn spawn_run(dir: &Path) -> (Child, PtyMaster) {
-    spawn_pty(dir, &["-i"])
-}
-
 /// The read/write **master** end of a pseudo-terminal whose slave is the spawned
 /// child's stdin. Owns the master fd; writing to it delivers keystrokes to the TUI
 /// exactly as a terminal would (crossterm reads key events from stdin when stdin is
@@ -135,12 +126,10 @@ impl PtyMaster {
 }
 
 /// Open a fresh pseudo-terminal, returning the owned `(master, slave)` fds. `winsize`
-/// sizes the terminal: both spawn paths now pass `Some(...)` — the frame-capturing
-/// harness needs the columns to render every list cell in full, and the stdin-only
-/// [`spawn_pty_with_env`] path needs a non-zero geometry because its child makes the
-/// slave a controlling terminal that crossterm's `size()` reads back. `None` opens a
-/// null window — retained as the seam's neutral default. Factored so both the
-/// on-disk-sentinel harness and the frame-capturing one share **one** `openpty` call.
+/// sizes the terminal: the frame-capturing harness passes `Some(...)` because it needs
+/// the columns to render every list cell in full, and its child reads that geometry
+/// back through crossterm's `size()`. `None` opens a null window — retained as the
+/// seam's neutral default. Sole caller is [`spawn_captured_sized`].
 fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
@@ -163,73 +152,6 @@ fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     (master, slave)
 }
 
-/// Spawn `afkd` with explicit `args` in `dir` on a **pseudo-terminal**: the PTY
-/// slave is the child's **stdin only** (a TTY, which the child makes its controlling
-/// terminal so crossterm's `size()` / `/dev/tty` path resolves with no ambient tty or
-/// `$TERM` — see [`spawn_pty_with_env`]), while stdout/stderr stay ordinary pipes
-/// drained by [`wait_or_kill`]. Keeping stdout off the slave is what prevents
-/// the deadlock: the TUI's alternate-screen paint lands on a drained pipe, so it never
-/// back-pressures against an unread master mid-`draw()`. Returns the child and the
-/// master fd wrapper. `HOME` is pinned to `dir` so a no-`[PATH]` invocation resolves
-/// the ADR-0020 §2 default to `<dir>/.afkd/afkd.conf` ([`dir_with_config`]).
-pub fn spawn_pty(dir: &Path, args: &[&str]) -> (Child, PtyMaster) {
-    spawn_pty_with_env(dir, args, &[])
-}
-
-/// Like [`spawn_pty`], but sets each `(name, value)` in `extra_env` on the child in
-/// addition to the pinned `HOME`. The only new spawn axis the scheduled-trigger
-/// tests need: they pass `AFKD_FAKE_NOW=<instant>` so the binary's civil "now" is
-/// pinned at/just-before a boundary. [`spawn_pty`] delegates here with an empty
-/// slice, so existing callers are byte-identical.
-pub fn spawn_pty_with_env(
-    dir: &Path,
-    args: &[&str],
-    extra_env: &[(&str, &str)],
-) -> (Child, PtyMaster) {
-    // A real, fixed window (the frame-capturing geometry): the child makes its slave a
-    // controlling terminal below, so it must report a non-zero size for crossterm's
-    // size() path to lay out the dashboard on a runner with no ambient tty or `$TERM`.
-    let winsize = libc::winsize {
-        ws_row: CAPTURE_ROWS,
-        ws_col: CAPTURE_COLS,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let (master, slave) = open_pty(Some(winsize));
-    // The raw slave fd, captured before `slave` is moved into `Stdio`; the child
-    // (post-fork) still sees this fd number and makes it its controlling terminal.
-    let slave_raw = slave.as_raw_fd();
-    let mut cmd = Command::new(bin_path());
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .envs(extra_env.iter().copied())
-        .args(args)
-        // The child's stdin is the PTY slave (a TTY); stdout/stderr stay pipes.
-        .stdin(Stdio::from(slave))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: the closure runs post-`fork`, pre-`exec`, and calls only async-signal-safe
-    // libc functions (`setsid`, `ioctl`) with no allocation. `setsid` starts a fresh
-    // session with no controlling terminal (a `Command` child is never a group leader),
-    // then `TIOCSCTTY` claims the unowned PTY slave as this session's controlling
-    // terminal — so crossterm can open `/dev/tty` with no ambient tty or `$TERM`.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::ioctl(slave_raw, libc::TIOCSCTTY, 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn().expect("spawn afkd");
-    // The parent's `slave` copy is closed when the `Command` (holding it) drops at the
-    // end of this function, leaving the child as the only writer of the slave.
-    (child, PtyMaster { fd: master })
-}
-
 /// The terminal geometry the frame-capturing harness pins by default
 /// ([`spawn_captured`]): wide enough that the list's `State`/`Service`/`Trigger` columns
 /// render in full, so content assertions are never defeated by truncation. The
@@ -238,8 +160,9 @@ pub fn spawn_pty_with_env(
 const CAPTURE_ROWS: u16 = 40;
 const CAPTURE_COLS: u16 = 100;
 
-/// A **frame-capturing** interactive-TUI session: unlike [`spawn_pty`] (which discards
-/// the render and asserts on disk), this wires the child's **stdout onto the PTY slave**
+/// A **frame-capturing** interactive-TUI session: unlike the headless sentinel harness
+/// (which discards any render and asserts on disk), this wires the child's `afkd -i`
+/// **stdout onto the PTY slave**
 /// too, so the alternate-screen paint flows back to the master, and a dedicated reader
 /// thread feeds every drained byte through a `vt100::Parser` that reconstructs the
 /// screen grid. Tests [`send`](Self::send) keystrokes to the master and
@@ -303,14 +226,14 @@ impl CapturedTui {
 /// pipe, and a reader thread starts draining the master into a `vt100::Parser`. Because
 /// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
 /// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
-/// [`spawn_pty`] does, so a bare `afkd -i` resolves the seeded default config.
+/// [`spawn_headless`] does, so a bare `afkd -i` resolves the seeded default config.
 pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
     spawn_captured_with_env(dir, args, &[])
 }
 
 /// Like [`spawn_captured`], but sets each `(name, value)` in `extra_env` on the child in
 /// addition to the pinned `HOME` — the frame-capturing counterpart of
-/// [`spawn_pty_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
+/// [`spawn_headless_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
 /// stub `claude`, so a `run_agent` fire parks in flight while the drain frame is captured.
 /// [`spawn_captured`] delegates here with an empty slice, so existing callers are unchanged.
 pub fn spawn_captured_with_env(
@@ -432,10 +355,21 @@ pub fn signal_child(child: &Child, signum: libc::c_int) {
 /// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
 /// [`signal_child`] and reaps via [`wait_or_kill`].
 pub fn spawn_headless(dir: &Path, args: &[&str]) -> Child {
+    spawn_headless_with_env(dir, args, &[])
+}
+
+/// Like [`spawn_headless`], but sets each `(name, value)` in `extra_env` on the child
+/// in addition to the pinned `HOME` — the headless counterpart of [`spawn_captured_with_env`].
+/// It carries the two env axes the sentinel corpus needs: `AFKD_FAKE_NOW=<instant>` (pin
+/// the binary's civil "now" at/just-before a boundary for a wall-clock trigger) and a
+/// stub-led `PATH` (resolve a fake `claude`). [`spawn_headless`] delegates here with an
+/// empty slice, so existing callers are byte-identical.
+pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Child {
     Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
         .env_remove("AFKD_HOME")
+        .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -447,8 +381,8 @@ pub fn spawn_headless(dir: &Path, args: &[&str]) -> Child {
 /// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
 /// supervisor), wait until `sentinel` appears — proving a fire completed its
 /// observable work — then send `signum` (SIGINT/SIGTERM) to drain it and collect the
-/// output. The console counterpart to [`run_observing_pty`]. Panics if the sentinel
-/// never appears within ten seconds.
+/// output. The shared engine behind [`run_observing`] and friends. Panics if the
+/// sentinel never appears within ten seconds.
 pub fn run_observing_headless(
     dir: &Path,
     args: &[&str],
@@ -496,39 +430,39 @@ pub fn wait_or_kill(child: Child, budget: Duration) -> Output {
         Ok(res) => res.expect("collect child output"),
         Err(_) => {
             let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
-            panic!("afkd -i (pid {pid}) did not exit within {budget:?}");
+            panic!("afkd (pid {pid}) did not exit within {budget:?}");
         }
     }
 }
 
-/// The canonical run/observe/quit cycle: spawn `afkd -i`, wait until `sentinel`
-/// (relative to `dir`) appears — proving a fire completed its observable work —
-/// then write `q` to quit gracefully and return the collected output. Panics if
-/// the sentinel never appears within ten seconds.
+/// The canonical run/observe/drain cycle: spawn a bare `afkd`, wait until `sentinel`
+/// (relative to `dir`) appears — proving a fire completed its observable work — then
+/// `SIGINT` for a graceful drain and return the collected output. Panics if the
+/// sentinel never appears within ten seconds.
 pub fn run_observing(dir: &Path, sentinel: &str) -> Output {
-    run_observing_with_args(dir, &["run"], sentinel)
+    run_observing_headless(dir, &[], sentinel, libc::SIGINT)
 }
 
-/// The run/observe/quit cycle for a **bare** `afkd -i` (ADR-0029): no `[PATH]`.
-/// `HOME` is pinned to `dir` by [`spawn_pty`], so the empty args resolve the seeded
-/// default config ([`dir_with_config`]).
+/// The run/observe/drain cycle for a **bare** `afkd` (ADR-0029): no `[PATH]`.
+/// `HOME` is pinned to `dir` by [`spawn_headless`], so the empty args resolve the seeded
+/// default config ([`dir_with_config`]). Headless, a bare run and its `run`-alias are the
+/// same invocation, so this is a thin delegate to [`run_observing`].
 pub fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
-    run_observing_with_args(dir, &[], sentinel)
+    run_observing(dir, sentinel)
 }
 
-/// The bare `afkd -i` run/observe/quit cycle with the civil "now" **pinned** to
-/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. This is the
-/// only new spawn path the scheduled (`daily`/`hourly`) tests need: it positions the
-/// binary's calendar just before a boundary so a wall-clock trigger fires
-/// deterministically without real time passing (the seam in
-/// `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends `q`, and
-/// asserts the exit-0 drain plus that the sentinel appeared — the same contract as
-/// [`run_observing_pty`], with the pinned-clock env added.
+/// The bare `afkd` run/observe/drain cycle with the civil "now" **pinned** to
+/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. The scheduled
+/// (`daily`/`hourly`) tests need it to position the binary's calendar just before a
+/// boundary so a wall-clock trigger fires deterministically without real time passing
+/// (the seam in `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends
+/// `SIGINT`, and asserts the exit-0 drain plus that the sentinel appeared — the same
+/// contract as [`run_observing`], with the pinned-clock env added.
 pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
-    let (child, master) = spawn_pty_with_env(dir, &["-i"], &[("AFKD_FAKE_NOW", fake_now)]);
+    let child = spawn_headless_with_env(dir, &[], &[("AFKD_FAKE_NOW", fake_now)]);
     let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
-    // `q` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
-    master.write_all(b"q");
+    // `SIGINT` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         appeared,
@@ -538,38 +472,37 @@ pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Outp
     out
 }
 
-/// The run/observe/quit cycle with explicit `args` — e.g. `run PATH` (ADR-0018).
+/// The run/observe/drain cycle with explicit `args` — e.g. `run PATH` (ADR-0018).
 ///
-/// Running requires `-i` now (the headless mode is gone), so this maps the historic
-/// `run`-alias args onto the interactive flag the PTY harness drives: a leading `run`
-/// (or its absence) becomes `-i`, and any trailing `[PATH]` is preserved. It then runs
-/// through [`run_observing_pty`]. Panics if the sentinel never appears.
+/// Bare `afkd` already carries the run intent, so a leading `run` alias word is dropped
+/// (the alias/routing distinction is a concern the sentinel corpus never asserts — it is
+/// covered in `args.rs`/`cli.rs`); any trailing `[PATH]` is preserved. It then runs
+/// through [`run_observing_headless`]. Panics if the sentinel never appears.
 pub fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Output {
-    let mut mapped: Vec<&str> = vec!["-i"];
-    match args.split_first() {
-        // Drop a leading `run` alias word — `-i` already carries the run intent.
-        Some((&"run", rest)) => mapped.extend_from_slice(rest),
-        _ => mapped.extend_from_slice(args),
-    }
-    run_observing_pty(dir, &mapped, sentinel)
+    let stripped: &[&str] = match args.split_first() {
+        Some((&"run", rest)) => rest,
+        _ => args,
+    };
+    run_observing_headless(dir, stripped, sentinel, libc::SIGINT)
 }
 
-/// The PTY-backed run/observe/graceful-quit cycle: [`spawn_pty`] `afkd args…`, wait
-/// for `sentinel` to appear, write `q` to the master (the TUI's graceful drain → exit
-/// 0), then collect the output. Assertions stay on-disk (`read_trimmed`) + exit code,
-/// exactly as the SIGINT harness did. Panics if the sentinel never appears.
-pub fn run_observing_pty(dir: &Path, args: &[&str], sentinel: &str) -> Output {
-    let (child, master) = spawn_pty(dir, args);
+/// The **interactive** run/observe/quit cycle: the sibling of [`run_observing`] for the
+/// handful of tests that assert an artifact only the interactive front-end produces —
+/// the per-run `run.log` tee (ADR-0050 §4), which rides the `sink_for.is_some()` build in
+/// `crates/app/src/lib.rs`, so a headless run drains tee-less (`run_log: None`) and never
+/// writes it. Those tests stay on `-i`, driven through the **retained** frame-capturing
+/// [`spawn_captured`] harness (the sole surviving `-i` spawner); the render is discarded,
+/// only the on-disk artifact is asserted. Waits for `sentinel` (10s), sends `q` for a
+/// graceful drain (→ exit 0), and returns the collected output. Panics if the sentinel
+/// never appears. Tests with a slower settle (e.g. the trello ~10s claim) spawn
+/// [`spawn_captured`] directly for a wider budget.
+pub fn run_observing_interactive(dir: &Path, sentinel: &str) -> Output {
+    let tui = spawn_captured(dir, &["-i"]);
     let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
-    // `q` begins the graceful drain (ADR-0026); the supervisor drains and
-    // `run_interactive` returns Graceful → exit 0.
-    master.write_all(b"q");
-    let out = wait_or_kill(child, Duration::from_secs(10));
-    assert!(
-        appeared,
-        "sentinel `{sentinel}` never appeared; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // `q` begins the graceful drain (ADR-0026); the interactive supervisor drains → exit 0.
+    tui.send(b"q");
+    let out = tui.wait_exit(Duration::from_secs(10));
+    assert!(appeared, "sentinel `{sentinel}` never appeared");
     out
 }
 
@@ -654,9 +587,9 @@ pub fn sandbox_confinement_usable() -> bool {
         }
         "#,
     );
-    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let child = spawn_headless(dir.path(), &[]);
     let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(5));
-    master.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let _ = wait_or_kill(child, Duration::from_secs(10));
     appeared
 }

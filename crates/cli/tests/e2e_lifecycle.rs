@@ -114,11 +114,11 @@ fn delete_file_force_true_on_a_missing_path_is_a_noop() {
     );
 }
 
-/// A **forced** quit during the drain forces shutdown (ADR-0009): a fire wedged in a
-/// long awaited `run_cmd "sleep 30"` cannot drain gracefully (the first `q` starts no
-/// new work but joins the still-running fire), so the force-confirm sequence
-/// (`q`,`q`,`y`) escalates to `kill_all` — the process exits **130** (forced), and the
-/// step *after* the sleep never runs (no orphan finished the work).
+/// A **second interrupt** during the drain forces shutdown (ADR-0009): a fire wedged in
+/// a long awaited `run_cmd "sleep 30"` cannot drain gracefully (the first `SIGINT` starts
+/// no new work but joins the still-running fire), so a second `SIGINT` escalates to
+/// `kill_all` — the process exits **130** (forced), and the step *after* the sleep never
+/// runs (no orphan finished the work).
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
     let dir = dir_with_config(
@@ -136,19 +136,17 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
         "#,
     );
 
-    let (child, pty) = spawn_run(dir.path());
+    let child = spawn_headless(dir.path(), &[]);
     // Once `started.marker` exists, the fire is inside the 30 s sleep.
     assert!(
         wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
         "the wedged fire started"
     );
-    // First `q`: graceful drain begins but blocks on the in-flight sleep.
-    pty.write_all(b"q");
+    // First `SIGINT`: graceful drain begins but blocks on the in-flight sleep.
+    signal_child(&child, libc::SIGINT);
     std::thread::sleep(Duration::from_millis(400));
-    // Second `q` raises the force-confirm modal; `y` confirms → kill_all tears the
-    // sleep's group down (the exit-130 path).
-    pty.write_all(b"q");
-    pty.write_all(b"y");
+    // Second `SIGINT` escalates to `kill_all`, tearing the sleep's group down (exit 130).
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(
@@ -179,10 +177,10 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
         "#,
     );
 
-    let (child, pty) = spawn_run(dir.path());
+    let child = spawn_headless(dir.path(), &[]);
     // Give the loop a beat to arm and park on its hour-long wait, then quit.
     std::thread::sleep(Duration::from_millis(300));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(
@@ -222,13 +220,13 @@ fn a_single_interrupt_drains_every_service() {
         "#,
     );
 
-    let (child, pty) = spawn_run(dir.path());
+    let child = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&dir.path().join("alpha.done"), Duration::from_secs(10))
             && wait_for(&dir.path().join("beta.done"), Duration::from_secs(10)),
         "both services fired"
     );
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -314,8 +312,8 @@ fn afkd_trigger_forces_a_run_of_a_none_service() {
 
 /// `afkd_stop self` (ADR-0052 §6/§7) **defers**: the in-flight fire finishes through
 /// `cleanup`, then the queued `Stop` parks the service. The sentinel is `cleanup`'s
-/// own marker, waited for *before* `q` is sent — under a broken dispatch it would
-/// appear only at the quit-drain, so the wait would time out. Once parked the service
+/// own marker, waited for *before* the `SIGINT` drain — under a broken dispatch it would
+/// appear only at the drain, so the wait would time out. Once parked the service
 /// stays parked: the tick count stops growing while the daemon still runs.
 #[test]
 fn afkd_stop_self_parks_the_service_after_its_cleanup() {
@@ -332,7 +330,7 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
         "#,
     );
 
-    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let child = spawn_headless(dir.path(), &[]);
     // `cleanup` ran without a quit having been asked for: the deferred `Stop` was
     // dispatched, drained the service, and parked it.
     let parked = wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10));
@@ -345,7 +343,7 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
     std::thread::sleep(Duration::from_millis(500));
     let later = ticks();
 
-    master.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
@@ -419,7 +417,7 @@ fn afkd_restart_stops_and_rearms_the_named_service() {
         "#,
     );
 
-    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let child = spawn_headless(dir.path(), &[]);
     let inits = dir.path().join("inits.log");
     // Two `init` lines: the boot arm, then the restart's re-arm.
     let rearmed = {
@@ -436,7 +434,7 @@ fn afkd_restart_stops_and_rearms_the_named_service() {
         }
     };
 
-    master.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
@@ -480,7 +478,7 @@ fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
         "#,
     );
 
-    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let child = spawn_headless(dir.path(), &[]);
     let ordered = wait_for(&dir.path().join("order.log"), Duration::from_secs(10)) && {
         // Both lines land; the wait decides which is first.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -496,7 +494,7 @@ fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
         }
     };
 
-    master.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(ordered, "order.log never gathered both lines");
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -537,11 +535,11 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
         "#,
     );
 
-    let (child, master) = spawn_pty(dir.path(), &["-i"]);
+    let child = spawn_headless(dir.path(), &[]);
     // The target's slow cleanup finishes long after the driver's bound elapsed.
     let done = wait_for(&dir.path().join("db-done.marker"), Duration::from_secs(15));
 
-    master.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(15));
     assert!(done, "the target's cleanup never finished");
     assert_eq!(

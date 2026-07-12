@@ -216,12 +216,12 @@ const GITLAB_WON_REREAD: &str = r#"{"iid":1,"assignees":[{"id":1,"username":"me/
 const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt"; run_cmd "touch done.marker" }"#;
 
 /// Spawn the service, watch for `marker` to stay **absent** through a bounded
-/// window (proving no fire), then quit and assert a clean drain. Copied from
-/// `e2e_trigger_forge.rs` (it belongs to the test file, not `common`).
+/// window (proving no fire), then drain on `SIGINT` and assert a clean shutdown.
+/// Copied from `e2e_trigger_forge.rs` (it belongs to the test file, not `common`).
 fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
-    let (child, pty) = spawn_run(dir);
+    let child = spawn_headless(dir, &[]);
     let fired = wait_for(&dir.join(marker), Duration::from_millis(800));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         !fired,

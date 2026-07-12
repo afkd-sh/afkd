@@ -112,11 +112,11 @@ const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"ope
 const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt"; run_cmd "touch done.marker" }"#;
 
 /// Spawn the service, watch for `marker` to stay **absent** through a bounded
-/// window (proving no fire), then quit and assert a clean drain.
+/// window (proving no fire), then drain on `SIGINT` and assert a clean shutdown.
 fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
-    let (child, pty) = spawn_run(dir);
+    let child = spawn_headless(dir, &[]);
     let fired = wait_for(&dir.join(marker), Duration::from_millis(800));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         !fired,
@@ -210,13 +210,14 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
 /// `<root>/.afkd/runs/worker/`. The keyless `PerRunSubdir` family is covered by
 /// `e2e_run`; both consumer families short-circuited on `run_log: None` before the tee
 /// was minted interactively, so both need an end-to-end witness. This service roots at
-/// an **absolute** `root`, the other spelling of the log's anchor.
+/// an **absolute** `root`, the other spelling of the log's anchor. The tee rides the
+/// interactive build, so this observes through [`run_observing_interactive`].
 #[test]
 fn gitea_run_writes_a_per_attempt_file_log() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    let out = run_observing(dir.path(), DONE);
+    let out = run_observing_interactive(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let logs = run_logs(dir.path(), "worker");
@@ -425,9 +426,9 @@ fn gitea_in_worktree_ask_parks_the_issue() {
     );
     git_init_repo(dir.path());
 
-    let (child, pty) = spawn_run(dir.path());
+    let child = spawn_headless(dir.path(), &[]);
     let parked = forge.wait_saw("DELETE", "/issues/1/labels/1", Duration::from_secs(10));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -561,16 +562,16 @@ fn trello_forge_lost() -> Loopback {
 /// The trello claim settle is a fixed ~10 s (`DEFAULT_SETTLE`, not config-driven),
 /// which is too tight against `run_observing`'s 10 s sentinel budget, so this test
 /// spawns directly (like `expect_no_fire`) and waits with a generous 15 s budget.
-/// The won run must not be quit before it fires, so we wait for `DONE` *then* `q`.
+/// The won run must not be drained before it fires, so we wait for `DONE` *then* `SIGINT`.
 #[test]
 fn trello_poll_claims_an_eligible_card_and_runs_it() {
     let forge = trello_forge_won();
     let dir = dir_for_trello(&forge, "", GUARDED_BODY);
 
-    let (child, pty) = spawn_run(dir.path());
-    // Wait past the ~10 s settle for the win to fire, then quit and drain.
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait past the ~10 s settle for the win to fire, then drain on `SIGINT`.
     let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(15));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(15));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -602,7 +603,7 @@ fn trello_poll_claims_an_eligible_card_and_runs_it() {
 /// **after** waiting past the settle for the DELETE: an interrupt during the settle
 /// (`try_claim_next`'s `Interrupted` arm) *also* deletes the claim, so we wait for
 /// the release DELETE (which only appears after the ~10 s settle and the losing
-/// re-read) and only then quit — the observed DELETE is the lost-race release, not
+/// re-read) and only then drain — the observed DELETE is the lost-race release, not
 /// an abandon delete. Do not "simplify" this to a short no-fire window: even a won
 /// run has not fired by then.
 #[test]
@@ -610,11 +611,11 @@ fn trello_lost_claim_releases_and_does_not_fire() {
     let forge = trello_forge_lost();
     let dir = dir_for_trello(&forge, "", GUARDED_BODY);
 
-    let (child, pty) = spawn_run(dir.path());
+    let child = spawn_headless(dir.path(), &[]);
     // Let the settle complete: the release DELETE only appears after the ~10 s
     // settle and the losing re-read, so it is the lost-race release, not an abandon.
     let released = forge.wait_saw("DELETE", "/cards/CARD/actions/", Duration::from_secs(15));
-    pty.write_all(b"q");
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(15));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -654,8 +655,11 @@ fn trello_lost_claim_releases_and_does_not_fire() {
 ///   - `$TRELLO_CARD_ID` in the run environment, which stays the canonical card `id`.
 ///
 /// Needs a git repo for `in_worktree` to cut a copy from `HEAD`; skips loudly when
-/// `git` is absent, like `e2e_worktree`. Spawns directly with a generous budget for
-/// the same fixed ~10 s claim settle as `trello_poll_claims_an_eligible_card_and_runs_it`.
+/// `git` is absent, like `e2e_worktree`. Asserts the attempt's `run.log`, which the
+/// interactive front-end alone tees (ADR-0050 §4; a headless run drains tee-less), so it
+/// stays on `-i` via the retained [`spawn_captured`] harness — spawned directly for a
+/// generous budget against the same fixed ~10 s claim settle as
+/// `trello_poll_claims_an_eligible_card_and_runs_it`.
 #[test]
 fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     if !git_available() {
@@ -681,10 +685,11 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
     .expect("write trello config");
     git_init_repo(dir.path());
 
-    let (child, pty) = spawn_run(dir.path());
+    let tui = spawn_captured(dir.path(), &["-i"]);
+    // Wait past the ~10 s settle for the win to fire, then drain via `q`.
     let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(20));
-    pty.write_all(b"q");
-    let out = wait_or_kill(child, Duration::from_secs(15));
+    tui.send(b"q");
+    let out = tui.wait_exit(Duration::from_secs(15));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(

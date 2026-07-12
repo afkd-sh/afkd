@@ -139,20 +139,20 @@ fn stub_claude_dir(comment: &str) -> tempfile::TempDir {
     dir
 }
 
-/// The run/observe/quit cycle with the stub `claude` leading the child's `PATH`:
-/// spawn `afkd -i`, wait for `sentinel`, quit gracefully, and assert the sentinel
+/// The run/observe/drain cycle with the stub `claude` leading the child's `PATH`:
+/// spawn a bare `afkd`, wait for `sentinel`, drain on `SIGINT`, and assert the sentinel
 /// appeared. `PATH` leads with `stub_dir` so `claude` resolves to the stub, and keeps
 /// the inherited tail so the guarded body's `sh`/`test`/`touch`/`echo` still resolve —
 /// the only new spawn axis this file needs over `common::run_observing`. No `common`
-/// signature change: `spawn_pty_with_env` already overlays `extra_env` on the inherited
-/// env, and `PATH` is just one entry.
+/// signature change: `spawn_headless_with_env` already overlays `extra_env` on the
+/// inherited env, and `PATH` is just one entry.
 fn run_pipeline(dir: &Path, stub_dir: &Path, sentinel: &str) -> std::process::Output {
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stub_dir.display());
-    let (child, master) = spawn_pty_with_env(dir, &["-i"], &[("PATH", &path)]);
+    let child = spawn_headless_with_env(dir, &[], &[("PATH", &path)]);
     let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
-    // `q` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
-    master.write_all(b"q");
+    // `SIGINT` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
+    signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         appeared,
