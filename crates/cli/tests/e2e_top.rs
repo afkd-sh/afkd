@@ -143,6 +143,87 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// Two `top` clients concurrently controlling one service, end-to-end (the card's named
+/// e2e gap). A daemon runs one autostart `interval { every 1h }` service `svc`; two PTY
+/// clients A and B attach against the same `HOME` and both render `svc Idle`. A sends `x`
+/// (Stop) and **both** clients settle the row `Stopped` — A's command muxed over its own
+/// connection, the resulting events fanned out to both. B then sends `s` (Start) and both
+/// settle `Idle` again — B's command muxed, fan-out to both. This closes the gap the host
+/// unit tests cover only in-process (`two_clients_commands_both_arrive`): the concurrent
+/// two-process command mux + event fan-out, proven end to end. Both detach cleanly and the
+/// daemon — untouched by either quit — still drains on SIGINT (exit 0).
+#[test]
+fn top_two_clients_concurrently_control_a_service() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Two independent client processes under the same HOME attach to the one daemon.
+    let a = spawn_captured(dir.path(), &["top"]);
+    let b = spawn_captured(dir.path(), &["top"]);
+    for (tui, who) in [(&a, "A"), (&b, "B")] {
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+            "client {who} never rendered the svc row as Idle; last screen:\n{}",
+            tui.screen()
+        );
+    }
+
+    // A stops the service: A's `x` muxes over A's connection, and the resulting events fan
+    // out to BOTH clients — each settles the row `Stopped`.
+    a.send(b"x");
+    for (tui, who) in [(&a, "A"), (&b, "B")] {
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("Stopped")),
+            "client {who} never saw svc settle Stopped after A's `x`; last screen:\n{}",
+            tui.screen()
+        );
+    }
+
+    // B starts it back: B's `s` muxes over B's connection and the arm event fans out to both
+    // — each returns to `Idle`. Proves the mux is not A-sticky and fan-out reaches every
+    // client regardless of which one issued the command.
+    b.send(b"s");
+    for (tui, who) in [(&a, "A"), (&b, "B")] {
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains("Idle")),
+            "client {who} never saw svc return to Idle after B's `s`; last screen:\n{}",
+            tui.screen()
+        );
+    }
+
+    // Both clients detach cleanly (a pure observer's quit never drains the daemon).
+    for (tui, who) in [(a, "A"), (b, "B")] {
+        tui.send(b"q");
+        assert_eq!(
+            tui.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "client {who} detaches with exit 0"
+        );
+    }
+
+    // The daemon, untouched by either detach, still drains cleanly on SIGINT.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0), unaffected by either client's detach; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// No daemon reachable → exit 1 with a start-a-daemon pointer. A fresh `HOME` with no
 /// running daemon (so `~/.afkd/afkd.sock` does not exist): `afkd top` refuses **before**
 /// entering the TUI, so a plain piped `Command` (no PTY) captures the stderr pointer and

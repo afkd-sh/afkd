@@ -67,6 +67,23 @@ use crate::proto::{
 /// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
+/// The most bytes the daemon buffers for a single inbound line (handshake or command)
+/// before it stops growing the read buffer. An unauthenticated peer (a pre-`Hello` TCP
+/// client) that sends a huge line with no newline would otherwise make
+/// `BufReader::read_line` buffer unboundedly — a memory-exhaustion DoS. Mirrors the
+/// webhook seam's `MAX_BODY` cap (`webhook::MAX_BODY`, 64 KiB): no legitimate handshake
+/// or command line comes anywhere near it.
+const MAX_LINE: usize = 64 * 1024;
+
+/// How long the daemon waits for a freshly-accepted connection to send its `Hello`
+/// before dropping it. Without this a silent peer (one that connects and never speaks)
+/// parks a connection thread and fd forever — an unauthenticated resource-exhaustion
+/// vector on the TCP endpoint (slowloris). A `Hello` is sub-millisecond on the UDS and
+/// well under a second on any live TCP link, so 2s is generous for a real client while
+/// evicting a non-authenticating peer promptly. Cleared the instant the handshake
+/// succeeds — an idle *attached* client is legitimately silent for long stretches.
+const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// A daemon-level config-reload trigger (ADR-0060 §2): the host calls it when a
 /// client sends a `reload` command, and it feeds the daemon's config-reload path
 /// (the SIGHUP counterpart). A bare `Fn()` — reload carries no service and no ack
@@ -91,6 +108,16 @@ impl ServerStream {
         match self {
             ServerStream::Uds(s) => s.try_clone().map(ServerStream::Uds),
             ServerStream::Tcp(s) => s.try_clone().map(ServerStream::Tcp),
+        }
+    }
+
+    /// Set (or clear, with `None`) the read timeout on this connection, on either transport.
+    /// Applied to the reader half to bound the pre-`Hello` handshake read, then cleared for
+    /// the streaming mux loop. Mirrors `top::ClientStream::set_read_timeout`.
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            ServerStream::Uds(s) => s.set_read_timeout(dur),
+            ServerStream::Tcp(s) => s.set_read_timeout(dur),
         }
     }
 }
@@ -801,12 +828,28 @@ fn handle_connection(
     };
     let mut reader = BufReader::new(stream);
 
+    // Guard the handshake read against a silent peer that never sends a `Hello`
+    // (slowloris): a bounded timeout on the reader fd so the connection thread is not
+    // parked forever. Cleared the instant the handshake succeeds (below), so an idle
+    // *attached* client is never affected. The writer thread's cloned fd is independent,
+    // so fan-out is not timed out.
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(HANDSHAKE_READ_TIMEOUT));
+
     // 1. Handshake. Read one line, expect a `Hello` at a matching version. A non-Hello,
     //    a malformed line, or a version skew is refused with a `Reject` and the stream
-    //    is closed (no snapshot).
+    //    is closed (no snapshot). The read is capped at `MAX_LINE` so an over-cap line is
+    //    truncated (then fails to decode → refused), never buffered unboundedly.
     let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return; // EOF before the handshake
+    if reader
+        .by_ref()
+        .take(MAX_LINE as u64)
+        .read_line(&mut line)
+        .unwrap_or(0)
+        == 0
+    {
+        return; // EOF, or the handshake timed out before a `Hello` arrived
     }
     let (their_proto, password) = match proto::from_line::<Handshake>(line.trim_end()) {
         Ok(Handshake::Hello { proto, password }) => (proto, password),
@@ -886,13 +929,20 @@ fn handle_connection(
         id
     };
 
+    // Handshake done: clear the read timeout so an idle attached client (legitimately
+    // silent for long stretches) is never dropped mid-session. The `MAX_LINE` cap stays
+    // on every mux-loop read below.
+    let _ = reader.get_ref().set_read_timeout(None);
+
     // 4. Read/mux loop: decode each inbound line. `reload` routes into the daemon's
     //    config-reload path (§2 — not a `ServiceControl`); every other `Command` maps
     //    to a `ServiceControl` and is funneled into the shared receiver; everything else
-    //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule).
+    //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule). Each read is
+    //    capped at `MAX_LINE`: an over-cap line is drained in bounded chunks (each failing
+    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM.
     loop {
         let mut line = String::new();
-        match reader.read_line(&mut line) {
+        match reader.by_ref().take(MAX_LINE as u64).read_line(&mut line) {
             Ok(0) => break, // EOF: the client disconnected
             Ok(_) => {
                 if let Ok(Frame::Command(command)) = proto::from_line::<Frame>(line.trim_end()) {
@@ -1529,6 +1579,115 @@ mod tests {
                 .any(|c| matches!(c, ServiceControl::Fire { name } if name == "web")),
             "client b's fire arrived"
         );
+        drop(host);
+    }
+
+    // --- Untrusted wire input on the daemon read path (line cap + handshake timeout) ---
+
+    #[test]
+    fn oversized_handshake_line_is_refused_and_the_daemon_survives() {
+        // Fix 1 (handshake): a first line far larger than `MAX_LINE` with no newline until
+        // the very end. The daemon caps its read at `MAX_LINE`, so the truncated garbage
+        // fails to decode as a `Hello` and is refused — at most `MAX_LINE` is ever buffered,
+        // never an unbounded grow (memory-exhaustion DoS).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        {
+            let mut attacker = TestClient::connect(&path);
+            let garbage = vec![b'x'; MAX_LINE * 2];
+            // Tolerate a write error: the daemon may close the read half (after refusing)
+            // while this huge line is still being written — that is exactly the point.
+            let _ = attacker.writer.write_all(&garbage);
+            let _ = attacker.writer.write_all(b"\n");
+            let _ = attacker.writer.flush();
+            // The over-cap line is refused — or the connection is simply reset (an RST can
+            // drop the buffered `Reject`), which is equally fine. It is never a `Welcome`.
+            if let Some(line) = attacker.read_line() {
+                let msg: Handshake = proto::from_line(&line).unwrap();
+                assert!(
+                    matches!(msg, Handshake::Reject { .. }),
+                    "an over-cap handshake is refused, got {msg:?}"
+                );
+            }
+        }
+        // The liveness proof: the daemon neither OOM'd nor wedged its accept loop — a fresh
+        // client still handshakes and seeds.
+        let mut good = TestClient::connect(&path);
+        good.attach();
+        drop(host);
+    }
+
+    #[test]
+    fn an_oversized_command_line_does_not_wedge_the_mux() {
+        // Fix 1 (mux): a normally-attached client sends an over-cap command line, then a
+        // valid `Fire`. The daemon drains the oversized line in `MAX_LINE`-bounded chunks
+        // (each failing to decode, ignored per the skew rule) rather than buffering it
+        // whole, so the following `Fire` still muxes through — no wedge, no OOM.
+        let (host, path, rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        let garbage = vec![b'x'; MAX_LINE * 3];
+        // The daemon drains concurrently, so this write completes (no deadlock).
+        client.writer.write_all(&garbage).unwrap();
+        client.writer.write_all(b"\n").unwrap();
+        client.writer.flush().unwrap();
+
+        client.send(&Frame::Command(Command::Fire {
+            service: "web".into(),
+        }));
+        assert!(
+            matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"),
+            "a valid command after an over-cap line still muxes through"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_client_that_never_sends_a_hello_is_dropped() {
+        // Fix 2 (slowloris): a peer that connects and stays silent must not park a
+        // connection thread + fd forever. The daemon's handshake read timeout trips and it
+        // closes the connection, so a blocking read on our end sees a clean EOF (`Ok(0)`) —
+        // the parked thread was reclaimed. A raw `read` (not `TestClient::read_line`, whose
+        // `None` conflates EOF with a would-block) proves the *server*-side close.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut raw = UnixStream::connect(&path).unwrap();
+        // A read budget comfortably past the server's HANDSHAKE_READ_TIMEOUT, so we observe
+        // the server-side close and not our own timeout.
+        raw.set_read_timeout(Some(HANDSHAKE_READ_TIMEOUT * 3))
+            .unwrap();
+        let mut buf = [0u8; 1];
+        let n = raw
+            .read(&mut buf)
+            .expect("a silent client is closed server-side, not a read error");
+        assert_eq!(
+            n, 0,
+            "the daemon closed a never-handshaking client after the timeout"
+        );
+        // A client that *does* send a prompt `Hello` still attaches — the timeout never
+        // false-drops a live client (covered by `handshake_welcomes_a_matching_client`).
+        drop(host);
+    }
+
+    #[test]
+    fn garbage_before_the_handshake_is_refused() {
+        // Untrusted-input lock at the handshake boundary: a well-formed wire message that is
+        // simply not a `Hello` (an unknown `type` first line — here a `Command`) is refused
+        // via the non-Hello arm and the stream closed. The daemon then still serves a fresh
+        // good client — a stray first frame neither panics nor wedges the accept loop.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.send(&Frame::Command(Command::Fire {
+            service: "web".into(),
+        }));
+        let reject: Handshake = client.read();
+        assert!(
+            matches!(reject, Handshake::Reject { .. }),
+            "a non-Hello first line is refused, got {reject:?}"
+        );
+        assert!(client.read_line().is_none(), "no frame follows the reject");
+
+        let mut good = TestClient::connect(&path);
+        good.attach();
         drop(host);
     }
 
