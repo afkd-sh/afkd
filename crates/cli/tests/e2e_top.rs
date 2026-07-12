@@ -371,9 +371,9 @@ fn top_ctrl_r_reloads_the_daemon_config() {
 /// The headline AC end-to-end: `afkd top` **survives a daemon restart**. A daemon runs one
 /// autostart `interval { every 1h }` service; the client attaches and renders it `Idle`. The
 /// daemon is then SIGINT-drained away (its socket released) — and the client does **not**
-/// exit: it holds the TUI and shows the disconnected banner (`reconnecting`). A second daemon
+/// exit: it holds the TUI and shows the disconnected overlay (`reconnecting`). A second daemon
 /// rebinds the same `HOME` socket, and the client re-attaches (full handshake, proto
-/// re-checked) and resumes — the banner clears while the `svc` row is back to `Idle`, an
+/// re-checked) and resumes — the overlay clears while the `svc` row is back to `Idle`, an
 /// observable only a fresh reconnect+reseed can produce (proving it never died while detached).
 ///
 /// Ordering matters: the first daemon must be fully reaped (its run-lock released) **before**
@@ -414,10 +414,10 @@ fn top_survives_a_daemon_restart_and_resumes() {
     );
 
     // The client does NOT exit on the lost connection: it holds the TUI and shows the
-    // disconnected banner (proving "does not exit" + "shows a disconnected state").
+    // disconnected overlay (proving "does not exit" + "shows a disconnected state").
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("reconnecting")),
-        "the client never showed the disconnected/reconnecting banner; last screen:\n{}",
+        "the client never showed the disconnected/reconnecting overlay; last screen:\n{}",
         tui.screen()
     );
 
@@ -428,9 +428,9 @@ fn top_survives_a_daemon_restart_and_resumes() {
         "the second daemon never re-bound the control socket"
     );
 
-    // The client re-attaches and resumes: the banner clears while the svc row renders Idle
+    // The client re-attaches and resumes: the overlay clears while the svc row renders Idle
     // again — reachable only via a fresh reconnect+reseed (last-known cards stay put while
-    // detached, so the cleared banner is what proves the resume, not the row alone).
+    // detached, so the cleared overlay is what proves the resume, not the row alone).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")
             && s.contains("Idle")

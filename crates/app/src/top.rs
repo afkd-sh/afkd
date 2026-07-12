@@ -175,10 +175,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// precisely to watch *this* daemon, so giving up would defeat the purpose.
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 
-/// The pinned footer banner shown while detached — its literal "reconnecting" text is
-/// the disconnected signal (last-known cards stay on screen behind it).
-const DISCONNECTED_BANNER: &str = "daemon disconnected — reconnecting…";
-
 /// A live attachment to the daemon: the buffered reader positioned **past** the seed
 /// snapshot (its handshake read-timeout cleared, streaming reads block), the socket's
 /// write half, and the snapshot's service vector for the seed. Produced by [`attach`]
@@ -527,27 +523,38 @@ enum Reconnect {
 }
 
 /// Hold the TUI while the daemon is away and re-probe the endpoint until it returns
-/// (decision: retry forever at a fixed cadence). Posts the pinned disconnected banner
-/// (last-known cards stay on screen behind it), then loops on the shell tick: it draws
-/// on the heartbeat, honours `q`/`Ctrl-C` (there is nothing to drain, so it is a clean
-/// detach), swallows every other key (no daemon to serve), and every
-/// [`RECONNECT_INTERVAL`] calls [`attach`]. A retryable miss keeps spinning; a fatal one
-/// (incompatible / reject) ends the session; a success returns the fresh attach.
+/// (decision: retry forever at a fixed cadence). Freezes the board and raises the
+/// centered disconnected overlay (last-known cards stay on screen, frozen, behind it),
+/// then loops on the shell tick: it draws on the heartbeat, honours `q`/`Ctrl-C` (there
+/// is nothing to drain, so it is a clean detach), swallows every other key (no daemon to
+/// serve), and every [`RECONNECT_INTERVAL`] calls [`attach`]. A retryable miss keeps
+/// spinning; a fatal one (incompatible / reject) ends the session; a success returns the
+/// fresh attach.
+///
+/// The board is frozen by **pinning the render clock**: the model is clock-free (`now`
+/// arrives as data), so drawing every frame with the single `frozen` instant captured at
+/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value and
+/// takes no further activity sample (the ring stops scrolling). The heartbeat gate is kept
+/// so a terminal resize still repaints — but each repaint carries the same frozen frame,
+/// which ratatui diffs to zero writes.
 fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
     // coverage: Category-A effectful exclusion — the wait scaffold needs a real shell and
     // a live socket to re-probe; the retryable/fatal decision it acts on is
     // `classify_handshake` / `classify_snapshot` (unit-tested), and the reconnect is
     // driven end-to-end by the `cli` e2e (a restarted headless daemon).
+    let frozen = Instant::now();
     model.wake();
-    model.pin_flash(DISCONNECTED_BANNER);
-    let _ = shell.draw(model, Instant::now());
+    model.mark_disconnected();
+    let _ = shell.draw(model, frozen);
     // First re-probe after one full interval — the daemon just left; nothing to gain from
     // an immediate retry into a dead socket.
     let mut last_attempt = Instant::now();
     loop {
         let now = Instant::now();
+        // Redraw on the heartbeat so a resize repaints, but always with the `frozen` clock
+        // so the board stays frozen (no motion) while detached.
         if shell.heartbeat_due(now) {
-            let _ = shell.draw(model, now);
+            let _ = shell.draw(model, frozen);
         }
         let polled = shell
             .poll_control(
@@ -1237,6 +1244,13 @@ mod tests {
         assert!(
             elapsed >= Duration::from_millis(5_000),
             "the in-flight marker is back-dated by busy_ms, got {elapsed:?}"
+        );
+        // A freshly-seeded model is connected: re-attach reseeds the model wholesale, so
+        // the disconnected overlay clears with no explicit teardown (ADR-0060). This is the
+        // fail-on-revert guard for AC "clear it on re-attach".
+        assert!(
+            !model.is_disconnected(),
+            "a reseeded model is born connected, clearing the disconnected overlay"
         );
     }
 

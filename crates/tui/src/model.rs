@@ -768,6 +768,14 @@ pub struct UiState {
     /// [`selected`](Self::selected) is untouched (only whether it is *painted*
     /// highlighted). Defaults awake (`false`).
     dormant: bool,
+    /// Whether the client has lost its connection to the daemon and is waiting to
+    /// reconnect (ADR-0060). While set, the shell freezes the board (the driver pins the
+    /// clock so no motion advances) and draws a centered "lost connection — reconnecting"
+    /// overlay over every view. The driver sets it on disconnect via
+    /// [`DashboardModel::mark_disconnected`]; a successful re-attach reseeds the model
+    /// wholesale, so a fresh `UiState` is born `false` and the overlay clears with no
+    /// explicit teardown. Defaults connected (`false`).
+    disconnected: bool,
 }
 
 impl UiState {
@@ -1056,6 +1064,21 @@ impl DashboardModel {
     /// already awake.
     pub fn wake(&mut self) {
         self.ui.dormant = false;
+    }
+
+    /// Whether the client has lost its connection to the daemon and is awaiting a
+    /// reconnect (ADR-0060). The shell draws the disconnected overlay iff this is true;
+    /// the driver additionally pins the render clock while it holds so the frozen board
+    /// reads as frozen, not live.
+    pub fn is_disconnected(&self) -> bool {
+        self.ui.disconnected
+    }
+
+    /// Flag the dashboard as disconnected — the driver calls this on entering the
+    /// reconnect wait. Raises the overlay; the flag is cleared by the wholesale reseed on
+    /// re-attach (a fresh [`UiState`] is born `false`), so there is no explicit clear.
+    pub fn mark_disconnected(&mut self) {
+        self.ui.disconnected = true;
     }
 
     /// Whether the force-confirm modal is up — the `ConfirmForce` state of the quit
@@ -3680,6 +3703,18 @@ mod tests {
         assert!(m.is_help_open());
         m.begin_quitting();
         assert!(!m.is_help_open(), "quitting drops the help overlay");
+    }
+
+    #[test]
+    fn disconnected_defaults_false_and_marks() {
+        // The disconnected flag (ADR-0060): a fresh model is connected; `mark_disconnected`
+        // raises it. A successful re-attach reseeds the model wholesale (a fresh
+        // `UiState::default()`), so the flag is cleared by construction — proven by the
+        // top.rs seed test — not by an explicit clear method here.
+        let mut m = five();
+        assert!(!m.is_disconnected(), "a fresh model is connected");
+        m.mark_disconnected();
+        assert!(m.is_disconnected(), "mark_disconnected raises the flag");
     }
 
     #[test]

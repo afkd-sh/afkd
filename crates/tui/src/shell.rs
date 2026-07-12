@@ -270,6 +270,14 @@ const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 /// visual language (an intentional, documented override, not a regression).
 const SELECTION_MARKER: &str = "> ";
 
+/// The two body lines of the disconnected overlay (ADR-0060), drawn as a centered popup
+/// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
+/// pins the render clock), so the overlay is the one moving-looking element the operator
+/// sees — it must be unmistakable that the screen is *not* connected. The second line
+/// keeps the literal "reconnecting" the `cli` e2e asserts on.
+const DISCONNECTED_LINE: &str = "lost connection to the daemon";
+const RECONNECTING_LINE: &str = "reconnecting…";
+
 /// The fixed render width of the `Errors` column (still backed by the `fails`
 /// identifiers; only the visible header label moved, ADR-0030). It holds a single bare
 /// failure count, so it is sized to match the parallel `Runs` column ([`RUNS_COL_WIDTH`])
@@ -954,7 +962,17 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
 /// the base mode is always `List`, but the check is uniform). Each overlay is `Clear` +
 /// a bordered `Block` + a `Paragraph`, centered on the frame.
 fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool) {
-    if model.is_confirming_force() {
+    // The disconnected overlay outranks force/help: while detached those two cannot be
+    // toggled (keys are swallowed), but if one was already open when the daemon died, the
+    // lost-connection notice is what the operator must see.
+    if model.is_disconnected() {
+        let lines = vec![
+            Line::from(DISCONNECTED_LINE),
+            Line::from(""),
+            Line::from(RECONNECTING_LINE),
+        ];
+        render_popup(frame, "disconnected", lines, color);
+    } else if model.is_confirming_force() {
         let count = model.in_flight_count();
         let mut lines: Vec<Line> = vec![
             Line::from(format!("force-kill {count} in-flight service(s)?")),
@@ -3690,6 +3708,45 @@ mod tests {
         terminal
     }
 
+    /// Like [`render_list_buf`] but renders at a caller-chosen `now` (rather than
+    /// `m.started`), so a test can prove the `now`-fed cells (elapsed/uptime) hold across
+    /// two draws at the same instant and move across two draws at different instants — the
+    /// clock-pin freeze proof.
+    fn render_list_buf_at(
+        m: &crate::model::DashboardModel,
+        now: Instant,
+        w: u16,
+        h: u16,
+        color: bool,
+    ) -> Terminal<ratatui::backend::TestBackend> {
+        use crate::layout::list_view;
+        use ratatui::backend::TestBackend;
+        let service_w = service_col_width(m);
+        let view = list_view(
+            m,
+            now,
+            DEFAULT_SPARK_STYLE,
+            activity_col_width(w, service_w),
+        );
+        let mut state = TableState::default();
+        state.select(if view.dormant { None } else { view.selected });
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_list(
+                    frame,
+                    &view,
+                    w,
+                    service_w,
+                    &mut state,
+                    RunState::Running,
+                    color,
+                )
+            })
+            .unwrap();
+        terminal
+    }
+
     /// A sample [`LogView`] with `body` lines and no scrollbar, for the render tests.
     fn sample_log_view() -> LogView {
         LogView {
@@ -4329,6 +4386,100 @@ mod tests {
         assert!(
             !text.contains("(nothing still in flight)"),
             "the modal is not the empty-state: {text:?}"
+        );
+    }
+
+    #[test]
+    fn pinned_clock_freezes_elapsed_cell() {
+        // AC "stop the motion" (timer half): the board is frozen by pinning the render
+        // clock, so a redraw at the same instant is byte-identical (the `now`-fed elapsed
+        // cell holds), while a redraw at a later instant advances it. Scoped to what a
+        // `list_view` render can prove: the only `now`-dependent cell is `elapsed_cell`
+        // (the sparkline is a pure function of `card.ring`, invariant in `now`), so this
+        // proves the timer freeze — the driver feeds one `frozen` instant to every draw.
+        use crate::event::ServiceEvent;
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        // A busy (in-flight) card gives `elapsed_cell` a non-empty value to freeze.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        let t = m.started + Duration::from_secs(3);
+        let later = m.started + Duration::from_secs(8);
+
+        let at_t = render_list_buf_at(&m, t, w, h, false);
+        let at_t_again = render_list_buf_at(&m, t, w, h, false);
+        assert_eq!(
+            whole_buf(at_t.backend().buffer(), w, h),
+            whole_buf(at_t_again.backend().buffer(), w, h),
+            "two draws at the same frozen instant are byte-identical (elapsed held)"
+        );
+
+        let at_later = render_list_buf_at(&m, later, w, h, false);
+        let frozen = whole_buf(at_t.backend().buffer(), w, h);
+        let moved = whole_buf(at_later.backend().buffer(), w, h);
+        assert_ne!(
+            frozen, moved,
+            "a draw at a later instant advances the elapsed cell (proving the freeze bites)"
+        );
+        // The delta is the elapsed cell: `3s` at `t`, `8s` at `later`.
+        assert!(frozen.contains("3s"), "elapsed reads 3s at t: {frozen:?}");
+        assert!(moved.contains("8s"), "elapsed reads 8s at later: {moved:?}");
+    }
+
+    #[test]
+    fn disconnected_overlay_shows_reconnecting() {
+        // AC "an overlay, not a footer line": `mark_disconnected()` raises a bordered,
+        // centered popup (same class as force/help) whose body carries the literal
+        // "reconnecting" — impossible to mistake for a live footer line.
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.mark_disconnected();
+        assert!(m.is_disconnected(), "the model is flagged disconnected");
+
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text = whole_buf(buf, w, h);
+        assert!(
+            text.contains("reconnecting"),
+            "the overlay says it is reconnecting: {text:?}"
+        );
+        assert!(
+            text.contains("lost connection"),
+            "the overlay says the connection was lost: {text:?}"
+        );
+        assert!(
+            (0..h).any(|y| (0..w).any(|x| is_box_glyph(&glyph(buf, x, y)))),
+            "the overlay is a bordered popup, not a bare footer line"
+        );
+    }
+
+    #[test]
+    fn disconnected_overlay_takes_precedence_over_help() {
+        // The disconnected overlay outranks force/help: if the help overlay was open when
+        // the daemon died, the lost-connection notice is what renders.
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.toggle_help();
+        m.mark_disconnected();
+        assert!(m.is_help_open() && m.is_disconnected());
+
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let text = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            text.contains("reconnecting"),
+            "the disconnected overlay wins over help: {text:?}"
         );
     }
 
