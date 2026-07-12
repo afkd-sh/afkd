@@ -1,0 +1,634 @@
+//! The `afkd top` wire protocol: a versioned, newline-delimited JSON codec for
+//! the client/server split (ADR-0060 §3).
+//!
+//! This is the **pure codec** half of the split — serde types plus `to_line` /
+//! `from_line` and the version-skew rule, with **no I/O and no engine coupling**.
+//! The socket listener, the broadcasting reporter, the live conversions to/from
+//! [`Reporter`](afkd_engine::report::Reporter) /
+//! [`ServiceControl`](afkd_engine::control::ServiceControl), the `bind`/`top`
+//! config blocks, and the `afkd top` CLI route are all **later changes**; keeping
+//! them out is what lets the engine stay serializer-free (ADR-0059) while the
+//! wire contract is nailed down and round-trip-tested in one place.
+//!
+//! The protocol has **two phases**, so this module has two frame families:
+//!
+//! - **Handshake** ([`Handshake`]) — phase 1, tagged on the `afkd` key
+//!   (`{"afkd":"hello",…}` / `{"afkd":"welcome",…}` / `{"afkd":"reject",…}`),
+//!   carrying the single-integer [`PROTO_VERSION`] both sides compare (§3).
+//! - **Streaming** ([`Frame`]) — phase 2, tagged on the `type` key, taxonomised
+//!   into `event` (a [`Reporter`](afkd_engine::report::Reporter) call, **1:1** —
+//!   not a TUI-shaped vocabulary), `command` (the operator subset of
+//!   [`ServiceControl`](afkd_engine::control::ServiceControl)), and `meta` (the
+//!   attach snapshot and errors).
+//!
+//! **Forward compatibility** (§3 skew rule) is built in: unknown message *types*
+//! and unknown *event*/*command* tags decode to `Unknown` catch-alls
+//! (`#[serde(other)]`), and unknown *fields* on a known message are ignored (we
+//! never set `deny_unknown_fields`). A newer daemon can add fields an older
+//! `top` doesn't know without breaking it, and vice-versa. Version *skew* proper
+//! — a disagreement on the integer itself — is a hard [`ProtoError::VersionSkew`]
+//! (§3 "refuse with a clear message"), never silent partial behaviour.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// The single authoritative protocol version integer exchanged in the handshake
+/// (ADR-0060 §3). Compatibility is **equality**: a client and daemon that
+/// disagree refuse via [`check_proto`]. Bump this only for a breaking change;
+/// additive growth (new fields, new message types) is forward-compatible and
+/// needs no bump.
+pub const PROTO_VERSION: u32 = 1;
+
+/// A codec fault. `to_line` cannot produce one (every wire type is plainly
+/// serializable), so it returns `String` directly; these arise only on the
+/// decode / version-check side.
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    /// A line was not valid JSON, or did not match the expected wire type.
+    #[error("malformed wire message: {0}")]
+    Decode(#[from] serde_json::Error),
+
+    /// The peer's protocol version differs from [`PROTO_VERSION`]; the handshake
+    /// integer is authoritative and compatibility is equality (§3), so this is a
+    /// hard refusal with both versions named.
+    #[error("protocol version skew: this afkd speaks v{ours}, peer speaks v{theirs}")]
+    VersionSkew {
+        /// The version this process speaks ([`PROTO_VERSION`]).
+        ours: u32,
+        /// The version the peer announced in its handshake.
+        theirs: u32,
+    },
+}
+
+// --- Handshake family (phase 1, `afkd`-tagged) --------------------------------
+
+/// The phase-1 handshake, internally tagged on the `afkd` key (§3). The client
+/// opens with [`Hello`](Handshake::Hello); the server answers
+/// [`Welcome`](Handshake::Welcome) or [`Reject`](Handshake::Reject).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "afkd", rename_all = "snake_case")]
+pub enum Handshake {
+    /// Client → server: "I speak `proto`, here is my password (if any)". The
+    /// password is present only when the client supplies one (§6); the codec
+    /// merely carries it — the constant-time check is a later change.
+    Hello {
+        /// The protocol version the client speaks.
+        proto: u32,
+        /// The optional password, omitted from the wire when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+
+    /// Server → client: the handshake was accepted. Carries the daemon's version
+    /// string and which auth mechanism gated the connection (§3 welcome frame).
+    Welcome {
+        /// The protocol version the daemon speaks.
+        proto: u32,
+        /// The daemon's human-readable version (e.g. the crate version).
+        daemon: String,
+        /// Which authentication mechanism this connection used.
+        auth: Auth,
+    },
+
+    /// Server → client: the handshake was refused (version skew or a failed auth
+    /// check), with a clear human-readable reason so a mismatch never degrades to
+    /// silent partial behaviour (§3).
+    Reject {
+        /// The protocol version the daemon speaks.
+        proto: u32,
+        /// Why the connection was refused.
+        message: String,
+    },
+}
+
+/// The auth mechanism a connection used, as reported in the
+/// [`Welcome`](Handshake::Welcome) frame (§3). UDS connections are `None` (local
+/// trust); a password-gated TCP connection is `Password` (§6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    /// No password required (the local UDS trust boundary).
+    None,
+    /// A shared password gated the connection (TCP).
+    Password,
+}
+
+// --- Streaming family (phase 2, `type`-tagged) --------------------------------
+
+/// A phase-2 streaming frame, internally tagged on the `type` key into the three
+/// message families of §3. An unknown `type` decodes to
+/// [`Unknown`](Frame::Unknown) rather than failing, so a newer peer's message
+/// types don't break an older one (§3 skew rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Frame {
+    /// A [`Reporter`](afkd_engine::report::Reporter) call carried outbound.
+    Event(Event),
+    /// A [`ServiceControl`](afkd_engine::control::ServiceControl) intent carried
+    /// inbound (the operator subset).
+    Command(Command),
+    /// Handshake-adjacent metadata: the attach snapshot and errors.
+    Meta(Meta),
+    /// An unrecognised message type — ignored by the receiver (§3).
+    #[serde(other)]
+    Unknown,
+}
+
+/// An outbound event, internally tagged on the `event` key. Its variants are the
+/// [`Reporter`](afkd_engine::report::Reporter) method surface **1:1** (ADR-0060
+/// §2 — not a new, TUI-shaped vocabulary); the app-synthesized `ServiceEvent`
+/// extras (`Starting`, `Added`, `Adopted`, …) are deliberately *not* on the wire.
+/// An unknown `event` decodes to [`Unknown`](Event::Unknown) (§3 skew rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// [`Reporter::service_armed`](afkd_engine::report::Reporter::service_armed).
+    ServiceArmed {
+        /// The service the event is about.
+        service: String,
+    },
+    /// [`Reporter::service_paused`](afkd_engine::report::Reporter::service_paused).
+    ServicePaused {
+        /// The service the event is about.
+        service: String,
+        /// The service's new pause state.
+        paused: bool,
+    },
+    /// [`Reporter::service_stopping`](afkd_engine::report::Reporter::service_stopping).
+    ServiceStopping {
+        /// The service the event is about.
+        service: String,
+    },
+    /// [`Reporter::fire_started`](afkd_engine::report::Reporter::fire_started).
+    FireStarted {
+        /// The service the event is about.
+        service: String,
+    },
+    /// [`Reporter::step_entered`](afkd_engine::report::Reporter::step_entered).
+    StepEntered {
+        /// The service the event is about.
+        service: String,
+        /// The short, render-agnostic step label.
+        breadcrumb: String,
+    },
+    /// [`Reporter::fire_ok`](afkd_engine::report::Reporter::fire_ok). The
+    /// engine-measured duration crosses as milliseconds; the `Duration↔ms`
+    /// conversion is the wiring card's job.
+    FireOk {
+        /// The service the event is about.
+        service: String,
+        /// The engine-measured fire duration, in milliseconds.
+        elapsed_ms: u64,
+    },
+    /// [`Reporter::fire_failed`](afkd_engine::report::Reporter::fire_failed).
+    FireFailed {
+        /// The service the event is about.
+        service: String,
+        /// The fault's message.
+        reason: String,
+        /// The engine-measured fire duration up to the fault, in milliseconds.
+        elapsed_ms: u64,
+    },
+    /// [`Reporter::agent_finished`](afkd_engine::report::Reporter::agent_finished).
+    /// Each usage field is present only when the provider's envelope confirmed
+    /// it, so all three are optional and omitted from the wire when absent.
+    AgentFinished {
+        /// The service the event is about.
+        service: String,
+        /// The turn count, when confirmed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
+        /// The total tokens consumed, when confirmed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        /// The run cost in USD, when confirmed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<f64>,
+    },
+    /// [`Reporter::service_error`](afkd_engine::report::Reporter::service_error).
+    ServiceError {
+        /// The service the event is about.
+        service: String,
+        /// The diagnostic message.
+        reason: String,
+    },
+    /// [`Reporter::service_crashed`](afkd_engine::report::Reporter::service_crashed).
+    ServiceCrashed {
+        /// The service the event is about.
+        service: String,
+        /// The crash message.
+        reason: String,
+    },
+    /// [`Reporter::restart_requested`](afkd_engine::report::Reporter::restart_requested).
+    RestartRequested {
+        /// The service whose body raised the daemon-wide restart intent.
+        service: String,
+    },
+    /// [`Reporter::service_busy`](afkd_engine::report::Reporter::service_busy).
+    ServiceBusy {
+        /// The service the event is about.
+        service: String,
+        /// The engine-measured span of the non-fire work, in milliseconds.
+        elapsed_ms: u64,
+    },
+    /// An unrecognised event tag — ignored by the receiver (§3).
+    #[serde(other)]
+    Unknown,
+}
+
+/// An inbound command, internally tagged on the `command` key. Its variants are
+/// the **operator-intent** subset of
+/// [`ServiceControl`](afkd_engine::control::ServiceControl) (ADR-0060 §2):
+/// `Insert` and `Start`'s `recipe` payload are deliberately off the wire (they
+/// carry a non-serializable engine recipe minted from the daemon's own config).
+/// An unknown `command` decodes to [`Unknown`](Command::Unknown) (§3 skew rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    /// Start (re-arm) a stopped service — name only, no recipe (§2).
+    Start {
+        /// The service to start.
+        service: String,
+    },
+    /// Stop a running service (drain its in-flight fire, run `cleanup`, park it).
+    Stop {
+        /// The service to stop.
+        service: String,
+    },
+    /// Restart a service on its `Stopped` edge.
+    Restart {
+        /// The service to restart.
+        service: String,
+    },
+    /// Force a fire on an idle service.
+    Fire {
+        /// The service to fire.
+        service: String,
+    },
+    /// Cancel a pending graceful shutdown. Global — no service field.
+    AbortShutdown,
+    /// An unrecognised command tag — ignored by the receiver (§3).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Handshake-adjacent metadata, internally tagged on the `meta` key (§3): the
+/// seed [`Snapshot`](Meta::Snapshot) the server replays on attach so a late
+/// client renders a full dashboard immediately, and an out-of-band
+/// [`Error`](Meta::Error).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "meta", rename_all = "snake_case")]
+pub enum Meta {
+    /// The current service set and each service's state, replayed on attach —
+    /// exactly "the current service set and each service's state" (§3); trigger
+    /// labels and sandbox flags are left to a later, forward-compatible card.
+    Snapshot {
+        /// The attached daemon's services and their states.
+        services: Vec<ServiceState>,
+    },
+    /// An out-of-band error message the server sends to a client.
+    Error {
+        /// The error text.
+        message: String,
+    },
+}
+
+/// One service's identity and state in the attach [`Snapshot`](Meta::Snapshot).
+/// The `state` is an opaque render label (the daemon's Badge/state string); the
+/// codec does not interpret it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceState {
+    /// The service's name.
+    pub name: String,
+    /// The service's current state as an opaque label.
+    pub state: String,
+}
+
+// --- Codec + skew functions ---------------------------------------------------
+
+/// Encode a wire message as a single JSONL line — compact JSON with no interior
+/// newline, so it is a valid line on the `\n`-delimited stream. The trailing
+/// `\n` framing is the I/O layer's concern and is **not** appended here. Cannot
+/// fail for the wire types (every field is plainly serializable), so it returns
+/// `String` directly.
+pub fn to_line<T: Serialize>(msg: &T) -> String {
+    // `serde_json::to_string` produces compact JSON and escapes any interior
+    // newline, so the result is guaranteed to be exactly one line. It errors only
+    // on a serializer that fails or a non-string map key — neither reachable for
+    // the wire types here — so a fault is a programming error, surfaced loudly.
+    serde_json::to_string(msg).unwrap_or_else(|e| {
+        unreachable!("wire message failed to serialize: {e}");
+    })
+}
+
+/// Decode one JSONL line into a wire message, mapping any parse or shape
+/// mismatch into [`ProtoError::Decode`]. The caller splits the stream on `\n`;
+/// this takes a single line.
+pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T, ProtoError> {
+    Ok(serde_json::from_str(line)?)
+}
+
+/// The §3 version-skew rule: `Ok` iff the peer speaks exactly [`PROTO_VERSION`],
+/// else [`ProtoError::VersionSkew`] naming both versions. Both sides call it —
+/// the daemon on the incoming [`Hello`](Handshake::Hello)'s `proto` (to choose
+/// [`Welcome`](Handshake::Welcome) vs [`Reject`](Handshake::Reject)), the client
+/// on the returned [`Welcome`](Handshake::Welcome)'s `proto`.
+pub fn check_proto(theirs: u32) -> Result<(), ProtoError> {
+    if theirs == PROTO_VERSION {
+        Ok(())
+    } else {
+        Err(ProtoError::VersionSkew {
+            ours: PROTO_VERSION,
+            theirs,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round-trip an event frame through the wire and back, asserting equality.
+    fn round_trip_event(ev: Event) {
+        let frame = Frame::Event(ev);
+        let line = to_line(&frame);
+        // A JSONL line must never contain an interior newline.
+        assert!(!line.contains('\n'), "line has interior newline: {line}");
+        let back: Frame = from_line(&line).unwrap();
+        assert_eq!(frame, back);
+    }
+
+    #[test]
+    fn every_event_variant_round_trips() {
+        // The 1:1 map with the 12 `Reporter` methods — all carrying variants
+        // round-trip losslessly through `Frame::Event`, proving the vocabulary is
+        // complete and self-consistent on the wire.
+        let events = vec![
+            Event::ServiceArmed {
+                service: "a".into(),
+            },
+            Event::ServicePaused {
+                service: "a".into(),
+                paused: true,
+            },
+            Event::ServiceStopping {
+                service: "a".into(),
+            },
+            Event::FireStarted {
+                service: "a".into(),
+            },
+            Event::StepEntered {
+                service: "a".into(),
+                breadcrumb: "in_worktree".into(),
+            },
+            Event::FireOk {
+                service: "a".into(),
+                elapsed_ms: 29,
+            },
+            Event::FireFailed {
+                service: "a".into(),
+                reason: "boom".into(),
+                elapsed_ms: 7,
+            },
+            Event::AgentFinished {
+                service: "a".into(),
+                turns: Some(3),
+                tokens: Some(20_078),
+                cost: Some(0.05),
+            },
+            Event::ServiceError {
+                service: "a".into(),
+                reason: "board unreachable".into(),
+            },
+            Event::ServiceCrashed {
+                service: "a".into(),
+                reason: "init faulted".into(),
+            },
+            Event::RestartRequested {
+                service: "a".into(),
+            },
+            Event::ServiceBusy {
+                service: "a".into(),
+                elapsed_ms: 13,
+            },
+        ];
+        // All 12 Reporter methods have a carrying wire variant here.
+        assert_eq!(events.len(), 12);
+        for ev in events {
+            round_trip_event(ev);
+        }
+    }
+
+    #[test]
+    fn event_wire_shape_is_pinned() {
+        // The on-wire spelling of a representative event is locked exactly, so the
+        // sibling-field shape (`type` + `event` + payload, the ADR §3 taxonomy)
+        // cannot drift under the nested internal tagging.
+        let line = to_line(&Frame::Event(Event::FireOk {
+            service: "x".into(),
+            elapsed_ms: 29,
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"event","event":"fire_ok","service":"x","elapsed_ms":29}"#
+        );
+    }
+
+    #[test]
+    fn agent_finished_omits_absent_usage_fields() {
+        // All-`None` usage omits every optional field from the wire (skip-if-none).
+        let none = to_line(&Frame::Event(Event::AgentFinished {
+            service: "x".into(),
+            turns: None,
+            tokens: None,
+            cost: None,
+        }));
+        assert_eq!(
+            none,
+            r#"{"type":"event","event":"agent_finished","service":"x"}"#
+        );
+        // Present usage (including the f64 cost) round-trips.
+        round_trip_event(Event::AgentFinished {
+            service: "x".into(),
+            turns: Some(1),
+            tokens: Some(100),
+            cost: Some(0.01),
+        });
+    }
+
+    #[test]
+    fn every_command_verb_round_trips() {
+        for cmd in [
+            Command::Start {
+                service: "a".into(),
+            },
+            Command::Stop {
+                service: "a".into(),
+            },
+            Command::Restart {
+                service: "a".into(),
+            },
+            Command::Fire {
+                service: "a".into(),
+            },
+            Command::AbortShutdown,
+        ] {
+            let frame = Frame::Command(cmd.clone());
+            let back: Frame = from_line(&to_line(&frame)).unwrap();
+            assert_eq!(frame, back);
+        }
+    }
+
+    #[test]
+    fn abort_shutdown_carries_no_service() {
+        // The one global verb serializes with no `service` key.
+        let line = to_line(&Frame::Command(Command::AbortShutdown));
+        assert_eq!(line, r#"{"type":"command","command":"abort_shutdown"}"#);
+        assert!(!line.contains("service"));
+    }
+
+    #[test]
+    fn handshake_frames_round_trip_with_pinned_spellings() {
+        // Hello without a password omits the field.
+        let hello = to_line(&Handshake::Hello {
+            proto: PROTO_VERSION,
+            password: None,
+        });
+        assert_eq!(hello, r#"{"afkd":"hello","proto":1}"#);
+        // Hello with a password carries it.
+        let hello_pw = Handshake::Hello {
+            proto: PROTO_VERSION,
+            password: Some("hunter2".into()),
+        };
+        assert_eq!(
+            from_line::<Handshake>(&to_line(&hello_pw)).unwrap(),
+            hello_pw
+        );
+        // Welcome pins the `daemon`/`auth` spellings for each Auth.
+        let welcome = to_line(&Handshake::Welcome {
+            proto: PROTO_VERSION,
+            daemon: "0.1.0".into(),
+            auth: Auth::None,
+        });
+        assert_eq!(
+            welcome,
+            r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"none"}"#
+        );
+        for auth in [Auth::None, Auth::Password] {
+            let w = Handshake::Welcome {
+                proto: PROTO_VERSION,
+                daemon: "0.1.0".into(),
+                auth,
+            };
+            assert_eq!(from_line::<Handshake>(&to_line(&w)).unwrap(), w);
+        }
+        // Reject carries the clear-message refusal frame.
+        let reject = Handshake::Reject {
+            proto: PROTO_VERSION,
+            message: "version skew".into(),
+        };
+        let line = to_line(&reject);
+        assert!(line.contains(r#""afkd":"reject""#));
+        assert_eq!(from_line::<Handshake>(&line).unwrap(), reject);
+    }
+
+    #[test]
+    fn meta_snapshot_and_error_round_trip() {
+        let snapshot = Frame::Meta(Meta::Snapshot {
+            services: vec![
+                ServiceState {
+                    name: "web".into(),
+                    state: "armed".into(),
+                },
+                ServiceState {
+                    name: "worker".into(),
+                    state: "busy".into(),
+                },
+            ],
+        });
+        assert_eq!(from_line::<Frame>(&to_line(&snapshot)).unwrap(), snapshot);
+        let err = Frame::Meta(Meta::Error {
+            message: "no such service".into(),
+        });
+        assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
+    }
+
+    #[test]
+    fn check_proto_accepts_the_match_and_rejects_skew() {
+        assert!(check_proto(PROTO_VERSION).is_ok());
+        let err = check_proto(PROTO_VERSION + 1).unwrap_err();
+        let shown = err.to_string();
+        // The message names both versions (§3 "refuse with a clear message").
+        assert!(shown.contains(&format!("v{PROTO_VERSION}")));
+        assert!(shown.contains(&format!("v{}", PROTO_VERSION + 1)));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        // A known message with an extra field a newer peer added still decodes.
+        let line =
+            r#"{"type":"event","event":"fire_ok","service":"x","elapsed_ms":29,"future":true}"#;
+        assert_eq!(
+            from_line::<Frame>(line).unwrap(),
+            Frame::Event(Event::FireOk {
+                service: "x".into(),
+                elapsed_ms: 29,
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_message_type_decodes_to_the_catch_all() {
+        // An unknown top-level `type` is ignored (decoded as `Frame::Unknown`).
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"quux","whatever":1}"#).unwrap(),
+            Frame::Unknown
+        );
+    }
+
+    #[test]
+    fn unknown_event_tag_decodes_to_the_catch_all() {
+        // An unknown inner `event` is ignored (decoded as `Event::Unknown`).
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"event","event":"future_thing","service":"x"}"#).unwrap(),
+            Frame::Event(Event::Unknown)
+        );
+    }
+
+    #[test]
+    fn unknown_command_tag_decodes_to_the_catch_all() {
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"command","command":"nuke","service":"x"}"#).unwrap(),
+            Frame::Command(Command::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_reason_with_a_newline_stays_one_line() {
+        // A payload string containing a literal newline is escaped by serde, so the
+        // JSONL one-line-per-message invariant holds.
+        let line = to_line(&Frame::Event(Event::FireFailed {
+            service: "x".into(),
+            reason: "line one\nline two".into(),
+            elapsed_ms: 5,
+        }));
+        assert!(!line.contains('\n'));
+        assert!(line.contains(r"line one\nline two"));
+        // And it still round-trips back to the embedded newline.
+        assert_eq!(
+            from_line::<Frame>(&line).unwrap(),
+            Frame::Event(Event::FireFailed {
+                service: "x".into(),
+                reason: "line one\nline two".into(),
+                elapsed_ms: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_line_is_a_decode_error() {
+        // A non-JSON line surfaces as `ProtoError::Decode`, not a panic.
+        let err = from_line::<Frame>("this is not json").unwrap_err();
+        assert!(matches!(err, ProtoError::Decode(_)));
+    }
+}

@@ -92,6 +92,8 @@ pub use status::{now_ms, render_status, StatusHandle, StatusReport};
 mod claims;
 pub use claims::{set_claim_journal, FileClaimJournal};
 
+pub mod proto;
+
 pub use afkd_config;
 pub use afkd_engine::worker;
 
