@@ -159,11 +159,6 @@ fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
 /// How often the shell redraws / polls for a key when idle (a 100ms dashboard tick).
 const TICK: Duration = Duration::from_millis(100);
 
-/// How long the dashboard sits with **no key input** before it goes dormant (idle
-/// "naked" mode) — the same 30s cadence the dashboard has always used, so the client
-/// is a faithful reuse of the same surface.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// How long the pre-TUI handshake reads wait before giving up: a stuck daemon must
 /// not hang the client on plain stderr before the dashboard is ever entered. Cleared
 /// once streaming begins (streaming reads block).
@@ -543,7 +538,6 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
     // `classify_handshake` / `classify_snapshot` (unit-tested), and the reconnect is
     // driven end-to-end by the `cli` e2e (a restarted headless daemon).
     let frozen = Instant::now();
-    model.wake();
     model.mark_disconnected();
     let _ = shell.draw(model, frozen);
     // First re-probe after one full interval — the daemon just left; nothing to gain from
@@ -565,7 +559,6 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
                 model.is_log_view(),
                 model.is_info_view(),
                 model.is_quitting(),
-                model.is_dormant(),
             )
             .map_err(|_| ());
         // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
@@ -618,7 +611,6 @@ where
     // A tiny per-service sink cache avoids re-minting a `ChannelLogSink` per log line.
     let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
     let mut pending_redraw = true;
-    let mut last_input = Instant::now();
     loop {
         // Fold every pending wire frame into the model (an event → the shared reducer, a
         // log → the reused sink, a meta-error → a flash). A frame is visible change, so it
@@ -652,12 +644,7 @@ where
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
         let log_visible = got_line && model.is_log_view();
-        // Idle → dormant after `IDLE_TIMEOUT` with no key (the dashboard's idle rule).
-        let entered_dormant = should_go_dormant(now, last_input, model);
-        if entered_dormant {
-            model.go_dormant();
-        }
-        if pending_redraw || folded_frame || log_visible || heartbeat || entered_dormant {
+        if pending_redraw || folded_frame || log_visible || heartbeat {
             let _ = shell.draw(model, now);
         }
 
@@ -670,10 +657,8 @@ where
                 model.is_log_view(),
                 model.is_info_view(),
                 model.is_quitting(),
-                model.is_dormant(),
             )
             .map_err(|_| ());
-        let is_key = matches!(polled, Ok(ref c) if *c != Control::Continue);
         let d = dispatch_top_control(polled, model, writer, now);
         match d.step {
             // A clean detach (`q` / a terminal read error).
@@ -681,9 +666,6 @@ where
             // A broken write is a lost connection, not a quit — reconnect.
             Step::Lost => return Ended::Disconnected,
             Step::Continue => {}
-        }
-        if is_key {
-            last_input = now;
         }
         pending_redraw = d.redraw;
     }
@@ -836,12 +818,6 @@ fn dispatch_top_control(
         // quitting, so there is no drain frame to gate against).
         Ok(Control::Intent(intent)) => {
             model.apply_intent(intent.clone());
-            true
-        }
-        // A key while dormant re-arms interaction (clears naked mode); the shell already
-        // swallowed it into a wake.
-        Ok(Control::Wake) => {
-            model.wake();
             true
         }
         // The operator subset: resolve the wire command + optimistic edge, write it, fold.
@@ -1002,20 +978,6 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
         LogStream::Stdout => EngineLogStream::Stdout,
         LogStream::Stderr => EngineLogStream::Stderr,
     }
-}
-
-/// Whether the dashboard should **enter** dormant (idle "naked") mode this iteration —
-/// the client's copy of the dashboard's idle-dormancy rule. `is_quitting` is always
-/// false for a pure client, but kept in the guard so the surfaces stay in lockstep.
-fn should_go_dormant(now: Instant, last_input: Instant, model: &DashboardModel) -> bool {
-    !model.is_dormant()
-        && !model.is_log_view()
-        && !model.is_info_view()
-        && !model.is_help_open()
-        && !model.is_confirming_force()
-        && !model.is_filter_typing()
-        && !model.is_quitting()
-        && now.saturating_duration_since(last_input) >= IDLE_TIMEOUT
 }
 
 /// Frame `msg` as a JSONL line and write it (`to_line` + `\n` + flush) — the framing
