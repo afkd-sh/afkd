@@ -239,6 +239,80 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     );
 }
 
+/// The headline AC end-to-end: `afkd top` **survives a daemon restart**. A daemon runs one
+/// autostart `interval { every 1h }` service; the client attaches and renders it `Idle`. The
+/// daemon is then SIGINT-drained away (its socket released) — and the client does **not**
+/// exit: it holds the TUI and shows the disconnected banner (`reconnecting`). A second daemon
+/// rebinds the same `HOME` socket, and the client re-attaches (full handshake, proto
+/// re-checked) and resumes — the banner clears while the `svc` row is back to `Idle`, an
+/// observable only a fresh reconnect+reseed can produce (proving it never died while detached).
+///
+/// Ordering matters: the first daemon must be fully reaped (its run-lock released) **before**
+/// the second spawns, else the second refuses to start.
+#[test]
+fn top_survives_a_daemon_restart_and_resumes() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon1 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the first daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the client never rendered the svc row as Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Drain the first daemon away (SIGINT → graceful drain, exit 0, socket released), then
+    // fully reap it so its run-lock is free before the second daemon spawns.
+    signal_child(&daemon1, libc::SIGINT);
+    let out1 = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    // The client does NOT exit on the lost connection: it holds the TUI and shows the
+    // disconnected banner (proving "does not exit" + "shows a disconnected state").
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("reconnecting")),
+        "the client never showed the disconnected/reconnecting banner; last screen:\n{}",
+        tui.screen()
+    );
+
+    // A second daemon rebinds the same-HOME socket.
+    let daemon2 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never re-bound the control socket"
+    );
+
+    // The client re-attaches and resumes: the banner clears while the svc row renders Idle
+    // again — reachable only via a fresh reconnect+reseed (last-known cards stay put while
+    // detached, so the cleared banner is what proves the resume, not the row alone).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")
+            && s.contains("Idle")
+            && !s.contains("reconnecting")),
+        "the client never re-attached and resumed after the restart; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon2);
+}
+
 /// The shared teardown for every ported render case: the client `q` **detaches** (exit 0),
 /// and the daemon — a pure observer's quit never touches it — still drains cleanly on
 /// SIGINT (exit 0). Every render port ends here, mirroring the interactive suite's

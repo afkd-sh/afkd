@@ -5,9 +5,13 @@
 //!
 //! This is the **client** half of the client/server split — the mirror of
 //! [`crate::host`]. It is a **pure observer** (ADR-0060 §1): `q`/`Ctrl-C` detach the
-//! client (exit 0) without ever draining the daemon, and a daemon that goes away is
-//! not the client's failure (also exit 0). The one failure exit is
-//! *no-daemon-at-startup* — a clear pointer at how to start one, exit 1.
+//! client (exit 0) without ever draining the daemon. A daemon that goes away
+//! **mid-session** is not a client failure either — the dashboard holds, shows a
+//! disconnected banner, and reconnects when the daemon comes back (a full handshake,
+//! the proto re-checked, then a fresh snapshot reseed). The only failure exits are
+//! *no-daemon-at-startup* (a clear pointer at how to start one) and an *incompatible
+//! daemon on re-attach* — both exit 1. A daemon self-update / restart (the `afkd_quit`
+//! flow) is thus survivable, not fatal.
 //!
 //! The heavy lifting is reused, not re-implemented: the dashboard model, its fold
 //! reducer, and the terminal shell are the **same** [`afkd_tui`] surface the
@@ -56,49 +60,121 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// once streaming begins (streaming reads block).
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Attach to the local daemon and drive the dashboard as a pure observer (ADR-0060
-/// §1), returning the exit intent.
-///
-/// The failure paths are deliberate (see the module docs): *no daemon at startup*
-/// prints a start-a-daemon pointer and exits **1**; a handshake fault (skew / reject /
-/// malformed) exits 1 with a clear line; a clean detach (`q`) or a daemon that goes
-/// away exits **0**. HOME-unset propagates through `socket_path`'s `?` (a
-/// [`DefaultConfigPathError`]) to `main`'s config banner (exit 1), like every other mode.
-pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
-    // coverage: Category-A effectful exclusion — this body needs a live daemon socket
-    // and a real raw-mode TTY (`Shell::enter`), so it is not hermetically testable. The
-    // liftable decision logic is in `top_command` / `dispatch_top_control` and the pure
-    // seed/conversion free fns (unit-tested); the `cli` e2e suite covers the attach path
-    // end-to-end (a headless daemon + a PTY-driven `afkd top`).
-    let path = socket_path()?;
+/// How often a detached client re-probes the endpoint while waiting for the daemon to
+/// come back. Fixed cadence, retry-forever (no backoff, no give-up): a daemon
+/// self-update / restart is a seconds-scale event and the operator launched `afkd top`
+/// precisely to watch *this* daemon, so giving up would defeat the purpose.
+const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 
-    // Connect first, before any raw-mode entry, so a no-daemon refusal is plain stderr.
-    let stream = match UnixStream::connect(&path) {
-        Ok(stream) => stream,
-        Err(_) => {
-            eprintln!(
-                "afkd top: no afkd daemon reachable at {} - start one with `afkd` \
-                 (or its systemd unit)",
+/// The pinned footer banner shown while detached — its literal "reconnecting" text is
+/// the disconnected signal (last-known cards stay on screen behind it).
+const DISCONNECTED_BANNER: &str = "daemon disconnected — reconnecting…";
+
+/// A live attachment to the daemon: the buffered reader positioned **past** the seed
+/// snapshot (its handshake read-timeout cleared, streaming reads block), the socket's
+/// write half, and the snapshot's service vector for the seed. Produced by [`attach`]
+/// for both the initial connect and every reconnect.
+struct Attached {
+    reader: BufReader<UnixStream>,
+    write_half: UnixStream,
+    services: Vec<ServiceState>,
+}
+
+/// Why an [`attach`] attempt failed, and whether it is worth retrying. `retryable`
+/// distinguishes a *transport* fault (no socket / refused / EOF or malformed mid-
+/// handshake — the daemon is simply not up yet) from a *fatal* one (a completed
+/// handshake at an incompatible proto or an explicit reject — retrying cannot fix a
+/// version mismatch). The initial attach ignores the flag (any miss exits 1 with the
+/// message); only the reconnect loop acts on it.
+#[derive(Debug)]
+struct AttachError {
+    message: String,
+    retryable: bool,
+}
+
+impl AttachError {
+    /// No socket to connect to — the *no daemon (yet)* miss. Retryable (the reconnect
+    /// loop spins on it), and its message is the initial-attach start-a-daemon pointer.
+    fn unreachable(path: &Path) -> Self {
+        AttachError {
+            message: format!(
+                "no afkd daemon reachable at {} - start one with `afkd` (or its systemd unit)",
                 path.display()
-            );
-            return Ok(Outcome::Failure);
+            ),
+            retryable: true,
         }
-    };
+    }
+
+    /// A transport-level fault: the daemon is not up yet, so keep retrying.
+    fn retryable(message: impl Into<String>) -> Self {
+        AttachError {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    /// A permanent fault (incompatible proto / reject / malformed socket): tear the TUI
+    /// down and exit 1 — retrying cannot fix it.
+    fn fatal(message: impl Into<String>) -> Self {
+        AttachError {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+}
+
+/// Classify the handshake reply into the proto-recheck decision (ADR-0060 §3), pure and
+/// testable. A `Welcome` re-runs [`proto::check_proto`] (an incompatible integer is
+/// **fatal** — a self-updated daemon may have bumped it); an explicit `Reject` or an
+/// unexpected reply is fatal; a read fault (EOF / malformed / timeout mid-handshake) is
+/// **retryable** — the daemon is mid-restart, not incompatible.
+fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<(), AttachError> {
+    match reply {
+        Ok(Handshake::Welcome { proto, .. }) => {
+            proto::check_proto(proto).map_err(|err| AttachError::fatal(err.to_string()))
+        }
+        Ok(Handshake::Reject { message, .. }) => Err(AttachError::fatal(format!(
+            "daemon refused connection: {message}"
+        ))),
+        Ok(_) => Err(AttachError::fatal(
+            "unexpected handshake reply from the daemon",
+        )),
+        Err(err) => Err(AttachError::retryable(format!(
+            "cannot read the handshake reply: {err}"
+        ))),
+    }
+}
+
+/// Classify the seed-snapshot frame, pure and testable. A `Snapshot` yields its service
+/// vector; any other frame is **fatal** (a protocol breach); a read fault is
+/// **retryable** (the daemon dropped mid-attach).
+fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Vec<ServiceState>, AttachError> {
+    match reply {
+        Ok(Frame::Meta(Meta::Snapshot { services })) => Ok(services),
+        Ok(_) => Err(AttachError::fatal("daemon did not send an attach snapshot")),
+        Err(err) => Err(AttachError::retryable(format!(
+            "cannot read the attach snapshot: {err}"
+        ))),
+    }
+}
+
+/// Connect + handshake + seed-snapshot, with the handshake read-timeout applied then
+/// cleared for streaming — the pure-of-TTY attach used identically at startup and on
+/// every reconnect. Failures carry an [`AttachError`] whose `retryable` flag the
+/// reconnect loop reads (the initial attach just reports the message and exits 1).
+fn attach(path: &Path) -> Result<Attached, AttachError> {
+    let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(path))?;
     // A short read timeout for the handshake only — a stuck daemon must not hang the
-    // client before the TUI is up. Cleared below once streaming begins.
+    // client before the TUI is up (or block a reconnect indefinitely). Cleared below once
+    // streaming begins.
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-    let mut write_half = match stream.try_clone() {
-        Ok(write_half) => write_half,
-        Err(err) => {
-            eprintln!("afkd top: cannot use the daemon socket: {err}");
-            return Ok(Outcome::Failure);
-        }
-    };
+    let mut write_half = stream
+        .try_clone()
+        .map_err(|err| AttachError::fatal(format!("cannot use the daemon socket: {err}")))?;
     let mut reader = BufReader::new(stream);
 
-    // Handshake (still no TTY): open with a `Hello`, expect a `Welcome` at a matching
-    // version, then the seed `Snapshot`. Any skew / reject / malformed / EOF is a clear
-    // line and exit 1.
+    // Handshake: open with a `Hello`, expect a `Welcome` at a compatible version, then
+    // the seed `Snapshot`. A failed write is a lost connection (retryable).
     if let Err(err) = write_frame(
         &mut write_half,
         &Handshake::Hello {
@@ -106,39 +182,55 @@ pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
             password: None,
         },
     ) {
-        eprintln!("afkd top: cannot send the handshake: {err}");
-        return Ok(Outcome::Failure);
+        return Err(AttachError::retryable(format!(
+            "cannot send the handshake: {err}"
+        )));
     }
-    match read_frame::<Handshake>(&mut reader) {
-        Ok(Handshake::Welcome { proto, .. }) => {
-            if let Err(err) = proto::check_proto(proto) {
-                eprintln!("afkd top: {err}");
-                return Ok(Outcome::Failure);
-            }
-        }
-        Ok(Handshake::Reject { message, .. }) => {
-            eprintln!("afkd top: daemon refused connection: {message}");
-            return Ok(Outcome::Failure);
-        }
-        _ => {
-            eprintln!("afkd top: unexpected handshake reply from the daemon");
-            return Ok(Outcome::Failure);
-        }
-    }
-    let services = match read_frame::<Frame>(&mut reader) {
-        Ok(Frame::Meta(Meta::Snapshot { services })) => services,
-        _ => {
-            eprintln!("afkd top: daemon did not send an attach snapshot");
+    classify_handshake(read_frame::<Handshake>(&mut reader))?;
+    let services = classify_snapshot(read_frame::<Frame>(&mut reader))?;
+
+    // Streaming reads block from here on (an idle daemon is silent for long stretches).
+    let _ = reader.get_ref().set_read_timeout(None);
+    Ok(Attached {
+        reader,
+        write_half,
+        services,
+    })
+}
+
+/// Attach to the local daemon and drive the dashboard as a pure observer (ADR-0060
+/// §1), returning the exit intent.
+///
+/// The failure paths are deliberate (see the module docs): *no daemon at startup*
+/// prints a start-a-daemon pointer and exits **1** (a distinct state from a mid-session
+/// loss — "no daemon yet" ≠ "daemon went away"); an *incompatible daemon on re-attach*
+/// exits 1 with a clear line. A clean detach (`q`) or a survived daemon restart exits
+/// **0**. HOME-unset propagates through `socket_path`'s `?` (a
+/// [`DefaultConfigPathError`]) to `main`'s config banner (exit 1), like every other mode.
+pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
+    // coverage: Category-A effectful exclusion — this body needs a live daemon socket
+    // and a real raw-mode TTY (`Shell::enter`), so it is not hermetically testable. The
+    // liftable decision logic is in `top_command` / `dispatch_top_control`, the pure
+    // attach classifiers (`classify_handshake` / `classify_snapshot`), and the seed/
+    // conversion free fns (unit-tested); the `cli` e2e suite covers the attach and
+    // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`).
+    let path = socket_path()?;
+
+    // Initial attach — before any raw-mode entry, so a no-daemon refusal is plain stderr.
+    // The *initial* miss keeps ADR-0060 §1's start-a-daemon exit 1; only a mid-session
+    // loss reconnects (decision: "no daemon yet" is not the same state as "went away").
+    let first = match attach(&path) {
+        Ok(attached) => attached,
+        Err(err) => {
+            eprintln!("afkd top: {}", err.message);
             return Ok(Outcome::Failure);
         }
     };
-    // Streaming reads block from here on (an idle daemon is silent for long stretches).
-    let _ = reader.get_ref().set_read_timeout(None);
 
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1, mirroring `run_interactive`'s guard.
-    let mut model = seed_from_snapshot(&services, &path);
+    let mut model = seed_from_snapshot(&first.services, &path);
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
         Ok(shell) => shell,
         Err(_) => {
@@ -147,36 +239,152 @@ pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
         }
     };
 
-    // The reader thread owns the buffered reader (any bytes read past the snapshot carry
-    // over): decode each line to a `Frame` and forward it; skip a lone malformed line
-    // (best-effort, §3 skew rule); exit on EOF / read error, dropping its `Sender` so the
-    // drive loop sees `Disconnected`. Detached — it dies on process exit, like the
-    // daemon's per-connection threads.
-    let (frame_tx, frame_rx) = mpsc::channel::<Frame>();
-    thread::Builder::new()
-        .name("afkd-top-read".into())
-        .spawn(move || read_loop(reader, frame_tx))
-        .ok();
+    let session = run_session(&mut shell, &mut model, &path, first);
+    // Restore the terminal *before* any stderr — a fatal re-attach line must not land in
+    // raw mode.
+    drop(shell);
+    match session {
+        Session::Detached => Ok(Outcome::Success),
+        Session::Incompatible(message) => {
+            eprintln!("afkd top: {message}");
+            Ok(Outcome::Failure)
+        }
+    }
+}
 
+/// How a whole `afkd top` session ended, once the shell is torn down: a clean detach or
+/// survived-restart-then-quit (`Detached`, exit 0), or an incompatible daemon met on a
+/// re-attach (`Incompatible`, exit 1 after the message is printed post-teardown).
+enum Session {
+    Detached,
+    Incompatible(String),
+}
+
+/// The outer session loop: drive the dashboard against `first`, and on a **mid-session**
+/// disconnect hold the TUI and wait for the daemon to return, reseeding from each fresh
+/// attach. Ends only when the operator quits (`Detached`) or a re-attach meets an
+/// incompatible daemon (`Incompatible`).
+///
+/// The log-fold channel is minted **once** and reused across reconnects (the sink
+/// factory and receiver outlive each attach); each attach gets a fresh reader thread and
+/// wire writer over its own socket.
+fn run_session(
+    shell: &mut Shell,
+    model: &mut DashboardModel,
+    path: &Path,
+    first: Attached,
+) -> Session {
     // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` sanitizes,
     // stamps, and physical-line-splits each `log` frame's text exactly as the in-process
     // capture does, and the shell drains `log_rx` into the model's per-service `LogRing`.
     let (log_sink_for, log_rx) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
+    let mut conn = first;
+    loop {
+        // The reader thread owns this connection's buffered reader (any bytes read past
+        // the snapshot carry over): decode each line to a `Frame` and forward it; skip a
+        // lone malformed line (§3 skew rule); exit on EOF / read error, dropping its
+        // `Sender` so the drive loop sees `Disconnected`. Detached — it dies on process
+        // exit (or when its socket is dropped), like the daemon's per-connection threads.
+        let Attached {
+            reader,
+            mut write_half,
+            ..
+        } = conn;
+        let (frame_tx, frame_rx) = mpsc::channel::<Frame>();
+        thread::Builder::new()
+            .name("afkd-top-read".into())
+            .spawn(move || read_loop(reader, frame_tx))
+            .ok();
 
-    // The wire writer: each operator command is framed and written on the write half; a
-    // broken write ends the loop (`Step::Stop`).
-    let mut writer = move |command: &proto::Command| {
-        write_frame(&mut write_half, &Frame::Command(command.clone()))
-    };
+        // The wire writer: each operator command is framed and written on the write half;
+        // a broken write ends the drive loop as a *lost connection* (`Step::Lost`).
+        let mut writer = move |command: &proto::Command| {
+            write_frame(&mut write_half, &Frame::Command(command.clone()))
+        };
 
-    Ok(drive_top(
-        &mut shell,
-        &mut model,
-        &frame_rx,
-        &log_rx,
-        log_sink_for,
-        &mut writer,
-    ))
+        match drive_top(shell, model, &frame_rx, &log_rx, &log_sink_for, &mut writer) {
+            // A clean detach (`q`) — the operator is done watching.
+            Ended::Quit => return Session::Detached,
+            // The daemon went away mid-session: hold the TUI and wait for it to return.
+            Ended::Disconnected => match await_reconnect(shell, model, path) {
+                Reconnect::Quit => return Session::Detached,
+                Reconnect::Fatal(message) => return Session::Incompatible(message),
+                Reconnect::Attached(attached) => {
+                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop.
+                    *model = seed_from_snapshot(&attached.services, path);
+                    conn = attached;
+                }
+            },
+        }
+    }
+}
+
+/// The outcome of an `await_reconnect` wait: the operator quit while detached (`Quit`),
+/// the daemon came back but is incompatible (`Fatal`, tears the session down), or a
+/// fresh attach succeeded (`Attached`).
+enum Reconnect {
+    Quit,
+    Fatal(String),
+    Attached(Attached),
+}
+
+/// Hold the TUI while the daemon is away and re-probe the endpoint until it returns
+/// (decision: retry forever at a fixed cadence). Posts the pinned disconnected banner
+/// (last-known cards stay on screen behind it), then loops on the shell tick: it draws
+/// on the heartbeat, honours `q`/`Ctrl-C` (there is nothing to drain, so it is a clean
+/// detach), swallows every other key (no daemon to serve), and every
+/// [`RECONNECT_INTERVAL`] calls [`attach`]. A retryable miss keeps spinning; a fatal one
+/// (incompatible / reject) ends the session; a success returns the fresh attach.
+fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, path: &Path) -> Reconnect {
+    // coverage: Category-A effectful exclusion — the wait scaffold needs a real shell and
+    // a live socket to re-probe; the retryable/fatal decision it acts on is
+    // `classify_handshake` / `classify_snapshot` (unit-tested), and the reconnect is
+    // driven end-to-end by the `cli` e2e (a restarted headless daemon).
+    model.wake();
+    model.pin_flash(DISCONNECTED_BANNER);
+    let _ = shell.draw(model, Instant::now());
+    // First re-probe after one full interval — the daemon just left; nothing to gain from
+    // an immediate retry into a dead socket.
+    let mut last_attempt = Instant::now();
+    loop {
+        let now = Instant::now();
+        if shell.heartbeat_due(now) {
+            let _ = shell.draw(model, now);
+        }
+        let polled = shell
+            .poll_control(
+                TICK,
+                model.is_confirming_force(),
+                model.is_help_open(),
+                model.is_filter_typing(),
+                model.is_log_view(),
+                model.is_info_view(),
+                model.is_quitting(),
+                model.is_dormant(),
+            )
+            .map_err(|_| ());
+        // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
+        // swallowed — there is no daemon to serve while detached.
+        if matches!(polled, Ok(Control::Quit) | Err(())) {
+            return Reconnect::Quit;
+        }
+        if now.saturating_duration_since(last_attempt) >= RECONNECT_INTERVAL {
+            last_attempt = Instant::now();
+            match attach(path) {
+                Ok(attached) => return Reconnect::Attached(attached),
+                Err(err) if !err.retryable => return Reconnect::Fatal(err.message),
+                Err(_) => {} // the daemon is not up yet — keep spinning
+            }
+        }
+    }
+}
+
+/// How one drive-loop attach ended: a clean detach (`q` / a terminal read error) or a
+/// lost connection (the reader thread's `Sender` dropped, or a broken write) — the
+/// latter routes into [`await_reconnect`], not an exit.
+enum Ended {
+    Quit,
+    Disconnected,
 }
 
 /// The client drive loop: fold the wire event + log stream into the model, paint on
@@ -184,17 +392,19 @@ pub fn run_top() -> Result<Outcome, DefaultConfigPathError> {
 /// `interactive::drive_shell`, minus the supervisor/interrupt/reload machinery a pure
 /// client has no counterpart for.
 ///
-/// It ends — always exit 0 — on a clean detach (`q`, an abort key mapping to
-/// `Step::Stop`, or a terminal read error) or a daemon disconnect (the reader thread's
-/// `Sender` dropped): a watched daemon going away is not the client's failure.
+/// It returns [`Ended::Quit`] on a clean detach (`q`, an abort key mapping to
+/// `Step::Stop`, or a terminal read error) and [`Ended::Disconnected`] on a lost
+/// connection (the reader thread's `Sender` dropped, or a broken write mapping to
+/// `Step::Lost`) — a watched daemon going away is not the client's failure, so the caller
+/// reconnects rather than exits.
 fn drive_top<F>(
     shell: &mut Shell,
     model: &mut DashboardModel,
     frames: &Receiver<Frame>,
     log_lines: &Receiver<LogLine>,
-    log_sink_for: F,
+    log_sink_for: &F,
     writer: &mut dyn FnMut(&proto::Command) -> io::Result<()>,
-) -> Outcome
+) -> Ended
 where
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
@@ -207,14 +417,14 @@ where
     loop {
         // Fold every pending wire frame into the model (an event → the shared reducer, a
         // log → the reused sink, a meta-error → a flash). A frame is visible change, so it
-        // paints this iteration; a disconnected reader ends the loop (decision 5).
+        // paints this iteration; a disconnected reader ends the loop into a reconnect.
         let mut folded_frame = false;
         let mut disconnected = false;
         loop {
             match frames.try_recv() {
                 Ok(frame) => {
                     folded_frame = true;
-                    apply_frame(frame, model, &log_sink_for, &mut sinks);
+                    apply_frame(frame, model, log_sink_for, &mut sinks);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -231,7 +441,7 @@ where
             model.apply_log(line);
         }
         if disconnected {
-            return Outcome::Success;
+            return Ended::Disconnected;
         }
 
         let now = Instant::now();
@@ -260,8 +470,12 @@ where
             .map_err(|_| ());
         let is_key = matches!(polled, Ok(ref c) if *c != Control::Continue);
         let d = dispatch_top_control(polled, model, writer, now);
-        if d.step == Step::Stop {
-            return Outcome::Success;
+        match d.step {
+            // A clean detach (`q` / a terminal read error).
+            Step::Stop => return Ended::Quit,
+            // A broken write is a lost connection, not a quit — reconnect.
+            Step::Lost => return Ended::Disconnected,
+            Step::Continue => {}
         }
         if is_key {
             last_input = now;
@@ -327,8 +541,10 @@ fn read_loop(mut reader: BufReader<UnixStream>, frames: mpsc::Sender<Frame>) {
 enum Step {
     /// Keep driving the shell.
     Continue,
-    /// Detach and exit (a `q`, an abort key, a broken write, or a terminal read error).
+    /// Detach and exit cleanly (a `q`, an abort key, or a terminal read error).
     Stop,
+    /// The connection is lost (a broken write): hold the TUI and reconnect, don't exit.
+    Lost,
 }
 
 /// The result of dispatching one polled control: the loop [`Step`] and whether the
@@ -393,8 +609,8 @@ fn top_command(
 /// The effectful half of the dispatch: apply one polled control's model/wire effect and
 /// return the loop [`Step`] + redraw. `Quit` (and a terminal read error) detach; a pure
 /// selection/filter `Intent` mutates the model; the five operator keys route through
-/// [`top_command`], write the wire command (a broken write detaches), and fold the
-/// optimistic edge; everything else is a no-op.
+/// [`top_command`], write the wire command (a broken write signals a lost connection),
+/// and fold the optimistic edge; everything else is a no-op.
 fn dispatch_top_control(
     ctl: Result<Control, ()>,
     model: &mut DashboardModel,
@@ -432,9 +648,11 @@ fn dispatch_top_control(
             | Control::Reload),
         ) => match top_command(control, model) {
             Some((command, edge)) => {
+                // A broken write is a *lost connection* (the daemon went away), not a
+                // quit: signal `Lost` so the loop reconnects rather than exiting.
                 if writer(&command).is_err() {
                     return Dispatched {
-                        step: Step::Stop,
+                        step: Step::Lost,
                         redraw: false,
                     };
                 }
@@ -947,9 +1165,10 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_broken_write_stops_the_loop() {
-        // A broken socket write ends the drive loop (`Step::Stop`) so the terminal is
-        // restored rather than spinning on a dead socket.
+    fn dispatch_broken_write_signals_a_lost_connection() {
+        // A broken socket write is a *lost connection*, not a quit: it yields `Step::Lost`
+        // so the session reconnects (holds the TUI, waits for the daemon) rather than
+        // exiting — the mirror of `dispatch_quit_stops_the_loop`, which stays `Step::Stop`.
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut writer =
             |_: &proto::Command| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
@@ -959,6 +1178,71 @@ mod tests {
             &mut writer,
             Instant::now(),
         );
-        assert_eq!(d.step, Step::Stop);
+        assert_eq!(d.step, Step::Lost);
+    }
+
+    #[test]
+    fn classify_handshake_rechecks_proto_and_classifies() {
+        // A `Welcome` at the current proto attaches; a skewed one is *fatal* (retrying
+        // cannot fix a version mismatch — the ADR-0060 §3 re-check on re-attach).
+        assert!(classify_handshake(Ok(Handshake::Welcome {
+            proto: PROTO_VERSION,
+            daemon: "afkd".into(),
+            auth: proto::Auth::None,
+        }))
+        .is_ok());
+        let skew = classify_handshake(Ok(Handshake::Welcome {
+            proto: PROTO_VERSION + 9,
+            daemon: "afkd".into(),
+            auth: proto::Auth::None,
+        }))
+        .expect_err("an incompatible proto is rejected");
+        assert!(!skew.retryable, "a proto skew is fatal, not retryable");
+
+        // An explicit reject is fatal and names the refusal.
+        let reject = classify_handshake(Ok(Handshake::Reject {
+            proto: PROTO_VERSION,
+            message: "auth required".into(),
+        }))
+        .expect_err("a reject is rejected");
+        assert!(!reject.retryable);
+        assert!(
+            reject.message.contains("refused"),
+            "the reject message points at the refusal: {}",
+            reject.message
+        );
+
+        // A read fault mid-handshake is *retryable* — the daemon is simply mid-restart.
+        let eof = classify_handshake(Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "daemon closed the connection during the handshake",
+        )))
+        .expect_err("an EOF is an error");
+        assert!(eof.retryable, "a mid-handshake EOF is retryable");
+    }
+
+    #[test]
+    fn classify_snapshot_accepts_snapshot_and_rejects_others() {
+        let services = vec![ServiceState {
+            name: "svc".into(),
+            state: "armed".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            confined: false,
+        }];
+        let ok = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+            services: services.clone(),
+        })))
+        .expect("a snapshot yields its services");
+        assert_eq!(ok, services);
+
+        // A non-snapshot frame is a protocol breach (fatal).
+        let wrong = classify_snapshot(Ok(Frame::Unknown)).expect_err("a non-snapshot is rejected");
+        assert!(!wrong.retryable);
+
+        // A read fault is retryable (the daemon dropped mid-attach).
+        let dropped = classify_snapshot(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")))
+            .expect_err("an EOF is an error");
+        assert!(dropped.retryable);
     }
 }
