@@ -16,7 +16,6 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
@@ -130,12 +129,11 @@ fn default_conf_in(home: &TempDir) -> String {
 #[test]
 fn help_word_is_treated_as_a_config_path() {
     // ADR-0029: `help` is not a reserved word — only `-h`/`--help` ask for help, so
-    // a bare `help` is the implicit run's config PATH. With `-i` (running requires it)
-    // the run bootstraps, then faults on the missing `help` file (exit 1) — NOT a
-    // usage refusal (exit 2). The missing file is a *finding* on the aligned card now
-    // (`main config not found`), matching `validate`.
+    // a bare `help` is the implicit run's config PATH. The run bootstraps, then faults
+    // on the missing `help` file (exit 1) — NOT a usage refusal (exit 2). The missing
+    // file is a *finding* on the aligned card now (`main config not found`), matching
+    // `validate`. The fault fires before the run backend, so this needs no `-i`.
     cmd_with_home(&empty_home())
-        .arg("-i")
         .arg("help")
         .assert()
         .code(1)
@@ -421,13 +419,12 @@ fn run_alias_with_path_headless_deprecates_and_refuses_no_service() {
 
 #[test]
 fn no_args_loads_and_faults_on_a_broken_default() {
-    // `afkd -i` LOADS the default config, so a malformed default faults through the
-    // aligned findings card (exit 1) — proving the gate lets `-i` reach the load path.
-    // The fault fires before the TUI, so no PTY is needed. (`gibberish } {` is a lone
+    // `afkd` LOADS the default config, so a malformed default faults through the
+    // aligned findings card (exit 1) — proving the run path reaches load. The fault
+    // fires before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a lone
     // top-level desync the strict `load` rejects even though the collecting `validate`
     // pass recovers from it — `render::config_fault` renders it on the same card.)
     cmd_with_home(&home_with_config("gibberish } {"))
-        .arg("-i")
         .assert()
         .code(1)
         .stderr(predicate::str::contains("✗"))
@@ -440,7 +437,6 @@ fn no_args_loads_and_faults_on_a_broken_default() {
 #[test]
 fn no_args_with_no_home_anchor_fails_home_unset() {
     cmd_in(&empty_dir())
-        .arg("-i")
         .assert()
         .code(1)
         .stderr(predicate::str::contains("Could not load configuration:"))
@@ -450,13 +446,11 @@ fn no_args_with_no_home_anchor_fails_home_unset() {
 
 #[test]
 fn unknown_word_runs_as_a_config_path() {
-    // ADR-0029 (feedback §3): an unknown bare word is a positional PATH for the run. With
-    // `-i` the run bootstraps, then faults on the missing `./frobnicate` file (exit 1),
-    // NOT exit 2. The missing file is a *finding* on the aligned card (`main config not
-    // found`). Unknown *switches* still refuse — see
-    // `unrecognized_switch_refuses_and_exits_usage`.
+    // ADR-0029 (feedback §3): an unknown bare word is a positional PATH for the run. The
+    // run bootstraps, then faults on the missing `./frobnicate` file (exit 1), NOT exit 2.
+    // The missing file is a *finding* on the aligned card (`main config not found`).
+    // Unknown *switches* still refuse — see `unrecognized_switch_refuses_and_exits_usage`.
     cmd_with_home(&empty_home())
-        .arg("-i")
         .arg("frobnicate")
         .assert()
         .code(1)
@@ -476,15 +470,14 @@ fn unrecognized_switch_refuses_and_exits_usage() {
 
 #[test]
 fn bare_path_runs_that_config() {
-    // `afkd -i <path>` runs THAT file. A service-less file short-circuits to the
+    // `afkd <path>` runs THAT file. A service-less file short-circuits to the
     // no-service refusal (exit 1) — proving the positional reached `load` of that file,
-    // before any TUI. HOME is pinned at the dir so the mandatory bootstrap is
+    // before any run backend. HOME is pinned at the dir so the mandatory bootstrap is
     // deterministic.
     let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -1273,47 +1266,27 @@ fn no_color_suppresses_colour_on_a_tty_stderr() {
 
 // --- run mode: supervised run + shutdown -----------------------------------
 //
-// Running requires `-i` now (the headless streaming mode is gone), so these drive
-// the interactive TUI: `afkd -i` blocks in the supervisor until the user quits. The
-// dashboard reads key events from stdin when stdin is a TTY, so the harness spawns
-// on a pseudo-terminal ([`spawn_run_i`]) — the slave is the child's stdin only, and
-// keystrokes written to the master drive the quit: a first `q` drains gracefully
-// (exit 0), and `q`,`q`,`y` forces a quit (exit 130). Children spawned in their own
-// process groups are killed on the forced path. Timings are generous to stay robust
-// on a loaded machine.
+// A bare `afkd` (no `-i`) blocks in the headless supervisor until a signal drains it:
+// a first SIGINT/SIGTERM drains gracefully (exit 0), and a second SIGINT forces the
+// quit (`kill_all` on the child process groups, exit 130). The harness spawns via
+// [`spawn_bare`] and drives shutdown with [`kill_with`], synchronizing on on-disk
+// markers ([`wait_path`]) rather than fixed sleeps. Timings are generous to stay
+// robust on a loaded machine. (The interactive `q`/`q`,`q`,`y` quit keys are the TUI's
+// front-end for the same supervisor contract; they die with the `-i` flag.)
 
 /// The path to the freshly built `afkd` binary.
 fn bin_path() -> std::path::PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 
-/// The read/write **master** of a pseudo-terminal whose slave is the spawned child's
-/// stdin. Writing to it delivers keystrokes to the TUI exactly as a terminal would.
+/// The **master** of a pseudo-terminal whose slave is handed to a spawned child as a
+/// tty-shaped fd (e.g. its stderr, so colour auto-detection sees a terminal). Reading it
+/// drains whatever the child wrote to its slave.
 struct PtyMaster {
     fd: OwnedFd,
 }
 
 impl PtyMaster {
-    /// Write keystrokes to the terminal master — e.g. `b"q"` to begin a graceful quit.
-    fn write_all(&self, bytes: &[u8]) {
-        let mut written = 0;
-        while written < bytes.len() {
-            let n = unsafe {
-                libc::write(
-                    self.fd.as_raw_fd(),
-                    bytes[written..].as_ptr() as *const libc::c_void,
-                    bytes.len() - written,
-                )
-            };
-            assert!(
-                n > 0,
-                "write to pty master failed: {}",
-                std::io::Error::last_os_error()
-            );
-            written += n as usize;
-        }
-    }
-
     /// Drain the master to end-of-stream and return the bytes the child wrote to its
     /// slave. Once the last slave fd is closed a Linux master read yields the buffered
     /// bytes and *then* fails with `EIO` rather than returning `0`, so both spell
@@ -1346,106 +1319,6 @@ impl PtyMaster {
     }
 }
 
-/// Spawn `afkd -i` with `HOME`/CWD at `home` on a **pseudo-terminal**. The child owns
-/// its PTY slave as a **controlling terminal with a known non-zero size**: the slave is
-/// opened with a real 40×100 window, and a `pre_exec` hook runs `setsid` then
-/// `TIOCSCTTY` on the slave so the fresh session claims it. That is what lets
-/// crossterm's `size()` / `/dev/tty` path resolve on a runner with no ambient
-/// controlling tty and no `$TERM` — so `Shell::enter` succeeds and the supervisor is
-/// built, exactly as in a real `afkd -i` session. The slave is the child's stdin only;
-/// stdout/stderr stay ordinary pipes, so the TUI's alternate-screen paint lands on a
-/// drained pipe and never back-pressures. Returns the child and the master to drive
-/// keystrokes.
-fn spawn_run_i(home: &TempDir) -> (std::process::Child, PtyMaster) {
-    let mut master_fd: libc::c_int = -1;
-    let mut slave_fd: libc::c_int = -1;
-    // A real, fixed window (40×100) rather than a null winsize, so the dashboard has a
-    // non-zero area to lay out and crossterm's size() path reads back a usable geometry.
-    let winsize = libc::winsize {
-        ws_row: 40,
-        ws_col: 100,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let rc = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            &winsize,
-        )
-    };
-    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
-    // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
-    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
-    // The raw slave fd, captured before `slave` is moved into `Stdio`; the child
-    // (post-fork) still sees this fd number and makes it its controlling terminal.
-    let slave_raw = slave.as_raw_fd();
-    let mut cmd = StdCommand::new(bin_path());
-    cmd.current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .arg("-i")
-        .stdin(Stdio::from(slave))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: the closure runs post-`fork`, pre-`exec`, and calls only async-signal-safe
-    // libc functions (`setsid`, `ioctl`) with no allocation. `setsid` starts a fresh
-    // session with no controlling terminal (a `Command` child is never a group leader),
-    // then `TIOCSCTTY` claims the unowned PTY slave as this session's controlling
-    // terminal — so crossterm can open `/dev/tty` with no ambient tty or `$TERM`.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::ioctl(slave_raw, libc::TIOCSCTTY, 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn().expect("spawn afkd -i");
-    (child, PtyMaster { fd: master })
-}
-
-/// Poll for `path` to exist, up to `budget`. Returns whether it appeared — an
-/// observable "the work behind this marker has happened" signal, so the test never
-/// races on a fixed sleep.
-fn wait_for_file(path: &std::path::Path, budget: Duration) -> bool {
-    let deadline = std::time::Instant::now() + budget;
-    while std::time::Instant::now() < deadline {
-        if path.exists() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    path.exists()
-}
-
-/// Wait for `child` to exit within `budget`, collecting its output; if it does not,
-/// SIGKILL it and panic — so a wedged drain fails the test loudly instead of hanging
-/// the whole binary (the `common::wait_or_kill` idiom, inlined for `cli.rs`).
-fn wait_or_kill(child: std::process::Child, budget: Duration) -> std::process::Output {
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(budget) {
-        Ok(res) => res.expect("collect child output"),
-        Err(_) => {
-            let _ = StdCommand::new("kill")
-                .arg("-9")
-                .arg(pid.to_string())
-                .status();
-            panic!("afkd -i (pid {pid}) did not exit within {budget:?}");
-        }
-    }
-}
-
 /// Whether a process by pid is still alive (`kill -0` succeeds). A reaped/dead pid
 /// returns false; used to prove no orphan child survives a forced quit.
 fn pid_alive(pid: i32) -> bool {
@@ -1460,50 +1333,34 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 #[test]
-fn run_supervises_then_drains_gracefully_on_quit() {
-    // `afkd -i` attaches the dashboard and supervises; a single `q` drains gracefully to
-    // exit 0. (The former headless `[name]`-prefixed service-plan stdout and the
-    // "stopping after current work" stderr notice are gone with the headless mode; this
-    // now asserts only the graceful-drain exit contract, which the e2e suites cover with
-    // on-disk effects.)
-    let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
-    );
-    let (child, pty) = spawn_run_i(&home);
-
-    // Let the dashboard enter and begin supervising, then quit.
-    std::thread::sleep(Duration::from_millis(700));
-    pty.write_all(b"q");
-
-    let out = wait_or_kill(child, Duration::from_secs(10));
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "graceful drain exits 0; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
 fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
     // The config-deprecation warning must reach the normal
-    // load path, not just `validate`. Invoke the implicit run form (`afkd -i`, no
+    // load path, not just `validate`. Invoke the implicit run form (bare `afkd`, no
     // `run` verb) so no `run`-alias deprecation notice is printed (ADR-0029) — and
     // assert the SPECIFIC config-warning text (naming `on_trigger`/`run` in the
     // reworded `deprecated key … → use …` form), which discriminates it from the
-    // alias notice even if both were present. A short-lived interval
-    // service using the deprecated `on_trigger` alias, quit once, drains gracefully
-    // (exit 0). The warning is emitted by `load` (before the TUI enters), so it reaches
-    // the piped stderr regardless of the alternate screen.
+    // alias notice even if both were present. A short-lived interval service using the
+    // deprecated `on_trigger` alias supervises headlessly; a SIGINT drains it
+    // gracefully (exit 0). The warning is emitted by `load` (before the supervisor
+    // arms), so it reaches the piped stderr.
     let home = home_with_config(
         r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
     );
-    let (child, pty) = spawn_run_i(&home);
+    let child = spawn_bare(&home, &[]);
 
-    std::thread::sleep(Duration::from_millis(700));
-    pty.write_all(b"q");
+    // The warning is printed by `load`, before the supervisor installs signal handlers;
+    // sync on the status snapshot (written only after they install, ADR-0059) so the
+    // SIGINT drains rather than killing by default disposition.
+    assert!(
+        wait_path(
+            &home.path().join(".afkd").join("afkd.status.json"),
+            Duration::from_secs(10),
+        ),
+        "the supervisor armed before the stop"
+    );
+    kill_with(&child, libc::SIGINT);
 
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    let out = reap(child, Duration::from_secs(10));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         out.status.code(),
@@ -1521,22 +1378,29 @@ fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
 #[test]
 fn second_interrupt_forces_exit_130() {
     // A long in-flight command so the graceful drain cannot finish before the forced
-    // quit lands — forcing the kill-all + exit-130 path.
+    // quit lands — forcing the kill-all + exit-130 path. The fire touches a marker just
+    // before it blocks on the sleep, so the first SIGINT is only sent once a fire is
+    // genuinely in flight (and the supervisor's signal handlers are installed).
     let home = home_with_config(
-        r#"service slow { trigger interval { every 1s } on_trigger { run_cmd "sleep 30" } }"#,
+        r#"service slow { trigger interval { every 1s } on_trigger { run_cmd "touch inflight.marker; sleep 30" } }"#,
     );
-    let (child, pty) = spawn_run_i(&home);
+    let child = spawn_bare(&home, &[]);
 
-    // Wait until the first run (sleep 30) is in flight, then drive the forced-quit
-    // sequence: `q` begins the drain (blocks on the sleep), the beat lets it settle,
-    // then `q` raises the force-confirm modal and `y` confirms → kill_all + exit 130.
-    std::thread::sleep(Duration::from_millis(1600));
-    pty.write_all(b"q");
+    // Wait until the first run is in flight (blocked in the sleep), then drive the forced
+    // quit: the first SIGINT begins the drain (blocks on the sleep), a beat lets it
+    // settle, the second SIGINT forces → kill_all + exit 130.
+    assert!(
+        wait_path(
+            &home.path().join("inflight.marker"),
+            Duration::from_secs(10)
+        ),
+        "the first fire never started"
+    );
+    kill_with(&child, libc::SIGINT);
     std::thread::sleep(Duration::from_millis(500));
-    pty.write_all(b"q");
-    pty.write_all(b"y");
+    kill_with(&child, libc::SIGINT);
 
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    let out = reap(child, Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
         Some(130),
@@ -1548,8 +1412,8 @@ fn second_interrupt_forces_exit_130() {
 #[test]
 fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
     // A guarded `on_trigger` marks "started", then sleeps (so the fire is genuinely in
-    // flight when the quit lands), then marks "finished"; `cleanup` marks "torn". We
-    // wait for "started", quit ONCE (`q`), and assert exit 0 with BOTH the finished
+    // flight when the stop lands), then marks "finished"; `cleanup` marks "torn". We
+    // wait for "started", send ONE SIGINT, and assert exit 0 with BOTH the finished
     // and torn markers present — the drain finished the fire AND ran cleanup.
     let home = home_with_config(
         r#"
@@ -1566,16 +1430,16 @@ fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
         }
         "#,
     );
-    let (child, pty) = spawn_run_i(&home);
+    let child = spawn_bare(&home, &[]);
 
     // Wait until a fire is genuinely in flight (started, now in its sleep).
     assert!(
-        wait_for_file(&home.path().join("started.marker"), Duration::from_secs(10)),
+        wait_path(&home.path().join("started.marker"), Duration::from_secs(10)),
         "the first fire never started"
     );
-    pty.write_all(b"q"); // one graceful quit, while busy
+    kill_with(&child, libc::SIGINT); // one graceful drain, while busy
 
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    let out = reap(child, Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1595,9 +1459,9 @@ fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
 #[test]
 fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // Reaping children on a forced quit: the mechanism is a process-group SIGKILL via
-    // `kill_all` on the FORCED (`q`,`q`,`y`) path — each `run_cmd` runs in its own group
-    // (ShellCommandRunner), so the forced quit reaps the in-flight child and no orphan
-    // survives. A guarded fire records the shell's own pid (the group leader) then
+    // `kill_all` on the FORCED (second-SIGINT) path — each `run_cmd` runs in its own
+    // group (ShellCommandRunner), so the forced quit reaps the in-flight child and no
+    // orphan survives. A guarded fire records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
         r#"
@@ -1612,12 +1476,12 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
         }
         "#,
     );
-    let (child, pty) = spawn_run_i(&home);
+    let child = spawn_bare(&home, &[]);
 
     // Wait until the child has recorded its pid (it is now in the `exec sleep`).
     let pidfile = home.path().join("child.pid");
     assert!(
-        wait_for_file(&pidfile, Duration::from_secs(10)),
+        wait_path(&pidfile, Duration::from_secs(10)),
         "the child never recorded its pid"
     );
     let child_pid: i32 = std::fs::read_to_string(&pidfile)
@@ -1630,15 +1494,13 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
         "the child should be alive before quit"
     );
 
-    // First `q` → graceful drain begins (waits on the child, which ignores the stop).
-    // Second `q` raises the force-confirm modal; `y` confirms → kill_all SIGKILLs the
-    // child's process group (the exit-130 path).
-    pty.write_all(b"q");
+    // First SIGINT → graceful drain begins (waits on the child, which ignores the stop).
+    // Second SIGINT forces → kill_all SIGKILLs the child's process group (exit-130 path).
+    kill_with(&child, libc::SIGINT);
     std::thread::sleep(Duration::from_millis(300));
-    pty.write_all(b"q");
-    pty.write_all(b"y");
+    kill_with(&child, libc::SIGINT);
 
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    let out = reap(child, Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
         Some(130),
@@ -1658,10 +1520,9 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
 
 #[test]
 fn run_with_no_service_refuses_and_fails() {
-    // `afkd -i` on a service-less config short-circuits to the no-service refusal
-    // (exit 1) before the TUI is entered — no PTY needed.
+    // `afkd` on a service-less config short-circuits to the no-service refusal
+    // (exit 1) before any run backend — no PTY needed.
     cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
-        .arg("-i")
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
@@ -1671,7 +1532,7 @@ fn run_with_no_service_refuses_and_fails() {
 
 #[test]
 fn run_with_an_explicit_path_loads_that_file() {
-    // ADR-0018: `afkd -i PATH` loads the named file (not the default afkd.conf).
+    // ADR-0018: `afkd PATH` loads the named file (not the default afkd.conf).
     // A service-less config there short-circuits to the no-service refusal (exit
     // 1) BEFORE the supervisor would ever block — proving the positional reached
     // `load` and ran THAT file (an empty dir would instead read-error).
@@ -1682,7 +1543,6 @@ fn run_with_an_explicit_path_loads_that_file() {
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .arg("other.conf")
         .assert()
         .code(1)
@@ -1693,7 +1553,7 @@ fn run_with_an_explicit_path_loads_that_file() {
 
 #[test]
 fn run_with_an_explicit_missing_path_reports_read_error() {
-    // ADR-0018: `afkd -i PATH` for a file that does not exist surfaces the missing file
+    // ADR-0018: `afkd PATH` for a file that does not exist surfaces the missing file
     // as a *finding* on the aligned card (exit 1), the same `main config not found` the
     // default path does — naming the explicit file, proving the positional is what was
     // opened.
@@ -1704,7 +1564,6 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
     cmd_in(&dir)
         .env("HOME", dir.path())
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .arg("nope.conf")
         .assert()
         .code(1)
@@ -1715,13 +1574,13 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
 
 #[test]
 fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
-    // ADR-0020 §3/§4, ADR-0062 §3: `afkd -i` against a temp `$HOME` with no
+    // ADR-0020 §3/§4, ADR-0062 §3: a bare `afkd` against a temp `$HOME` with no
     // pre-existing `~/.afkd` seeds the embedded config template and reconciles the
-    // bundled skill into the SYSTEM tier BEFORE loading (and before the TUI is ever
-    // entered). We pin HOME at a fresh temp dir (never the developer's real `$HOME`)
+    // bundled skill into the SYSTEM tier BEFORE loading (and before the supervisor
+    // arms). We pin HOME at a fresh temp dir (never the developer's real `$HOME`)
     // and give no `[PATH]`, so the run bootstraps, then loads the just-seeded default
     // config. We spawn it, wait for the files to appear, then kill it (deterministic;
-    // the seeding precedes any TUI/raw-mode attach).
+    // the seeding precedes any load or supervise).
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
     let skill = home
@@ -1739,14 +1598,13 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
         .current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn afkd -i");
+        .expect("spawn afkd");
 
     // Poll for the seeded files (the bootstrap runs at the very top of the run, before
-    // any config load or TUI attach).
+    // any config load or supervise).
     let mut seeded = false;
     for _ in 0..50 {
         if conf.is_file() && helper.is_file() {
@@ -1778,10 +1636,10 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_bundled_skill() {
 #[test]
 fn run_bootstraps_the_afkd_home_with_home_removed() {
     // ADR-0020 §9: the `$HOME`-less escape hatch — the case that used to WRONGLY exit
-    // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, `afkd -i`
+    // 1. With `$HOME` REMOVED but `$AFKD_HOME` set at a fresh temp dir, a bare `afkd`
     // (no `[PATH]`) bootstraps `<AFKD_HOME>/.afkd/...` then loads the seeded
     // default. We spawn, poll for the seeded files, then kill it (the seeding precedes
-    // any TUI attach). Output is nulled; we assert only on the on-disk seed. The
+    // any supervise). Output is nulled; we assert only on the on-disk seed. The
     // bundled skill is reconciled into the SYSTEM tier (ADR-0062 §3).
     let home = empty_home();
     let conf = home.path().join(".afkd").join("afkd.conf");
@@ -1798,11 +1656,10 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
         .current_dir(home.path())
         .env("AFKD_HOME", home.path())
         .env_remove("HOME")
-        .arg("-i")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn afkd -i");
+        .expect("spawn afkd");
 
     let mut seeded = false;
     for _ in 0..50 {
@@ -1866,7 +1723,6 @@ fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
         std::fs::write(conf_dir.join(name), content).expect("write seed file");
     }
     cmd_with_home(&home)
-        .arg("-i")
         .assert()
         .code(1)
         .stderr(predicate::str::contains("✗"))
@@ -1877,7 +1733,7 @@ fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
 #[test]
 fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
     // ADR-0020 §3: the run (and ONLY the run) seeds `~/.afkd/afkd.conf` BEFORE
-    // loading, so a no-`[PATH]` `afkd -i` on a never-run home no longer read-errors the
+    // loading, so a no-`[PATH]` bare `afkd` on a never-run home no longer read-errors the
     // way `validate`/`doctor` still do (they are read-only and do not bootstrap — see
     // the `*_with_missing_config_reports_read_error` tests). It bootstraps the default
     // and proceeds toward the run; the seeding is asserted on disk in
@@ -1889,11 +1745,10 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
         .current_dir(home.path())
         .env("HOME", home.path())
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn afkd -i");
+        .expect("spawn afkd");
 
     // Give the bootstrap time to seed the default config (top of the run).
     let conf = home.path().join(".afkd").join("afkd.conf");
@@ -1920,7 +1775,6 @@ fn run_with_a_typoed_property_suggests_a_correction() {
     cmd_with_home(&home_with_config(
         r#"service s { trigger interval { } work_dr "/x" }"#,
     ))
-    .arg("-i")
     .assert()
     .code(1)
     .stderr(predicate::str::contains(
@@ -1933,7 +1787,6 @@ fn run_with_a_typoed_property_suggests_a_correction() {
 #[test]
 fn a_run_config_fault_has_no_blanket_fix_boilerplate() {
     cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
-        .arg("-i")
         .assert()
         .code(1)
         .stderr(predicate::str::contains("unclosed block"))
@@ -1976,14 +1829,13 @@ fn run_with_service_without_trigger_is_reported() {
 #[test]
 fn run_with_unknown_trigger_kind_is_reported() {
     // Unknown trigger kind is a WIRE-time fault (`build_services`). It used to be caught
-    // inside `run_interactive`'s `build_first`, AFTER the dashboard entered raw mode (an
-    // alt-screen flash on a TTY, a silent swallow when piped). Now `run_mode` validates +
-    // constructs the whole config UP FRONT, so this fault is caught BEFORE any raw-mode
-    // step — no PTY needed, a straight spawn-and-capture — and renders the SAME aligned
+    // inside `run_interactive`'s `build_first`, AFTER the dashboard entered raw mode. Now
+    // `run_mode` validates + constructs the whole config UP FRONT, so this fault is caught
+    // BEFORE any run backend — a straight spawn-and-capture — and renders the SAME aligned
     // card `validate` produces (defect 2 fixed): the `✗` finding on stderr, the verdict
-    // on stdout, exit 1, and — critically — no alt-screen enter sequence.
+    // on stdout, exit 1.
     let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
-    let assert = cmd_with_home(&home).arg("-i").assert().code(1);
+    let assert = cmd_with_home(&home).assert().code(1);
     let out = assert.get_output();
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1999,50 +1851,45 @@ fn run_with_unknown_trigger_kind_is_reported() {
         stdout.contains(": invalid — 1 error"),
         "the invalid verdict is on stdout: {stdout}"
     );
-    // Defect 2: the fault is caught before raw mode, so the alt-screen is never entered.
-    assert!(
-        !stderr.contains("\x1b[?1049h"),
-        "no alternate-screen enter on the fault path: {stderr:?}"
-    );
 }
 
 #[test]
-fn run_i_and_validate_render_the_identical_card_for_a_vendor_fault() {
+fn run_and_validate_render_the_identical_card_for_a_vendor_fault() {
     // A bad vendor (trello) setting is a WIRE-time fault that used to escape
     // `load` and only surface in `build_first`, AFTER raw mode. Now `run_mode` validates
-    // + constructs up front, so `afkd -i` and `afkd validate` render byte-for-byte the
-    // SAME aligned card — stdout, stderr, and exit code all equal — and the `-i` run
-    // never enters the alternate screen (defect 2).
+    // + constructs up front, so a headless `afkd` run and `afkd validate` render
+    // byte-for-byte the SAME aligned card — stdout, stderr, and exit code all equal.
     let home = home_with_config(r#"service s { trigger trello { } run { run_cmd "true" } }"#);
-    let run = cmd_with_home(&home).arg("-i").assert().code(1);
+    let run = cmd_with_home(&home).assert().code(1);
     let validate = cmd_with_home(&home).arg("validate").assert().code(1);
     let r = run.get_output();
     let v = validate.get_output();
-    assert_eq!(r.stdout, v.stdout, "`-i` and `validate` stdout must match");
-    assert_eq!(r.stderr, v.stderr, "`-i` and `validate` stderr must match");
+    assert_eq!(r.stdout, v.stdout, "run and `validate` stdout must match");
+    assert_eq!(r.stderr, v.stderr, "run and `validate` stderr must match");
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
         stderr.contains("invalid trello setting"),
         "the vendor fault is on the card: {stderr}"
     );
-    // The fault precedes raw mode, so no alternate-screen enter sequence is emitted.
-    assert!(
-        !stderr.contains("\u{1b}[?1049h"),
-        "no alternate-screen enter on the vendor-fault path: {stderr:?}"
-    );
 }
 
 #[test]
-fn run_i_and_doctor_report_all_findings_source_ordered() {
+fn run_and_doctor_report_all_findings_source_ordered() {
     // A config with TWO faults renders BOTH, in source order (line 1 before line 2),
-    // through both `-i` and `doctor` — not just the first error the old single-`Err`
-    // banner showed. The `— 2 errors` verdict confirms the accumulating pass is used.
+    // through both a headless run and `doctor` — not just the first error the old
+    // single-`Err` banner showed. The `— 2 errors` verdict confirms the accumulating pass
+    // is used. The run arm passes no subcommand (`run` alias would add a deprecation line,
+    // shifting stderr) so it is the plain implicit-run headless path.
     let home = home_with_config(
         "service a { trigger bogus { } run { run_cmd \"true\" } }\n\
          service b { trigger alsobad { } run { run_cmd \"true\" } }\n",
     );
-    for mode in ["-i", "doctor"] {
-        let assert = cmd_with_home(&home).arg(mode).assert().code(1);
+    for mode in ["", "doctor"] {
+        let mut cmd = cmd_with_home(&home);
+        if !mode.is_empty() {
+            cmd.arg(mode);
+        }
+        let assert = cmd.assert().code(1);
         let out = assert.get_output();
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2182,11 +2029,11 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
 
 #[test]
 fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
-    // ADR-0020 §9: `afkd -i` ALWAYS bootstraps the resolved home BEFORE loading, even
-    // with an explicit `[PATH]` (the positional overrides only WHICH file is loaded, not
+    // ADR-0020 §9: `afkd` ALWAYS bootstraps the resolved home BEFORE loading, even with
+    // an explicit `[PATH]` (the positional overrides only WHICH file is loaded, not
     // whether a home is seeded). So with NEITHER `$AFKD_HOME` nor `$HOME` set, the
     // bootstrap's `HomeUnset` aborts the run at exit 1 — naming both vars — BEFORE the
-    // explicit file is ever loaded (and before the TUI).
+    // explicit file is ever loaded.
     let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
     let explicit = dir.path().join("other.conf").display().to_string();
     Command::cargo_bin("afkd")
@@ -2194,7 +2041,6 @@ fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
         .current_dir(dir.path())
         .env_remove("HOME")
         .env_remove("AFKD_HOME")
-        .arg("-i")
         .arg(&explicit)
         .assert()
         .code(1)
@@ -2206,10 +2052,9 @@ fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
 #[test]
 fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
     // ADR-0020 §9: the `$HOME`-less escape hatch. With `$HOME` removed but
-    // `$AFKD_HOME` set, `afkd -i` bootstraps THAT home, then loads the explicit `[PATH]`.
+    // `$AFKD_HOME` set, `afkd` bootstraps THAT home, then loads the explicit `[PATH]`.
     // The named file is service-less, so the run short-circuits to the no-service refusal
-    // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran
-    // (before any TUI).
+    // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran.
     let afkd_home = TempDir::new().expect("tempdir");
     let cfg = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
     let explicit = cfg.path().join("other.conf").display().to_string();
@@ -2218,7 +2063,6 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
         .current_dir(cfg.path())
         .env("AFKD_HOME", afkd_home.path())
         .env_remove("HOME")
-        .arg("-i")
         .arg(&explicit)
         .assert()
         .code(1)
