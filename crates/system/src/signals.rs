@@ -15,12 +15,21 @@
 //! so an unread flood cannot grow unboundedly.
 
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+
+/// A hook the forwarder thread calls with each delivered signal's name (`"SIGINT"`,
+/// `"SIGTERM"`, `"SIGHUP"`) **before** it forwards the interrupt/reload, so a caller can
+/// name which signal arrived without changing the [`SignalSource`] contract (which
+/// collapses SIGINT/SIGTERM into a bare [`Interrupt`]). The headless daemon uses it to
+/// record the signal in its `daemon.log` (ADR-0065); [`install`](SignalListener::install)
+/// passes a no-op, so every existing caller is unchanged. Must not block or panic — it
+/// runs on the signal-forwarding thread.
+pub type SignalObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 /// A single reload request delivered by [`SignalListener::next_reload`] (one
 /// SIGHUP, coalesced). The headless run loop re-reads and reconciles its config
@@ -50,6 +59,14 @@ impl SignalListener {
     /// rather than killing the parent outright, and a SIGHUP reloads rather than
     /// terminating.
     pub fn install() -> std::io::Result<Self> {
+        Self::install_with_observer(Arc::new(|_| {}))
+    }
+
+    /// [`install`](Self::install) that also names each delivered signal to `observer`
+    /// before forwarding it (ADR-0065), for a caller that logs which signal arrived. The
+    /// routing is otherwise identical: SIGINT/SIGTERM → one [`Interrupt`], SIGHUP → a
+    /// coalesced [`Reload`].
+    pub fn install_with_observer(observer: SignalObserver) -> std::io::Result<Self> {
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
         let (tx, rx) = mpsc::channel();
         // Reload is edge-coalescing: N SIGHUPs between two `next_reload` reads
@@ -66,11 +83,15 @@ impl SignalListener {
                 for signal in signals.forever() {
                     match signal {
                         SIGHUP => {
+                            observer("SIGHUP");
                             // Drop on a full (already-pending) channel — coalesce.
                             let _ = reload_tx.try_send(Reload);
                         }
-                        // SIGINT and SIGTERM both mean "shut down": one interrupt each.
-                        _ => {
+                        // SIGINT and SIGTERM both mean "shut down": one interrupt each,
+                        // named for the observer before forwarding (a bare `_` for any
+                        // other registered signal, though only these three are).
+                        sig => {
+                            observer(if sig == SIGINT { "SIGINT" } else { "SIGTERM" });
                             if tx.send(Interrupt).is_err() {
                                 break; // interrupt receiver dropped: nothing left to notify.
                             }
@@ -138,6 +159,38 @@ mod tests {
         let listener = SignalListener::install().expect("install");
         raise(Signal::SIGTERM).expect("raise SIGTERM");
         let _ = listener.next_interrupt();
+    }
+
+    /// The observer names each delivered signal (ADR-0065) before it is forwarded, so a
+    /// caller can distinguish SIGINT/SIGTERM/SIGHUP (the `SignalSource` seam collapses the
+    /// first two into a bare interrupt). Raising each in turn, then reading its channel,
+    /// guarantees the observer saw that signal's name by the time the read returns (the
+    /// observer runs *before* the forward). Asserted by containment, not exact contents:
+    /// signals are process-global, so a sibling test raising in parallel may add its own
+    /// names to the record — which does not weaken "each of the three is distinguishable".
+    #[test]
+    fn observer_names_each_signal() {
+        let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let listener = {
+            let seen = Arc::clone(&seen);
+            SignalListener::install_with_observer(Arc::new(move |name| {
+                seen.lock().unwrap_or_else(|p| p.into_inner()).push(name)
+            }))
+            .expect("install")
+        };
+        raise(Signal::SIGINT).expect("raise SIGINT");
+        let _ = listener.next_interrupt();
+        raise(Signal::SIGTERM).expect("raise SIGTERM");
+        let _ = listener.next_interrupt();
+        raise(Signal::SIGHUP).expect("raise SIGHUP");
+        let _ = listener.next_reload();
+        let names = seen.lock().unwrap_or_else(|p| p.into_inner());
+        for expected in ["SIGINT", "SIGTERM", "SIGHUP"] {
+            assert!(
+                names.contains(&expected),
+                "the observer named {expected}: {names:?}"
+            );
+        }
     }
 
     /// SIGHUP is routed to the reload channel (not the interrupt channel), so a

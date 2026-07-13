@@ -1,0 +1,345 @@
+//! The daemon's own always-on transcript: `~/.afkd/daemon.log`, rotated on each start
+//! (ADR-0065).
+//!
+//! Everything that happens *outside* a run — the daemon starting, what loaded, which
+//! services armed, the socket binding, signals, config reloads, daemon-level service
+//! lifecycle, control commands, client attach/detach, and **above all the exit** — is
+//! recorded here, so a daemon that dies overnight leaves evidence of why. Per-run detail
+//! stays in the per-run `run.log` (ADR-0050); this file is the process's own story.
+//!
+//! It rides the existing [`LogSink`] seam rather than a new logging framework: each event
+//! is one line through a [`FileSink`] wrapped by the format the `--log-format` flag chose —
+//! [`StampingSink`] (`console`, the `yymmdd hh:mm:ss.sss` stamp) or [`JsonSink`] (`json`,
+//! one `{"ts","service":"afkd","stream","message"}` object per line). That is the rule this
+//! settles: **afkd's own records honor `--log-format`; child output is passed through
+//! as-is** (which is why `run.log` keeps ignoring the flag — it is verbatim agent/command
+//! stdout, not a record stream).
+//!
+//! Best-effort throughout, matching the status-file / control-socket posture: a home or
+//! file fault degrades to a no-op log ([`sink`](DaemonLog::sink) is `None`), never faulting
+//! the run — the daemon supervises even if `~/.afkd` is unwritable. A single writer (the
+//! run holds the per-home lock), so no cross-process contention.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use afkd_engine::log::{JsonSink, LogSink, LogStream, StampingSink};
+use afkd_engine::logclock::LogClock;
+
+use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
+use crate::LogFormat;
+
+/// The daemon log's byte destination: the open `daemon.log` behind a mutex, so the one
+/// shared `Arc<DaemonLog>` can be written from every daemon thread. A [`LogSink`] so it
+/// composes under a [`StampingSink`]/[`JsonSink`] like any other destination; the stream
+/// distinction is not recorded (the daemon log is one interleaved transcript). Mirrors
+/// engine's private `RunFile`, kept app-side since this file lives here.
+struct FileSink(Mutex<Box<dyn Write + Send>>);
+
+impl LogSink for FileSink {
+    fn write_line(&self, _stream: LogStream, line: &[u8]) {
+        // Best-effort — a poisoned lock or a write/flush error drops the line, never
+        // faults the daemon. Flushed per line so the transcript is on disk the instant it
+        // is emitted (the daemon may be killed between events).
+        if let Ok(mut writer) = self.0.lock() {
+            let _ = writer.write_all(line);
+            let _ = writer.flush();
+        }
+    }
+}
+
+/// The daemon log (ADR-0065): a format-appropriate sink over the rotated `daemon.log`, or
+/// `None` when the home/file could not be opened (then every method is a silent no-op).
+pub(crate) struct DaemonLog {
+    /// The sink each event is written through, or `None` on a best-effort degrade.
+    sink: Option<Arc<dyn LogSink>>,
+}
+
+impl DaemonLog {
+    /// Rotate `<home>/daemon.log` to `daemon.log.old`, open a fresh one, and build the
+    /// `--log-format`-appropriate sink over it. Any filesystem fault degrades to a no-op
+    /// log (`sink: None`) rather than faulting the run.
+    pub(crate) fn start(home: &Path, format: LogFormat, clock: Arc<dyn LogClock>) -> Self {
+        let sink = Self::open(home).map(|file| {
+            let file: Arc<dyn LogSink> = Arc::new(FileSink(Mutex::new(file)));
+            match format {
+                LogFormat::Console => Arc::new(StampingSink::new(clock, file)) as Arc<dyn LogSink>,
+                LogFormat::Json => {
+                    Arc::new(JsonSink::with_sink("afkd", clock, file)) as Arc<dyn LogSink>
+                }
+            }
+        });
+        Self { sink }
+    }
+
+    /// A permanently no-op daemon log — the degrade when the home cannot be resolved at
+    /// all (no `$AFKD_HOME`/`$HOME`), so there is nowhere to anchor the file. Every method
+    /// is a silent no-op, matching the best-effort posture.
+    pub(crate) fn disabled() -> Self {
+        Self { sink: None }
+    }
+
+    /// Rotate the current log to `.old` and open a fresh, truncated `daemon.log`, returning
+    /// its writer — or `None` on any fault (the home is unwritable / cannot be created).
+    /// A missing current log makes the rotate a no-op; an existing `.old` is overwritten.
+    fn open(home: &Path) -> Option<Box<dyn Write + Send>> {
+        // The home is normally already present (the run lock lives here), but create it
+        // best-effort so a first start still logs.
+        let _ = fs::create_dir_all(home);
+        let current = home.join(DAEMON_LOG_FILENAME);
+        // Rotate this life's predecessor aside (ignore a missing source — the first ever
+        // start has no previous log).
+        let _ = fs::rename(&current, home.join(DAEMON_LOG_OLD_FILENAME));
+        fs::File::create(&current)
+            .ok()
+            .map(|f| Box::new(f) as Box<dyn Write + Send>)
+    }
+
+    /// The one emit primitive: write `msg` as a single line through the sink (no-op when
+    /// the log degraded to `None`). The sink supplies the framing — the `yymmdd
+    /// hh:mm:ss.sss` stamp (console) or the JSON record (json).
+    fn event(&self, msg: &str) {
+        if let Some(sink) = &self.sink {
+            sink.write_line(LogStream::Stdout, format!("{msg}\n").as_bytes());
+        }
+    }
+
+    /// The daemon started: its version, pid, and the config path it loaded.
+    pub(crate) fn started(&self, version: &str, pid: u32, config_path: &Path) {
+        self.event(&format!(
+            "started: version={version} pid={pid} config={}",
+            config_path.display()
+        ));
+    }
+
+    /// What loaded: the services that armed at boot and those left parked (autostart off).
+    pub(crate) fn loaded(&self, armed: &[&str], parked: &[&str]) {
+        self.event(&format!(
+            "loaded: armed={} parked={}",
+            join_or_none(armed),
+            join_or_none(parked)
+        ));
+    }
+
+    /// The control socket bound at `path` (`afkd top` can attach).
+    pub(crate) fn socket_bound(&self, path: &Path) {
+        self.event(&format!("socket bound: path={}", path.display()));
+    }
+
+    /// The control socket could not be bound (degraded to no socket) — `afkd top` cannot
+    /// attach.
+    pub(crate) fn socket_unavailable(&self, err: &str) {
+        self.event(&format!("socket unavailable: {err}"));
+    }
+
+    /// A shutdown/reload signal arrived, named (`SIGINT`/`SIGTERM`/`SIGHUP`).
+    pub(crate) fn signal(&self, name: &str) {
+        self.event(&format!("signal: {name}"));
+    }
+
+    /// A config reload's outcome (the same text the operator sees on stderr).
+    pub(crate) fn reload(&self, msg: &str) {
+        self.event(&format!("reload: {msg}"));
+    }
+
+    /// A daemon-level service lifecycle transition: `verb` is armed/stopped/crashed/error,
+    /// with an optional `detail` (the crash/error reason).
+    pub(crate) fn service(&self, name: &str, verb: &str, detail: Option<&str>) {
+        match detail {
+            Some(detail) => self.event(&format!("service {name}: {verb} ({detail})")),
+            None => self.event(&format!("service {name}: {verb}")),
+        }
+    }
+
+    /// A client attach/detach/refusal on the control socket. `id` is the registered client
+    /// id when known (a refusal happens pre-registration, so it carries `None`).
+    pub(crate) fn client(&self, id: Option<u64>, verb: &str, detail: Option<&str>) {
+        let who = match id {
+            Some(id) => format!("client #{id}"),
+            None => "client".to_string(),
+        };
+        match detail {
+            Some(detail) => self.event(&format!("{who}: {verb} ({detail})")),
+            None => self.event(&format!("{who}: {verb}")),
+        }
+    }
+
+    /// A control command acted on, naming the client that sent it (ADR-0065 §"which client
+    /// sent them").
+    pub(crate) fn control(&self, client_id: u64, command: &str) {
+        self.event(&format!("control from client #{client_id}: {command}"));
+    }
+
+    /// The exit, always: the drain's reason and the process exit code. The headline record
+    /// — "the daemon exited and left nothing behind" is the failure this file exists to
+    /// make impossible.
+    pub(crate) fn exit(&self, reason: &str, code: u8) {
+        self.event(&format!("exited: reason={reason} code={code}"));
+    }
+
+    /// A panic reached the hook: its formatted message (a panicking daemon must not die
+    /// silently).
+    pub(crate) fn panic(&self, info: &str) {
+        self.event(&format!("panic: {info}"));
+    }
+}
+
+/// Comma-join `names`, or `(none)` when empty — a stable rendering for the armed/parked
+/// lists that stays greppable in both the console and JSON forms.
+fn join_or_none(names: &[&str]) -> String {
+    if names.is_empty() {
+        "(none)".to_string()
+    } else {
+        names.join(",")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_engine::logclock::StampTime;
+
+    /// A fixed [`LogClock`] so the console stamp is deterministic (mirrors engine's).
+    struct FixedClock(StampTime);
+
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    fn fixed() -> Arc<dyn LogClock> {
+        Arc::new(FixedClock(StampTime {
+            year: 2026,
+            month: 6,
+            day: 26,
+            hour: 17,
+            minute: 42,
+            second: 9,
+            millis: 123,
+        }))
+    }
+
+    /// The current `daemon.log`'s single line (panics if the file is missing/blank).
+    fn read_log(home: &Path) -> String {
+        fs::read_to_string(home.join(DAEMON_LOG_FILENAME)).expect("the log exists")
+    }
+
+    #[test]
+    fn rotate_moves_an_existing_log_to_old() {
+        // A pre-existing `daemon.log` is rotated to `daemon.log.old` on start, and the new
+        // life begins in a fresh (empty-until-first-event) `daemon.log`.
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(DAEMON_LOG_FILENAME), b"previous life\n").unwrap();
+
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        // The old life is preserved verbatim under `.old`.
+        assert_eq!(
+            fs::read_to_string(home.path().join(DAEMON_LOG_OLD_FILENAME)).unwrap(),
+            "previous life\n"
+        );
+        // The current log is fresh (no stale bytes).
+        assert_eq!(read_log(home.path()), "");
+        // A new event lands in the fresh current log, not the old one.
+        log.event("fresh");
+        assert!(read_log(home.path()).contains("fresh"));
+        assert_eq!(
+            fs::read_to_string(home.path().join(DAEMON_LOG_OLD_FILENAME)).unwrap(),
+            "previous life\n"
+        );
+    }
+
+    #[test]
+    fn console_event_is_stamped() {
+        // Console format reuses `StampingSink` verbatim: `yymmdd hh:mm:ss.sss <message>`.
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        log.event("hi");
+        assert_eq!(read_log(home.path()), "260626 17:42:09.123 hi\n");
+    }
+
+    #[test]
+    fn json_event_is_an_afkd_record() {
+        // JSON format governs the file too (ADR-0065): each line is the four-field record
+        // pinned to `service:"afkd"`.
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Json, fixed());
+        log.event("hi");
+        assert_eq!(
+            read_log(home.path()),
+            "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
+             \"stream\":\"stdout\",\"message\":\"hi\"}\n"
+        );
+    }
+
+    #[test]
+    fn exit_line_names_reason_and_code() {
+        // The headline: every exit records a reason and an exit code.
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        log.exit("graceful", 0);
+        assert!(read_log(home.path()).contains("exited: reason=graceful code=0"));
+    }
+
+    #[test]
+    fn panic_line_is_recorded() {
+        // A panic leaves a `panic:` record (the hook install is effectful/excluded, but
+        // the record method is proven).
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        log.panic("panicked at src/x.rs: boom");
+        assert!(read_log(home.path()).contains("panic: panicked at src/x.rs: boom"));
+    }
+
+    #[test]
+    fn typed_wrappers_render_their_events() {
+        // The typed wrappers each delegate to `event` with stable wording (spot-check the
+        // capture set beyond exit/panic).
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        log.started("1.2.3", 4242, Path::new("/home/u/.afkd/afkd.conf"));
+        log.loaded(&["web", "worker"], &["idle"]);
+        log.socket_bound(Path::new("/home/u/.afkd/sock"));
+        log.signal("SIGTERM");
+        log.reload("config reloaded - no changes");
+        log.service("web", "crashed", Some("exit 1"));
+        log.client(Some(7), "attached", Some("none"));
+        log.client(None, "refused", Some("expected a hello handshake"));
+        log.control(7, "reload");
+        let body = read_log(home.path());
+        assert!(body.contains("started: version=1.2.3 pid=4242 config=/home/u/.afkd/afkd.conf"));
+        assert!(body.contains("loaded: armed=web,worker parked=idle"));
+        assert!(body.contains("socket bound: path=/home/u/.afkd/sock"));
+        assert!(body.contains("signal: SIGTERM"));
+        assert!(body.contains("reload: config reloaded - no changes"));
+        assert!(body.contains("service web: crashed (exit 1)"));
+        assert!(body.contains("client #7: attached (none)"));
+        assert!(body.contains("client: refused (expected a hello handshake)"));
+        assert!(body.contains("control from client #7: reload"));
+    }
+
+    #[test]
+    fn empty_armed_or_parked_render_as_none() {
+        // A boot with nothing armed (or nothing parked) reads `(none)`, not a blank.
+        let home = tempfile::tempdir().unwrap();
+        let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
+        log.loaded(&[], &["a"]);
+        assert!(read_log(home.path()).contains("loaded: armed=(none) parked=a"));
+    }
+
+    #[test]
+    fn an_unopenable_home_is_a_silent_noop() {
+        // A home that cannot be opened (a *file* where the dir should be) degrades to a
+        // no-op log: `event`/`exit` write nothing and never panic.
+        let base = tempfile::tempdir().unwrap();
+        let not_a_dir = base.path().join("home-is-a-file");
+        fs::write(&not_a_dir, b"x").unwrap();
+        let log = DaemonLog::start(&not_a_dir, LogFormat::Console, fixed());
+        log.event("dropped");
+        log.exit("graceful", 0);
+        // Nothing was created under the bogus home path (it is a plain file).
+        assert!(not_a_dir.is_file());
+    }
+}

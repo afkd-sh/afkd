@@ -59,6 +59,17 @@ fn sighup_reloads_and_adds_a_new_service() {
         Some(0),
         "the reloaded supervisor still drains cleanly on SIGINT"
     );
+
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    assert!(
+        log.contains("signal: SIGHUP"),
+        "the SIGHUP is named in the log: {log}"
+    );
+    assert!(
+        log.contains("reload:") && log.contains("added and started service `b`"),
+        "the reload outcome is recorded in the log: {log}"
+    );
 }
 
 #[test]
@@ -468,6 +479,116 @@ fn a_headless_daemon_fans_log_lines_to_afkd_top() {
         Some(0),
         "SIGINT drains → exit 0; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn daemon_log_records_start_and_exit() {
+    // ADR-0065: a running daemon keeps its own transcript at `~/.afkd/daemon.log`. It
+    // names the daemon at start (version) and — above all — records the exit with a reason
+    // and an exit code on a clean drain. Drives the real binary, so the whole `run_headless`
+    // daemon-log wiring is *observed*.
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(fired, "service `a` must fire before we drain");
+
+    signal_child(&child, libc::SIGTERM);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
+
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    assert!(
+        log.contains("started: version="),
+        "the log names the daemon at start: {log}"
+    );
+    // Daemon-level service lifecycle lands too: service `a` arms at boot.
+    assert!(
+        log.contains("service a: armed"),
+        "the daemon log records service arming: {log}"
+    );
+    assert!(
+        log.contains("exited: reason=graceful code=0"),
+        "the exit is recorded with a reason and code: {log}"
+    );
+}
+
+#[test]
+fn daemon_log_rotates_on_each_start() {
+    // ADR-0065: each start rotates the current `daemon.log` to `daemon.log.old` and begins
+    // a fresh one, so the current life and the one before it are always on disk. Run→stop
+    // twice against the same home and prove `.old` holds the first life (its exit) while
+    // `daemon.log` holds the second.
+    let dir = dir_with_config(&guarded_service("a"));
+
+    // First life: run, fire, drain.
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "the first life must fire"
+    );
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0));
+    // Remove the marker so the second life's fire is observable too.
+    std::fs::remove_file(dir.path().join("a.marker")).unwrap();
+
+    // Second life: its start rotates the first life aside.
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "the second life must fire"
+    );
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0));
+
+    let old = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log.old"))
+        .expect("the rotated previous log exists");
+    assert!(
+        old.contains("exited: reason=graceful code=0"),
+        "the rotated `.old` holds the first life (its exit): {old}"
+    );
+    let current = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the current log exists");
+    assert!(
+        current.contains("started: version="),
+        "the fresh `daemon.log` is the second life: {current}"
+    );
+}
+
+#[test]
+fn daemon_log_honors_json_format() {
+    // ADR-0065: `--log-format=json` governs `daemon.log` too, not just the service stdout
+    // stream — so a Loki shipper reads the same structured records in the file. Every
+    // non-empty line is a JSON object tagged `service:"afkd"`.
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &["--log-format=json"]);
+    let fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(fired, "service `a` must fire before we drain");
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
+
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    let lines: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    assert!(!lines.is_empty(), "the json daemon log is non-empty: {log}");
+    for line in &lines {
+        assert!(
+            line.starts_with('{')
+                && line.contains(r#""ts":""#)
+                && line.contains(r#""service":"afkd""#),
+            "every daemon-log line is an afkd JSON record: {line}"
+        );
+    }
+    // The exit record is present in JSON form too.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(r#""message":"exited: reason=graceful code=0""#)),
+        "the exit is recorded as a JSON record: {log}"
     );
 }
 

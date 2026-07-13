@@ -37,7 +37,7 @@ use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
-use afkd_system::{ChildProcessGroups, SignalListener};
+use afkd_system::{ChildProcessGroups, SignalListener, SignalObserver, SystemLogClock};
 
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
@@ -45,8 +45,9 @@ use crate::proto::ServiceState;
 use crate::status::StatusHandle;
 use crate::{
     behaves_the_same, build_first, build_reload, outcome_of, reconcile, sandbox_registry,
-    status_file_path, uses_in_sandbox, ConfigOfRecord, FirstBuild, InstanceLock, LogFormat,
-    Outcome, ReloadBuild, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
+    status_file_path, uses_in_sandbox, ConfigOfRecord, DaemonLog, FirstBuild, InstanceLock,
+    LogFormat, Outcome, ReloadBuild, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND,
+    WATCH_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -85,6 +86,31 @@ pub fn run_headless(
     // so the claim journal below loads its frozen crash-victim set intact.
     crate::migrate_legacy_state_files();
 
+    // Open the daemon log (ADR-0065): rotate `~/.afkd/daemon.log` to `daemon.log.old` and
+    // begin a fresh one, honoring `--log-format`. This is afkd's own transcript — start,
+    // exit (always), signals, reloads, daemon-level lifecycle, client attach/detach — so a
+    // daemon that dies overnight leaves evidence of why. Best-effort: a home/file fault
+    // degrades to a no-op log (like the status file and socket), never faulting the run.
+    // The caller holds the per-home lock, so this run is the single writer.
+    let daemon: Arc<DaemonLog> = Arc::new(
+        crate::paths::afkd_home_dir()
+            .map(|home| DaemonLog::start(&home, format, Arc::new(SystemLogClock::new())))
+            .unwrap_or_else(|_| DaemonLog::disabled()),
+    );
+
+    // A panicking daemon must not die silently (ADR-0065): chain the previous hook so the
+    // default stderr backtrace is preserved, then record the panic in the daemon log —
+    // even a panicking supervisor thread leaves a line. Installed once (single-process
+    // daemon), inside this Category-A body.
+    {
+        let daemon = Arc::clone(&daemon);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            daemon.panic(&info.to_string());
+        }));
+    }
+
     // Single-instance guard (headless daemon hardening, ADR-0058/0059): the caller
     // acquired the instance lock — refusing a second supervisor in this afkd home —
     // *before* printing the service plan, and handed us the held `_lock`. Two daemons
@@ -94,10 +120,16 @@ pub fn run_headless(
 
     // Install the shutdown (SIGINT/SIGTERM) + reload (SIGHUP) handlers. Without them
     // the run cannot be supervised safely, so refuse rather than run unstoppable.
-    let listener = match SignalListener::install() {
+    let signal_observer: SignalObserver = {
+        let daemon = Arc::clone(&daemon);
+        Arc::new(move |name: &'static str| daemon.signal(name))
+    };
+    let listener = match SignalListener::install_with_observer(signal_observer) {
         Ok(listener) => Arc::new(listener),
         Err(err) => {
             eprintln!("afkd: cannot install signal handlers ({err}); refusing to run unstoppable");
+            // Exit, always (ADR-0065): even this early refusal names its reason + code.
+            daemon.exit("signal-install-failed", Outcome::Failure.exit_code());
             return Ok(Outcome::Failure);
         }
     };
@@ -127,7 +159,10 @@ pub fn run_headless(
 
     // The headless reporter tracks the running set (for reload reconciliation) and
     // raises the inbox to drain on an `afkd_quit` request.
-    let reporter = Arc::new(HeadlessReporter::new(Arc::clone(&inbox)));
+    let reporter = Arc::new(HeadlessReporter::new(
+        Arc::clone(&inbox),
+        Arc::clone(&daemon),
+    ));
 
     // The control seam (ADR-0026): the supervisor owns the receiver; the app (and the
     // reporter, for deferred reload re-arms) holds the sender. Minted **before** the
@@ -176,6 +211,7 @@ pub fn run_headless(
             Ok(endpoint) => Some(endpoint),
             Err(msg) => {
                 eprintln!("afkd: {msg}; afkd top TCP endpoint disabled");
+                daemon.socket_unavailable(&format!("TCP endpoint: {msg}"));
                 None
             }
         }
@@ -184,19 +220,29 @@ pub fn run_headless(
         match crate::socket_path()
             .map_err(io::Error::other)
             .and_then(|path| {
-                SocketHost::start(&path, control_sender.clone(), reload_trigger, &seed, tcp)
+                SocketHost::start(
+                    &path,
+                    control_sender.clone(),
+                    reload_trigger,
+                    &seed,
+                    tcp,
+                    Some(Arc::clone(&daemon)),
+                )
+                .map(|host| (host, path))
             }) {
-            Ok(host) => {
+            Ok((host, path)) => {
                 // Publish the registry as the log-broadcast target BEFORE building services,
                 // so the per-service console sinks minted in the build path fan their child
                 // lines out to attached clients as `log` frames (ADR-0063). Best-effort: on
                 // the `Err` arm below nothing is installed and the tap is a no-op.
                 host.install_log_broadcast();
+                daemon.socket_bound(&path);
                 let observer = host.reporter(Arc::clone(&base));
                 (observer, Some(host))
             }
             Err(err) => {
                 eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
+                daemon.socket_unavailable(&err.to_string());
                 (base, None)
             }
         };
@@ -217,6 +263,8 @@ pub fn run_headless(
             // than run unconfined (ADR-0011 §5 fail-closed).
             FirstBuild::Refused(why) => {
                 eprintln!("{why}");
+                // Exit, always (ADR-0065): a fail-closed refusal names its reason + code.
+                daemon.exit("sandbox-refused", Outcome::Failure.exit_code());
                 return Ok(Outcome::Failure);
             }
         };
@@ -285,6 +333,25 @@ pub fn run_headless(
         recipes.len()
     );
 
+    // Record the start in the daemon log (ADR-0065): version, pid, config path, then what
+    // loaded — which services armed at boot (autostart on) and which stayed parked. The
+    // armed/parked split reads the same `autostart` seed the attach snapshot's
+    // `service_state` does, so the log names exactly what `afkd top` would show.
+    daemon.started(env!("CARGO_PKG_VERSION"), std::process::id(), config_path);
+    let armed: Vec<&str> = config
+        .services
+        .iter()
+        .filter(|s| s.autostart)
+        .map(|s| s.name.as_str())
+        .collect();
+    let parked: Vec<&str> = config
+        .services
+        .iter()
+        .filter(|s| !s.autostart)
+        .map(|s| s.name.as_str())
+        .collect();
+    daemon.loaded(&armed, &parked);
+
     // The last-good config-of-record a reload reconciles against.
     let mut cor = ConfigOfRecord {
         config,
@@ -304,6 +371,7 @@ pub fn run_headless(
             &mut cor,
             format,
             socket_host.as_ref(),
+            &daemon,
         );
     }
 
@@ -325,7 +393,13 @@ pub fn run_headless(
     // `systemctl stop`, it maps through the same graceful/forced outcome: `afkd_quit`
     // exits 0 (Graceful → Success), and the process manager (`Restart=always`) owns
     // the relaunch into the freshly-installed binary.
-    Ok(outcome_of(shutdown))
+    let outcome = outcome_of(shutdown);
+    // The exit, always and above all (ADR-0065): the last line names the reason and the
+    // exit code, so a daemon that wound down never leaves nothing behind. (A SIGKILL /
+    // panic-abort never reaches here — the panic hook covers the latter, the lock/status
+    // cross-check the former.)
+    daemon.exit(reason, outcome.exit_code());
+    Ok(outcome)
 }
 
 /// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
@@ -339,6 +413,9 @@ pub fn run_headless(
 /// its new recipe (so the reload actually applies to it — headless has no
 /// interactive per-service `r`), reports removed services, and swaps the
 /// config-of-record. Every action is narrated to stderr for the operator.
+// One collaborator per concern (chokepoint, control, reporter, config-of-record, format,
+// client host, daemon log) — a wiring seam, not a data clump worth a struct.
+#[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
     process_groups: &Arc<ChildProcessGroups>,
@@ -347,6 +424,7 @@ fn headless_reload(
     cor: &mut ConfigOfRecord,
     format: LogFormat,
     host: Option<&SocketHost>,
+    daemon: &Arc<DaemonLog>,
 ) {
     let build = build_reload(
         config_path,
@@ -355,14 +433,23 @@ fn headless_reload(
         Some(Arc::clone(reporter) as Arc<dyn Reporter>),
         format,
     );
-    // Narrate one outcome to stderr (the operator's log) and, when a client is
-    // attached, flash the same finished text in its footer (ADR-0060): the `afkd: `
-    // prefix is a stderr log convention, so the wire message drops it.
+    // Narrate one outcome to stderr (the operator's log), record it in the daemon log
+    // (ADR-0065 — every reload outcome lands there), and, when a client is attached, flash
+    // the same finished text in its footer (ADR-0060): the `afkd: ` prefix is a stderr log
+    // convention, so the wire message drops it.
     let narrate = |msg: String| {
         eprintln!("afkd: {msg}");
+        daemon.reload(&msg);
         if let Some(host) = host {
             host.broadcast_reload(msg);
         }
+    };
+    // A per-service reconcile detail line: to stderr for the operator and to the daemon
+    // log (so "what changed / what reconciled" is recoverable), but never to a client
+    // footer — the applied arm broadcasts the rich verdict result instead.
+    let log_detail = |msg: &str| {
+        eprintln!("afkd: reload: {msg}");
+        daemon.reload(msg);
     };
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
@@ -399,9 +486,9 @@ fn headless_reload(
                             name: name.clone(),
                             recipe: None,
                         });
-                        eprintln!("afkd: reload: added and started service `{name}`");
+                        log_detail(&format!("added and started service `{name}`"));
                     } else {
-                        eprintln!("afkd: reload: added service `{name}` (parked; autostart off)");
+                        log_detail(&format!("added service `{name}` (parked; autostart off)"));
                     }
                 }
             }
@@ -415,10 +502,9 @@ fn headless_reload(
                 if let Some(recipe) = recipes.get(name) {
                     reporter.arm_on_stop(name, Box::new(recipe.clone()));
                     control.send(ServiceControl::Stop(name.clone()));
-                    eprintln!(
-                        "afkd: reload: reloading service `{name}` \
-                         (draining in-flight work to adopt changes)"
-                    );
+                    log_detail(&format!(
+                        "reloading service `{name}` (draining in-flight work to adopt changes)"
+                    ));
                 }
             }
 
@@ -426,13 +512,13 @@ fn headless_reload(
             // it stops on its own — afkd will not restart it. A dropped (removed + not
             // running) service's parked entry stays inert (Phase-1 limitation, ADR-0028).
             for name in &result.orphaned {
-                eprintln!(
-                    "afkd: reload: service `{name}` removed from config; \
+                log_detail(&format!(
+                    "service `{name}` removed from config; \
                      leaving its running instance (orphan - will not re-arm)"
-                );
+                ));
             }
             for name in &result.dropped {
-                eprintln!("afkd: reload: service `{name}` removed from config");
+                log_detail(&format!("service `{name}` removed from config"));
             }
 
             // Build each added service's full seed metadata via the SAME path the attach
@@ -464,6 +550,7 @@ fn headless_reload(
             // (A double flash is avoided: this arm does not call `narrate`.)
             let msg = format!("config reloaded ({changes} change(s) applied)");
             eprintln!("afkd: {msg}");
+            daemon.reload(&msg);
             if let Some(host) = host {
                 host.broadcast_reload_result(msg, added, orphaned, adopted);
             }
@@ -642,16 +729,21 @@ struct HeadlessReporter {
     /// it can be seeded). `None`-equivalent (unset) if the home could not be resolved —
     /// the run proceeds without a status file rather than faulting.
     status: OnceLock<Arc<StatusHandle>>,
+    /// The daemon log (ADR-0065): daemon-level service lifecycle (armed/stopped/crashed/
+    /// error) is recorded here as the reporter sees each event. Best-effort / possibly a
+    /// no-op log, so this is a plain field, not gated on anything.
+    daemon: Arc<DaemonLog>,
 }
 
 impl HeadlessReporter {
-    fn new(inbox: Arc<InterruptInbox>) -> Self {
+    fn new(inbox: Arc<InterruptInbox>, daemon: Arc<DaemonLog>) -> Self {
         Self {
             running: Mutex::new(HashSet::new()),
             pending_rearm: Mutex::new(HashMap::new()),
             inbox,
             control: OnceLock::new(),
             status: OnceLock::new(),
+            daemon,
         }
     }
 
@@ -702,6 +794,7 @@ impl Reporter for HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(service.to_string());
+        self.daemon.service(service, "armed", None);
         if let Some(status) = self.status() {
             status.armed(service);
         }
@@ -728,6 +821,8 @@ impl Reporter for HeadlessReporter {
                     });
                 }
             }
+            // A `paused(true)` edge is a daemon-level stop of the service.
+            self.daemon.service(service, "stopped", None);
         } else {
             self.running
                 .lock()
@@ -782,6 +877,7 @@ impl Reporter for HeadlessReporter {
     }
 
     fn service_error(&self, service: &str, reason: &str) {
+        self.daemon.service(service, "error", Some(reason));
         if let Some(status) = self.status() {
             status.service_error(service, reason);
         }
@@ -792,6 +888,7 @@ impl Reporter for HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(service);
+        self.daemon.service(service, "crashed", Some(reason));
         if let Some(status) = self.status() {
             status.crashed(service, reason);
         }

@@ -106,6 +106,18 @@ pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 /// same per-home file family as the run lock / status snapshot / claim journal.
 pub(crate) const SOCKET_FILENAME: &str = "sock";
 
+/// The per-home daemon-log filename, `~/.afkd/daemon.log` (ADR-0065): afkd's own
+/// always-on transcript — start/exit/signals/reloads/lifecycle/client events — rotated
+/// to [`DAEMON_LOG_OLD_FILENAME`] on each start. A **new** file (no legacy alias), the
+/// sibling of the run lock / status snapshot / claim journal / control socket. De-stuttered
+/// like the rest of the family (the `.afkd/` dir already says "afkd").
+pub(crate) const DAEMON_LOG_FILENAME: &str = "daemon.log";
+
+/// The rotated previous-life daemon log, `~/.afkd/daemon.log.old` (ADR-0065): each start
+/// renames the current [`DAEMON_LOG_FILENAME`] here before opening a fresh one, so the
+/// current life and the one before it are always on disk and the log cannot grow unbounded.
+pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
+
 /// The pre-rename run-lock name, `~/.afkd/afkd.lock`, migrated away (unlinked) on
 /// start (ADR-0059). See [`crate::migrate_legacy_state_files`].
 pub(crate) const LEGACY_RUN_LOCK_FILENAME: &str = "afkd.lock";

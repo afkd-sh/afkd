@@ -114,7 +114,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "--log-format",
-        "Headless log stream: console (default) or json.",
+        "Format for afkd's own log records (daemon.log + stdout): console (default) or json.",
         ITEM_WIDTH,
     )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;

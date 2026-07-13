@@ -82,6 +82,9 @@ pub use confinement::{
     bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
 };
 
+mod daemonlog;
+pub(crate) use daemonlog::DaemonLog;
+
 mod headless;
 pub use headless::run_headless;
 

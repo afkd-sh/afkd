@@ -77,8 +77,11 @@ fn run() -> Result<Outcome> {
                 render::run_alias_deprecation();
             }
             // Running is the default action: the headless (console) supervisor — the
-            // server/daemon path. `--log-format=json` chooses the structured stream;
-            // the live dashboard is the separate `afkd top` client (ADR-0060).
+            // server/daemon path. `--log-format` governs afkd's *own* records — the
+            // headless stdout stream AND the `~/.afkd/daemon.log` file (ADR-0065) —
+            // `json` choosing the structured form; child output is passed through as-is
+            // (so `run.log` ignores the flag). The live dashboard is the separate `afkd
+            // top` client (ADR-0060).
             let format = if json {
                 afkd_app::LogFormat::Json
             } else {

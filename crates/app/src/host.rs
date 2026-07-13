@@ -62,6 +62,7 @@ use afkd_engine::report::Reporter;
 use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, ServiceState, PROTO_VERSION,
 };
+use crate::DaemonLog;
 
 /// How long the accept loop parks between stop checks, so a flipped shutdown flag is
 /// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
@@ -285,6 +286,11 @@ struct Inner {
     fire_started_at: HashMap<String, Instant>,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
+    /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
+    /// handshake refusals, and control commands (with the sending client's id) are
+    /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
+    /// so those never touch a log. Cloned out under the lock, emitted outside it.
+    daemon_log: Option<Arc<DaemonLog>>,
 }
 
 /// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
@@ -332,6 +338,7 @@ impl SocketHost {
         reload: ReloadTrigger,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
+        daemon_log: Option<Arc<DaemonLog>>,
     ) -> io::Result<SocketHost> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
@@ -348,6 +355,7 @@ impl SocketHost {
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
             next_id: 0,
+            daemon_log,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -888,6 +896,10 @@ fn handle_connection(
     };
     let mut reader = BufReader::new(stream);
 
+    // The daemon log (ADR-0065), cloned out of the registry once: client attach/detach,
+    // refusals, and control commands are recorded through it. `None` off the daemon path.
+    let daemon = lock(&shared).daemon_log.clone();
+
     // Guard the handshake read against a silent peer that never sends a `Hello`
     // (slowloris): a bounded timeout on the reader fd so the connection thread is not
     // parked forever. Cleared the instant the handshake succeeds (below), so an idle
@@ -914,12 +926,19 @@ fn handle_connection(
     let (their_proto, password) = match proto::from_line::<Handshake>(line.trim_end()) {
         Ok(Handshake::Hello { proto, password }) => (proto, password),
         _ => {
+            if let Some(daemon) = &daemon {
+                daemon.client(None, "refused", Some("expected a hello handshake"));
+            }
             refuse(&mut write_half, "expected a hello handshake");
             return;
         }
     };
     if let Err(err) = proto::check_proto(their_proto) {
-        refuse(&mut write_half, &err.to_string());
+        let msg = err.to_string();
+        if let Some(daemon) = &daemon {
+            daemon.client(None, "refused", Some(&msg));
+        }
+        refuse(&mut write_half, &msg);
         return;
     }
 
@@ -932,10 +951,19 @@ fn handle_connection(
             if ct_eq(password.unwrap_or_default().as_bytes(), expected.as_bytes()) {
                 Auth::Password
             } else {
+                if let Some(daemon) = &daemon {
+                    daemon.client(None, "refused", Some("authentication failed"));
+                }
                 refuse(&mut write_half, "authentication failed");
                 return;
             }
         }
+    };
+    // The auth label for the attach record, computed before `auth_used` moves into the
+    // `Welcome` frame below.
+    let auth_label = match auth_used {
+        Auth::None => "none",
+        Auth::Password => "password",
     };
 
     // 3. Register + seed. Spawn the writer thread, enqueue the `Welcome` (naming the auth
@@ -988,6 +1016,10 @@ fn handle_connection(
         inner.clients.push(Client { id, tx });
         id
     };
+    // Record the attach outside the registry lock (ADR-0065), naming the auth used.
+    if let Some(daemon) = &daemon {
+        daemon.client(Some(id), "attached", Some(auth_label));
+    }
 
     // Handshake done: clear the read timeout so an idle attached client (legitimately
     // silent for long stretches) is never dropped mid-session. The `MAX_LINE` cap stays
@@ -1006,6 +1038,13 @@ fn handle_connection(
             Ok(0) => break, // EOF: the client disconnected
             Ok(_) => {
                 if let Ok(Frame::Command(command)) = proto::from_line::<Frame>(line.trim_end()) {
+                    // Record the control command acted on, naming this client (ADR-0065);
+                    // an unrecognised command tag is not logged (nothing was acted on).
+                    if let Some(daemon) = &daemon {
+                        if let Some(label) = command_label(&command) {
+                            daemon.control(id, &label);
+                        }
+                    }
                     match command {
                         Command::Reload => reload(),
                         other => {
@@ -1023,6 +1062,9 @@ fn handle_connection(
     // The client is gone: remove it by id. Dropping its `tx` disconnects the writer
     // thread's `rx`, which exits its loop.
     lock(&shared).clients.retain(|c| c.id != id);
+    if let Some(daemon) = &daemon {
+        daemon.client(Some(id), "detached", None);
+    }
 }
 
 /// Drain a client's pre-framed line queue to its socket, exiting when the queue
@@ -1048,6 +1090,22 @@ fn refuse(stream: &mut ServerStream, message: &str) {
     );
     let _ = stream.write_all(line.as_bytes());
     let _ = stream.flush();
+}
+
+/// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
+/// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
+/// acted on to record. `reload` is labelled here too (it is logged as a control command
+/// even though it routes to the reload path, not a `ServiceControl`).
+fn command_label(command: &Command) -> Option<String> {
+    Some(match command {
+        Command::Start { service } => format!("start {service}"),
+        Command::Stop { service } => format!("stop {service}"),
+        Command::Restart { service } => format!("restart {service}"),
+        Command::Fire { service } => format!("fire {service}"),
+        Command::AbortShutdown => "abort-shutdown".to_string(),
+        Command::Reload => "reload".to_string(),
+        Command::Unknown => return None,
+    })
 }
 
 /// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] (§2 operator
@@ -1125,7 +1183,7 @@ mod tests {
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
         // the reload-routing test builds its host with a counting trigger of its own.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, None).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, None, None).unwrap();
         (host, path, rx, dir)
     }
 
@@ -1159,7 +1217,8 @@ mod tests {
             listen: "127.0.0.1:0".parse().unwrap(),
             password: Arc::from(password),
         };
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, Some(tcp)).unwrap();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &states, Some(tcp), None).unwrap();
         let addr = host.tcp_addr().expect("the TCP endpoint bound");
         (host, addr, rx, dir)
     }
@@ -1299,7 +1358,7 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
         // Bind succeeds: the stale path is unlinked then re-bound.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[], None).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None).unwrap();
         assert!(path.exists());
         drop(host);
     }
@@ -1370,7 +1429,7 @@ mod tests {
             confined: true,
             busy_ms: 0,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
@@ -1398,7 +1457,7 @@ mod tests {
             confined: true,
             busy_ms: 0,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None).unwrap();
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
         observer.service_armed("web");
 
@@ -1722,7 +1781,7 @@ mod tests {
                 reloads.fetch_add(1, Ordering::SeqCst);
             }) as ReloadTrigger
         };
-        let host = SocketHost::start(&path, sender, trigger, &[], None).unwrap();
+        let host = SocketHost::start(&path, sender, trigger, &[], None, None).unwrap();
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -1733,6 +1792,96 @@ mod tests {
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "a reload command must not mux into a ServiceControl"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn client_attach_control_and_detach_are_logged() {
+        // ADR-0065: a client's attach (with its auth), each control command it sends (named
+        // with the client id), and its detach are recorded in the daemon log. Drive the real
+        // socket+client harness with a host whose registry carries a `DaemonLog` over a
+        // tempdir home, then read the file back.
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
+
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Reload));
+        // Close the connection so the server sees EOF and records the detach.
+        drop(client);
+
+        let log = home.path().join("daemon.log");
+        // The detach is the last of the three lines, so waiting for it proves all landed.
+        wait_until(|| {
+            std::fs::read_to_string(&log)
+                .map(|b| b.contains("detached"))
+                .unwrap_or(false)
+        });
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            body.contains("client #0: attached (none)"),
+            "attach (auth none) logged: {body}"
+        );
+        assert!(
+            body.contains("control from client #0: reload"),
+            "the control command is logged with the client id: {body}"
+        );
+        assert!(
+            body.contains("client #0: detached"),
+            "detach logged: {body}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_handshake_refusal_is_logged() {
+        // ADR-0065: a client whose first line is not a valid `Hello` is refused, and the
+        // refusal is recorded in the daemon log (pre-registration, so it carries no client
+        // id). Drive the real socket harness with a host carrying a `DaemonLog` over a
+        // tempdir home, send a bogus first frame, then read the file back.
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
+
+        let mut client = TestClient::connect(&path);
+        // A `Command` where a `Hello` is expected: the daemon refuses the handshake.
+        client.send(&Frame::Command(Command::Reload));
+        let reply: Handshake = client.read();
+        assert!(
+            matches!(reply, Handshake::Reject { .. }),
+            "the bogus handshake is rejected on the wire, got {reply:?}"
+        );
+
+        let log = home.path().join("daemon.log");
+        wait_until(|| {
+            std::fs::read_to_string(&log)
+                .map(|b| b.contains("refused"))
+                .unwrap_or(false)
+        });
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            body.contains("client: refused (expected a hello handshake)"),
+            "the handshake refusal is logged with no client id: {body}"
         );
         drop(host);
     }
@@ -2026,6 +2175,7 @@ mod tests {
             services: Vec::new(),
             fire_started_at: HashMap::new(),
             next_id: 1,
+            daemon_log: None,
         }));
 
         // A log frame to the full client is dropped; the client stays registered, and

@@ -1738,8 +1738,9 @@ mod tests {
             listen: "127.0.0.1:0".parse().unwrap(),
             password: Arc::from(password),
         };
-        let host = crate::host::SocketHost::start(&path, sender, Arc::new(|| {}), &seed, Some(tcp))
-            .unwrap();
+        let host =
+            crate::host::SocketHost::start(&path, sender, Arc::new(|| {}), &seed, Some(tcp), None)
+                .unwrap();
         let addr = host.tcp_addr().expect("the TCP endpoint bound").to_string();
         (host, addr, rx, dir)
     }

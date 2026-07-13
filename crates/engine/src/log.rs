@@ -107,17 +107,38 @@ pub fn stdio_sink() -> Arc<dyn LogSink> {
 /// the `[service]` label is dropped upstream since it is a field here).
 ///
 /// Best-effort like every sink: never blocks, never panics; a write error is dropped.
+///
+/// The record bytes are handed to an inner [`LogSink`] (default [`StdioSink`], so the
+/// `--log-format=json` console stream is byte-identical to the old direct-to-stdout
+/// path). [`with_sink`](Self::with_sink) swaps the destination for a file, so afkd's own
+/// `daemon.log` can carry the same one-object-per-line records (ADR-0065) — the origin
+/// stream still rides the `stream` field, and every record is emitted on
+/// [`LogStream::Stdout`] to the inner sink so a JSON stream stays a single sequence.
 pub struct JsonSink {
     service: String,
     clock: Arc<dyn LogClock>,
+    inner: Arc<dyn LogSink>,
 }
 
 impl JsonSink {
-    /// A JSON sink tagging every emitted line with `service`, stamping `ts` from `clock`.
+    /// A JSON sink tagging every emitted line with `service`, stamping `ts` from `clock`,
+    /// writing each record to the real `stdout` (the default `--log-format=json` stream).
     pub fn new(service: impl Into<String>, clock: Arc<dyn LogClock>) -> Self {
+        Self::with_sink(service, clock, Arc::new(StdioSink))
+    }
+
+    /// A JSON sink writing each record to `inner` rather than the real `stdout` — the file
+    /// destination `daemon.log` uses (ADR-0065). Otherwise identical to [`new`](Self::new):
+    /// same four-field record, same `service` tag, same per-line `ts` stamp.
+    pub fn with_sink(
+        service: impl Into<String>,
+        clock: Arc<dyn LogClock>,
+        inner: Arc<dyn LogSink>,
+    ) -> Self {
         Self {
             service: service.into(),
             clock,
+            inner,
         }
     }
 
@@ -156,12 +177,13 @@ impl JsonSink {
 
 impl LogSink for JsonSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // Every record — whatever the origin stream — goes to stdout so the output is a
-        // single newline-delimited JSON stream (the origin rides the `stream` field).
-        let stdout = std::io::stdout();
-        let _ = stdout
-            .lock()
-            .write_all(self.record(stream, line).as_bytes());
+        // Every record — whatever the origin stream — is emitted on `Stdout` to the inner
+        // sink so the output is a single newline-delimited JSON stream (the origin rides
+        // the `stream` field). The default `StdioSink` routes that to the real stdout,
+        // byte-identical to the pre-seam direct write; a file inner (`daemon.log`) writes
+        // it there instead.
+        self.inner
+            .write_line(LogStream::Stdout, self.record(stream, line).as_bytes());
     }
 }
 
@@ -523,6 +545,27 @@ mod tests {
         // The origin stream is carried, not remapped.
         let err = sink.record(LogStream::Stderr, b"boom\n");
         assert!(err.contains("\"stream\":\"stderr\""), "{err}");
+    }
+
+    #[test]
+    fn json_sink_with_sink_writes_records_to_its_inner() {
+        // `with_sink` targets a destination other than the real stdout (the `daemon.log`
+        // file path, ADR-0065): a `write_line` lands the exact four-field record on the
+        // inner sink, emitted on `Stdout` (a single JSON stream) even for a stderr origin.
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let sink =
+            JsonSink::with_sink("afkd", Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
+        sink.write_line(LogStream::Stderr, b"boom\n");
+        let lines = rec.lines();
+        assert_eq!(lines.len(), 1);
+        // The inner sink is always fed on `Stdout` — the JSON stream is one sequence.
+        assert_eq!(lines[0].0, LogStream::Stdout);
+        assert_eq!(
+            lines[0].1,
+            b"{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
+              \"stream\":\"stderr\",\"message\":\"boom\"}\n"
+                .to_vec()
+        );
     }
 
     #[test]
