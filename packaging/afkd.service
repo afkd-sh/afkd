@@ -24,10 +24,19 @@ ExecReload=/bin/kill -HUP $MAINPID
 # a crash, but never after an explicit `systemctl stop` (systemd does not restart an
 # explicitly-stopped unit).
 Restart=always
-RestartSec=2
+# afkd restarts itself as normal operation (`afkd_quit` self-update), so a fast
+# relaunch would hammer a *failing* start (bad config, half-written install, missing
+# dep) into a crash loop; 10s is invisible during a self-update bounce but gives a
+# failing start room for a human to notice.
+RestartSec=10
 
-# SIGTERM drains in-flight agents; raise if yours run long.
-TimeoutStopSec=300
+# Bounds only an explicit stop (`systemctl stop`/`restart`, host shutdown): systemd
+# SIGTERMs afkd, which then drains its in-flight agents. When this expires systemd
+# SIGKILLs whatever is still draining — losing the run, skipping its `cleanup`, and
+# stranding a claimed card/issue with no reaper to release it. `infinity` lets systemd
+# wait for the drain, as afkd intends. (This does not bound `afkd_quit`, a self-exit
+# systemd does not time-limit.)
+TimeoutStopSec=infinity
 
 NoNewPrivileges=true
 ProtectSystem=strict
