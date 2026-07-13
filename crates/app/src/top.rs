@@ -179,6 +179,10 @@ struct Attached {
     reader: BufReader<ClientStream>,
     write_half: ClientStream,
     services: Vec<ServiceState>,
+    /// The daemon's version, carried off the `Welcome` handshake so the dashboard header
+    /// names the daemon it watches rather than the client build. Re-read on every attach,
+    /// so a self-updated daemon's new version replaces the old on re-seed.
+    daemon: String,
 }
 
 /// Why an [`attach`] attempt failed, and whether it is worth retrying. `retryable`
@@ -235,12 +239,13 @@ impl AttachError {
 /// testable. A `Welcome` re-runs [`proto::check_proto`] (an incompatible integer is
 /// **fatal** — a self-updated daemon may have bumped it); an explicit `Reject` or an
 /// unexpected reply is fatal; a read fault (EOF / malformed / timeout mid-handshake) is
-/// **retryable** — the daemon is mid-restart, not incompatible.
-fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<(), AttachError> {
+/// **retryable** — the daemon is mid-restart, not incompatible. On success it yields the
+/// daemon's version (off the `Welcome`), which the header renders in place of the client's.
+fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, AttachError> {
     match reply {
-        Ok(Handshake::Welcome { proto, .. }) => {
-            proto::check_proto(proto).map_err(|err| AttachError::fatal(err.to_string()))
-        }
+        Ok(Handshake::Welcome { proto, daemon, .. }) => proto::check_proto(proto)
+            .map(|()| daemon)
+            .map_err(|err| AttachError::fatal(err.to_string())),
         Ok(Handshake::Reject { message, .. }) => Err(AttachError::fatal(format!(
             "daemon refused connection: {message}"
         ))),
@@ -306,7 +311,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
             "cannot send the handshake: {err}"
         )));
     }
-    classify_handshake(read_frame::<Handshake>(&mut reader))?;
+    let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
     let services = classify_snapshot(read_frame::<Frame>(&mut reader))?;
 
     // Streaming reads block from here on (an idle daemon is silent for long stretches).
@@ -315,6 +320,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         reader,
         write_half,
         services,
+        daemon,
     })
 }
 
@@ -419,7 +425,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1 — the dashboard needs a real terminal.
-    let mut model = seed_from_snapshot(&first.services, &target);
+    let mut model = seed_from_snapshot(&first.services, &first.daemon, &target);
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
         Ok(shell) => shell,
         Err(_) => {
@@ -500,7 +506,7 @@ fn run_session(
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
                     // Reseed from the fresh stream (fresh cards, banner cleared) and loop.
-                    *model = seed_from_snapshot(&attached.services, target);
+                    *model = seed_from_snapshot(&attached.services, &attached.daemon, target);
                     conn = attached;
                 }
             },
@@ -898,9 +904,11 @@ fn dispatch_top_control(
 /// Seed the dashboard model from the attach snapshot (ADR-0060 §3): one card per
 /// service (name, trigger label/detail, sandbox flag, and a badge derived from the
 /// coarse state), the header labelled with the endpoint (the socket path or TCP address —
-/// there is no config path on the wire), and the wall-clock anchor read once via
-/// [`SystemWallClock`] (as `seed_dashboard` does).
-fn seed_from_snapshot(services: &[ServiceState], target: &Target) -> DashboardModel {
+/// there is no config path on the wire), the wall-clock anchor read once via
+/// [`SystemWallClock`] (as `seed_dashboard` does), and the header version stamped to the
+/// `daemon`'s wire version so it names the daemon it watches. Called on the initial attach
+/// and every re-attach, so a self-updated daemon's new version re-seeds cleanly.
+fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) -> DashboardModel {
     let started = Instant::now();
     let cards = services
         .iter()
@@ -930,6 +938,9 @@ fn seed_from_snapshot(services: &[ServiceState], target: &Target) -> DashboardMo
     let started_tod =
         u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
     model.set_started_tod(started_tod);
+    // Stamp the daemon's wire version so the header names the daemon it watches, not the
+    // client build rendering it — re-read on every re-attach (a self-updated daemon).
+    model.set_version(daemon);
     model
 }
 
@@ -1353,11 +1364,19 @@ mod tests {
                 busy_ms: 5_000,
             },
         ];
-        let model = seed_from_snapshot(&services, &Target::Uds("/tmp/afkd.sock".into()));
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/afkd.sock".into()));
         assert_eq!(model.cards.len(), 2);
         assert_eq!(
             model.config_path, "/tmp/afkd.sock",
             "header labelled with the endpoint"
+        );
+        // The daemon's wire version lands on the model (distinct from the client build), so
+        // the header names the daemon — including the re-attach path, which calls this fn.
+        assert_eq!(model.version, "9.9.9");
+        assert_ne!(
+            model.version,
+            env!("CARGO_PKG_VERSION"),
+            "the daemon version, not the client's, is on the model"
         );
         let web = &model.cards[0];
         assert_eq!(web.name, "web");
@@ -1560,14 +1579,19 @@ mod tests {
 
     #[test]
     fn classify_handshake_rechecks_proto_and_classifies() {
-        // A `Welcome` at the current proto attaches; a skewed one is *fatal* (retrying
-        // cannot fix a version mismatch — the ADR-0060 §3 re-check on re-attach).
-        assert!(classify_handshake(Ok(Handshake::Welcome {
-            proto: PROTO_VERSION,
-            daemon: "afkd".into(),
-            auth: proto::Auth::None,
-        }))
-        .is_ok());
+        // A `Welcome` at the current proto attaches, yielding the daemon's version (kept for
+        // the header, not dropped); a skewed one is *fatal* (retrying cannot fix a version
+        // mismatch — the ADR-0060 §3 re-check on re-attach).
+        assert_eq!(
+            classify_handshake(Ok(Handshake::Welcome {
+                proto: PROTO_VERSION,
+                daemon: "9.9.9".into(),
+                auth: proto::Auth::None,
+            }))
+            .expect("a compatible welcome attaches"),
+            "9.9.9",
+            "the daemon version is captured off the wire, not thrown away"
+        );
         let skew = classify_handshake(Ok(Handshake::Welcome {
             proto: PROTO_VERSION + 9,
             daemon: "afkd".into(),

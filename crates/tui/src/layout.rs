@@ -130,6 +130,10 @@ pub struct Row {
 /// the body to fill the terminal height (ADR-0025).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListView {
+    /// The header prefix version (`afkd <version> · `), sourced from the daemon under
+    /// `afkd top` and from the local build otherwise. The shell renders it ahead of the
+    /// header line.
+    pub version: String,
     /// The global header line (running state · service count · uptime · config path).
     pub header: String,
     /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
@@ -279,6 +283,7 @@ pub fn list_view(
     let (footer, footer_is_legend) = footer(model, &rows, selected, now);
 
     ListView {
+        version: model.version.clone(),
         header,
         rows,
         selected,
@@ -544,6 +549,16 @@ mod tests {
             v.header
         );
         assert!(v.header.contains("afkd.conf"));
+    }
+
+    #[test]
+    fn version_threads_from_the_model_onto_the_view() {
+        // The header prefix version rides the model → view: `afkd top` stamps the daemon's
+        // wire version onto the model, and the layout carries it verbatim for the shell.
+        let mut m = model();
+        m.set_version("9.9.9");
+        let v = view(&m, m.started);
+        assert_eq!(v.version, "9.9.9");
     }
 
     #[test]

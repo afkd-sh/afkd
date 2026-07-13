@@ -859,6 +859,11 @@ pub struct Flash {
 /// The whole dashboard: header state plus one card per service.
 #[derive(Debug, Clone)]
 pub struct DashboardModel {
+    /// The version shown in the header prefix (`afkd <version> · `). Defaults to the
+    /// local build ([`env!("CARGO_PKG_VERSION")`]); overwritten by `afkd top` via
+    /// [`set_version`](Self::set_version) with the daemon's wire version, so the header
+    /// names the daemon it watches rather than the client rendering it.
+    pub version: String,
     /// The config path the run loaded (shown in the header).
     pub config_path: String,
     /// When the dashboard attached (for the header uptime; the layout subtracts it
@@ -921,6 +926,7 @@ impl DashboardModel {
             card.state_entered_at = Some(started);
         }
         Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
             config_path: config_path.into(),
             started,
             started_tod: 0,
@@ -938,6 +944,13 @@ impl DashboardModel {
     /// post-seed, and hands the value in as data, so the pure core stays clock-free.
     pub fn set_started_tod(&mut self, secs: u32) {
         self.started_tod = secs;
+    }
+
+    /// Override the header version — [`version`](Self::version). The app stamps the
+    /// daemon's wire version in post-seed under `afkd top`, so the header names the
+    /// daemon it watches rather than the client build rendering it.
+    pub fn set_version(&mut self, version: impl Into<String>) {
+        self.version = version.into();
     }
 
     /// Whether the dashboard has entered **quitting** mode (`q`, ADR-0026): the

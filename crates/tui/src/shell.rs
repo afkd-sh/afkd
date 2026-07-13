@@ -249,12 +249,13 @@ pub struct Shell {
 /// (ADR-0036); the `cadence_matches_busy_ceiling` test pins the two together.
 const SAMPLE_CADENCE: Duration = Duration::from_secs(1);
 
-/// The list header's leading prefix: `afkd <version> · `, where the version is the
-/// workspace package version resolved at compile time (`env!("CARGO_PKG_VERSION")`, the
-/// same source the CLI `--version` reads). Folded to a `&'static str` by `concat!`, so
-/// both render branches and the tests share one definition and stay in lockstep across
-/// patch bumps — nothing hardcodes the number. The trailing ` · ` separator and the
-/// styled status dot that follows are unchanged.
+/// The list header's leading prefix for a **default-build** model: `afkd <version> · `,
+/// where the version is the workspace package version resolved at compile time
+/// (`env!("CARGO_PKG_VERSION")`, the same source the CLI `--version` reads). Production
+/// now builds the prefix from the model's own `version` field (`afkd top` stamps the
+/// daemon's wire version there); this const is the local-build baseline the render tests
+/// assert against, so it stays byte-identical to what a default-version model renders.
+#[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 
 /// The selection cursor marker drawn left of the highlighted row. Deliberately the
@@ -773,13 +774,14 @@ fn render_list(
     // renders plain. `split_once` falls back to the whole header if there is no space, so no
     // `unwrap` is introduced — and with color off the dot span is plain, leaving the title
     // byte-for-byte today's.
+    let prefix = format!("afkd {} · ", view.version);
     let title = match view.header.split_once(' ') {
         Some((dot, rest)) => Line::from(vec![
-            Span::raw(HEADER_PREFIX),
+            Span::raw(prefix),
             Span::styled(dot.to_string(), header_accent_style(run_state, color)),
             Span::raw(format!(" {rest} ")),
         ]),
-        None => Line::from(format!("{HEADER_PREFIX}{} ", view.header)),
+        None => Line::from(format!("{prefix}{} ", view.header)),
     };
 
     // title(pinned) · table(flex) · footer(pinned)
@@ -3816,6 +3818,23 @@ mod tests {
                 assert_ne!(a, r, "a new accent collides with a reserved palette slot");
             }
         }
+    }
+
+    #[test]
+    fn header_prefix_reflects_the_models_version_not_the_compile_time_const() {
+        // `afkd top` stamps the daemon's wire version onto the model; the rendered header
+        // prefix must read that, not the client binary's `CARGO_PKG_VERSION`. A distinct
+        // `9.9.9` (never the real crate version) proves the prefix is data-sourced.
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.set_version("9.9.9");
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        assert!(
+            row0.starts_with("afkd 9.9.9 · "),
+            "the header prefix renders the model's (daemon's) version: {row0:?}"
+        );
     }
 
     #[test]
