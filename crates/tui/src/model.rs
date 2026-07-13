@@ -1275,14 +1275,21 @@ impl DashboardModel {
     }
 
     /// The cards currently **visible** under the active filter (case-insensitive
-    /// substring match on the service name), in config order, as a borrowing iterator
-    /// (no `Vec` allocation). With no filter, every card is visible. This is the set
-    /// selection indexes over and the layout renumbers `1..N` (ADR-0025 filter).
+    /// substring match on the service **or its group name**, ADR-0064), in config order,
+    /// as a borrowing iterator (no `Vec` allocation). A group-name match pulls in every
+    /// member; a service-name match keeps that card (its group header re-appears in
+    /// [`visible_rows`](Self::visible_rows)'s bucketing). The `OR` yields each card at
+    /// most once, so a group whose name *and* member match still lists the member once.
+    /// With no filter, every card is visible. This is the set selection indexes over and
+    /// the layout renumbers `1..N` (ADR-0025 filter).
     pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
         let needle = self.ui.filter().needle().map(str::to_lowercase);
         self.cards.iter().filter(move |c| match &needle {
             None => true,
-            Some(needle) => c.name.to_lowercase().contains(needle.as_str()),
+            Some(needle) => {
+                c.name.to_lowercase().contains(needle.as_str())
+                    || c.group.to_lowercase().contains(needle.as_str())
+            }
         })
     }
 
@@ -1292,8 +1299,13 @@ impl DashboardModel {
     /// config order** (no sorting); members keep config order within a group. Empty-group
     /// cards (reload-added services, and the bare unit-test seed) bucket into a trailing
     /// synthetic `(ungrouped)` group keyed by the empty string, ordered after every real
-    /// group. The `/` filter still applies to service names (via [`visible_cards`]): a
-    /// group with no matching member does not appear.
+    /// group. The `/` filter applies via [`visible_cards`], matching **service and group
+    /// names** (ADR-0064): a group with no matching member and a non-matching name does
+    /// not appear. A **non-empty** needle also transiently force-expands every surviving
+    /// group (its rows read `collapsed: false`) so a match inside a folded group is
+    /// shown — this overrides the collapse set for display only, never mutating it, so
+    /// clearing the filter restores the user's true collapse state. An empty needle (`/`
+    /// just pressed) does not force-expand: the collapse state stands.
     ///
     /// This is the sequence selection indexes over ([`selected_index`], [`selected_card`],
     /// the `apply_intent` clamping) and the layout renders `#`-numbered `1..N` over its
@@ -1320,9 +1332,13 @@ impl DashboardModel {
             groups.push(("", ungrouped));
         }
 
+        // A non-empty needle force-expands every surviving group for display, so a match
+        // inside a folded group is shown; the persistent collapse set is left untouched.
+        let filtering = self.ui.filter().needle().is_some_and(|n| !n.is_empty());
+
         let mut rows = Vec::new();
         for (name, members) in groups {
-            let collapsed = self.ui.is_collapsed(name);
+            let collapsed = self.ui.is_collapsed(name) && !filtering;
             rows.push(VisibleRow::Group {
                 name,
                 members: members.len(),
@@ -4082,6 +4098,168 @@ mod tests {
         // Two matches under the header → three rows.
         assert_eq!(m.visible_count(), m.visible_rows().len());
         assert_eq!(m.visible_count(), 3);
+    }
+
+    /// Drive a needle into `m` by beginning a filter and pushing each char (the shell's
+    /// keystroke path). Leaves the filter `Typing(needle)`.
+    fn type_needle(m: &mut DashboardModel, needle: &str) {
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in needle.chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+    }
+
+    #[test]
+    fn filter_on_group_name_shows_all_members() {
+        // ADR-0064 decision 1: a group-name match ("web" hits `web.conf`, not any service
+        // name) shows the group header and every member; the other group is gone.
+        let mut m = grouped();
+        type_needle(&mut m, "web");
+        match m.visible_rows().as_slice() {
+            [VisibleRow::Group {
+                name: "web.conf",
+                members: 2,
+                collapsed: false,
+            }, VisibleRow::Service { card: s1, .. }, VisibleRow::Service { card: s2, .. }] => {
+                assert_eq!(s1.name, "s1");
+                assert_eq!(s2.name, "s2");
+            }
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filter_on_service_name_keeps_its_group_header() {
+        // ADR-0064 decision 2: a service-name match ("s3") shows that service under its own
+        // group header — never an orphaned indented row — with the other group gone.
+        let mut m = grouped();
+        type_needle(&mut m, "s3");
+        match m.visible_rows().as_slice() {
+            [VisibleRow::Group {
+                name: "workers.conf",
+                members: 1,
+                collapsed: false,
+            }, VisibleRow::Service { card, last: true }] => {
+                assert_eq!(card.name, "s3");
+            }
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filter_force_expands_a_collapsed_group() {
+        // ADR-0064 decision 3: a match inside a collapsed group force-expands it for display,
+        // showing only the matching member (`s1`, not `s2`); the header reads `collapsed:
+        // false` and the persistent collapse set is untouched.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::ToggleCollapse); // collapse web.conf
+        assert!(m.ui.is_collapsed("web.conf"));
+        type_needle(&mut m, "s1");
+        match m.visible_rows().as_slice() {
+            [VisibleRow::Group {
+                name: "web.conf",
+                members: 1,
+                collapsed: false,
+            }, VisibleRow::Service { card, last: true }] => {
+                assert_eq!(card.name, "s1");
+            }
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+        // The override is display-only: the collapse set still holds web.conf.
+        assert!(m.ui.is_collapsed("web.conf"), "collapse set is not mutated");
+    }
+
+    #[test]
+    fn clearing_the_filter_restores_the_collapse_state() {
+        // ADR-0064 decision 3: clearing a filter that force-expanded a group returns it to
+        // collapsed — the filter was a transient overlay, it did not rewrite the tree.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse); // collapse web.conf
+        type_needle(&mut m, "s1"); // force-expands web.conf for display
+        assert!(matches!(
+            m.visible_rows().first(),
+            Some(VisibleRow::Group {
+                name: "web.conf",
+                collapsed: false,
+                ..
+            })
+        ));
+        m.apply_intent(UiIntent::FilterClear);
+        assert!(m.ui.is_collapsed("web.conf"), "still collapsed after clear");
+        // The header is back, its member hidden.
+        match m.visible_rows().as_slice() {
+            [VisibleRow::Group {
+                name: "web.conf",
+                members: 2,
+                collapsed: true,
+            }, VisibleRow::Group {
+                name: "workers.conf",
+                ..
+            }, VisibleRow::Service { .. }] => {}
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_needle_respects_the_collapse_state() {
+        // The empty-needle decision: pressing `/` (empty `Typing("")`) is "not searching
+        // yet", not a match — it must not force-expand a collapsed group.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse); // collapse web.conf
+        m.apply_intent(UiIntent::FilterBegin); // empty needle
+        assert!(m.ui.is_collapsed("web.conf"));
+        assert!(
+            matches!(
+                m.visible_rows().first(),
+                Some(VisibleRow::Group {
+                    name: "web.conf",
+                    collapsed: true,
+                    ..
+                })
+            ),
+            "an empty needle leaves web.conf collapsed",
+        );
+    }
+
+    #[test]
+    fn filter_matching_nothing_yields_no_rows() {
+        // ADR-0064 decision 5: a needle matching neither a service nor a group name drops
+        // every row, header included.
+        let mut m = grouped();
+        type_needle(&mut m, "zzz");
+        assert_eq!(m.visible_count(), 0);
+        assert!(m.visible_rows().is_empty());
+    }
+
+    #[test]
+    fn filter_shrink_never_selects_a_phantom_row() {
+        // The selection invariant under a tree: a needle that removes the rows below the
+        // cursor clamps `selected_index` back into the visible set and `selected_card`
+        // resolves to a currently-visible card, never a stale/phantom row.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectLast); // s3 (workers.conf), the last row
+        assert_eq!(m.selected_card().unwrap().name, "s3");
+        type_needle(&mut m, "web"); // 3 rows: web.conf header, s1, s2
+        assert!(m.selected_index() < m.visible_count());
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            Some("s2".to_string()),
+            "the clamp lands on a visible card, not the vanished s3",
+        );
+    }
+
+    #[test]
+    fn group_and_member_match_lists_the_member_once() {
+        // ADR-0064 decision 4: a group whose name AND a member both match the needle lists
+        // that member exactly once (the `OR` predicate cannot double-count).
+        let mut m = grouped();
+        m.cards[0].name = "webby".to_string(); // s1 → "webby", now matches "web" by name too
+        type_needle(&mut m, "web");
+        let webby = m.visible_cards().filter(|c| c.name == "webby").count();
+        assert_eq!(webby, 1, "the doubly-matching member appears once");
     }
 
     #[test]

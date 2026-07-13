@@ -935,6 +935,33 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
+        // ADR-0064: a needle matching a member inside a collapsed group renders the group
+        // expanded (chevron `▾`, member shown, renumbered `1`) for display only; the other
+        // group is gone. Observes the tree the shell actually paints, not just the model.
+        let mut m = grouped();
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapse web.conf
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "s1".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let v = view(&m, m.started);
+        assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
+        assert_eq!(v.rows[0].index, "▾", "force-expanded chevron");
+        assert_eq!(v.rows[0].service, "📁 web.conf");
+        assert!(matches!(
+            v.rows[0].kind,
+            RowKind::Group {
+                collapsed: false,
+                ..
+            }
+        ));
+        assert_eq!(v.rows[1].index, "1", "the lone match renumbers to 1");
+        assert_eq!(v.rows[1].service, "└─ s1");
+    }
+
+    #[test]
     fn group_row_carries_summed_runs_and_fails() {
         // The group header's Runs/Errors cells are the member totals, and `fail_count`
         // rides as data for the shell's red-when-nonzero styling.
