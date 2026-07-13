@@ -314,6 +314,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
 | `instances`    | `N` (1–10)                     | materialize N independent copies `name (1)…(N)`; each copy's `env` gets `AFKD_INSTANCE` (1-based) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars) |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
+| `group`        | `"<name>"`                     | optional dashboard bucket; interpolable. Absent ⇒ the basename of the defining `.conf` file (`afkd.conf` for a root service, the fragment's name for an `include`d one). A custom name that matches another service's file-derived default merges into one group |
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.

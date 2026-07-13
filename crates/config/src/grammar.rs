@@ -180,6 +180,7 @@ const SERVICE_KEYS: &[&str] = &[
     "autostart",
     "sandbox",
     "instances",
+    "group",
 ];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
@@ -529,6 +530,11 @@ pub(crate) struct RawService {
     /// when the service names none; strict sugar over an outermost `in_sandbox NAME`
     /// desugared by the app layer.
     pub sandbox: Option<String>,
+    /// The dashboard group this service renders under (`group NAME`, ADR-0066), or
+    /// `None` when the service names none — lowering then defaults it to the basename
+    /// of the defining `.conf` file. An optional interpolable scalar, the same posture
+    /// as `sandbox`.
+    pub group: Option<String>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
     /// The body run each time the trigger fires. Declared with the preferred key
@@ -1046,6 +1052,11 @@ impl<'t> Productions<'t> {
         // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
         let mut sandbox: Option<String> = None;
         let mut saw_sandbox: Option<usize> = None;
+        // ADR-0066: the optional `group NAME` dashboard bucket; absent ⇒ `None`, which
+        // lowering defaults to the defining `.conf` basename. A second `group` line is
+        // a duplicate service key, recorded like a repeated `sandbox`.
+        let mut group: Option<String> = None;
+        let mut saw_group: Option<usize> = None;
 
         // The preferred/deprecated key pairs are independent: `work_dir`↔`root` sets
         // the same `root` field, `run`↔`on_trigger` the same `on_trigger` body.
@@ -1249,6 +1260,31 @@ impl<'t> Productions<'t> {
                             ),
                         }
                     }
+                    // ADR-0066: the whole-service `group NAME` bucket — a NAME read
+                    // through `read_opt_value`, so a bare or quoted value is accepted;
+                    // only a truly-absent operand (newline/`;`/`}`/EOF) yields `None`
+                    // and is rejected as a hard `InvalidServiceProp`, mirroring the
+                    // `sandbox` scalar idiom above. A second `group` line is recorded
+                    // as a duplicate, turned into a `DuplicateBlock` by `validate`.
+                    "group" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        let Some(value) = raw else {
+                            return Err(ConfigError::InvalidServiceProp {
+                                prop: "group",
+                                value: String::new(),
+                                line: tok.line,
+                            });
+                        };
+                        match saw_group {
+                            None => {
+                                group = Some(value);
+                                saw_group = Some(tok.line);
+                            }
+                            Some(first_line) => self
+                                .record_duplicate("group", "service", &name, first_line, tok.line),
+                        }
+                    }
                     // ADR-0047: the instance count, a whole number read through
                     // `read_opt_value` (a bare or quoted value is accepted). A
                     // truly-absent operand (newline/`;`/`}`/EOF) yields `None`, and a
@@ -1308,6 +1344,7 @@ impl<'t> Productions<'t> {
             instances,
             env,
             sandbox,
+            group,
             init,
             on_trigger,
             cleanup,
@@ -4822,6 +4859,26 @@ mod tests {
     }
 
     #[test]
+    fn groupp_typo_suggests_the_group_key() {
+        // ADR-0066: `group` joins `SERVICE_KEYS`, so a one-edit near-miss (`groupp`)
+        // is an unknown service key whose did-you-mean points at `group`.
+        let err = load(r#"service s { trigger interval { } groupp release }"#).unwrap_err();
+        match err {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "groupp");
+                assert_eq!(context, "service");
+                assert_eq!(suggestion.as_deref(), Some("group"));
+            }
+            other => panic!("expected unknown-property for `groupp`, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn trigger_body_is_captured_as_generic_settings() {
         let cfg = load(r#"service s { trigger interval { every 10m } }"#).unwrap();
         let trigger = &cfg.services[0].trigger;
@@ -6662,6 +6719,51 @@ workflow w { in_sandbox s { break } }"#,
         .unwrap();
         assert_eq!(bare.services[0].sandbox.as_deref(), Some("repo-only"));
         assert_eq!(quoted.services[0].sandbox, bare.services[0].sandbox);
+    }
+
+    /// ADR-0066: the service-level `group NAME` property mirrors `sandbox`'s scalar
+    /// idiom — a known key that lowers a bare or quoted name, `None` when absent (then
+    /// defaulted by `validate`), a missing value is a malformed scalar prop, and a
+    /// second `group` line is a `DuplicateBlock`.
+    #[test]
+    fn service_group_property() {
+        // A bare name parses and lowers to the resolved group.
+        let cfg = load("service s { trigger interval { } group release }").unwrap();
+        assert_eq!(cfg.services[0].group, "release");
+
+        // A quoted name is equivalent.
+        let cfg = load("service s { trigger interval { } group \"release\" }").unwrap();
+        assert_eq!(cfg.services[0].group, "release");
+
+        // Absent ⇒ the defining `.conf` basename (the root loads as `afkd.conf`).
+        let cfg = load("service s { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].group, "afkd.conf");
+
+        // A second `group` line is a duplicate service key (like a repeated `sandbox`).
+        assert!(matches!(
+            load("service s { trigger interval { } group a; group b }").unwrap_err(),
+            ConfigError::DuplicateBlock { .. }
+        ));
+
+        // A missing value is a malformed scalar prop.
+        assert!(matches!(
+            load("service s { trigger interval { } group }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+    }
+
+    /// ADR-0066: a custom `group` naming another service's file-derived default
+    /// (here the root's `afkd.conf`) is accepted verbatim and merges into that bucket —
+    /// no error, no warning; the config layer stores the string as written.
+    #[test]
+    fn a_custom_group_matching_the_file_default_is_accepted() {
+        let cfg = load(
+            "service a { trigger interval { } group \"afkd.conf\" }\n\
+             service b { trigger interval { } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].group, "afkd.conf");
+        assert_eq!(cfg.services[1].group, "afkd.conf");
     }
 
     /// J100: agent/worker settings tolerate `;`-separated entries on one line, the

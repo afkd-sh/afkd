@@ -556,6 +556,10 @@ fn lower_services(
             });
             continue;
         };
+        // ADR-0066: default the dashboard group to the basename of the defining
+        // `.conf` file. Read `svc.file` immutably here, before it is moved into the
+        // `Located` wrapper below; an explicit `group NAME` wins verbatim.
+        let group = svc.group.unwrap_or_else(|| basename_of(&svc.file));
         // Carry the service's origin file forward on the `Located` wrapper so the
         // body-walk dispatchers can batch-wrap a service-body fault with it (the public
         // `Service` deliberately gains no `file`).
@@ -575,10 +579,20 @@ fn lower_services(
                 init: svc.init,
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
+                group,
             },
         });
     }
     services
+}
+
+/// The basename of a service's defining `.conf` file, used as the default dashboard
+/// group (ADR-0066). A `PathBuf::new()` placeholder — a file that never got spliced,
+/// unreachable on any real load — yields the empty string rather than panicking.
+fn basename_of(p: &Path) -> String {
+    p.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined
@@ -902,7 +916,7 @@ fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
 /// space + parens, decision #2), each with two extra `env` bindings baked onto its
 /// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
 /// (decision #5). Every other field — `line`, `root`, `trigger`, `autostart`,
-/// `sandbox`, `init`, `on_trigger`, `cleanup` — is cloned verbatim; the shared
+/// `sandbox`, `init`, `on_trigger`, `cleanup`, `group` — is cloned verbatim; the shared
 /// authored `line` keeps all copies going stale/reload together under reconcile
 /// (`[[effectivedef-includes-source-line]]`). Counts come from `counts` (keyed by the
 /// authored name), defaulting to `1` for any service not present.

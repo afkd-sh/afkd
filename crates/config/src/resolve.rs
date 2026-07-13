@@ -636,6 +636,34 @@ mod tests {
         }
     }
 
+    /// ADR-0066: a service with no `group` key defaults to the basename of the file it
+    /// was **defined** in, read off the splice — so a service in an `include`d fragment
+    /// groups under *that fragment's* name, not the root's, while a root service groups
+    /// under `afkd.conf`. This is the proof the default reads the spliced file.
+    #[test]
+    fn group_defaults_to_the_defining_fragment_basename() {
+        let loader = MemoryLoader::new()
+            .with(
+                "afkd.conf",
+                "include \"frag.conf\"\nservice root_svc { trigger interval { } }\n",
+            )
+            .with("frag.conf", "service frag_svc { trigger interval { } }\n");
+        let cfg = ConfigLoader::builder()
+            .loader(loader)
+            .root("afkd.conf")
+            .load()
+            .unwrap();
+        let group_of = |name: &str| {
+            cfg.services
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.group.as_str())
+                .unwrap()
+        };
+        assert_eq!(group_of("frag_svc"), "frag.conf");
+        assert_eq!(group_of("root_svc"), "afkd.conf");
+    }
+
     #[test]
     fn splice_stamps_deprecations_with_the_including_file() {
         // Two services using the deprecated `root` key on the SAME

@@ -276,7 +276,36 @@ fn an_unrelated_service_added_removed_or_reordered_drifts_nothing() {
 fn a_definition_moved_verbatim_into_an_include_drifts_nothing() {
     // The moved `sandbox` carries a `file` span (stamped at splice) and the moved
     // service's lines restart at 1 in the new file. Neither is a semantic change: the
-    // service is confined by the same policy either way.
+    // service is confined by the same policy either way. The `group` is **pinned
+    // explicitly** here so it survives the move — its *default* is the defining `.conf`
+    // basename (ADR-0066), which does change across the splice; that is a real drift,
+    // proven on its own in `a_service_moved_into_an_include_regroups_by_default` below.
+    let single_src = A1.replace("service a {\n", "service a {\n  group \"deploy\"\n");
+    let split_root = "const MSG hello\ninclude \"defs.conf\"\nagent coder { timeout 1m; worker claude { model opus } }\nworkflow helper { run_agent coder }\ninclude \"svc.conf\"\n";
+    let split = load_files(&[
+        ("afkd.conf", split_root),
+        ("defs.conf", "sandbox strict { network none }\n"),
+        (
+            "svc.conf",
+            "service a {\n  group \"deploy\"\n  work_dir \"/repo\"\n  trigger interval { every 1m }\n  sandbox strict\n  env { TOKEN \"t\" }\n  run {\n    run_workflow helper\n    run_cmd \"@{MSG}\"\n  }\n}\n",
+        ),
+    ]);
+    let single = load_src(&single_src);
+    assert_ne!(single, split, "the derived Eq sees the moved spans");
+    assert!(
+        semantically_eq(&single, &split),
+        "a definition moved into an include is the same definition"
+    );
+    assert_eq!(drift_between(&single, &split), Vec::<String>::new());
+}
+
+#[test]
+fn a_service_moved_into_an_include_regroups_by_default() {
+    // The other side of the move: a service with **no** `group` key defaults to the
+    // basename of its defining `.conf` (ADR-0066). Moved verbatim from the root into an
+    // included fragment, that default changes from `afkd.conf` to `svc.conf` — a real,
+    // dashboard-visible drift, and the proof that the group is read off the *splice* file
+    // and not the root.
     let split_root = "const MSG hello\ninclude \"defs.conf\"\nagent coder { timeout 1m; worker claude { model opus } }\nworkflow helper { run_agent coder }\ninclude \"svc.conf\"\n";
     let split = load_files(&[
         ("afkd.conf", split_root),
@@ -287,12 +316,13 @@ fn a_definition_moved_verbatim_into_an_include_drifts_nothing() {
         ),
     ]);
     let single = load_src(A1);
-    assert_ne!(single, split, "the derived Eq sees the moved spans");
+    assert_eq!(single.services[0].group, "afkd.conf");
+    assert_eq!(split.services[0].group, "svc.conf");
     assert!(
-        semantically_eq(&single, &split),
-        "a definition moved into an include is the same definition"
+        !semantically_eq(&single, &split),
+        "the file-derived default group changed, so the service is not the same definition"
     );
-    assert_eq!(drift_between(&single, &split), Vec::<String>::new());
+    assert_eq!(drift_between(&single, &split), names(&["a"]));
 }
 
 #[test]
@@ -1307,6 +1337,10 @@ mod gen {
         /// Index into [`WORK_DIRS`].
         pub work_dir: usize,
         pub autostart: bool,
+        /// The dashboard group (ADR-0066), rendered as a plain quoted literal — never a
+        /// `@CONST`, so it sidesteps the declare-before-use trap and renders identically
+        /// under every `Style`. The `Group` op edits it by appending `'z'`.
+        pub group: String,
         pub trigger: GenTrigger,
         /// The environment bindings' **values**; binding `k` is named `E<k>` at render, so
         /// `validate_env_block`'s per-block name uniqueness holds structurally. Non-empty
@@ -1836,6 +1870,7 @@ mod gen {
                 let mut body = vec![
                     Stmt::Leaf(format!("{work_dir_key} \"{}\"", WORK_DIRS[svc.work_dir])),
                     Stmt::Leaf(format!("autostart {}", svc.autostart)),
+                    Stmt::Leaf(format!("group \"{}\"", svc.group)),
                     Stmt::Block(
                         format!("trigger {kind}"),
                         vec![Stmt::Leaf(format!(
@@ -2193,6 +2228,7 @@ mod gen {
         pub const ENV_ADDED: &str = "env_added";
         pub const ENV_REMOVED: &str = "env_removed";
         pub const SANDBOX_KEY: &str = "sandbox_key";
+        pub const GROUP: &str = "group";
         pub const STEP_REORDERED: &str = "step_reordered";
         pub const STEP_DELETED: &str = "step_deleted";
         pub const AGENT_TIMEOUT: &str = "agent_timeout";
@@ -2206,11 +2242,11 @@ mod gen {
     ///
     /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
     /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
-    /// expected **≈48 times** (`1024 / 21 = 48.8` — an expectation per run, not a guarantee).
+    /// expected **≈46 times** (`1024 / 22 = 46.5` — an expectation per run, not a guarantee).
     /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
     /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub const OPS: [&str; 21] = [
+    pub const OPS: [&str; 22] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -2225,6 +2261,7 @@ mod gen {
         ops::ENV_ADDED,
         ops::ENV_REMOVED,
         ops::SANDBOX_KEY,
+        ops::GROUP,
         ops::STEP_REORDERED,
         ops::STEP_DELETED,
         ops::AGENT_TIMEOUT,
@@ -2266,6 +2303,10 @@ mod gen {
         EnvAdded(usize),
         EnvRemoved(usize),
         SandboxKey(usize),
+        /// The service's dashboard group (ADR-0066). It is part of the effective def and
+        /// dashboard-visible, so a regrouped running service is both `changed` and `stale`
+        /// — an ordinary semantic op (`expect_stale == expect`).
+        Group(usize),
         StepReordered(usize),
         StepDeleted(usize),
 
@@ -2300,6 +2341,7 @@ mod gen {
                 Mutation::EnvAdded(_) => ops::ENV_ADDED,
                 Mutation::EnvRemoved(_) => ops::ENV_REMOVED,
                 Mutation::SandboxKey(_) => ops::SANDBOX_KEY,
+                Mutation::Group(_) => ops::GROUP,
                 Mutation::StepReordered(_) => ops::STEP_REORDERED,
                 Mutation::StepDeleted(_) => ops::STEP_DELETED,
                 Mutation::AgentTimeout(_) => ops::AGENT_TIMEOUT,
@@ -2329,6 +2371,7 @@ mod gen {
                 Mutation::EnvAdded(i),
                 Mutation::EnvRemoved(i),
                 Mutation::SandboxKey(i),
+                Mutation::Group(i),
                 Mutation::StepReordered(i),
                 Mutation::StepDeleted(i),
                 Mutation::AgentTimeout(i),
@@ -2358,6 +2401,7 @@ mod gen {
                 | Mutation::EnvAdded(i)
                 | Mutation::EnvRemoved(i)
                 | Mutation::SandboxKey(i)
+                | Mutation::Group(i)
                 | Mutation::StepReordered(i)
                 | Mutation::StepDeleted(i) => *i %= services,
                 Mutation::AgentSetting(i)
@@ -2435,6 +2479,9 @@ mod gen {
                             .map_or(0, |sb| (sb + 1) % sandboxes),
                     )
                 }
+                // A plain quoted literal, so a suffix is a byte edit under every `Style`
+                // (it renders identically) and moves with its service under `rotate`.
+                Mutation::Group(i) => out.services[i].group.push('z'),
                 // Invariant 4: the body is at least two steps long and its last two differ.
                 Mutation::StepReordered(i) => {
                     let body = &mut out.services[i].body;
@@ -2478,8 +2525,8 @@ mod gen {
         /// differently*.
         ///
         /// A service's own block — its trigger, `work_dir`, `autostart`, `env`, `sandbox`
-        /// key and body — is reachable from nothing but the service itself, so every op
-        /// aimed at one drifts exactly it.
+        /// key, `group`, and body — is reachable from nothing but the service itself, so
+        /// every op aimed at one drifts exactly it.
         pub fn expect(&self, cfg: &GenConfig) -> Vec<String> {
             let hits = |pred: &dyn Fn(&Reach) -> bool| -> Vec<String> {
                 (0..cfg.services.len())
@@ -2497,6 +2544,7 @@ mod gen {
                 | Mutation::EnvAdded(i)
                 | Mutation::EnvRemoved(i)
                 | Mutation::SandboxKey(i)
+                | Mutation::Group(i)
                 | Mutation::StepReordered(i)
                 | Mutation::StepDeleted(i) => vec![format!("sv{i}")],
                 Mutation::AgentSetting(i)
@@ -2545,6 +2593,7 @@ mod gen {
                 | Mutation::EnvAdded(_)
                 | Mutation::EnvRemoved(_)
                 | Mutation::SandboxKey(_)
+                | Mutation::Group(_)
                 | Mutation::StepReordered(_)
                 | Mutation::StepDeleted(_)
                 | Mutation::AgentTimeout(_)
@@ -2831,6 +2880,7 @@ mod surface {
             init,
             on_trigger,
             cleanup,
+            group,
         } = svc;
         let bodies = "the generator renders only `run`. `effective_def` walks `init`/`run`/\
              `cleanup` through one loop and snapshots the whole stripped `Service`, so an \
@@ -2846,6 +2896,7 @@ mod surface {
             by(root, &[ops::WORK_DIR]),
             by(autostart, &[ops::AUTOSTART]),
             by(sandbox, &[ops::SANDBOX_KEY]),
+            by(group, &[ops::GROUP]),
             by(
                 on_trigger,
                 &[ops::SERVICE_BODY, ops::STEP_REORDERED, ops::STEP_DELETED],
@@ -3244,6 +3295,8 @@ mod props {
         (
             0..gen::WORK_DIRS.len(),
             any::<bool>(),
+            // A plain word literal — never a `@CONST`, so no declare-before-use hazard.
+            word(),
             arb_trigger(),
             // The bindings' *values*; binding `k` is named `E<k>` at render, so uniqueness is
             // structural. `normalize` pushes one when the draw is empty.
@@ -3251,16 +3304,17 @@ mod props {
             proptest::option::of(IDX),
             arb_body(),
         )
-            .prop_map(|(work_dir, autostart, trigger, env, sandbox_key, body)| {
-                GenService {
+            .prop_map(
+                |(work_dir, autostart, group, trigger, env, sandbox_key, body)| GenService {
                     work_dir,
                     autostart,
+                    group,
                     trigger,
                     env,
                     sandbox_key,
                     body,
-                }
-            })
+                },
+            )
     }
 
     fn arb_config() -> impl Strategy<Value = GenConfig> {
@@ -3386,11 +3440,11 @@ mod props {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
-    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 21 arms: **uniform** by
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 22 arms: **uniform** by
     /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
     ///
-    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈48 draws per op** at the
-    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 21 = 48.8`), an expectation each
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈46 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 22 = 46.5`), an expectation each
     /// run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
@@ -3475,6 +3529,7 @@ mod props {
                 GenService {
                     work_dir: 0,
                     autostart: true,
+                    group: "g0".into(),
                     trigger: GenTrigger {
                         kind: 0,
                         value: 0,
@@ -3487,6 +3542,7 @@ mod props {
                 GenService {
                     work_dir: 2,
                     autostart: false,
+                    group: "g1".into(),
                     trigger: GenTrigger {
                         kind: 1,
                         value: 2,
@@ -4059,9 +4115,9 @@ mod props {
     /// strategy never draws, and an op drawn without being listed.
     ///
     /// Then the *distribution*, because set equality alone would pass on an op drawn once in
-    /// 1024. The ≈48 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// 1024. The ≈46 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
     /// uniform, so no op may fall below half the expected count or rise above double it. The
-    /// band is wide on purpose: the exact counts (41…62 today) belong to
+    /// band is wide on purpose: the exact counts (31…60 today) belong to
     /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
     /// that backs the number. Widening `OPS` re-centres the band *and* shifts those counts —
     /// they are measured, never extrapolated from the new divisor.
@@ -4087,7 +4143,7 @@ mod props {
     }
 
     /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
-    /// must agree (`arb_mutation` indexes one by the other), and the ≈48 written on both
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈46 written on both
     /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
     ///
     /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
@@ -4101,8 +4157,8 @@ mod props {
             gen::OPS,
             "`all_ops` must list every op, in `OPS` order"
         );
-        assert_eq!(gen::OPS.len(), 21);
-        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 48);
+        assert_eq!(gen::OPS.len(), 22);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 46);
     }
 
     /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm

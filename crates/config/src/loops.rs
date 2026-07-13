@@ -469,6 +469,9 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             if let Some(name) = &mut svc.sandbox {
                 interp(name, binding);
             }
+            if let Some(g) = &mut svc.group {
+                interp(g, binding);
+            }
             subst_steps(&mut svc.init, binding);
             subst_steps(&mut svc.on_trigger, binding);
             subst_steps(&mut svc.cleanup, binding);
@@ -826,6 +829,25 @@ mod tests {
             panic!("expected a run_cmd");
         };
         assert_eq!(cmd, "deploy api");
+    }
+
+    #[test]
+    fn foreach_substitutes_the_loop_variable_into_a_group() {
+        // ADR-0066: `group` is walked by the loop pass, so a `group "@{repo}-svc"`
+        // inside a `foreach` body carries the expanded loop variable, not the literal.
+        let cfg = load(
+            "map repos {\n  blog x\n  api y\n}\n\
+             foreach repo hook in repos {\n  \
+               service \"@{repo}\" {\n    \
+                 group \"@{repo}-svc\"\n    \
+                 trigger interval { every 1h }\n    \
+                 run { run_cmd \"true\" }\n  \
+               }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(service(&cfg, "blog").group, "blog-svc");
+        assert_eq!(service(&cfg, "api").group, "api-svc");
     }
 
     // --- §8/§13 templated name, sibling suffix, afkd_trigger target ------------

@@ -668,6 +668,17 @@ pub struct Service {
     /// that runs it on every exit path (including graceful drain under the run
     /// `StopToken`) is ADR-0012 Slices B/C — not yet executed by the engine.
     pub cleanup: Vec<Step>,
+    /// The dashboard **group** this service renders under (ADR-0066): the bucket the
+    /// collapsible tree view groups it into. **Resolved and never empty** — lowering
+    /// fills the default (the basename of the defining `.conf` file, e.g.
+    /// `afkd.conf` for a root service) when the `group NAME` key is absent, so no
+    /// downstream consumer ever has to know the defaulting rule; a custom `group`
+    /// merges with the file-derived one under the same name.
+    ///
+    /// Note: `group` is a newly added public `Service` field (ADR-0066). It is
+    /// **semantic identity**, not a span — a regrouped running service is genuinely
+    /// stale on reload (see [`crate::semantic::StripSpans`]).
+    pub group: String,
 }
 
 /// A named, reusable confinement policy (ADR-0008 §3) — the fourth top-level

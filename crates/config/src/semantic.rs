@@ -181,6 +181,9 @@ impl StripSpans for Service {
             init,
             on_trigger,
             cleanup,
+            // Not a span: `group` is semantic identity (ADR-0066). A regrouped running
+            // service is genuinely stale, so it is left intact — kept, not zeroed.
+            group: _,
         } = self;
         *line = 0;
         trigger.strip_spans();
@@ -452,6 +455,7 @@ mod tests {
 
         service svc {
           work_dir "/repo"
+          group "workers"
           trigger interval { every 1m }
           sandbox strict
           env { TOKEN "t" }
@@ -513,6 +517,8 @@ mod tests {
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
         assert_eq!(stripped.services[0].root, PathBuf::from("/repo"));
         assert_eq!(stripped.services[0].sandbox.as_deref(), Some("strict"));
+        // `group` is semantic identity (ADR-0066), not a span, so it survives stripping.
+        assert_eq!(stripped.services[0].group, "workers");
     }
 
     /// `strip_spans` is idempotent — stripping a stripped value changes nothing.

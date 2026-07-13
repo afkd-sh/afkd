@@ -925,6 +925,16 @@ fn substitute_tree(
             };
             subst_scalar(name, resolver, names, &site, errors);
         }
+        // The `group NAME` bucket (ADR-0066) is an interpolable scalar, so a
+        // `group "@PREFIX-x"` resolves its `@CONST` like any other value.
+        if let Some(g) = &mut svc.group {
+            let site = Site {
+                file: file.clone(),
+                line: def_line,
+                order: Some(order),
+            };
+            subst_scalar(g, resolver, names, &site, errors);
+        }
         walk_steps(
             &mut svc.init,
             resolver,
@@ -1398,6 +1408,19 @@ mod tests {
             );
         };
         assert_eq!(path, "/base/$AFKD_SCRATCH_DIR/plan.ok");
+    }
+
+    #[test]
+    fn a_const_reference_substitutes_into_a_service_group() {
+        // ADR-0066: `group` is an interpolable scalar walked by the const pass, so a
+        // `group "@{PREFIX}-x"` resolves like any other value rather than staying literal.
+        let cfg = load(
+            "const PREFIX prod\n\
+             service s { group \"@{PREFIX}-web\"; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].group, "prod-web");
     }
 
     #[test]
