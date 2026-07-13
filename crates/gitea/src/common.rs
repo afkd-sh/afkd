@@ -8,18 +8,19 @@
 //! everything here is identical between them and so lives in one place.
 
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use afkd_engine::log::RunFileTee;
-use afkd_engine::logclock::LogClock;
 use afkd_engine::run_ref;
-use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::step::RunFacts;
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::settings::{GiteaConfig, LifecycleAction};
+
+// The vendor-blind drive scaffold lives in the forge base layer; re-export it so
+// the crate-internal surface (`crate::common::…`) the triggers use is unchanged.
+pub use afkd_forge::{
+    lock, panic_message, unit_run_name, RunFileLog, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE,
+};
 
 /// The in-progress label the claim adds (and `on_fail` removes by id). A fixed
 /// internal name, like Trello's `[afkd-claim]` marker (ADR-0031).
@@ -31,15 +32,6 @@ pub const CLAIMED_LABEL: &str = "afkd/claimed";
 /// the awaiting state stays authoritative regardless of any user
 /// `on_needs_input` actions.
 pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
-
-/// The Markdown brief written at the scratch directory's root (becomes the agent's
-/// prompt via a `prompt file` step referencing it by its literal path).
-pub const TASK_FILE: &str = "task.md";
-
-/// The per-run transcript afkd writes inside each attempt's run directory
-/// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
-/// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
-pub const RUN_LOG_FILE: &str = "run.log";
 
 /// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
 /// `ask` action) to request the run be parked pending human input. The workflow
@@ -57,13 +49,8 @@ pub const RUN_LOG_FILE: &str = "run.log";
 /// forget.
 pub const NEEDS_INPUT_FILE: &str = "needs-input";
 
-/// The scratch sub-location holding the bare issue number (issue trigger), so the
-/// bundled skills can find which issue a run belongs to.
-pub const ISSUE_DIR: &str = "issue";
 /// The scratch sub-location holding the bare PR number (PR-review trigger).
 pub const PR_DIR: &str = "pr";
-/// The file under [`ISSUE_DIR`]/[`PR_DIR`] holding the bare number.
-pub const NUMBER_FILE: &str = "number";
 
 /// Env var carrying the personal access token to the worker child.
 pub const ENV_TOKEN: &str = "GITEA_TOKEN";
@@ -91,73 +78,6 @@ pub fn creds_env(cfg: &GiteaConfig) -> BTreeMap<String, String> {
 /// The in-flight key for a unit: `owner/name#number`, unique across an org's repos.
 pub fn unit_key(repo: &Repo, number: u64) -> String {
     format!("{}#{number}", repo.full_name())
-}
-
-/// Lock a mutex, recovering the guard if a previous holder panicked (the guarded
-/// state is plain data, so a poisoned lock carries no torn invariant). Used by the
-/// triggers' test doubles to serialize their scripted state.
-pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
-/// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second
-/// conflict rule stat-ing candidate dirs under `scratch_root`. `id` is the bare
-/// issue/pr number (already filesystem-safe); `kind` is the per-trigger constant.
-pub fn unit_run_name(
-    clock: &dyn LogClock,
-    scratch_root: &Path,
-    kind: &'static str,
-    id: String,
-    attempt: u32,
-) -> String {
-    run_name(
-        clock.now_local(),
-        &RunKind::Unit { kind, id, attempt },
-        |candidate| scratch_root.join(candidate).exists(),
-    )
-}
-
-/// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
-/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared)
-/// and installs it into the per-service tee; [`Drop`] clears the tee so the handle is
-/// closed at attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
-/// build, which never fires) or the file cannot be created (best-effort — a run is never
-/// faulted by a missing transcript).
-pub struct RunFileLog<'a>(Option<&'a RunFileTee>);
-
-impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `run.log` into `tee`, if a tee is wired.
-    pub fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &Path, name: &str) -> Self {
-        if let Some(tee) = tee {
-            let path = scratch_root.join(name).join(RUN_LOG_FILE);
-            if let Ok(file) = std::fs::File::create(&path) {
-                tee.install(Box::new(file));
-                return Self(Some(tee));
-            }
-        }
-        Self(None)
-    }
-}
-
-impl Drop for RunFileLog<'_> {
-    fn drop(&mut self) {
-        if let Some(tee) = self.0 {
-            tee.clear();
-        }
-    }
-}
-
-/// Render a caught panic payload as a readable line. Rust's common panic payloads
-/// are `&str` / `String`; anything else falls back to a generic note.
-pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
-    }
 }
 
 /// Run a lifecycle moment's actions in order, stopping at the first failure.
@@ -391,15 +311,6 @@ mod tests {
                 .any(|a| matches!(a, crate::client::Action::Unlabel { .. })),
             "an unresolved label name removes nothing"
         );
-    }
-
-    #[test]
-    fn panic_message_renders_non_string_payloads() {
-        // The common `&str`/`String` panic payloads render verbatim; any other payload type
-        // (here an `i32`) falls back to the generic note rather than being lost.
-        assert_eq!(panic_message(&"boom"), "boom");
-        assert_eq!(panic_message(&"boom".to_string()), "boom");
-        assert_eq!(panic_message(&42i32), "non-string panic payload");
     }
 
     #[test]

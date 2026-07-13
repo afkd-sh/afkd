@@ -12,6 +12,9 @@ members = [
     # backends: implement a core seam for one mechanism
     "crates/bwrap",    # Confiner impl for bubblewrap
 
+    # vendor base: shared forge scaffold
+    "crates/forge",    # vendor-blind drive scaffold for the forge triplet
+
     # vendor triggers: implement engine::Trigger
     "crates/trello",   # Trello cards
     "crates/gitea",    # Gitea issues + PR review
@@ -31,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.124"
+version = "0.1.125"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"
@@ -47,6 +50,9 @@ afkd-system = { path = "crates/system" }
 
 # backends
 afkd-bwrap = { path = "crates/bwrap" }
+
+# vendor base
+afkd-forge = { path = "crates/forge" }
 
 # vendor triggers
 afkd-trello = { path = "crates/trello" }

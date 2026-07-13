@@ -9,6 +9,7 @@ description = "afkd GitLab issue+MR-review trigger provider: the engine::Trigger
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true
+afkd-forge.workspace = true
 thiserror.workspace = true
 serde_json = "1"
 ureq = "2"

@@ -1,0 +1,10 @@
+[package]
+name = "afkd-forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "afkd forge base layer: the vendor-blind drive scaffold shared byte-for-byte by the gitea/github/gitlab trigger providers (the per-run file log, run-name minting, poison-recovering lock, and the fixed scratch/run filenames). Sits engine ◀ forge ◀ vendors ◀ app; the claim semantics stay the per-vendor variant."
+
+[dependencies]
+afkd-engine.workspace = true
