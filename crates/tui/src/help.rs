@@ -24,12 +24,14 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[g/G]       first / last",
             "[1–9]       jump to row",
             "[enter/spc] collapse/expand group",
+            "[h/←]       collapse group",
+            "[l/→]       expand group",
             "[s]         start service",
             "[x]         stop service",
             "[t]         trigger an idle service",
             "[r]         restart service",
             "[ctrl-r]    reload config",
-            "[l]         log view",
+            "[o]         log view",
             "[i]         info view",
             "[/]         find (filter)",
             "[esc]       clear filter",
@@ -43,7 +45,7 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[pgup/pgdn]  page up / down",
             "[g/G]        top / bottom",
             "[f]          toggle follow",
-            "[l/esc]      back to list",
+            "[o/esc]      back to list",
             "[q]          quit",
             "[?]          close help",
         ],
@@ -81,8 +83,11 @@ mod tests {
             "?",
             "!",
             "orphan",
-            // ADR-0066: the list legend documents the collapse/expand key it now binds.
+            // ADR-0066: the list legend documents the collapse/expand keys it now binds —
+            // the enter/space toggle plus the directional `h`/`l` rows.
             "collapse/expand group",
+            "collapse group",
+            "expand group",
         ] {
             assert!(
                 list.contains(needle),

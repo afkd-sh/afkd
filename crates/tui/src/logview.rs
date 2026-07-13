@@ -157,7 +157,7 @@ pub(crate) fn footer(following: bool) -> String {
         "[f] follow ○"
     };
     format!(
-        "[l/esc] back  [k/j or ↑↓] scroll  [ctrl-u/d] ½page  [pgup/pgdn] page  [g/G] top/bot  {follow}  [?] help  [q] quit"
+        "[o/esc] back  [k/j or ↑↓] scroll  [ctrl-u/d] ½page  [pgup/pgdn] page  [g/G] top/bot  {follow}  [?] help  [q] quit"
     )
 }
 
@@ -669,8 +669,8 @@ mod tests {
         let mut m = model_with_log("svc", 3);
         open_log(&mut m, 10);
         let v = log_view(&m, m.started, 10, 70).unwrap();
-        // The back hint brackets its key and joins tightly (`[l/esc] back`).
-        assert!(v.footer.contains("[l/esc] back"), "got {:?}", v.footer);
+        // The back hint brackets its key and joins tightly (`[o/esc] back`).
+        assert!(v.footer.contains("[o/esc] back"), "got {:?}", v.footer);
         assert!(v.footer.contains('['), "got {:?}", v.footer);
         assert!(v.footer.contains("scroll"));
         assert!(v.footer.contains("[g/G] top/bot"), "got {:?}", v.footer);

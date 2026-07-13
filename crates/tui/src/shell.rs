@@ -48,7 +48,7 @@ use crate::sparkline::SparkStyle;
 /// ADR-0026): the shell emits them **neutrally** (it knows no engine control type);
 /// the app resolves the selected service name from the model and translates them to
 /// an engine `ServiceControl`. `Continue` covers a redraw tick with no actionable key
-/// (or a not-yet-wired key, e.g. the `l` log view of a later slice).
+/// (or a not-yet-wired key, e.g. the `o` log view of a later slice).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
     /// The user asked to **gracefully** quit (`q` or Ctrl-C): the app raises the
@@ -1514,7 +1514,7 @@ fn translate_info_key(key: KeyEvent) -> Control {
     }
 }
 
-/// Log-view keys (ADR-0027): `l`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
+/// Log-view keys (ADR-0027): `o`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
 /// reload, `k`/`↑` and `j`/`↓` scroll a line, `Ctrl-U`/`Ctrl-D` half-page,
 /// `PageUp`/`PageDown` page, `g`/`G` top/bottom, `f` toggle follow, `?` help. Everything
 /// else is inert. Note `i` is **not** bound here — it does not scroll (the old `i`-scroll
@@ -1534,8 +1534,8 @@ fn translate_log_key(key: KeyEvent) -> Control {
         // Ctrl-R reloads the config globally, live in every base view.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         KeyCode::Char('q') => Control::Quit,
-        // Back to the list: both the toggle key and Esc.
-        KeyCode::Char('l') => Control::Intent(UiIntent::LogToggle),
+        // Back to the list: both the toggle key (`o`, ADR-0066 moved it off `l`) and Esc.
+        KeyCode::Char('o') => Control::Intent(UiIntent::LogToggle),
         KeyCode::Esc => Control::Intent(UiIntent::LogExit),
         // Scroll: k/up older, j/down newer (`i` deliberately does NOT scroll).
         KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::LogScrollUp),
@@ -1555,11 +1555,12 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// service (`r`) / reload the config
 /// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
 /// number-jump (`1`–`9`, 1-based over the visible **service** rows), `Enter`/`Space` to
-/// collapse/expand the selected group (ADR-0066), `/` to begin filtering, Esc to
+/// toggle the selected group's collapse and `h`/`←`/`l`/`→` to collapse/expand it
+/// directionally (ADR-0066), `/` to begin filtering, Esc to
 /// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
 /// unconditionally here (the app gates/resolves them by the selected service's state);
-/// `l` opens the selected service's log view (ADR-0027) and `i` opens its info/detail
-/// view (ADR-0030).
+/// `o` opens the selected service's log view (ADR-0027, moved off `l`) and `i` opens its
+/// info/detail view (ADR-0030).
 ///
 /// Quit is now a single key (`q`/`Ctrl-C`): a second press while quitting raises the
 /// force-confirm modal (no `Q`). Reload is `Ctrl-R` (global, also live in the log/info
@@ -1579,8 +1580,9 @@ fn translate_list_key(key: KeyEvent) -> Control {
         KeyCode::Char('t') => Control::FireSelected,
         // r = restart the selected service (ADR-0028).
         KeyCode::Char('r') => Control::RestartSelected,
-        // l = open the selected service's log view (ADR-0027).
-        KeyCode::Char('l') => Control::Intent(UiIntent::LogToggle),
+        // o = open the selected service's log view (ADR-0027; moved off `l`, which the
+        // tree now claims for expand).
+        KeyCode::Char('o') => Control::Intent(UiIntent::LogToggle),
         // i = open the selected service's info/detail view (ADR-0030).
         KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
         KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
@@ -1597,6 +1599,11 @@ fn translate_list_key(key: KeyEvent) -> Control {
         // Enter/Space toggle the selected group's collapse state (ADR-0066); a no-op on a
         // service row (`selected_card()` is `Some` there, so the model ignores it).
         KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::ToggleCollapse),
+        // h/← collapse, l/→ expand the selected group (ADR-0066). On a service row these
+        // resolve to its parent group and the selection follows to the header — see
+        // `selected_group_target`; never a no-op on a leaf.
+        KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::GroupCollapse),
+        KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::GroupExpand),
         KeyCode::Char('/') => Control::Intent(UiIntent::FilterBegin),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
@@ -1992,7 +1999,8 @@ mod tests {
         assert_eq!(list(key('t')), Control::FireSelected);
         assert_eq!(list(key('r')), Control::RestartSelected);
         assert_eq!(list(ctrl('r')), Control::Reload);
-        assert_eq!(list(key('l')), Control::Intent(UiIntent::LogToggle));
+        // `o` opens the log view now (ADR-0066 moved it off `l`); `l`/`→` expand a group.
+        assert_eq!(list(key('o')), Control::Intent(UiIntent::LogToggle));
         assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
         assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
         assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
@@ -2009,6 +2017,17 @@ mod tests {
             Control::Intent(UiIntent::ToggleCollapse)
         );
         assert_eq!(list(key(' ')), Control::Intent(UiIntent::ToggleCollapse));
+        // h/← collapse, l/→ expand the selected group (ADR-0066).
+        assert_eq!(list(key('h')), Control::Intent(UiIntent::GroupCollapse));
+        assert_eq!(
+            list(code(KeyCode::Left)),
+            Control::Intent(UiIntent::GroupCollapse)
+        );
+        assert_eq!(list(key('l')), Control::Intent(UiIntent::GroupExpand));
+        assert_eq!(
+            list(code(KeyCode::Right)),
+            Control::Intent(UiIntent::GroupExpand)
+        );
         assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
         assert_eq!(list(key('?')), Control::Intent(UiIntent::HelpToggle));
         assert_eq!(
@@ -2029,16 +2048,20 @@ mod tests {
     }
 
     #[test]
-    fn l_opens_the_log_view_from_the_list() {
-        // ADR-0027: `l` in the list view toggles into the selected service's log.
-        assert_eq!(list(key('l')), Control::Intent(UiIntent::LogToggle));
+    fn o_opens_the_log_view_from_the_list() {
+        // ADR-0027/ADR-0066: `o` ("output") in the list view toggles into the selected
+        // service's log; `l` no longer opens a log — it expands the selected group.
+        assert_eq!(list(key('o')), Control::Intent(UiIntent::LogToggle));
+        assert_eq!(list(key('l')), Control::Intent(UiIntent::GroupExpand));
     }
 
     #[test]
     fn log_view_keys_map_to_log_intents() {
         // ADR-0027 log-view key table, after the overhaul: k/j (not i) scroll, Ctrl-U/D
         // half-page, PgUp/PgDn page, g/G top/bottom, f follow, ? help — no `i`.
-        assert_eq!(logview(key('l')), Control::Intent(UiIntent::LogToggle));
+        // `o` toggles back to the list (ADR-0066 moved it off `l`); `l` is now inert here.
+        assert_eq!(logview(key('o')), Control::Intent(UiIntent::LogToggle));
+        assert_eq!(logview(key('l')), Control::Continue);
         assert_eq!(
             logview(code(KeyCode::Esc)),
             Control::Intent(UiIntent::LogExit)
@@ -2104,7 +2127,9 @@ mod tests {
         // The static detail page binds nothing else (log scroll keys are inert here).
         assert_eq!(infoview(key('j')), Control::Continue);
         assert_eq!(infoview(key('g')), Control::Continue);
+        // Both the tree's expand key (`l`) and the log key (`o`) are list-only, inert here.
         assert_eq!(infoview(key('l')), Control::Continue);
+        assert_eq!(infoview(key('o')), Control::Continue);
     }
 
     #[test]
@@ -2471,7 +2496,7 @@ mod tests {
         // Every hint token lands intact on exactly one line — no line breaks inside a hint.
         for hint in [
             "[ctrl-r] reload",
-            "[l] log",
+            "[o] log",
             "[i] info",
             "[/] find",
             "[?] help",

@@ -256,11 +256,14 @@ the committed config.
 | `j` / `k`   | Move the selection                                 |
 | `g` / `G`   | Jump to the first / last service                   |
 | `1`–`9`     | Jump to a service by number                        |
+| `Enter` / `Space` | Collapse / expand the selected group         |
+| `h` / `←`   | Collapse the group (from a member, folds its parent) |
+| `l` / `→`   | Expand the group                                   |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |
-| `l`         | Open the log view (`Esc` leaves it)                |
+| `o`         | Open the log view (`Esc` leaves it)                |
 | `i`         | Open the info / detail view                        |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |

@@ -240,7 +240,7 @@ pub struct CardModel {
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
-    // retained for ADR-0027 log capture (the `l` log view surfaces it)
+    // retained for ADR-0027 log capture (the `o` log view surfaces it)
     pub breadcrumb: String,
     /// Total fires observed (ok + fail).
     pub fires: u64,
@@ -300,7 +300,7 @@ pub struct CardModel {
     pub busy_sampled: Duration,
     /// Recent per-interval busy samples (ms) for the card's sparkline.
     pub ring: FireRing,
-    /// The service's bounded scrollback of recent log lines (ADR-0027): the `l` log
+    /// The service's bounded scrollback of recent log lines (ADR-0027): the `o` log
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
     pub log: LogRing,
@@ -432,7 +432,7 @@ pub enum UiIntent {
     FilterConfirm,
     /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
     FilterClear,
-    /// Toggle the log view for the **selected** service (`l`): enter `Log{name}` from
+    /// Toggle the log view for the **selected** service (`o`): enter `Log{name}` from
     /// the list, or return to the list from the log view (ADR-0027). A no-op in the
     /// list view when no service is selected.
     LogToggle,
@@ -482,6 +482,15 @@ pub enum UiIntent {
     /// (`Enter`/`Space`, ADR-0066): a collapsed group hides its member rows but keeps its
     /// own. A no-op when the selected row is a service (`selected_card().is_some()`).
     ToggleCollapse,
+    /// Collapse the selected row's group (`h`/`←`, ADR-0066): on a group row folds that
+    /// group; on a service row folds its **parent** group and moves the selection onto
+    /// that header (the selection follows, standard tree behaviour). Idempotent when the
+    /// group is already collapsed.
+    GroupCollapse,
+    /// Expand the selected row's group (`l`/`→`, ADR-0066): the mirror of
+    /// [`GroupCollapse`](UiIntent::GroupCollapse). On a service row it moves the selection
+    /// onto the (already-expanded) parent header rather than acting as a silent no-op.
+    GroupExpand,
 }
 
 /// One row of the collapsible tree view (ADR-0066): either a **group header** or a
@@ -629,7 +638,7 @@ impl Filter {
 }
 
 /// Which view the dashboard is showing (ADR-0027): the service **list** (the
-/// default) or a single service's **log** with scrollback. `l` toggles between them;
+/// default) or a single service's **log** with scrollback. `o` toggles between them;
 /// the held `service` name is the log being shown. Pure state — the shell reads it to
 /// pick which renderable to draw and which key table to translate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -945,6 +954,18 @@ impl UiState {
     fn toggle_collapse(&mut self, name: String) {
         if !self.collapsed.remove(&name) {
             self.collapsed.insert(name);
+        }
+    }
+
+    /// Force the collapse state of the group `name` (ADR-0066): insert it when
+    /// `collapsed`, remove it otherwise. The explicit setter the directional keys
+    /// (`h`/`l`) need — [`toggle_collapse`](Self::toggle_collapse) can only flip, but
+    /// `h` must always collapse and `l` must always expand regardless of the prior state.
+    fn set_collapsed(&mut self, name: String, collapsed: bool) {
+        if collapsed {
+            self.collapsed.insert(name);
+        } else {
+            self.collapsed.remove(&name);
         }
     }
 }
@@ -1576,10 +1597,12 @@ impl DashboardModel {
             UiIntent::HelpToggle => self.toggle_help(),
             UiIntent::HelpClose => self.close_help(),
             UiIntent::ToggleCollapse => self.toggle_selected_collapse(),
+            UiIntent::GroupCollapse => self.collapse_selected_group(),
+            UiIntent::GroupExpand => self.expand_selected_group(),
         }
     }
 
-    /// Toggle the log view for the **selected** service (`l`, ADR-0027): from the list,
+    /// Toggle the log view for the **selected** service (`o`, ADR-0027): from the list,
     /// enter `Log{selected}` with a fresh (following) scroll; from a log, return to the
     /// list. A no-op in the list view when nothing is selected.
     fn toggle_log_view(&mut self) {
@@ -1591,7 +1614,7 @@ impl DashboardModel {
         }
     }
 
-    /// Return to the list view (`l`/`Esc` in the log view); a no-op when already in the
+    /// Return to the list view (`o`/`Esc` in the log view); a no-op when already in the
     /// list.
     fn exit_log_view(&mut self) {
         self.ui.view = ViewMode::List;
@@ -1624,6 +1647,48 @@ impl DashboardModel {
             _ => return,
         };
         self.ui.toggle_collapse(name);
+    }
+
+    /// Resolve the collapse/expand target for the directional keys (`h`/`l`/`←`/`→`,
+    /// ADR-0066): on a **group** row the row itself; on a **service** row its **parent**
+    /// group (found by matching [`CardModel::group`] against the visible group rows), so a
+    /// directional key on a leaf acts on the group it lives under and the selection follows
+    /// to that header. Returns the group name (owned, to end the `visible_rows()` borrow
+    /// before `self.ui` is mutated — the same shape as
+    /// [`toggle_selected_collapse`](Self::toggle_selected_collapse)) and its flattened row
+    /// index. `None` only on an empty set.
+    fn selected_group_target(&self) -> Option<(String, usize)> {
+        let rows = self.visible_rows();
+        let sel = self.selected_index();
+        let group = match rows.get(sel)? {
+            VisibleRow::Group { name, .. } => return Some(((*name).to_string(), sel)),
+            VisibleRow::Service { card, .. } => card.group.as_str(),
+        };
+        rows.iter().enumerate().find_map(|(idx, row)| match row {
+            VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_string(), idx)),
+            _ => None,
+        })
+    }
+
+    /// Collapse the selected row's group (`h`/`←`, ADR-0066) and move the selection onto
+    /// that group's header. See [`selected_group_target`](Self::selected_group_target) for
+    /// the leaf→parent resolution; idempotent when the group is already collapsed.
+    fn collapse_selected_group(&mut self) {
+        if let Some((name, row)) = self.selected_group_target() {
+            self.ui.select_to(row);
+            self.ui.set_collapsed(name, true);
+        }
+    }
+
+    /// Expand the selected row's group (`l`/`→`, ADR-0066) and move the selection onto that
+    /// group's header — the mirror of [`collapse_selected_group`](Self::collapse_selected_group).
+    /// On an already-expanded parent this only moves the selection (never a silent no-op on
+    /// a leaf).
+    fn expand_selected_group(&mut self) {
+        if let Some((name, row)) = self.selected_group_target() {
+            self.ui.select_to(row);
+            self.ui.set_collapsed(name, false);
+        }
     }
 
     /// Find a card by service name (mutable).
@@ -3599,6 +3664,84 @@ mod tests {
     }
 
     #[test]
+    fn collapse_from_a_service_row_folds_the_parent_and_selects_it() {
+        // AC: `h` on a service row folds its parent group and moves the selection onto the
+        // group row. Select s1 (web.conf's first member), collapse → web.conf is hidden and
+        // the selection now sits on the web.conf group header (`selected_card()` is `None`).
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web.conf
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        m.apply_intent(UiIntent::GroupCollapse);
+        assert!(
+            m.selected_card().is_none(),
+            "the selection followed to the group header",
+        );
+        let rows = m.visible_rows();
+        assert!(
+            matches!(
+                rows.get(m.selected_index()),
+                Some(VisibleRow::Group {
+                    name: "web.conf",
+                    collapsed: true,
+                    ..
+                })
+            ),
+            "selection sits on the collapsed web.conf header",
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web.conf")),
+            "web.conf's members are hidden",
+        );
+    }
+
+    #[test]
+    fn expand_from_a_service_row_selects_the_parent_group() {
+        // Decision-3: `l` on a service row is not a silent no-op — it moves the selection to
+        // the (already-expanded) parent header and leaves it expanded.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1, a service row under web.conf
+        m.apply_intent(UiIntent::GroupExpand);
+        assert!(m.selected_card().is_none(), "selection is on the header");
+        assert!(
+            matches!(
+                m.visible_rows().get(m.selected_index()),
+                Some(VisibleRow::Group {
+                    name: "web.conf",
+                    collapsed: false,
+                    ..
+                })
+            ),
+            "web.conf stays expanded, the selection now on its header",
+        );
+    }
+
+    #[test]
+    fn directional_keys_on_a_group_row_collapse_and_expand() {
+        // AC: `h`/`←` collapse and `l`/`→` expand a selected group row, each idempotent on
+        // repeat (unlike the enter/space toggle).
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::GroupCollapse);
+        assert!(m.ui.is_collapsed("web.conf"), "collapsed");
+        m.apply_intent(UiIntent::GroupCollapse);
+        assert!(
+            m.ui.is_collapsed("web.conf"),
+            "still collapsed (idempotent)"
+        );
+        m.apply_intent(UiIntent::GroupExpand);
+        assert!(!m.ui.is_collapsed("web.conf"), "expanded");
+        m.apply_intent(UiIntent::GroupExpand);
+        assert!(
+            !m.ui.is_collapsed("web.conf"),
+            "still expanded (idempotent)"
+        );
+    }
+
+    #[test]
     fn collapsed_group_never_mis_resolves_the_selected_card() {
         // With a group collapsed, for EVERY selection index
         // `selected_card()` is either `None` (a group row) or exactly the card at that
@@ -4003,13 +4146,15 @@ mod tests {
     }
 
     #[test]
-    fn l_toggles_into_and_out_of_the_log_view_for_the_selected_service() {
+    fn o_toggles_into_and_out_of_the_log_view_for_the_selected_service() {
+        // ADR-0066 moved the log key off `l` onto `o`; the intent is key-agnostic, so this
+        // drives `LogToggle` directly.
         let mut m = five(); // selection on row 0 = deploy_stage
         assert!(!m.is_log_view());
         m.apply_intent(UiIntent::LogToggle);
         assert!(m.is_log_view());
         assert_eq!(m.ui.view().log_service(), Some("deploy_stage"));
-        // `l` again toggles back to the list.
+        // `o` again toggles back to the list.
         m.apply_intent(UiIntent::LogToggle);
         assert!(!m.is_log_view());
     }

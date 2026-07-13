@@ -472,7 +472,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// `s`/`x` are **active and gated** by the selected service's state (ADR-0026): the
 /// live key reads `s`/`x` and is shown only when it applies — `s` only when the
 /// service is stopped/ERR, `x` only when idle/busy; an inactive control key is
-/// omitted, not dimmed. `ctrl-r` reloads the config (ADR-0028), `l` opens the log
+/// omitted, not dimmed. `ctrl-r` reloads the config (ADR-0028), `o` opens the log
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
 ///
@@ -538,9 +538,16 @@ fn footer(
                 ..
             },
         ) => {
-            let verb = if *collapsed { "expand" } else { "collapse" };
+            // The collapse hint names both `enter` and the directional key for the current
+            // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
+            // verb flips with state exactly as `[s]`/`[x]` do. Arrows stay in the help overlay.
+            let hint = if *collapsed {
+                "[enter/l] expand"
+            } else {
+                "[enter/h] collapse"
+            };
             let footer = format!(
-                "{} {} · {}   [enter] {verb}  [ctrl-r] reload  [/] find  [?] help  [q] quit{affordance}",
+                "{} {} · {}   {hint}  [ctrl-r] reload  [/] find  [?] help  [q] quit{affordance}",
                 row.index, row.service, row.trigger,
             );
             (footer, true)
@@ -571,7 +578,7 @@ fn footer(
             }
             hints.extend([
                 "[ctrl-r] reload",
-                "[l] log",
+                "[o] log",
                 "[i] info",
                 "[/] find",
                 "[?] help",
@@ -604,7 +611,7 @@ fn footer(
         None => {
             let globals = [
                 "[ctrl-r] reload",
-                "[l] log",
+                "[o] log",
                 "[i] info",
                 "[/] find",
                 "[?] help",
@@ -1042,7 +1049,11 @@ mod tests {
         assert!(v.footer_is_legend);
         assert!(v.footer.contains("📁 web.conf"), "got {:?}", v.footer);
         assert!(v.footer.contains("2 services"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[enter] collapse"), "got {:?}", v.footer);
+        assert!(
+            v.footer.contains("[enter/h] collapse"),
+            "got {:?}",
+            v.footer
+        );
         assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
         // Inert keys are absent.
         for absent in ["[l] log", "[i] info", "[s] start", "[r] restart"] {
@@ -1055,7 +1066,7 @@ mod tests {
         // Collapsing flips the verb to "expand".
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[enter] expand"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[enter/l] expand"), "got {:?}", v.footer);
     }
 
     #[test]
@@ -1290,8 +1301,8 @@ mod tests {
         assert!(v.footer.contains("quit"));
         assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
         assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
-        // ADR-0030: `[i] info` rides alongside `[l] log` in the contextual footer.
-        assert!(v.footer.contains("[l] log"), "got {:?}", v.footer);
+        // ADR-0030: `[i] info` rides alongside `[o] log` in the contextual footer.
+        assert!(v.footer.contains("[o] log"), "got {:?}", v.footer);
         assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
         // Each hint wraps its key in `[…]` now, and a compound key is one unit
         // (`[ctrl-r]`, never `[ctrl]-r`).
@@ -1402,7 +1413,7 @@ mod tests {
         assert!(v.footer.contains("[x] stop"));
         assert!(!v.footer.contains("[s] start"));
         assert!(!v.footer.contains("(s)"));
-        assert!(v.footer.contains("[l] log"));
+        assert!(v.footer.contains("[o] log"));
         assert!(v.footer.contains("[/] find"));
         assert!(v.footer.contains("[q] quit"));
     }
@@ -1689,8 +1700,8 @@ mod tests {
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
         assert!(ev.footer.contains("[q] quit"));
-        // ADR-0030: the no-selection footer also advertises `[l] log` and `[i] info`.
-        assert!(ev.footer.contains("[l] log"), "got {:?}", ev.footer);
+        // ADR-0030: the no-selection footer also advertises `[o] log` and `[i] info`.
+        assert!(ev.footer.contains("[o] log"), "got {:?}", ev.footer);
         assert!(ev.footer.contains("[i] info"), "got {:?}", ev.footer);
         // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
         // stop, and restart all need a selection, so none appear in any form.

@@ -884,7 +884,7 @@ fn top_log_view_opens_and_renders_the_service_log() {
     );
 
     let tui = spawn_captured(dir.path(), &["top"]);
-    // Arm the row first (list up, `svc` selected at row 0) so `l` lands on a rendered,
+    // Arm the row first (list up, `svc` selected at row 0) so `o` lands on a rendered,
     // selected service rather than racing the first frame.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
@@ -892,9 +892,10 @@ fn top_log_view_opens_and_renders_the_service_log() {
         tui.screen()
     );
 
-    // `l` opens the log view: its footer legend (`[f] follow`) is unique to this pane, and
-    // the title bar reads `afkd › svc`.
-    tui.send(b"l");
+    // `o` ("output") opens the log view (ADR-0066 moved it off `l`, which the tree now
+    // claims for expand): its footer legend (`[f] follow`) is unique to this pane, and the
+    // title bar reads `afkd › svc`.
+    tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
             && s.contains("[f] follow")),
@@ -903,8 +904,8 @@ fn top_log_view_opens_and_renders_the_service_log() {
         tui.screen()
     );
 
-    // `l` again toggles back to the list — the `Service` column header returns.
-    tui.send(b"l");
+    // `o` again toggles back to the list — the `Service` column header returns.
+    tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")
             && !s.contains("[f] follow")),
