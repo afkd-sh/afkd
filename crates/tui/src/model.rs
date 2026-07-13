@@ -1432,6 +1432,25 @@ impl DashboardModel {
         }
     }
 
+    /// The cards an operator key acts on given the current selection (ADR-0064) — the seam
+    /// that turns "the selected row" into "the cards a group op targets". A selected
+    /// **service** row is its one card; a selected **group** header is every member of that
+    /// group, re-derived by name exactly as [`group_rollup`](Self::group_rollup) does (so it
+    /// holds for the `""` ungrouped bucket and for a **collapsed** group — collapse hides
+    /// rows, never [`visible_cards`](Self::visible_cards)); an empty model is `vec![]`.
+    /// Single-service selection stays 1-element, so the per-service dispatch is the
+    /// 1-member case of the same call — the client then fans out one wire command per card.
+    pub fn selected_targets(&self) -> Vec<&CardModel> {
+        match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Service { card, .. }) => vec![card],
+            Some(VisibleRow::Group { name, .. }) => self
+                .visible_cards()
+                .filter(|c| c.group.as_str() == name)
+                .collect(),
+            None => vec![],
+        }
+    }
+
     /// The flattened-row index of the 1-based **service** number `n` (the `#` column), or
     /// `None` if out of range — the number-jump (`1`–`9`) target, which mirrors the `#`
     /// column and so skips group rows. Filters [`visible_rows`](Self::visible_rows) to its
@@ -3630,6 +3649,47 @@ mod tests {
         // Out-of-range service numbers are ignored.
         m.apply_intent(UiIntent::SelectIndex(4));
         assert_eq!(m.selected_card().unwrap().name, "s3");
+    }
+
+    #[test]
+    fn selected_targets_is_the_card_for_a_service_and_every_member_for_a_group() {
+        // ADR-0064: the operator-key target set — one card on a service row, every member
+        // (by name, config order) on a group header, and empty on an empty model.
+        let mut m = grouped(); // [G web, s1, s2, G workers, s3]
+        m.apply_intent(UiIntent::SelectFirst);
+        let names: Vec<&str> = m
+            .selected_targets()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["s1", "s2"],
+            "the web.conf header targets both members"
+        );
+        m.apply_intent(UiIntent::SelectDown); // onto s1, a service row
+        let names: Vec<&str> = m
+            .selected_targets()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["s1"], "a service row targets just its card");
+        let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        assert!(empty.selected_targets().is_empty());
+    }
+
+    #[test]
+    fn group_row_log_and_info_toggles_are_inert() {
+        // ADR-0064 (the `o`/`i` AC, reframed to the current bindings): with a group header
+        // selected `selected_card()` is `None`, so `LogToggle`/`InfoToggle` no-op — the view
+        // stays `List` rather than opening a neighbouring card's log/info.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        assert!(m.selected_card().is_none());
+        m.apply_intent(UiIntent::LogToggle);
+        assert_eq!(*m.ui.view(), ViewMode::List, "o is inert on a group");
+        m.apply_intent(UiIntent::InfoToggle);
+        assert_eq!(*m.ui.view(), ViewMode::List, "i is inert on a group");
     }
 
     #[test]

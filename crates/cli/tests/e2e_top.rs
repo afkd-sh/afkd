@@ -146,6 +146,74 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// A **group** operator key fans out to every member over the real socket (ADR-0064): a
+/// daemon with two autostart `interval { every 1h }` services (both default to the
+/// `afkd.conf` group, both settle `Idle`); the client attaches, selects the group header
+/// (`g` → `SelectFirst`, which lands on row 0), and a single `x` sends **two** `Stop`
+/// commands — one per member — over the one connection. Both rows settle `Stopped`,
+/// proving N commands reach the daemon from one keypress. `q` detaches (exit 0); the
+/// daemon drains cleanly on SIGINT (exit 0), unaffected by the observer.
+#[test]
+fn top_group_key_fans_out_to_every_member() {
+    let dir = dir_with_config(
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service beta {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Both members settle `Idle` under the `afkd.conf` group header.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha")
+            && s.contains("beta")
+            && s.matches("Idle").count() >= 2),
+        "the client never rendered both members Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `g` selects the group header; a single `x` fans a `Stop` out to both members. Both
+    // rows settle `Stopped` — two commands reached the daemon from one keypress.
+    tui.send(b"g");
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.matches("Stopped").count() >= 2),
+        "both members never settled Stopped after `x` on the group; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `q` detaches the client cleanly (exit 0) — a pure observer never drains the daemon.
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    // The daemon was untouched by the client's quit: it is still up and drains on SIGINT.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0), unaffected by the client's detach; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Two `top` clients concurrently controlling one service, end-to-end (the card's named
 /// e2e gap). A daemon runs one autostart `interval { every 1h }` service `svc`; two PTY
 /// clients A and B attach against the same `HOME` and both render `svc Idle`. A sends `x`

@@ -13,7 +13,7 @@
 
 use std::time::Instant;
 
-use crate::model::{Badge, DashboardModel, Filter, RunState, VisibleRow};
+use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow};
 use crate::sparkline::{sparkline, SparkStyle};
 
 #[cfg(test)]
@@ -546,9 +546,19 @@ fn footer(
             } else {
                 "[enter/h] collapse"
             };
+            // Operator hints lead (mirroring the service row's order), each advertised only
+            // when ≥1 member can take it (ADR-0064); then the collapse toggle and the
+            // globals. With no eligible member the joined sequence is byte-identical to the
+            // pre-group-key footer (regression-safe). The whole sequence is one joined vec
+            // so spacing stays correct by construction for 0..4 leading operator keys.
+            let mut hints = group_control_hints(&model.selected_targets());
+            hints.extend([hint, "[ctrl-r] reload", "[/] find", "[?] help", "[q] quit"]);
             let footer = format!(
-                "{} {} · {}   {hint}  [ctrl-r] reload  [/] find  [?] help  [q] quit{affordance}",
-                row.index, row.service, row.trigger,
+                "{} {} · {}   {}{affordance}",
+                row.index,
+                row.service,
+                row.trigger,
+                hints.join("  "),
             );
             (footer, true)
         }
@@ -634,6 +644,34 @@ fn control_hints(badge: Badge) -> Vec<&'static str> {
     }
     if badge.can_stop() {
         hints.push("[x] stop");
+    }
+    hints
+}
+
+/// The live operator hints for a selected **group** row (ADR-0064): the group-level
+/// reading of the per-service gating — a key is advertised **only when at least one
+/// member can take it**, omitted otherwise (never dimmed), exactly as [`control_hints`]
+/// and the service branch's `[t]`/`[r]` additions gate at the per-service grain. Folds the
+/// same `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates
+/// over `members`, so the advertised group key and the fanned-out dispatch
+/// ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
+/// `[s] [x] [t] [r]`.
+fn group_control_hints(members: &[&CardModel]) -> Vec<&'static str> {
+    let mut hints = Vec::new();
+    if members.iter().any(|c| c.badge.can_start()) {
+        hints.push("[s] start");
+    }
+    if members.iter().any(|c| c.badge.can_stop()) {
+        hints.push("[x] stop");
+    }
+    if members.iter().any(|c| c.badge.can_fire()) {
+        hints.push("[t] trigger");
+    }
+    if members
+        .iter()
+        .any(|c| !matches!(c.badge, Badge::Starting | Badge::Stopping))
+    {
+        hints.push("[r] restart");
     }
     hints
 }
@@ -1067,9 +1105,9 @@ mod tests {
 
     #[test]
     fn group_selected_footer_offers_the_collapse_toggle_and_globals_only() {
-        // Decision-7: with a group row selected the footer names the group, its member
-        // count, and only the keys that work there — the collapse toggle (verb reflecting
-        // state) plus the globals. No operator/log/info keys (inert on a group).
+        // Decision-7: with a group row selected the footer names the group, its member count,
+        // and only the keys that work there — the collapse toggle (verb reflecting state) plus
+        // the globals. No operator/log/info keys (inert on a group).
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
@@ -1094,6 +1132,35 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
         assert!(v.footer.contains("[enter/l] expand"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn group_footer_advertises_ops_when_a_member_is_eligible() {
+        // A group with an Idle + a Stopped member advertises
+        // every operator key ≥1 member can take — `[s]` (the Stopped member), `[x]`/`[t]`
+        // (the Idle member), `[r]` (both non-transitional) — plus the collapse toggle and
+        // the globals, operator keys leading in the service-row order.
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Idle; // s1 in web.conf
+        m.cards[2].badge = Badge::Stopped; // s2 in web.conf
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        let v = view(&m, m.started);
+        assert!(v.footer_is_legend);
+        for key in [
+            "[s] start",
+            "[x] stop",
+            "[t] trigger",
+            "[r] restart",
+            "[enter/h] collapse",
+            "[ctrl-r] reload",
+            "[q] quit",
+        ] {
+            assert!(v.footer.contains(key), "{key} missing: {:?}", v.footer);
+        }
+        // Operator hints lead the collapse toggle, mirroring the service-row order.
+        let ops = v.footer.find("[s] start").unwrap();
+        let collapse = v.footer.find("[enter/h] collapse").unwrap();
+        assert!(ops < collapse, "operator hints lead: {:?}", v.footer);
     }
 
     #[test]

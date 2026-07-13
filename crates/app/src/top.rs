@@ -784,24 +784,45 @@ struct Dispatched {
     redraw: bool,
 }
 
-/// Map a polled [`Control`] to the wire [`Command`] it sends (if any) plus the
-/// optimistic model edge to fold, gated by the selected card's state — the **decision**
-/// half, pure and testable (no socket, no shell).
+/// Map a polled [`Control`] to the wire [`Command`]s it sends plus each optimistic model
+/// edge to fold, gated by the selected row's state — the **decision** half, pure and
+/// testable (no socket, no shell).
 ///
-/// Mirrors the supervised run's control gating but emits a **wire** command (no
+/// Mirrors the supervised run's control gating but emits **wire** commands (no
 /// `ControlSender`, no recipe): the operator subset carries only
-/// `Start`/`Stop`/`Fire`/`Restart` plus the global `Reload`. `Reload` fires regardless
-/// of selection (it is daemon-global); every other verb needs a selected card in the
-/// right state, else it is a gated no-op (`None`).
+/// `Start`/`Stop`/`Fire`/`Restart` plus the global `Reload`. `Reload` fires regardless of
+/// selection (it is daemon-global). Every other verb fans out over
+/// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, or
+/// every member for a group header (ADR-0064) — keeping only the eligible members
+/// ([`command_for_card`] drops the rest). An empty `Vec` is a gated no-op.
+///
+/// [`selected_targets`]: DashboardModel::selected_targets
 fn top_command(
     control: &Control,
     model: &DashboardModel,
-) -> Option<(proto::Command, Option<ServiceEvent>)> {
-    // Reload is the one global verb — no selected card required.
+) -> Vec<(proto::Command, Option<ServiceEvent>)> {
+    // Reload is the one global verb — no selected row required.
     if matches!(control, Control::Reload) {
-        return Some((Command::Reload, None));
+        return vec![(Command::Reload, None)];
     }
-    let card = model.selected_card()?;
+    // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
+    // rule); the returned commands own their names, so the vec holds no borrow of `model`.
+    model
+        .selected_targets()
+        .into_iter()
+        .filter_map(|card| command_for_card(control, card))
+        .collect()
+}
+
+/// Gate one card's state against a polled operator [`Control`], emitting the wire
+/// [`Command`] plus the optimistic edge to fold — or `None` when the card cannot take the
+/// op. The per-badge gating (`can_start`/`can_stop`/`can_fire`, and the `Restart`
+/// running/terminal split) is the exact per-service rule the footer advertises, so a
+/// group op reuses one member-eligibility source of truth.
+fn command_for_card(
+    control: &Control,
+    card: &CardModel,
+) -> Option<(proto::Command, Option<ServiceEvent>)> {
     let name = card.name.clone();
     match control {
         Control::StartSelected if card.badge.can_start() => Some((
@@ -869,23 +890,31 @@ fn dispatch_top_control(
             | Control::FireSelected
             | Control::RestartSelected
             | Control::Reload),
-        ) => match top_command(control, model) {
-            Some((command, edge)) => {
-                // A broken write is a *lost connection* (the daemon went away), not a
-                // quit: signal `Lost` so the loop reconnects rather than exiting.
-                if writer(&command).is_err() {
-                    return Dispatched {
-                        step: Step::Lost,
-                        redraw: false,
-                    };
-                }
-                if let Some(edge) = edge {
-                    model.apply(edge, now);
+        ) => {
+            let commands = top_command(control, model);
+            if commands.is_empty() {
+                // A gated no-op (no selection, or no eligible member on a group): nothing
+                // reaches the wire and nothing to repaint.
+                false
+            } else {
+                // A group op fans out to N per-service commands; write each and fold each
+                // optimistic edge. A broken write on *any* of them is a *lost connection*
+                // (the daemon went away), not a quit: signal `Lost` so the loop reconnects
+                // rather than exiting.
+                for (command, edge) in commands {
+                    if writer(&command).is_err() {
+                        return Dispatched {
+                            step: Step::Lost,
+                            redraw: false,
+                        };
+                    }
+                    if let Some(edge) = edge {
+                        model.apply(edge, now);
+                    }
                 }
                 true
             }
-            None => false,
-        },
+        }
         // The drain/force/abort controls have no client counterpart (§1), and an idle
         // tick changes nothing — nothing to paint.
         Ok(
@@ -1426,42 +1455,57 @@ mod tests {
         );
     }
 
+    /// A grouped model: `cards`, each stamped into group `grp`, with the selection moved
+    /// onto the group header (`SelectFirst` lands on row 0, the group's header row).
+    fn grouped_model(cards: Vec<CardModel>) -> DashboardModel {
+        let mut cards = cards;
+        for c in &mut cards {
+            c.group = "grp".to_string();
+        }
+        let mut m = model_with(cards);
+        m.apply_intent(UiIntent::SelectFirst);
+        m
+    }
+
     #[test]
     fn top_command_gates_the_operator_subset() {
+        // A single-service selection is the 1-member case of the fan-out: `top_command`
+        // returns a one-element `Vec` when the op is eligible, else an empty one.
+        //
         // An Idle selected card: stop + fire fire; start is gated out.
         let idle = model_with(vec![card("a", Badge::Idle)]);
         assert_eq!(
             top_command(&Control::StopSelected, &idle),
-            Some((
+            vec![(
                 Command::Stop {
                     service: "a".into()
                 },
                 Some(ServiceEvent::Stopping {
                     service: "a".into()
                 })
-            ))
+            )]
         );
         assert_eq!(
             top_command(&Control::FireSelected, &idle),
-            Some((
+            vec![(
                 Command::Fire {
                     service: "a".into()
                 },
                 None
-            ))
+            )]
         );
-        assert_eq!(top_command(&Control::StartSelected, &idle), None);
+        assert_eq!(top_command(&Control::StartSelected, &idle), vec![]);
         // A running Idle card restarts through the stop edge.
         assert_eq!(
             top_command(&Control::RestartSelected, &idle),
-            Some((
+            vec![(
                 Command::Restart {
                     service: "a".into()
                 },
                 Some(ServiceEvent::Stopping {
                     service: "a".into()
                 })
-            ))
+            )]
         );
 
         // A Stopped selected card: start fires with a `Starting` edge; restart re-arms
@@ -1469,37 +1513,119 @@ mod tests {
         let stopped = model_with(vec![card("a", Badge::Stopped)]);
         assert_eq!(
             top_command(&Control::StartSelected, &stopped),
-            Some((
+            vec![(
                 Command::Start {
                     service: "a".into()
                 },
                 Some(ServiceEvent::Starting {
                     service: "a".into()
                 })
-            ))
+            )]
         );
         assert_eq!(
             top_command(&Control::RestartSelected, &stopped),
-            Some((
+            vec![(
                 Command::Restart {
                     service: "a".into()
                 },
                 None
-            ))
+            )]
         );
-        assert_eq!(top_command(&Control::StopSelected, &stopped), None);
-        assert_eq!(top_command(&Control::FireSelected, &stopped), None);
+        assert_eq!(top_command(&Control::StopSelected, &stopped), vec![]);
+        assert_eq!(top_command(&Control::FireSelected, &stopped), vec![]);
 
         // Reload is global — it fires regardless of selection (even with no cards).
         assert_eq!(
             top_command(&Control::Reload, &idle),
-            Some((Command::Reload, None))
+            vec![(Command::Reload, None)]
         );
         let empty = model_with(vec![]);
         assert_eq!(
             top_command(&Control::Reload, &empty),
-            Some((Command::Reload, None))
+            vec![(Command::Reload, None)]
         );
+    }
+
+    #[test]
+    fn top_command_fans_out_over_a_group_skipping_ineligible_members() {
+        // A selected group header fans one per-service command out to every *eligible*
+        // member, in `visible_cards` (config) order, dropping the rest (ADR-0064).
+        let m = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Idle),
+            card("c", Badge::Crashed),
+        ]);
+        assert_eq!(
+            top_command(&Control::StopSelected, &m),
+            vec![
+                (
+                    Command::Stop {
+                        service: "a".into()
+                    },
+                    Some(ServiceEvent::Stopping {
+                        service: "a".into()
+                    })
+                ),
+                (
+                    Command::Stop {
+                        service: "b".into()
+                    },
+                    Some(ServiceEvent::Stopping {
+                        service: "b".into()
+                    })
+                ),
+            ]
+        );
+        assert_eq!(
+            top_command(&Control::FireSelected, &m),
+            vec![
+                (
+                    Command::Fire {
+                        service: "a".into()
+                    },
+                    None
+                ),
+                (
+                    Command::Fire {
+                        service: "b".into()
+                    },
+                    None
+                ),
+            ]
+        );
+
+        let m = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Stopped),
+            card("c", Badge::Crashed),
+        ]);
+        assert_eq!(
+            top_command(&Control::StartSelected, &m),
+            vec![
+                (
+                    Command::Start {
+                        service: "b".into()
+                    },
+                    Some(ServiceEvent::Starting {
+                        service: "b".into()
+                    })
+                ),
+                (
+                    Command::Start {
+                        service: "c".into()
+                    },
+                    Some(ServiceEvent::Starting {
+                        service: "c".into()
+                    })
+                ),
+            ]
+        );
+
+        let m = grouped_model(vec![card("a", Badge::Starting), card("b", Badge::Stopping)]);
+        assert_eq!(top_command(&Control::StopSelected, &m), vec![]);
+        assert_eq!(top_command(&Control::StartSelected, &m), vec![]);
+        assert_eq!(top_command(&Control::FireSelected, &m), vec![]);
+        assert_eq!(top_command(&Control::RestartSelected, &m), vec![]);
     }
 
     #[test]
@@ -1585,6 +1711,68 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut writer =
             |_: &proto::Command| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
+        let d = dispatch_top_control(
+            Ok(Control::StopSelected),
+            &mut model,
+            &mut writer,
+            Instant::now(),
+        );
+        assert_eq!(d.step, Step::Lost);
+    }
+
+    #[test]
+    fn dispatch_group_stop_fans_out_and_folds_every_edge() {
+        // A group op writes one per-service command per eligible member and folds each
+        // optimistic edge, so every affected row goes transitional at once (ADR-0064).
+        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::StopSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+            assert!(d.redraw, "the fan-out mutated state ⇒ redraw");
+        }
+        assert_eq!(
+            recorded,
+            vec![
+                Command::Stop {
+                    service: "a".into()
+                },
+                Command::Stop {
+                    service: "b".into()
+                },
+            ]
+        );
+        // Both members folded their optimistic `Stopping` edge.
+        for name in ["a", "b"] {
+            let card = model.cards.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(card.badge, Badge::Stopping, "{name} went transitional");
+        }
+    }
+
+    #[test]
+    fn dispatch_group_stop_lost_on_a_later_write_stops_the_fan_out() {
+        // A broken write on *any* of the N commands (here the second) yields `Step::Lost`,
+        // so the fan-out aborts and the session reconnects — the group-grain mirror of
+        // `dispatch_broken_write_signals_a_lost_connection`.
+        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        let mut writes = 0;
+        let mut writer = |_: &proto::Command| -> io::Result<()> {
+            writes += 1;
+            if writes == 2 {
+                Err(io::Error::other("broken pipe"))
+            } else {
+                Ok(())
+            }
+        };
         let d = dispatch_top_control(
             Ok(Control::StopSelected),
             &mut model,
