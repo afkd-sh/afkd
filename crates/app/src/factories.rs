@@ -705,7 +705,9 @@ fn trello_trigger_factory(
     .with_sink(Arc::clone(&ctx.sink))
     .with_report(ctx.report.clone())
     .with_naming_clock(Arc::clone(&ctx.naming_clock))
-    .with_run_log(ctx.run_log.clone());
+    .with_run_log(ctx.run_log.clone())
+    // The claim journal (ADR-0059): record/release/reap claimed cards.
+    .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,

@@ -9,8 +9,15 @@
 //!
 //! Work is only ever *claimed from the source list*; a card already in the
 //! in-progress list is never picked up. That card may be a human's work, or one
-//! a crashed run left mid-flight — either way this process must not seize it. To
-//! retry such a card, a human moves it back to the source list.
+//! a crashed run left mid-flight — either way this process must not seize it in
+//! its `on_claim` destination list.
+//!
+//! A card *this* daemon claimed and then crashed on is recovered without a human:
+//! the claim is journaled (ADR-0059) before its `on_claim` moves it, so the next
+//! start reads the frozen victim set, prunes the stale claim comment, and moves
+//! the card back to the source list where the poll loop finds it again. Only a
+//! claim this daemon never journaled — another host's, or a crash before the
+//! journal write — still needs a human to move it back.
 //!
 //! The claim win is the *commit point*. Before it — abandon: delete the claim
 //! comment, claim nothing, let `drive` break. After it — drain: run the claimed
@@ -31,6 +38,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_config::DurationSpec;
+use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
@@ -189,6 +197,10 @@ pub struct TrelloTrigger {
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a card is claimed/run iff one is eligible right then).
     gate: FireGate,
+    /// The claim journal (ADR-0059): records each won card in-flight and, at the
+    /// first poll, reaps a crashed previous run's stranded claims. `None` off the
+    /// headless run path (no journal installed), leaving the claim path unchanged.
+    claim_journal: Option<ClaimTracker>,
 }
 
 /// The kind label this trigger stamps into a run name (ADR-0050 §5).
@@ -237,6 +249,7 @@ impl TrelloTrigger {
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
             gate: FireGate::new(),
+            claim_journal: None,
         }
     }
 
@@ -253,6 +266,60 @@ impl TrelloTrigger {
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
+    }
+
+    /// Bind the claim journal (ADR-0059) so the trigger records its claimed cards
+    /// and, at its first poll, reaps a crashed previous run's leftover claims
+    /// (mirrors the forge triggers' `with_claim_journal`).
+    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
+        self.claim_journal = tracker;
+        self
+    }
+
+    /// Reap a crashed previous run's stranded claims (ADR-0059): for each in-flight
+    /// key the journal remembers, reverse the claim's effect on the board — prune the
+    /// stale `[afkd-claim]` comment and move the card back to `pick_from`, the list the
+    /// trigger polls — so it is re-claimed from the top, then clear the journal entry.
+    ///
+    /// Runs once at the top of `drive`, on the journal's frozen startup snapshot, so it
+    /// never touches a claim made this run. Best-effort per the ADR-0059 contract: a
+    /// board failure is logged and the entry is cleared regardless, matching the forge's
+    /// `release_claim` (which swallows and clears) — avoiding a reap-retry loop on a
+    /// persistently-failing board at the cost of that card's automatic recovery.
+    fn reap_stale_claims(&self) {
+        let Some(tracker) = &self.claim_journal else {
+            return;
+        };
+        for key in tracker.in_flight() {
+            let Some((card_id, claim_id)) = split_card_key(&key) else {
+                // An unparseable key names no card to release; drop it so it is not retried.
+                tracker.release(&key);
+                continue;
+            };
+            // Prune the stale claim comment: while it is still within `CLAIM_LIFETIME` it
+            // out-orders the next process's claim and blocks re-claim, so it must go.
+            if let Err(e) = self.board.delete_comment(card_id, claim_id) {
+                self.log_board(&e);
+            }
+            // Move the card back to `pick_from` — a config's `on_claim` typically moved it
+            // into a list the trigger never polls, so without this it stays stranded. Land
+            // it at the bottom so a repeatedly-crashing card cannot starve the queue head.
+            match self.board.resolve_list(&self.board_id, &self.pick_from) {
+                Ok(list_id) => {
+                    if let Err(e) = self
+                        .board
+                        .move_card(card_id, &list_id, ListPosition::Bottom)
+                    {
+                        self.log_board(&e);
+                    }
+                }
+                Err(e) => self.log_board(&e),
+            }
+            self.diagnose(&format!(
+                "afkd: released a stale claim on {key} left by a previous run"
+            ));
+            tracker.release(&key);
+        }
     }
 
     /// Route this trigger's own diagnostics into `sink` — the per-service scrollback
@@ -395,6 +462,15 @@ impl TrelloTrigger {
                 }
                 return Ok(None);
             }
+            // Record the claim in-flight (ADR-0059) BEFORE `on_claim` runs — which
+            // typically moves the card out of `pick_from` — so a crash between the
+            // journal write and the fire's completion leaves an entry the next start
+            // reaps and re-queues. Journaling before the move (unlike the forge's
+            // after-`on_claim` placement) closes the moved-but-unrecorded window; it is
+            // still after the stop-abandon check, so an abandoned claim is never journaled.
+            if let Some(tracker) = &self.claim_journal {
+                tracker.claim(&card_key(&card.id, &claim.id));
+            }
             // First claim of this card: narrate the win, then the on_claim
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
@@ -511,7 +587,7 @@ impl TrelloTrigger {
                 self.run_unit_inner(runner, stop, unit)
             }))
         };
-        match outcome {
+        let did_work = match outcome {
             Ok(did_work) => did_work,
             Err(payload) => {
                 self.diagnose(&format!(
@@ -521,7 +597,14 @@ impl TrelloTrigger {
                 // A caught panic is not work: take the interval, do not re-poll.
                 false
             }
+        };
+        // The fire completed (success, failure, or a caught panic): the process is no
+        // longer in-flight on this card, so clear its journal entry (ADR-0059). Placed
+        // after the `catch_unwind` so a caught panic still releases.
+        if let Some(tracker) = &self.claim_journal {
+            tracker.release(&card_key(&unit.card.id, &unit.claim_id));
         }
+        did_work
     }
 
     /// The unit body: attempts until clean or exhausted, then the terminal
@@ -806,7 +889,19 @@ impl Trigger for TrelloTrigger {
         // operator `[t]` force-fire both poll now (a forced fire is an immediate poll);
         // the nested settle wait inside `poll` stays on the raw `stop`, so a fire never
         // aborts an in-flight claim.
+        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059). It
+        // rides the first poll tick (not startup) so the frozen victim snapshot never
+        // touches a live claim, exactly as the forge triggers place it.
+        let mut reaped = false;
         drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
+            // Release a crashed previous run's leftover claims once, before the first
+            // real poll, so a stranded card is pruned and moved back to `pick_from` and
+            // re-claimed. No `me`/network resolve is needed — the claim is identified by
+            // the journaled `claim_id` and the move target is the static `pick_from`.
+            if !reaped {
+                self.reap_stale_claims();
+                reaped = true;
+            }
             // Report the poll round-trip (board list/fetch + the claim and its
             // `on_claim` actions) as non-fire service-thread work so a polling tick
             // feeds the activity sparkline. The fire and the terminal lifecycle are
@@ -889,6 +984,22 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 // --- Pure helpers (no seam): claim/marker logic, task text, action flattening.
+
+/// The claim-journal key for a card's in-flight claim (ADR-0059): the card id
+/// (the move-back subject at reap) and the claim comment id (the prune target),
+/// joined by `#`. Both are Trello ObjectIds (`[0-9a-f]{24}`), so `#` is an
+/// unambiguous separator and the Trello-local mirror of the forge's `unit_key`.
+fn card_key(card_id: &str, claim_id: &str) -> String {
+    format!("{card_id}#{claim_id}")
+}
+
+/// Split a [`card_key`] back into its `(card_id, claim_id)`. `None` if the key
+/// carries no `#`. Splits on the *first* `#` (a card id has none), so a claim id
+/// carrying a stray `#` would stay whole — safe for the hex ObjectIds in play.
+/// The Trello analogue of `split_unit_key`, which instead parses a trailing `u64`.
+fn split_card_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once('#')
+}
 
 /// The text of a claim comment carrying `owner`'s identity.
 fn claim_text(owner: &str) -> String {
@@ -2321,6 +2432,282 @@ mod tests {
             Duration::from_secs(180),
             "an exhausted card takes the full interval, not an immediate re-poll: {waits:?}"
         );
+    }
+
+    // --- The claim journal + stale-claim reaper (ADR-0059) ---
+
+    /// An in-memory [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) double:
+    /// records every `claim`/`release` call (with its owner + key) in order, and hands
+    /// `in_flight` a scripted victim set — the frozen crash snapshot a previous run left
+    /// behind — draining it so a second read is empty (as the real frozen journal is).
+    /// The engine's own file-backed journal is private to its crate, so tests bring their
+    /// own recorder.
+    #[derive(Default)]
+    struct MockJournal {
+        calls: Mutex<Vec<String>>,
+        victims: Mutex<Vec<String>>,
+    }
+    impl MockJournal {
+        /// A journal with no crash victims (the steady-state: nothing to reap).
+        fn empty() -> Self {
+            Self::default()
+        }
+        /// A journal whose frozen startup snapshot is `victims` (a previous run's
+        /// stranded claims), keyed exactly as [`card_key`] builds them.
+        fn with_victims(victims: impl IntoIterator<Item = &'static str>) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                victims: Mutex::new(victims.into_iter().map(str::to_string).collect()),
+            }
+        }
+        fn calls(&self) -> Vec<String> {
+            lock(&self.calls).clone()
+        }
+    }
+    impl afkd_engine::claimjournal::ClaimJournal for MockJournal {
+        fn claim(&self, owner: &str, key: &str) {
+            lock(&self.calls).push(format!("claim {owner} {key}"));
+        }
+        fn release(&self, owner: &str, key: &str) {
+            lock(&self.calls).push(format!("release {owner} {key}"));
+        }
+        fn in_flight(&self, _owner: &str) -> Vec<String> {
+            std::mem::take(&mut lock(&self.victims))
+        }
+    }
+
+    /// A harness whose trigger carries a claim-journal double, kept beside it so a
+    /// test reads back the recorded claim/release calls (mirrors [`Harness`], plus the
+    /// journal wiring the factory does in production).
+    struct JournalHarness {
+        _tmp: TempDir,
+        board: Arc<MockBoard>,
+        journal: Arc<MockJournal>,
+        trigger: TrelloTrigger,
+    }
+    impl JournalHarness {
+        fn new(cfg: BoardConfig, owner: &str, journal: MockJournal) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let board = Arc::new(MockBoard::new());
+            let journal = Arc::new(journal);
+            let trigger = TrelloTrigger::new(
+                Box::new(Arc::clone(&board)),
+                &cfg,
+                tmp.path().join("work"),
+                tmp.path().join("scratch"),
+                owner,
+            )
+            .with_claim_journal(Some(ClaimTracker::new(
+                Arc::clone(&journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
+                owner,
+            )));
+            Self {
+                _tmp: tmp,
+                board,
+                journal,
+                trigger,
+            }
+        }
+    }
+
+    #[test]
+    fn card_key_round_trips_through_split() {
+        // The key joins the card id (move-back subject) and the claim comment id (prune
+        // target) with `#`; the splitter recovers both halves. A key with no `#` (a
+        // corrupt entry) has no card to release and splits to `None`.
+        assert_eq!(card_key("card1", "claim1"), "card1#claim1");
+        assert_eq!(split_card_key("card1#claim1"), Some(("card1", "claim1")));
+        assert_eq!(split_card_key("garbage"), None);
+    }
+
+    #[test]
+    fn journals_a_won_claim_and_releases_on_completion() {
+        // The claim seam (ADR-0059): a won card is recorded in-flight BEFORE its run and
+        // cleared after a clean finish. The key is `card#claim`, so both halves the reaper
+        // needs (the card to move, the comment to prune) are captured.
+        let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+
+        // The claim id is the posted claim comment's id (`c1000` at this clock).
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "release me card1#c1000"],
+        );
+    }
+
+    #[test]
+    fn releases_the_claim_even_when_the_run_is_exhausted() {
+        // The release rides the outer `run_unit`, not the happy path: a `max_attempts=1`
+        // + `Fault` run exhausts the card, yet the journal entry is still cleared so the
+        // card is not treated as a crash victim on the next start.
+        let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "release me card1#c1000"],
+        );
+    }
+
+    #[test]
+    fn releases_the_claim_even_when_the_run_panics() {
+        // A caught panic (the `catch_unwind` arm) must still clear the journal entry —
+        // the release sits after the unwind in `run_unit`, so a unit that blows up
+        // mid-run is not left looking like a crash victim.
+        let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
+        seed_source_card(&h.board, "card1");
+        h.board.set_clock(1000);
+        let runner = PanicRunner {
+            recovering_at_run: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+
+        assert_eq!(
+            h.journal.calls(),
+            vec!["claim me card1#c1000", "release me card1#c1000"],
+        );
+    }
+
+    #[test]
+    fn reaps_a_stranded_card_by_pruning_the_claim_and_moving_it_back() {
+        // The headline recovery: a previous run claimed `card1` (its `on_claim` moved it
+        // into "In Progress", where this process never polls) and crashed. The frozen
+        // victim set carries `card1#claim1`, so the reaper prunes the stale claim comment
+        // and moves the card back to `pick_from`, landing it at the bottom — where the
+        // poll loop finds it again.
+        let h = JournalHarness::new(
+            cfg(1, vec![], vec![], vec![]),
+            "me",
+            MockJournal::with_victims(["card1#claim1"]),
+        );
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        h.board.add_card("In Progress", "card1", "Title", "Body");
+        h.board
+            .seed_comment("card1", "claim1", &claim_text("me"), 500);
+
+        h.trigger.reap_stale_claims();
+
+        // Exactly the two reversal ops, in order: prune the claim, then move the card back.
+        assert_eq!(
+            h.board.actions(),
+            vec![
+                Action::DeleteComment {
+                    card: "card1".into(),
+                    comment: "claim1".into(),
+                },
+                Action::Move {
+                    card: "card1".into(),
+                    list: "Up for Grabs".into(),
+                    position: ListPosition::Bottom,
+                },
+            ],
+        );
+        // The card is back in the polled list, and the stale comment is gone.
+        assert_eq!(
+            h.board
+                .list_cards("Up for Grabs")
+                .unwrap()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["card1"],
+        );
+        assert!(h.board.comments_on("card1").is_empty());
+        // The journal entry is cleared so it is not reaped again.
+        assert_eq!(h.journal.calls(), vec!["release me card1#claim1"]);
+    }
+
+    #[test]
+    fn reap_runs_once_per_drive() {
+        // The `reaped` flag guards the reap to the first poll tick: over a multi-tick
+        // drive the victim's reversal ops are issued exactly once, never re-run on every
+        // beat. The `require_member` gate keeps the poll idle (the reaped card carries no
+        // members) so the only board actions are the reap's own.
+        let h = JournalHarness::new(
+            gated_cfg(MemberRef::SelfMember),
+            "me",
+            MockJournal::with_victims(["card1#claim1"]),
+        );
+        h.board.add_list("Up for Grabs");
+        h.board.add_list("In Progress");
+        h.board.add_card("In Progress", "card1", "Title", "Body");
+        h.board
+            .seed_comment("card1", "claim1", &claim_text("me"), 500);
+        let runner = ScriptRunner::new([]);
+        // Several idle poll ticks, then the loop-ending interrupt.
+        let clock = StepClock::new([
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Elapsed,
+            WaitOutcome::Interrupted,
+        ]);
+        h.trigger.drive(&runner, &clock, &StopToken::new());
+
+        let moves = h
+            .board
+            .actions()
+            .into_iter()
+            .filter(|a| matches!(a, Action::Move { list, .. } if list == "Up for Grabs"))
+            .count();
+        assert_eq!(moves, 1, "reap should move the victim back exactly once");
+        assert_eq!(
+            h.journal.calls(),
+            vec!["release me card1#claim1"],
+            "the victim is released exactly once",
+        );
+    }
+
+    #[test]
+    fn reap_drops_an_unparseable_victim_key_without_a_board_call() {
+        // A corrupt journal entry (no `#`, so no card to release) is dropped: no board
+        // op is issued and the entry is cleared, mirroring the forge's drop-unparseable
+        // arm — it must not wedge the reaper on a key it can never act on.
+        let h = JournalHarness::new(
+            cfg(1, vec![], vec![], vec![]),
+            "me",
+            MockJournal::with_victims(["garbage"]),
+        );
+        h.board.add_list("Up for Grabs");
+
+        h.trigger.reap_stale_claims();
+
+        assert!(
+            h.board.actions().is_empty(),
+            "an unparseable key names no card to touch",
+        );
+        assert_eq!(h.journal.calls(), vec!["release me garbage"]);
+    }
+
+    #[test]
+    fn no_journal_wired_reaps_nothing() {
+        // Off the headless run path no journal is installed; the reaper is an early-return
+        // no-op, so the board is never touched (byte-for-byte the prior behaviour).
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.trigger.reap_stale_claims();
+        assert!(h.board.actions().is_empty());
     }
 
     // --- The `require_label` intake gate ---
