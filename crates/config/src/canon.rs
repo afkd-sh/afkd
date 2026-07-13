@@ -55,12 +55,12 @@ pub trait SettingsSchema {
 /// Only an entry at the **top level** of a tree is rewritten. Every declared key is read
 /// there by its provider; a nested key of the same spelling (inside an `on_claim { … }`
 /// block) is a different key.
-pub fn canonicalize_durations(config: &mut Config, schema: &dyn SettingsSchema) {
-    for svc in &mut config.services {
+pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
+    for svc in &mut cfg.services {
         let keys = schema.trigger_duration_keys(&svc.trigger.kind);
         canonicalize_tree(&mut svc.trigger.settings, keys);
     }
-    for agent in &mut config.agents {
+    for agent in &mut cfg.agents {
         let keys = schema.worker_duration_keys(&agent.worker_kind);
         canonicalize_tree(&mut agent.settings, keys);
     }

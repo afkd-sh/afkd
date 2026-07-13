@@ -48,15 +48,15 @@ const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 /// regardless of source order. Warnings ride only the success path: a fatal config
 /// returns `Err` before they are lowered (they are non-fatal by construction).
 pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    let (config, errors, warnings) = collect_semantic(raw);
+    let (cfg, errors, warnings) = collect_semantic(raw);
     match errors.into_iter().next() {
         // The **first** fault in the fixed precedence — the run-path banner's single
         // error, byte-for-byte as before. `collect_semantic` now locates each fault
         // in its origin file, but the run path discards that (the banner never showed
         // a file), so the first finding's `error` is returned exactly as before.
         Some(first) => Err(first.error),
-        None => match config {
-            Some(config) => Ok((config, warnings)),
+        None => match cfg {
+            Some(cfg) => Ok((cfg, warnings)),
             // `collect_semantic` guarantees a lowered config whenever it produced no
             // errors, so this arm is unreachable — return an assertion rather than an
             // `unwrap`.
@@ -85,15 +85,15 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     // only, so the run path's warning stream is unchanged.
     let matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
 
-    let (config, mut errors, mut warnings) = collect_semantic(raw);
+    let (cfg, mut errors, mut warnings) = collect_semantic(raw);
     // Append the matrix faults after the core semantic ones (the card sorts findings
     // by `file:line` for display, so ordering here is not user-visible).
     errors.append(&mut matrix_findings);
     warnings.extend(matrix_warnings);
     // The config lowers only when *no* fault — core or matrix — was raised.
-    let config = if errors.is_empty() { config } else { None };
+    let cfg = if errors.is_empty() { cfg } else { None };
     LoadOutcome {
-        config,
+        config: cfg,
         errors,
         warnings,
         stopped_early: false,
@@ -191,7 +191,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // sees the shadow when running, not only under `afkd validate`.
     warnings.extend(collect_map_reserved_warnings(&raw.maps));
 
-    let config = if errors.is_empty() {
+    let cfg = if errors.is_empty() {
         // Unwrap the `Located` provenance the raw DTO carried for the fault locations:
         // the public `Config` holds the model types plain (`.item`) — a clean lower
         // needs no origin file.
@@ -212,7 +212,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     } else {
         None
     };
-    (config, errors, warnings)
+    (cfg, errors, warnings)
 }
 
 /// Wrap each accumulated [`ConfigError`] in `batch` as a [`Finding`] located in

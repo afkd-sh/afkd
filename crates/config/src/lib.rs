@@ -20,12 +20,12 @@
 //! let loader = MemoryLoader::new().with("afkd.conf", r#"
 //!     workflow hello { run_cmd "true" }
 //! "#);
-//! let config = ConfigLoader::builder()
+//! let cfg = ConfigLoader::builder()
 //!     .loader(loader)
 //!     .root("afkd.conf")
 //!     .load()
 //!     .expect("valid config");
-//! assert_eq!(config.workflows.len(), 1);
+//! assert_eq!(cfg.workflows.len(), 1);
 //! ```
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]

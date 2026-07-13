@@ -85,7 +85,7 @@ impl ConfigLoaderBuilder {
     /// semantic validation pass over it. Any non-fatal deprecation warnings are
     /// dropped — use [`Self::load_with_warnings`] to receive them.
     pub fn load(self) -> Result<Config, ConfigError> {
-        self.run().map(|(config, _warnings)| config)
+        self.run().map(|(cfg, _warnings)| cfg)
     }
 
     /// Load and validate the configuration, returning the validated [`Config`]
@@ -200,7 +200,7 @@ impl ConfigLoaderBuilder {
         let semantic = validate::validate_collecting(walk.raw);
         let mut errors = walk.errors;
         let LoadOutcome {
-            config,
+            config: cfg,
             errors: semantic_errors,
             warnings,
             stopped_early: _,
@@ -208,9 +208,9 @@ impl ConfigLoaderBuilder {
             files: _,
         } = semantic;
         errors.extend(semantic_errors);
-        let config = if errors.is_empty() { config } else { None };
+        let cfg = if errors.is_empty() { cfg } else { None };
         LoadOutcome {
-            config,
+            config: cfg,
             errors,
             warnings,
             stopped_early: false,
