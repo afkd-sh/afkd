@@ -1,6 +1,6 @@
 //! The single source of truth for the **format** of a service log's tagged
-//! narration lines (the overhaul of `crates/.../command.rs:109,187` into a column
-//! of `[RUN]`/`[OK]`/`[ERR]`/`[SIG]` start/result lines).
+//! narration lines (the overhaul of the `ShellCommandRunner`'s inline start/exit
+//! prints into a column of `[RUN]`/`[OK]`/`[ERR]`/`[SIG]` start/result lines).
 //!
 //! Three sites emit narration into the per-service log ring — the interpreter
 //! (every non-spawning step), the `ShellCommandRunner` (`run_cmd` start/exit), and
