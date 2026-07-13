@@ -5,10 +5,18 @@
 //! (bare `@NAME` at a value position, `@{NAME}` inside a string, `@@{` an escape)
 //! substitutes it back. Resolution is a **post-merge** pass — it runs after
 //! [`crate::resolve`] has walked the whole include graph into one [`RawConfig`]
-//! and before [`crate::validate`] lowers it — because the namespace is global and
-//! order-independent (a const may be referenced before its definition, or across
-//! an `include` in either direction), so no complete const set exists until the
-//! walk finishes.
+//! and before [`crate::validate`] lowers it — because the namespace is global, so
+//! no complete const set exists until the walk finishes.
+//!
+//! The namespace is global but **not** order-free at the usage surface: a
+//! config-body reference (a service / workflow / agent / sandbox / bind / top /
+//! runs_dir) to a `const` declared **later in merged order** is a hard
+//! [`ConfigError::ConstReferencedBeforeDeclared`] (ADR-0051, the analog of the
+//! ADR-0061 §7 `map` rule). "Merged order" is the whole include graph flattened, so
+//! a const in a sibling spliced *before* the use still resolves. The **definition**
+//! surface stays order-free: a `const` may reference a later `const`, and a `map`
+//! value a later `const` — only a body reference is direction-checked, which is what
+//! keeps mutual-cycle detection ([`ConfigError::ConstCycle`]) intact.
 //!
 //! The pass has three phases:
 //! 1. **Collect + dedup** every `const` into a name → definition map; a repeated
@@ -76,6 +84,10 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     let defs = collect_defs(raw, &mut errors);
     // The defined names, for `did you mean …?` suggestions on an undefined ref.
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
+    // Each const's declaration point in merged order (first occurrence wins on a
+    // duplicate name, matching `collect_defs`), so phase 3 can reject a body reference
+    // that precedes it.
+    let decl_order = collect_decl_order(raw);
 
     // Snapshot the `@{MAP:key}` namespace (ADR-0061 §5) before phase 3 takes `&mut
     // raw`: the resolver borrows this owned data, never `raw`, so it coexists with the
@@ -92,6 +104,7 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
         cyclic: &cyclic,
         env,
         maps: &map_data,
+        decl_order: &decl_order,
         resolving: HashSet::new(),
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
@@ -116,6 +129,12 @@ struct Site {
     /// The line the reference lives on (the enclosing construct's line when the
     /// leaf carries none of its own).
     line: usize,
+    /// The merged order of the construct the reference lives in, when the reference is
+    /// on the **usage** surface (a config body). `Some(n)` = a body reference,
+    /// direction-checked against a const's declaration order; `None` = a
+    /// definition-side reference (a `const` value or a `map` entry value), which stays
+    /// order-free.
+    order: Option<usize>,
 }
 
 /// Phase 1: collect every `const` into a name → definition map, keeping the first
@@ -147,6 +166,20 @@ fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, C
         }
     }
     defs
+}
+
+/// Each const's declaration point in **merged order**, first occurrence winning on a
+/// duplicate name (matching [`collect_defs`], which keeps the first def). Phase 3
+/// reads it to reject a body reference at an *earlier* order than the const's — the
+/// declare-before-use rule (ADR-0051).
+fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
+    let mut order: HashMap<String, usize> = HashMap::new();
+    for located in &raw.consts {
+        order
+            .entry(located.item.name.clone())
+            .or_insert(located.order);
+    }
+    order
 }
 
 /// Phase 2: resolve every const to its `@`-free atoms, returning the resolved map
@@ -202,6 +235,11 @@ enum Lookup {
     },
     /// The name is part of an already-reported reference cycle.
     Cycle,
+    /// A **body** reference (usage surface) to a `const` declared later in merged order
+    /// — a forward reference and a hard [`ConfigError::ConstReferencedBeforeDeclared`]
+    /// (ADR-0051). Only ever raised for a `Some`-order site; a definition-side
+    /// reference (order `None`) stays order-free.
+    BeforeDeclared,
 }
 
 /// Resolve `name` as an environment reference when it carries the [`ENV_PREFIX`].
@@ -262,6 +300,8 @@ fn collect_maps(raw: &RawConfig) -> MapData {
                     Site {
                         file: located.file.clone(),
                         line: entry.line,
+                        // A map entry value is a definition-side reference: order-free.
+                        order: None,
                     },
                 ),
             );
@@ -325,10 +365,19 @@ fn classify_map<'a>(maps: &'a MapData, name: &str) -> MapClass<'a> {
 /// The lookup seam the substitution primitives call to resolve a referenced
 /// name — a plain map read in phase 3, an on-demand DFS in phase 2.
 trait Resolver {
-    /// Resolve `name` to its `@`-free atoms. `names`/`errors` let the on-demand
-    /// phase-2 resolver record a [`ConfigError::ConstCycle`] as it recurses; the
-    /// phase-3 map resolver ignores them.
-    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup;
+    /// Resolve `name` to its `@`-free atoms. `ref_order` is the reference's merged
+    /// order when it is on the usage surface (`Some`) or `None` for a definition-side
+    /// reference; the phase-3 resolver uses it to raise
+    /// [`Lookup::BeforeDeclared`], the phase-2 resolver ignores it. `names`/`errors`
+    /// let the on-demand phase-2 resolver record a [`ConfigError::ConstCycle`] as it
+    /// recurses; the phase-3 map resolver ignores them.
+    fn lookup(
+        &mut self,
+        name: &str,
+        ref_order: Option<usize>,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup;
 }
 
 /// Phase-3 resolver: a read over the fully-resolved map, with cyclic names
@@ -341,6 +390,9 @@ struct MapResolver<'a> {
     /// The `@{MAP:key}` namespace (ADR-0061 §5), snapshotted from `raw.maps` before
     /// the mutable tree walk.
     maps: &'a MapData,
+    /// Each const's declaration point in merged order, for the declare-before-use
+    /// check on a body reference (ADR-0051).
+    decl_order: &'a HashMap<String, usize>,
     /// The `@{MAP:key}` references currently being resolved — a cycle bound. A
     /// pathological self/mutual map value (`map m { a "@{m:a}" }`, out of scope §14)
     /// leaves the ref literal via [`Lookup::Cycle`] rather than recursing forever.
@@ -348,7 +400,13 @@ struct MapResolver<'a> {
 }
 
 impl Resolver for MapResolver<'_> {
-    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+    fn lookup(
+        &mut self,
+        name: &str,
+        ref_order: Option<usize>,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup {
         // The map namespace is checked **before** env so a `map env` entry shadows a
         // real environment variable of the same name (ADR-0061 §5, map first).
         match classify_map(self.maps, name) {
@@ -359,6 +417,9 @@ impl Resolver for MapResolver<'_> {
                 let site = Site {
                     file: site.file.clone(),
                     line: site.line,
+                    // A map entry value is a definition-side reference: its own
+                    // `@{CONST}` stays order-free (§5, the value resolves once here).
+                    order: None,
                 };
                 if !self.resolving.insert(name.to_string()) {
                     return Lookup::Cycle; // already resolving `name` — a map value cycle.
@@ -387,6 +448,15 @@ impl Resolver for MapResolver<'_> {
         }
         if self.cyclic.contains(name) {
             return Lookup::Cycle;
+        }
+        // Declare-before-use (ADR-0051): a body reference (a `Some`-order site) to a
+        // const declared later in merged order is a forward reference. A cyclic const
+        // is caught above (it is already reported), so this only fires on a name that
+        // otherwise resolves — never masking a `ConstCycle`.
+        if let (Some(r), Some(&decl)) = (ref_order, self.decl_order.get(name)) {
+            if decl > r {
+                return Lookup::BeforeDeclared;
+            }
         }
         match self.resolved.get(name) {
             Some(atoms) => Lookup::Found(atoms.clone()),
@@ -446,6 +516,10 @@ impl DefResolver<'_> {
         let site = Site {
             file: def.file.clone(),
             line: def.line,
+            // A const value is a definition-side reference: a const may reference a
+            // later const (order-free), which is what keeps mutual-cycle detection
+            // intact (ADR-0051).
+            order: None,
         };
         self.stack.push(name.to_string());
         let resolved_atoms = splice_atoms(&atoms, self, names, &site, errors);
@@ -463,7 +537,16 @@ impl DefResolver<'_> {
 }
 
 impl Resolver for DefResolver<'_> {
-    fn lookup(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+    /// Ignores `ref_order`: a const value is a definition-side reference, so const→const
+    /// stays order-free (never [`Lookup::BeforeDeclared`]) and cycle detection is
+    /// untouched (ADR-0051).
+    fn lookup(
+        &mut self,
+        name: &str,
+        _ref_order: Option<usize>,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup {
         self.ensure(name, names, errors)
     }
 }
@@ -483,7 +566,7 @@ fn splice_atoms(
     let mut out: Vec<String> = Vec::with_capacity(atoms.len());
     for atom in atoms {
         match as_ref_name(atom) {
-            Some(name) => match resolver.lookup(name, names, errors) {
+            Some(name) => match resolver.lookup(name, site.order, names, errors) {
                 Lookup::Found(vals) => out.extend(vals),
                 Lookup::Undefined => {
                     errors.push(undefined_finding(name, names, site));
@@ -499,6 +582,10 @@ fn splice_atoms(
                     suggestion,
                 } => {
                     errors.push(undefined_map_key_finding(map, key, suggestion, site));
+                    out.push(atom.clone());
+                }
+                Lookup::BeforeDeclared => {
+                    errors.push(before_declared_finding(name, site));
                     out.push(atom.clone());
                 }
                 Lookup::Cycle => out.push(atom.clone()),
@@ -542,7 +629,7 @@ fn subst_scalar(
     errors: &mut Vec<Finding>,
 ) {
     if let Some(name) = as_ref_name(s) {
-        match resolver.lookup(name, names, errors) {
+        match resolver.lookup(name, site.order, names, errors) {
             Lookup::Found(vals) if vals.len() == 1 => {
                 if let Some(only) = vals.into_iter().next() {
                     *s = only;
@@ -556,6 +643,7 @@ fn subst_scalar(
                 key,
                 suggestion,
             } => errors.push(undefined_map_key_finding(map, key, suggestion, site)),
+            Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
             Lookup::Cycle => {}
         }
         return;
@@ -596,7 +684,7 @@ fn interpolate(
             match chars[i + 2..].iter().position(|&c| c == '}') {
                 Some(rel) => {
                     let name: String = chars[i + 2..i + 2 + rel].iter().collect();
-                    match resolver.lookup(&name, names, errors) {
+                    match resolver.lookup(&name, site.order, names, errors) {
                         Lookup::Found(vals) if vals.len() == 1 => {
                             out.push_str(&vals[0]);
                         }
@@ -618,6 +706,10 @@ fn interpolate(
                             suggestion,
                         } => {
                             errors.push(undefined_map_key_finding(map, key, suggestion, site));
+                            push_literal_ref(&mut out, &name);
+                        }
+                        Lookup::BeforeDeclared => {
+                            errors.push(before_declared_finding(&name, site));
                             push_literal_ref(&mut out, &name);
                         }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
@@ -670,6 +762,18 @@ fn undefined_finding(name: &str, names: &[&str], site: &Site) -> Finding {
             name: name.to_string(),
             line: site.line,
             suggestion: suggest::nearest(name, names),
+        },
+    }
+}
+
+/// A finding for a body reference to a `const` declared later in merged order — the
+/// declare-before-use fault (ADR-0051), located at the reference.
+fn before_declared_finding(name: &str, site: &Site) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::ConstReferencedBeforeDeclared {
+            name: name.to_string(),
+            line: site.line,
         },
     }
 }
@@ -732,21 +836,26 @@ fn substitute_tree(
     for svc in &mut raw.services {
         let file = svc.file.clone();
         let def_line = svc.line;
+        // The service's merged order: every reference in its body is a usage-surface
+        // reference at this order, direction-checked against a const's declaration order.
+        let order = svc.order;
         // The `work_dir`/`root` path (a single-value slot).
         let root_site = Site {
             file: file.clone(),
             line: svc.work_dir_line.unwrap_or(def_line),
+            order: Some(order),
         };
         subst_path(&mut svc.root, resolver, names, &root_site, errors);
         // The trigger's opaque settings tree.
         if let Some(trigger) = &mut svc.trigger {
-            walk_settings(&mut trigger.settings, resolver, names, &file, errors);
+            walk_settings(&mut trigger.settings, resolver, names, &file, order, errors);
         }
         // The service-level env bindings (each a single-value slot).
         for b in &mut svc.env {
             let site = Site {
                 file: file.clone(),
                 line: b.line,
+                order: Some(order),
             };
             subst_scalar(&mut b.value, resolver, names, &site, errors);
         }
@@ -756,41 +865,71 @@ fn substitute_tree(
             let site = Site {
                 file: file.clone(),
                 line: def_line,
+                order: Some(order),
             };
             subst_scalar(name, resolver, names, &site, errors);
         }
-        walk_steps(&mut svc.init, resolver, names, &file, def_line, errors);
+        walk_steps(
+            &mut svc.init,
+            resolver,
+            names,
+            &file,
+            def_line,
+            order,
+            errors,
+        );
         walk_steps(
             &mut svc.on_trigger,
             resolver,
             names,
             &file,
             def_line,
+            order,
             errors,
         );
-        walk_steps(&mut svc.cleanup, resolver, names, &file, def_line, errors);
+        walk_steps(
+            &mut svc.cleanup,
+            resolver,
+            names,
+            &file,
+            def_line,
+            order,
+            errors,
+        );
     }
     for wf in &mut raw.workflows {
         let file = wf.file.clone();
         let def_line = wf.item.line;
-        walk_steps(&mut wf.item.steps, resolver, names, &file, def_line, errors);
+        let order = wf.order;
+        walk_steps(
+            &mut wf.item.steps,
+            resolver,
+            names,
+            &file,
+            def_line,
+            order,
+            errors,
+        );
     }
     for ag in &mut raw.agents {
         let file = ag.file.clone();
         let def_line = ag.item.line;
-        walk_settings(&mut ag.item.settings, resolver, names, &file, errors);
+        let order = ag.order;
+        walk_settings(&mut ag.item.settings, resolver, names, &file, order, errors);
         // The promoted typed `skills` list is a value string-list (B1): splice it
         // exactly as a settings list, so `skills @CODE_SKILLS` de-duplicates like
         // `read_only @TRUST_BASE` rather than surviving literal to the engine.
         let site = Site {
             file: file.clone(),
             line: def_line,
+            order: Some(order),
         };
         ag.item.skills = splice_atoms(&ag.item.skills, resolver, names, &site, errors);
     }
     for sb in &mut raw.sandboxes {
         let file = sb.file.clone();
-        walk_settings(&mut sb.policy, resolver, names, &file, errors);
+        let order = sb.order;
+        walk_settings(&mut sb.policy, resolver, names, &file, order, errors);
     }
     // The process-global `runs_dir` path (a single-value slot), substituted like a
     // service `work_dir` so `@{HOME}/runs` resolves before validate collapses it.
@@ -798,6 +937,7 @@ fn substitute_tree(
         let site = Site {
             file: rd.file.clone(),
             line: rd.item.line,
+            order: Some(rd.order),
         };
         subst_scalar(&mut rd.item.value, resolver, names, &site, errors);
     }
@@ -806,11 +946,13 @@ fn substitute_tree(
     // `password @{env:AFKD_TOP_PASSWORD}` and any `@const` resolve uniformly.
     for b in &mut raw.binds {
         let file = b.file.clone();
-        walk_settings(&mut b.item.settings, resolver, names, &file, errors);
+        let order = b.order;
+        walk_settings(&mut b.item.settings, resolver, names, &file, order, errors);
     }
     for t in &mut raw.tops {
         let file = t.file.clone();
-        walk_settings(&mut t.item.settings, resolver, names, &file, errors);
+        let order = t.order;
+        walk_settings(&mut t.item.settings, resolver, names, &file, order, errors);
     }
 }
 
@@ -821,6 +963,7 @@ fn walk_settings(
     resolver: &mut dyn Resolver,
     names: &[&str],
     file: &Path,
+    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     for entry in tree.entries_mut() {
@@ -828,11 +971,12 @@ fn walk_settings(
             let site = Site {
                 file: file.to_path_buf(),
                 line: entry.line,
+                order: Some(order),
             };
             subst_settings_value(value, resolver, names, &site, errors);
         }
         if let Some(block) = &mut entry.block {
-            walk_settings(block, resolver, names, file, errors);
+            walk_settings(block, resolver, names, file, order, errors);
         }
     }
 }
@@ -844,10 +988,11 @@ fn walk_steps(
     names: &[&str],
     file: &Path,
     def_line: usize,
+    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     for step in steps {
-        walk_step(step, resolver, names, file, def_line, errors);
+        walk_step(step, resolver, names, file, def_line, order, errors);
     }
 }
 
@@ -859,14 +1004,15 @@ fn walk_guard(
     names: &[&str],
     file: &Path,
     def_line: usize,
+    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     match guard {
-        Guard::Cmd(step) => walk_step(step, resolver, names, file, def_line, errors),
-        Guard::Not(inner) => walk_guard(inner, resolver, names, file, def_line, errors),
+        Guard::Cmd(step) => walk_step(step, resolver, names, file, def_line, order, errors),
+        Guard::Not(inner) => walk_guard(inner, resolver, names, file, def_line, order, errors),
         Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
-            walk_guard(lhs, resolver, names, file, def_line, errors);
-            walk_guard(rhs, resolver, names, file, def_line, errors);
+            walk_guard(lhs, resolver, names, file, def_line, order, errors);
+            walk_guard(rhs, resolver, names, file, def_line, order, errors);
         }
     }
 }
@@ -881,13 +1027,16 @@ fn walk_step(
     names: &[&str],
     file: &Path,
     def_line: usize,
+    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     // The line most leaf steps carry none of their own, so their references
-    // locate to the enclosing construct's header.
+    // locate to the enclosing construct's header. Every step operand is a
+    // usage-surface reference at the enclosing definition's merged `order`.
     let at = |line: usize| Site {
         file: file.to_path_buf(),
         line,
+        order: Some(order),
     };
     match step {
         Step::RunAgent { name: _, over } => {
@@ -902,7 +1051,7 @@ fn walk_step(
             if let Some(list) = &mut over.skills {
                 *list = splice_atoms(list, resolver, names, &at(def_line), errors);
             }
-            walk_settings(&mut over.worker, resolver, names, file, errors);
+            walk_settings(&mut over.worker, resolver, names, file, order, errors);
         }
         Step::RunWorkflow { name } => subst_scalar(name, resolver, names, &at(def_line), errors),
         Step::RunCmd {
@@ -915,15 +1064,15 @@ fn walk_step(
         Step::IsDir { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
         Step::DeleteFile { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, errors);
+            walk_settings(props, resolver, names, file, order, errors);
         }
         Step::DeleteDir { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, errors);
+            walk_settings(props, resolver, names, file, order, errors);
         }
         Step::CreateDir { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, errors);
+            walk_settings(props, resolver, names, file, order, errors);
         }
         Step::Break { .. } | Step::AfkdQuit { .. } | Step::Sleep { .. } => {}
         Step::AfkdLifecycle { target, .. } => {
@@ -936,32 +1085,34 @@ fn walk_step(
         }
         Step::InWorktree { rev, body } => {
             subst_scalar(rev, resolver, names, &at(def_line), errors);
-            walk_steps(body, resolver, names, file, def_line, errors);
+            walk_steps(body, resolver, names, file, def_line, order, errors);
         }
         Step::InSandbox { name, body } => {
             // A definition-name reference (like `sandbox NAME`); a bare name never
             // starts with `@`, so this is a no-op, included for uniformity (N1).
             subst_scalar(name, resolver, names, &at(def_line), errors);
-            walk_steps(body, resolver, names, file, def_line, errors);
+            walk_steps(body, resolver, names, file, def_line, order, errors);
         }
         Step::If {
             guard,
             body,
             else_body,
         } => {
-            walk_guard(guard, resolver, names, file, def_line, errors);
-            walk_steps(body, resolver, names, file, def_line, errors);
-            walk_steps(else_body, resolver, names, file, def_line, errors);
+            walk_guard(guard, resolver, names, file, def_line, order, errors);
+            walk_steps(body, resolver, names, file, def_line, order, errors);
+            walk_steps(else_body, resolver, names, file, def_line, order, errors);
         }
         Step::Repeat { times: _, body } => {
-            walk_steps(body, resolver, names, file, def_line, errors)
+            walk_steps(body, resolver, names, file, def_line, order, errors)
         }
-        Step::InParallel { body } => walk_steps(body, resolver, names, file, def_line, errors),
+        Step::InParallel { body } => {
+            walk_steps(body, resolver, names, file, def_line, order, errors)
+        }
         Step::InEnv { bindings, body } => {
             for b in bindings {
                 subst_scalar(&mut b.value, resolver, names, &at(b.line), errors);
             }
-            walk_steps(body, resolver, names, file, def_line, errors);
+            walk_steps(body, resolver, names, file, def_line, order, errors);
         }
         Step::Fail {
             reason,
@@ -975,7 +1126,9 @@ fn walk_step(
         // Dead post-expansion: the loop pass ([`crate::loops`]) runs before this one
         // and leaves no `Step::ForEach`. Walk the body rather than panic, so a future
         // ordering bug degrades gracefully instead of crashing this walker.
-        Step::ForEach { body, .. } => walk_steps(body, resolver, names, file, def_line, errors),
+        Step::ForEach { body, .. } => {
+            walk_steps(body, resolver, names, file, def_line, order, errors)
+        }
     }
 }
 
@@ -1519,19 +1672,62 @@ mod tests {
         ));
     }
 
-    // --- order independence ---------------------------------------------------
+    // --- declare-before-use (ADR-0051, the ADR-0061 §7 analog) ----------------
 
     #[test]
-    fn a_reference_before_its_definition_resolves() {
-        // Used before the `const` line (same file).
-        let cfg = load(
+    fn a_body_reference_before_its_const_is_rejected() {
+        // A whole-atom `@FOO` in a service body, ahead of the `const` line, is a
+        // forward reference in merged order — a hard fault against the reference.
+        let err = load(
             "service s { trigger interval { every @FOO } run { run_cmd \"true\" } }\n\
              const FOO 6h",
         )
-        .unwrap();
-        assert_eq!(trigger_scalar(&cfg, "every"), "6h");
+        .unwrap_err();
+        match err {
+            ConfigError::ConstReferencedBeforeDeclared { name, .. } => assert_eq!(name, "FOO"),
+            other => panic!("expected ConstReferencedBeforeDeclared, got {other:?}"),
+        }
 
-        // Defined in an included sibling, used in the main file.
+        // The `@{FOO}` interpolation form faults the same way (the other splice path).
+        let err = load(
+            "service s { trigger interval { every 1h note \"@{FOO}\" } \
+             run { run_cmd \"true\" } }\n\
+             const FOO 6h",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::ConstReferencedBeforeDeclared { ref name, .. } if name == "FOO"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_before_declared_finding_names_the_const_at_the_reference_line() {
+        // In collecting mode the fault names `FOO` and locates at the reference's line
+        // (line 2), not the const's — co-reporting like `UndefinedConst`.
+        let o = collect(
+            "const BAR 1h\n\
+             service s { trigger interval { every @FOO } run { run_cmd \"true\" } }\n\
+             const FOO 6h",
+        );
+        let f = find(&o, |e| {
+            matches!(e, ConfigError::ConstReferencedBeforeDeclared { .. })
+        });
+        match &f.error {
+            ConfigError::ConstReferencedBeforeDeclared { name, line } => {
+                assert_eq!(name, "FOO");
+                assert_eq!(*line, 2);
+            }
+            other => panic!("expected ConstReferencedBeforeDeclared, got {other:?}"),
+        }
+        assert_eq!(f.file, std::path::Path::new("afkd.conf"));
+    }
+
+    #[test]
+    fn a_backward_reference_across_an_include_resolves() {
+        // The rule is about *merged order*, not file identity: a const in a file
+        // `include`d **before** the use is backward in merged order, so it resolves —
+        // the `~/.afkd` "consts first, then include the services" pattern keeps working.
         let loader = MemoryLoader::new()
             .with(
                 "main.conf",
@@ -1548,6 +1744,56 @@ mod tests {
             cfg.services[0].trigger.settings.opt_scalar("every"),
             Some("6h")
         );
+    }
+
+    #[test]
+    fn a_forward_reference_across_an_include_is_rejected() {
+        // The mirror image: the use is in `main.conf` **before** the `include` that
+        // splices the const in, so the const is later in merged order — rejected. Proves
+        // the comparison spans the include graph, not just one file.
+        let loader = MemoryLoader::new()
+            .with(
+                "main.conf",
+                "service s { trigger interval { every @FOO } run { run_cmd \"true\" } }\n\
+                 include \"defs.conf\"",
+            )
+            .with("defs.conf", "const FOO 6h\n");
+        let err = ConfigLoader::builder()
+            .loader(loader)
+            .root("main.conf")
+            .load()
+            .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::ConstReferencedBeforeDeclared { ref name, .. } if name == "FOO"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_const_may_reference_a_later_const() {
+        // Scope lock: the definition surface stays order-free. A `const` referencing a
+        // later `const` resolves (the deliberate divergence from the body rule) — this
+        // is what keeps mutual-cycle detection intact.
+        let cfg = load(
+            "const B @A\n\
+             const A x\n\
+             agent a { worker claude { model \"@{B}\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.agents[0].settings.opt_scalar("model"), Some("x"));
+    }
+
+    #[test]
+    fn a_map_value_may_reference_a_later_const() {
+        // The other definition-side surface: a `@{CONST}` inside a map value declared
+        // before the const still resolves (order-free, like a const value).
+        let cfg = load(
+            "map repos { blog \"@{OWNER}/blog\" }\n\
+             const OWNER marisa\n\
+             service s { trigger interval { every 1h } run { run_cmd \"clone @{repos:blog}\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "clone marisa/blog");
     }
 
     // --- corpus non-regression ------------------------------------------------

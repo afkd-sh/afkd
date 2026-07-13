@@ -1777,7 +1777,7 @@ mod gen {
             .enumerate()
             .map(|(i, value)| Stmt::Leaf(format!("const C{i} \"{value}\"")))
             .collect();
-        let sandboxes = cfg
+        let sandboxes: Vec<Stmt> = cfg
             .sandboxes
             .iter()
             .enumerate()
@@ -1875,7 +1875,14 @@ mod gen {
             })
             .collect();
 
-        let mut groups = [consts, sandboxes, agents, workflows, services];
+        // Consts lead, always, in index order — untouched by `rotate`/`Interleaved`.
+        // A `const` must be declared before any body reference to it (ADR-0051's
+        // declare-before-use rule), so const *position* is no longer a semantic no-op:
+        // interleaving or rotating a const past its use would turn a valid config into a
+        // load error, which is not what these formatting axes model. The other four
+        // kinds reference each other by name (order-independent), so they still exercise
+        // the reordering.
+        let mut groups = [sandboxes, agents, workflows, services];
         if st.rotate {
             // `normalize` guarantees two sandboxes, so this always permutes at least
             // `Config::sandboxes`. A one-definition group rotates onto itself.
@@ -1885,10 +1892,11 @@ mod gen {
                 }
             }
         }
-        match st.order {
+        let rest = match st.order {
             Order::Source => groups.into_iter().flatten().collect(),
             Order::Interleaved => round_robin(groups),
-        }
+        };
+        consts.into_iter().chain(rest).collect()
     }
 
     fn model_stmt(cx: &Ctx, ag: &GenAgent) -> Stmt {
@@ -1902,7 +1910,7 @@ mod gen {
 
     /// Take one statement from each group in turn until every group is drained. Each
     /// group's own order is preserved, so only the *interleaving* changes.
-    fn round_robin(groups: [Vec<Stmt>; 5]) -> Vec<Stmt> {
+    fn round_robin(groups: [Vec<Stmt>; 4]) -> Vec<Stmt> {
         let rows = groups.iter().map(Vec::len).max().unwrap_or(0);
         let mut rest: Vec<_> = groups.into_iter().map(Vec::into_iter).collect();
         let mut out = Vec::new();
@@ -2907,6 +2915,7 @@ mod surface {
             line,
             file,
             policy,
+            order,
         } = sb;
         vec![
             excused(
@@ -2918,6 +2927,10 @@ mod surface {
             excused(
                 file,
                 "a source span: `StripSpans for Sandbox` erases the defining file",
+            ),
+            excused(
+                order,
+                "a merged-order span: `StripSpans for Sandbox` zeroes it before any comparison",
             ),
             by(policy, &[ops::SANDBOX_POLICY]),
         ]

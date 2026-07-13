@@ -225,11 +225,15 @@ impl StripSpans for Sandbox {
             line,
             file,
             policy,
+            order,
         } = self;
         *line = 0;
         // A sandbox's `file` is a span too: the same policy spliced through a
         // different `include` is the same policy.
         *file = PathBuf::new();
+        // `order` is a load-time provenance span (like `file`): the same policy spliced
+        // at a different merged position is the same policy.
+        *order = 0;
         policy.strip_spans();
     }
 }

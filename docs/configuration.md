@@ -126,9 +126,14 @@ splice applies to an agent's `skills @CODE_SKILLS`.
 
 ### Semantics
 
-- **Global and order-independent.** All consts from every `include`d file are
-  collected first, then resolved, so a const may be referenced before its own
-  line, and across an `include` in either direction.
+- **Global, but declared before use.** All consts from every `include`d file are
+  collected into one namespace, so a const is visible across the whole config. A
+  config **body** (a service / workflow / agent / sandbox / bind / top / runs_dir),
+  however, must reference a const **already declared** in merged order — after the
+  include walk has spliced every file in; a forward reference is a hard error (the
+  same rule `map` follows, ADR-0061 §7). Declaring across an `include` is fine as
+  long as the declaring file is spliced *before* the use. The **definition** surface
+  stays order-free: a `const` may reference a later const, and so may a `map` value.
 - **Immutable — a duplicate name is a hard error**, in one file or across
   includes. There is no shadowing.
 - **An undefined `@NAME`/`@{NAME}` is a hard error**, with a "did you mean …?"
@@ -230,7 +235,7 @@ The remaining faults are all hard errors:
 
 - an **undefined map** in a `foreach` (with a "did you mean …?" hint);
 - a **map used before it is declared** — a `map` must precede its `foreach` in
-  merged order, the deliberate divergence from order-independent `const`;
+  merged order, the same declare-before-use rule a `const` body reference follows;
 - a **loop variable whose name equals a defined const** (the const namespace
   stays no-shadowing);
 - a top-level body item that is **not a definition**;

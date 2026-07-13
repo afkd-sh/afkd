@@ -31,6 +31,12 @@ pub(crate) struct Located<T> {
     pub file: PathBuf,
     /// The wrapped definition or directive.
     pub item: T,
+    /// The item's **merged order** — a monotonic rank stamped as [`crate::resolve`]
+    /// splices it in, comparable across the whole include graph (see
+    /// [`RawConfig::directive_order`]). The const pass ([`crate::consts`]) reads it to
+    /// enforce declare-before-use: a config-body reference to a `const` declared at a
+    /// *higher* order is a forward reference and a hard fault (ADR-0051, the §7 analog).
+    pub order: usize,
 }
 
 /// The merged, *unvalidated* configuration the include walk assembles: model
@@ -99,10 +105,12 @@ pub(crate) struct RawConfig {
     /// (ADR-0061 §7). The pass drains this vec, so no `foreach` residue survives into
     /// [`crate::validate`].
     pub foreaches: Vec<Located<RawForEach>>,
-    /// A monotonic counter stamping the **merged order** of each `map`/`foreach`
-    /// directive as [`crate::resolve::stamp_definition`] splices it in. It is what
-    /// lets the loop pass tell a map declared *before* a `foreach` from one declared
-    /// *after* it (ADR-0061 §7, the deliberate divergence from order-independent
-    /// `const`), across the whole include graph.
+    /// A monotonic counter stamping the **merged order** of **every** top-level item
+    /// as [`crate::resolve::stamp_definition`] splices it in (carried on each
+    /// [`Located::order`], and inline on [`RawService`]/[`Sandbox`]). It is what lets
+    /// the loop pass tell a map declared *before* a `foreach` from one declared *after*
+    /// it (ADR-0061 §7), and the const pass tell a `const` declared before a body
+    /// reference from one declared after it (ADR-0051, the same divergence from
+    /// order-independence) — both across the whole include graph.
     pub directive_order: usize,
 }

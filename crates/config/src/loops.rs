@@ -177,7 +177,7 @@ fn expand_one(
     let map = &located_map.item;
 
     // Declare-before-use (§7): a map spliced after the `foreach` in merged order is a
-    // forward reference — the deliberate divergence from order-independent `const`.
+    // forward reference — the same rule a `const` body reference now follows (ADR-0051).
     if map.order > fe.order {
         errors.push(Finding {
             file: file.to_path_buf(),

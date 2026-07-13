@@ -695,6 +695,11 @@ pub struct Sandbox {
     /// The confinement policy, opaque to the core and interpreted by the
     /// backend. Stored, never inspected — the core validates no policy key.
     pub policy: SettingsTree,
+    /// The sandbox's **merged order** — a load-time span (mirroring `file`) the const
+    /// pass reads so a `@CONST` in the policy can be told from a `const` declared later
+    /// in merged order (ADR-0051). `0` at parse, stamped at splice, and zeroed again by
+    /// `StripSpans` so it never affects config equality.
+    pub order: usize,
 }
 
 /// A generic, vendor-blind trigger shell (ADR-0006 §5).

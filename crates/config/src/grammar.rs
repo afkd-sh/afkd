@@ -537,6 +537,10 @@ pub(crate) struct RawService {
     pub on_trigger: Vec<Step>,
     /// The body run once at service stop (`cleanup`, ADR-0012 §2); empty by default.
     pub cleanup: Vec<Step>,
+    /// The service's **merged order** (see [`crate::raw::RawConfig::directive_order`]):
+    /// `0` at parse, stamped at splice, so a `@CONST` in this body can be told from a
+    /// `const` declared later in merged order (the declare-before-use rule, ADR-0051).
+    pub order: usize,
 }
 
 /// Parse one file's tokens into its top-level items.
@@ -1307,6 +1311,8 @@ impl<'t> Productions<'t> {
             init,
             on_trigger,
             cleanup,
+            // Stamped with the merged order in `stamp_definition` at splice.
+            order: 0,
         })
     }
 
@@ -1333,6 +1339,8 @@ impl<'t> Productions<'t> {
             line,
             file: PathBuf::new(),
             policy,
+            // Stamped with the merged order in `stamp_definition` at splice.
+            order: 0,
         })
     }
 

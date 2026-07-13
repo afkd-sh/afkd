@@ -678,6 +678,21 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A config-body reference (`@NAME`/`@{NAME}` in a service / workflow / agent /
+    /// sandbox / bind / top / runs_dir body) named a `const` declared **later in merged
+    /// order** (ADR-0051): a config that names something before the reader has seen it
+    /// is harder to follow, so a forward reference is a hard error against the
+    /// **reference**. The direct analog of [`Self::MapUsedBeforeDeclared`] (ADR-0061 §7).
+    /// The **definition** surface stays order-free — a `const` may reference a later
+    /// `const` — so this never masks a [`Self::ConstCycle`]. Raised by [`crate::consts`].
+    #[error("const `{name}` is used before it is declared (line {line})")]
+    ConstReferencedBeforeDeclared {
+        /// The const named before its `const` directive.
+        name: String,
+        /// Line on which the reference appears.
+        line: usize,
+    },
+
     /// A `const NAME` directive was written with no value atoms (ADR-0051) — the
     /// analogue of a bare `sparkline_style` with no value. A parse-time fault.
     #[error("const `{name}` has no value (line {line})")]
@@ -1044,6 +1059,7 @@ impl ConfigError {
             | ConfigError::UndefinedEnv { line, .. }
             | ConfigError::ConstCycle { line, .. }
             | ConfigError::ConstNotScalar { line, .. }
+            | ConfigError::ConstReferencedBeforeDeclared { line, .. }
             | ConfigError::ConstMissingValue { line, .. }
             | ConfigError::MapEmpty { line, .. }
             | ConfigError::MapEntryMissingValue { line, .. }
@@ -1242,6 +1258,9 @@ impl ConfigError {
             ConfigError::ConstNotScalar { name, .. } => {
                 format!("const `{name}` is a list, not a single value")
             }
+            ConfigError::ConstReferencedBeforeDeclared { name, .. } => {
+                format!("const `{name}` used before it is declared")
+            }
             ConfigError::ConstMissingValue { name, .. } => {
                 format!("const `{name}` has no value")
             }
@@ -1425,6 +1444,9 @@ impl ConfigError {
             ConfigError::ConstCycle { .. } => "break the loop".to_string(),
             ConfigError::ConstNotScalar { .. } => {
                 "splice a list with a bare `@NAME` in a list position".to_string()
+            }
+            ConfigError::ConstReferencedBeforeDeclared { .. } => {
+                "move the `const` above its use".to_string()
             }
             ConfigError::ConstMissingValue { .. } => {
                 "give it a value: `const NAME value`".to_string()
@@ -2111,8 +2133,8 @@ mod tests {
         assert_eq!(boolean.fix_note(), "use yes/no/true/false");
     }
 
-    /// The five const faults (ADR-0051) render their card message, `→ fix`,
-    /// suggestion, and line consistently with the rest of the catalogue.
+    /// The const faults (ADR-0051) render their card message, `→ fix`, suggestion, and
+    /// line consistently with the rest of the catalogue.
     #[test]
     fn const_faults_are_pinned() {
         let dup = ConfigError::DuplicateConst {
@@ -2176,6 +2198,21 @@ mod tests {
         assert_eq!(missing.card_message(), "const `X` has no value");
         assert_eq!(missing.fix_note(), "give it a value: `const NAME value`");
         assert_eq!(missing.line(), Some(4));
+
+        let before = ConfigError::ConstReferencedBeforeDeclared {
+            name: "FOO".into(),
+            line: 6,
+        };
+        assert_eq!(
+            before.to_string(),
+            "const `FOO` is used before it is declared (line 6)"
+        );
+        assert_eq!(
+            before.card_message(),
+            "const `FOO` used before it is declared"
+        );
+        assert_eq!(before.fix_note(), "move the `const` above its use");
+        assert_eq!(before.line(), Some(6));
     }
 
     /// The card message drops the `(line N)` the `Display` one-liner carries — the

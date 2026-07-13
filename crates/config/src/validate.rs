@@ -553,6 +553,9 @@ fn lower_services(
         // `Service` deliberately gains no `file`).
         services.push(Located {
             file: svc.file,
+            // Carry the merged order forward for meaning's sake; validate runs after the
+            // const pass, so nothing downstream reads it.
+            order: svc.order,
             item: Service {
                 name: svc.name,
                 line: svc.line,

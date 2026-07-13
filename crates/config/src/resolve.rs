@@ -452,16 +452,25 @@ fn stamp_flat_signals(raw: &mut RawConfig, parsed: grammar::ParsedFile, file: &P
 /// Also the re-stamp seam the loop pass ([`crate::loops`]) drives: each definition a
 /// `foreach` body expands out is stamped through here, exactly as if hand-written.
 pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
+    // The one merged-order tick: **every** top-level item takes the next slot as it is
+    // spliced in, so a const's declaration point and a body's reference point are
+    // comparable across the whole include graph (ADR-0051 declare-before-use, the
+    // ADR-0061 §7 map rule's analog). Includes never reach here (the caller recurses
+    // them), so no slot is spent on one.
+    let order = raw.directive_order;
+    raw.directive_order += 1;
     match item {
         Item::Workflow(mut wf) => {
             stamp_fail_file(&mut wf.steps, file);
             raw.workflows.push(Located {
                 file: file.to_path_buf(),
                 item: wf,
+                order,
             });
         }
         Item::Service(mut svc) => {
             svc.file = file.to_path_buf();
+            svc.order = order;
             // Stamp every lifecycle body: `fail` may live in any of them.
             stamp_fail_file(&mut svc.init, file);
             stamp_fail_file(&mut svc.on_trigger, file);
@@ -471,55 +480,62 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
         Item::Agent(ag) => raw.agents.push(Located {
             file: file.to_path_buf(),
             item: ag,
+            order,
         }),
         Item::Sandbox(mut sb) => {
             // Stamp the including file, like a deprecation, so a diagnostic pointing
             // at the sandbox def (the widening warning) renders a usable `path:line`
             // even across includes.
             sb.file = file.to_path_buf();
+            sb.order = order;
             raw.sandboxes.push(sb);
         }
         Item::SparklineStyle(sel) => raw.sparkline_styles.push(Located {
             file: file.to_path_buf(),
             item: sel,
+            order,
         }),
         Item::RunsDir(sel) => raw.runs_dirs.push(Located {
             file: file.to_path_buf(),
             item: sel,
+            order,
         }),
         Item::Const(c) => raw.consts.push(Located {
             file: file.to_path_buf(),
             item: c,
+            order,
         }),
         // A map carries no service body / `fail` step (like a `const`), so no
         // `stamp_fail_file` recursion — just the provenance wrapper and its merged
         // order (the shared counter the loop pass reads to enforce declare-before-use).
         Item::Map(mut m) => {
-            m.order = raw.directive_order;
-            raw.directive_order += 1;
+            m.order = order;
             raw.maps.push(Located {
                 file: file.to_path_buf(),
                 item: m,
+                order,
             });
         }
         // A `foreach` is carried un-stamped for the loop pass ([`crate::loops`]) to
         // expand; it takes the next merged-order slot beside `map` so the two are
         // comparable for the declare-before-use check (ADR-0061 §7).
         Item::ForEach(mut fe) => {
-            fe.order = raw.directive_order;
-            raw.directive_order += 1;
+            fe.order = order;
             raw.foreaches.push(Located {
                 file: file.to_path_buf(),
                 item: fe,
+                order,
             });
         }
         Item::Bind(b) => raw.binds.push(Located {
             file: file.to_path_buf(),
             item: b,
+            order,
         }),
         Item::Top(t) => raw.tops.push(Located {
             file: file.to_path_buf(),
             item: t,
+            order,
         }),
         Item::Include { .. } => {
             unreachable!("includes are spliced by the caller, not stamp_definition")

@@ -375,6 +375,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UndefinedEnv { .. } => "UndefinedEnv",
         ConfigError::ConstCycle { .. } => "ConstCycle",
         ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
+        ConfigError::ConstReferencedBeforeDeclared { .. } => "ConstReferencedBeforeDeclared",
         ConfigError::ConstMissingValue { .. } => "ConstMissingValue",
         ConfigError::MapEmpty { .. } => "MapEmpty",
         ConfigError::MapEntryMissingValue { .. } => "MapEntryMissingValue",
