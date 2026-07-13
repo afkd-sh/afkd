@@ -279,6 +279,9 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
   environment, and skills.
 - **[`llms.txt`](llms.txt)** — the whole DSL and CLI surface as one self-contained
   file, written so an LLM can author a valid config without reading anything else.
+- **[Glossary](docs/glossary.md)** — one canonical word per concept (service,
+  trigger, fire, run, step, worker, claim, seam, daemon, client, …) and the
+  deliberate overloads to not confuse them with.
 - **[`examples/gallery/`](examples/gallery/)** — 26 focused, single-feature
   configs (`01`–`26`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
