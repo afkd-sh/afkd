@@ -4,9 +4,9 @@
 
 # afkd
 
-**A Rust supervisor that turns one config file into AI agents that run
-themselves** — for developers who want scheduled, sandboxed automation without
-the cron lines, shell glue, and SDK wiring.
+**A Rust supervisor that runs sandboxed AI agents from a single config file** —
+scheduled, confined automation without the cron lines, shell glue, and SDK
+wiring.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)
@@ -14,9 +14,9 @@ the cron lines, shell glue, and SDK wiring.
 <!-- Static badges only: a CI/version badge can be added once a public repo slug exists. -->
 
 You describe *what* should happen in one **vendor-blind DSL** — triggers,
-workflows, agents, sandboxes. afkd supervises the rest: scheduling, retries, and
-the single **fail-closed confinement chokepoint** that keeps every agent inside
-the box you drew.
+workflows, agents, sandboxes. afkd supervises the rest, and every command an
+agent runs passes through a single **fail-closed confinement chokepoint** that
+keeps it inside the box you drew.
 
 </td>
 <td width="150" valign="top">
@@ -24,6 +24,10 @@ the box you drew.
 </td>
 </tr>
 </table>
+
+## Show me
+
+A whole service is a few lines. This one echoes a heartbeat once an hour:
 
 ```conf
 service welcome {
@@ -37,10 +41,6 @@ service welcome {
 ```sh
 afkd                     # supervise the services in ~/.afkd/afkd.conf
 ```
-
----
-
-## See it run
 
 Every step narrates itself into a per-service log with a compact `[tag]` — starts,
 results, and region boundaries, each on one line. Below is the plain `afkd run`
@@ -65,17 +65,6 @@ event. `afkd top` renders the *same* events in a live TUI, trimmed for the termi
 260701 14:35:13.560 [selfdev] [wf] run_workflow selfdev_task: finished (3m12s, $0.83)
 ```
 
-Under the hood, one config file flows through four stages and becomes a running,
-sandboxed supervisor:
-
-```mermaid
-flowchart LR
-  A[".conf DSL"] --> B["config: lexer → grammar → resolve → validate"]
-  B --> C["engine: services · triggers · workflow interpreter"]
-  C --> D["system: confinement chokepoint"]
-  D --> E["sandboxed Claude Code agent"]
-```
-
 ---
 
 ## Why afkd
@@ -91,16 +80,24 @@ flowchart LR
   secret. [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and
   Trello are pluggable providers behind a system boundary, not assumptions baked
   into the grammar.
-- **Supervise long-lived background processes.** Launch a dev server or a watcher
-  with `run_cmd { detached true }` — afkd fires it and returns immediately, then
-  probes and reaps it across the service lifecycle.
-- **Real control flow.** Branch and bail out with `if` / `else`, guard on boolean
-  expressions (`&&`, `||`, `not`, parens — short-circuiting), and abort a run
-  explicitly with `fail` — so a workflow can react to what actually happened, not
-  just march forward.
 - Much of afkd's own roadmap is driven by a Trello board: a service polls a list,
   runs a critique-gated workflow per card, and hands finished work to a human for
   review.
+
+---
+
+## Status
+
+Working today: the config pipeline, the supervisor, every trigger kind
+(`interval`/`hourly`/`daily`/`monthly`, `watch`, `webhook`, `none`, and the
+`trello`/`gitea`/`gitlab`/`github` work sources), the `afkd top` TUI (local and
+over TCP), worktrees, `if`/`else` control flow, detached background processes,
+and the headless daemon (signals, JSON logs, status file, stale-claim reaper).
+
+Caveats, plainly: sandbox confinement is **Linux-only** (it uses Bubblewrap);
+afkd is **built from source** (not published to crates.io, and the repo URL below
+is a placeholder); **Claude Code** is the one wired agent vendor today; and it is
+**pre-1.0** (`0.1.x`) — expect rough edges.
 
 ---
 
@@ -145,7 +142,7 @@ afkd doctor   path/to/your.conf     # validate + probe host; exit 3 = host not r
 
 ---
 
-## Real use cases
+## Your first useful thing
 
 Each is a trimmed excerpt; the [`examples/gallery/`](examples/gallery/) has the
 full, runnable version linked beside it.
@@ -163,44 +160,6 @@ service rebuild_docs {
     debounce 500ms                  # collapse a burst of saves into one fire
   }
   run { run_cmd "make docs" }
-}
-```
-
-**A morning digest on a wall-clock schedule** — `daily` fires when civil time
-matters ([`03-daily-schedule.conf`](examples/gallery/03-daily-schedule.conf)):
-
-```conf
-service standup_digest {
-  work_dir "/path/to/repo"
-  trigger daily {
-    at       "09:00"                # one or more 24h wall-clock times
-    days     mon tue wed thu fri    # absent ⇒ every day
-    timezone "Europe/Amsterdam"     # IANA zone name
-  }
-  run {
-    run_agent reviewer {
-      prompt """Summarize what changed since yesterday and flag anything urgent."""
-    }
-  }
-}
-```
-
-**A month-end report on a calendar day** — `monthly` fires on given day(s)-of-month
-([`19-monthly-report.conf`](examples/gallery/19-monthly-report.conf)):
-
-```conf
-service month_end_reconcile {
-  work_dir "/path/to/repo"
-  trigger monthly {
-    day      last                   # 1..=31 and/or `last` (each month's real last day)
-    at       "18:00"                # one or more 24h wall-clock times
-    timezone "Europe/Amsterdam"     # IANA zone name
-  }
-  run {
-    run_agent reviewer {
-      prompt """Reconcile the month's ledger and flag anything unbalanced."""
-    }
-  }
 }
 ```
 
@@ -223,33 +182,8 @@ service fix_flaky {
 }
 ```
 
-**Supervise a background dev server** — launch it detached, probe it each fire,
-reap it on shutdown, and hold it parked until you sit down to work. `autostart`
-defaults to `true`; `autostart false` boots the service `Stopped` with its
-trigger un-armed, to be started by hand with the interactive `s` control
-(the TUI / `afkd top`) rather than by a headless `run`
-([`15-background-service.conf`](examples/gallery/15-background-service.conf)):
-
-```conf
-service dev_server {
-  work_dir "/path/to/repo"
-  autostart false
-  init {
-    run_cmd "echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080" { detached true }
-    sleep 2s
-  }
-  trigger interval { every 5m }
-  run {
-    if is_file ".server.pid" {
-      run_cmd "curl -fsS http://localhost:8080/health"
-    }
-  }
-  cleanup {
-    run_cmd "kill -- -$(cat .server.pid)"
-    delete_file ".server.pid" { force true }
-  }
-}
-```
+The gallery has the rest: `daily`/`monthly` schedules, detached background
+services, webhooks, work-source triggers, sandboxes, parallelism, and constants.
 
 ---
 
@@ -269,7 +203,7 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 
 ---
 
-## Documentation
+## Where next
 
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
   vocabulary: services, lifecycle hooks, every trigger kind — time-based
@@ -287,13 +221,8 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
-- **[Architecture Decision Records](docs/adr/README.md)** — the design story in
-  60 records (`0000`–`0059`), from the config pipeline and vendor-blind core
-  through confinement, worktrees, declared environment, the TUI, cold reload,
-  control flow, detached commands, the GitLab/GitHub work-source triggers, the
-  redesigned log-line format, the boot-time `autostart` control, per-service
-  lifecycle verbs, the `webhook` trigger, config-value constants, and the
-  headless daemon surface (signals, JSON logs, status file, stale-claim reaper).
+- **[Architecture Decision Records](docs/adr/README.md)** — the design story, one
+  record at a time.
 
 ### CLI at a glance
 
