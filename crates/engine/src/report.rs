@@ -100,6 +100,23 @@ pub trait Reporter: Send + Sync {
         let _ = service;
     }
 
+    /// A unit of **non-fire service-thread work** is about to begin — the in-flight
+    /// *start* whose end is [`service_busy`](Reporter::service_busy). A long poll (a
+    /// trello claim sits ~10s inside one poll span) otherwise reads as a single
+    /// saturated bar at completion, so the sparkline stays flat while the work runs;
+    /// this start-marker lets the front-end animate the in-flight remainder every
+    /// sample tick, exactly as [`fire_started`](Reporter::fire_started) does for a
+    /// fire. It carries no duration (the authoritative span still lands on
+    /// `service_busy`) and does **not** touch `Badge::Busy` — it feeds only the
+    /// sparkline. Emitted at a poll site paired with the balancing `service_busy`;
+    /// the quick lifecycle-body `service_busy` calls stay unpaired (a completion with
+    /// no prior start folds fine). Defaulted to a no-op so every existing `Reporter`
+    /// (and test-double) keeps compiling untouched — only the interactive
+    /// `ChannelReporter` overrides it.
+    fn service_busy_started(&self, service: &str) {
+        let _ = service;
+    }
+
     /// A unit of **non-fire service-thread work** finished, and `elapsed` is the
     /// engine-measured span it took: a trigger poll/fetch (with the claim and
     /// `on_claim` it bundles), an `init`/`cleanup` body, or a terminal lifecycle
@@ -107,11 +124,15 @@ pub trait Reporter: Send + Sync {
     /// comment/attachment posts). The front-end folds it into the activity
     /// sparkline exactly as it folds a fire's [`fire_ok`](Reporter::fire_ok)
     /// duration, so the thread's work outside the `run{}` body reads on the chart
-    /// too. Orthogonal to `fire_*` (the fire is timed by its own span) and disjoint
-    /// in time from it — the trigger loop is strictly serial — so there is no
-    /// double-count. This is **not** the `Badge::Busy` fire state. Defaulted to a
-    /// no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the interactive `ChannelReporter` overrides it.
+    /// too. When a poll site opened the span with
+    /// [`service_busy_started`](Reporter::service_busy_started), this completion
+    /// closes it (clearing the in-flight marker and folding the authoritative
+    /// `elapsed`); an unpaired completion still folds fine. Orthogonal to `fire_*`
+    /// (the fire is timed by its own span) and disjoint in time from it — the trigger
+    /// loop is strictly serial — so there is no double-count. This is **not** the
+    /// `Badge::Busy` fire state. Defaulted to a no-op so every existing `Reporter`
+    /// (and test-double) keeps compiling untouched — only the interactive
+    /// `ChannelReporter` overrides it.
     fn service_busy(&self, service: &str, elapsed: Duration) {
         let _ = (service, elapsed);
     }
@@ -140,6 +161,7 @@ impl Reporter for NoopReporter {
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
     fn restart_requested(&self, _service: &str) {}
+    fn service_busy_started(&self, _service: &str) {}
     fn service_busy(&self, _service: &str, _elapsed: Duration) {}
 }
 
@@ -245,6 +267,11 @@ impl ReportHandle {
         self.reporter.restart_requested(&self.service);
     }
 
+    /// Forward [`Reporter::service_busy_started`] for the bound service.
+    pub fn service_busy_started(&self) {
+        self.reporter.service_busy_started(&self.service);
+    }
+
     /// Forward [`Reporter::service_busy`] for the bound service.
     pub fn service_busy(&self, elapsed: Duration) {
         self.reporter.service_busy(&self.service, elapsed);
@@ -323,6 +350,12 @@ mod tests {
                 .unwrap()
                 .push(format!("crashed:{service}:{reason}"));
         }
+        fn service_busy_started(&self, service: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("busy_started:{service}"));
+        }
         fn service_busy(&self, service: &str, elapsed: Duration) {
             self.0
                 .lock()
@@ -343,6 +376,7 @@ mod tests {
         handle.fire_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
+        handle.service_busy_started();
         handle.service_busy(Duration::from_millis(13));
         assert_eq!(
             *rec.0.lock().unwrap(),
@@ -357,7 +391,8 @@ mod tests {
                 // The per-run usage forwards verbatim through the handle.
                 "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
-                // The non-fire busy span forwards verbatim through the handle.
+                // The non-fire busy span's start/end pair forwards through the handle.
+                "busy_started:svc",
                 "busy:svc:13",
             ],
         );
@@ -377,6 +412,7 @@ mod tests {
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
+        reporter.service_busy_started("svc");
         reporter.service_busy("svc", Duration::from_millis(13));
     }
 

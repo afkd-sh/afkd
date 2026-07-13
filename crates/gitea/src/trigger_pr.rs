@@ -437,6 +437,9 @@ impl Trigger for GiteaPrReviewTrigger {
             // activity sparkline. The fire and terminal lifecycle are timed separately
             // inside `run_unit`, so this brackets around, not over, them — no double-count.
             let started = std::time::Instant::now();
+            // Open the in-flight span before the (slow, claiming) poll so the sparkline
+            // animates while it runs, not only when its `service_busy` completion lands.
+            self.report.service_busy_started();
             let unit = self.poll(&me);
             self.report.service_busy(started.elapsed());
             match unit {

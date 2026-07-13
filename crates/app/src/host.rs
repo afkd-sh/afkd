@@ -737,6 +737,17 @@ impl Reporter for BroadcastReporter {
         );
     }
 
+    fn service_busy_started(&self, service: &str) {
+        self.inner.service_busy_started(service);
+        self.emit(
+            service,
+            None,
+            Event::ServiceBusyStarted {
+                service: service.to_string(),
+            },
+        );
+    }
+
     fn service_busy(&self, service: &str, elapsed: Duration) {
         self.inner.service_busy(service, elapsed);
         self.emit(

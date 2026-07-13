@@ -232,6 +232,14 @@ pub enum Event {
         /// The service whose body raised the daemon-wide restart intent.
         service: String,
     },
+    /// [`Reporter::service_busy_started`](afkd_engine::report::Reporter::service_busy_started):
+    /// a non-fire span (a long poll) opened — the in-flight start whose end is
+    /// [`ServiceBusy`](Event::ServiceBusy). Carries no duration; it lets `afkd top`
+    /// animate the running span rather than seeing only the completion bar.
+    ServiceBusyStarted {
+        /// The service the event is about.
+        service: String,
+    },
     /// [`Reporter::service_busy`](afkd_engine::report::Reporter::service_busy).
     ServiceBusy {
         /// The service the event is about.
@@ -482,7 +490,7 @@ mod tests {
 
     #[test]
     fn every_event_variant_round_trips() {
-        // The 1:1 map with the 12 `Reporter` methods — all carrying variants
+        // The 1:1 map with the 13 `Reporter` methods — all carrying variants
         // round-trip losslessly through `Frame::Event`, proving the vocabulary is
         // complete and self-consistent on the wire.
         let events = vec![
@@ -529,13 +537,16 @@ mod tests {
             Event::RestartRequested {
                 service: "a".into(),
             },
+            Event::ServiceBusyStarted {
+                service: "a".into(),
+            },
             Event::ServiceBusy {
                 service: "a".into(),
                 elapsed_ms: 13,
             },
         ];
-        // All 12 Reporter methods have a carrying wire variant here.
-        assert_eq!(events.len(), 12);
+        // All 13 Reporter methods have a carrying wire variant here.
+        assert_eq!(events.len(), 13);
         for ev in events {
             round_trip_event(ev);
         }

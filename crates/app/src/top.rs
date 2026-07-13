@@ -1007,6 +1007,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServiceError { service, reason } => ServiceEvent::Errored { service, reason },
         Event::ServiceCrashed { service, reason } => ServiceEvent::Crashed { service, reason },
         Event::RestartRequested { service } => ServiceEvent::RestartRequested { service },
+        Event::ServiceBusyStarted { service } => ServiceEvent::BusyStarted { service },
         Event::ServiceBusy {
             service,
             elapsed_ms,
@@ -1193,6 +1194,14 @@ mod tests {
             })
         );
         assert_eq!(
+            event_to_service_event(Event::ServiceBusyStarted {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::BusyStarted {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
             event_to_service_event(Event::ServiceBusy {
                 service: "a".into(),
                 elapsed_ms: 13
@@ -1315,6 +1324,7 @@ mod tests {
             | ServiceEvent::FireOk { .. }
             | ServiceEvent::FireFailed { .. }
             | ServiceEvent::AgentFinished { .. }
+            | ServiceEvent::BusyStarted { .. }
             | ServiceEvent::Busy { .. }
             | ServiceEvent::Errored { .. }
             | ServiceEvent::Crashed { .. }

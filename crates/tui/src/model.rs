@@ -270,10 +270,22 @@ pub struct CardModel {
     /// (ADR-0030). Disjoint in time from the fire (the trigger loop is serial), so summing
     /// it into the sparkline's `busy_elapsed` never double-counts. Seeded `ZERO`.
     pub activity_total: Duration,
+    /// When an in-flight unit of **non-fire service-thread work** started — the
+    /// non-fire twin of [`in_flight_since`](Self::in_flight_since). Set on
+    /// [`ServiceEvent::BusyStarted`], cleared when the balancing
+    /// [`ServiceEvent::Busy`] folds the span into `activity_total`. Its purpose is the
+    /// sparkline only (never the badge): a long poll — a trello claim sits ~10s inside
+    /// one poll span — would otherwise read flat until completion, when it lands as one
+    /// saturated bar. While set, `busy_elapsed` adds the live remainder (`now − s`) so
+    /// each sample tick animates the running span, exactly like the fire's
+    /// `in_flight_since` term. `None` on a fresh card and whenever no non-fire work is
+    /// in flight.
+    pub busy_since: Option<Instant>,
     /// The monotonic `busy_elapsed` value captured at the last
     /// [`sample_activity`](DashboardModel::sample_activity) call — the per-card baseline
     /// the next tick's delta subtracts (ADR-0036). `busy_elapsed(now) = busy_total +
-    /// activity_total + in_flight_since.map(|s| now − s)`; because `complete_fire` folds a
+    /// activity_total + in_flight_since.map(|s| now − s) + busy_since.map(|s| now − s)`;
+    /// because `complete_fire` folds a
     /// finished fire's
     /// full duration into `busy_total`, a fire that starts and finishes between two
     /// samples is still captured here at the next sample — no dropped sub-tick fire, no
@@ -353,6 +365,7 @@ impl CardModel {
             last_error: None,
             busy_total: Duration::ZERO,
             activity_total: Duration::ZERO,
+            busy_since: None,
             busy_sampled: Duration::ZERO,
             ring: FireRing::new(RING_CAPACITY_FLOOR),
             log: LogRing::default(),
@@ -1537,14 +1550,27 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
+            ServiceEvent::BusyStarted { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // A unit of non-fire service-thread work (a long poll) began: mark it
+                    // in flight so each `sample_activity` tick animates its remainder,
+                    // instead of the span landing as one saturated bar at completion. The
+                    // non-fire twin of `FireStarted`'s `in_flight_since` — but sparkline
+                    // only, so the badge is untouched (a claim in flight still reads Idle).
+                    card.busy_since = Some(at);
+                }
+            }
             ServiceEvent::Busy { service, elapsed } => {
                 if let Some(card) = self.card_mut(&service) {
                     // A unit of non-fire service-thread work (poll / init·cleanup /
                     // terminal lifecycle) finished: fold its engine-measured span into the
-                    // sparkline-only accumulator, disjoint from the fire's `busy_total`.
-                    // A pure fold — the arrival `at` is ignored, exactly like the fire's
-                    // duration lands via `complete_fire`.
+                    // sparkline-only accumulator, disjoint from the fire's `busy_total`,
+                    // and clear the in-flight marker its `BusyStarted` set (a no-op when
+                    // the span had none — the unpaired lifecycle-body path). A pure fold —
+                    // the arrival `at` is ignored, exactly like the fire's duration lands
+                    // via `complete_fire`.
                     card.activity_total += elapsed;
+                    card.busy_since = None;
                 }
             }
             ServiceEvent::Crashed { service, reason } => {
@@ -1664,10 +1690,12 @@ impl DashboardModel {
     /// the **steady-cadence** sparkline driver (the shell calls this on a fixed
     /// interval, passing `now` as data so the core stays clock-free). For each card the
     /// magnitude is the **per-interval busy delta** measured by a monotonic accumulator:
-    /// `busy_elapsed(now) = busy_total + activity_total + in_flight_since.map(|s| now − s)`
-    /// is the total busy time accrued by `now` — completed fires, non-fire service-thread
-    /// work (poll / init·cleanup / lifecycle, via `activity_total`), and the still-in-flight
-    /// fire remainder — and the pushed delta is `busy_elapsed(now) −
+    /// `busy_elapsed(now) = busy_total + activity_total +
+    /// in_flight_since.map(|s| now − s) + busy_since.map(|s| now − s)` is the total busy
+    /// time accrued by `now` — completed fires, completed non-fire
+    /// service-thread work (poll / init·cleanup / lifecycle, via `activity_total`), the
+    /// still-in-flight fire remainder, and the still-in-flight non-fire remainder (a long
+    /// poll, via `busy_since`) — and the pushed delta is `busy_elapsed(now) −
     /// busy_sampled` (the value captured at the previous sample), in ms. The new baseline
     /// is then `busy_elapsed(now)`. While a fire runs uninterrupted the delta is ≈ one
     /// cadence; while idle it is `0`, so a window spanning a busy↔idle transition holds
@@ -1684,12 +1712,18 @@ impl DashboardModel {
     pub fn sample_activity(&mut self, now: Instant) {
         for card in &mut self.cards {
             // The total busy time accrued by `now`: the cumulative completed-fire runtime,
-            // the cumulative non-fire service-thread work (poll / init·cleanup / lifecycle),
-            // and the still-in-flight fire remainder. Monotonically non-decreasing per card.
+            // the cumulative completed non-fire service-thread work (poll / init·cleanup /
+            // lifecycle), the still-in-flight fire remainder, and the still-in-flight
+            // non-fire remainder (a long poll animating as it runs). Monotonically
+            // non-decreasing per card — the balancing `Busy` folds the authoritative span
+            // and clears `busy_since`, so no in-flight sample can exceed the final fold.
             let now_elapsed = card.busy_total
                 + card.activity_total
                 + card
                     .in_flight_since
+                    .map_or(Duration::ZERO, |s| now.saturating_duration_since(s))
+                + card
+                    .busy_since
                     .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
             // The per-interval delta is the rise since the last sample; advance the baseline.
             let delta = now_elapsed.saturating_sub(card.busy_sampled);
@@ -2354,6 +2388,98 @@ mod tests {
         assert_eq!(
             busy, fire,
             "a Busy span bumps the sparkline the same way a fire does"
+        );
+    }
+
+    #[test]
+    fn a_busy_started_span_feeds_the_sparkline_while_in_flight() {
+        // Each sample tick pushes the in-flight remainder, and the badge stays `Idle`
+        // throughout (this marker is orthogonal to `Badge::Busy`).
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "trello", false)],
+        );
+        let t = m.started;
+        // Arm the service so it reads `Idle`, then open a non-fire span (the claim).
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::BusyStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        // Sample across the in-flight window with NO completion — each delta ≈ one cadence.
+        m.sample_activity(t + Duration::from_secs(1));
+        m.sample_activity(t + Duration::from_secs(2));
+        m.sample_activity(t + Duration::from_secs(3));
+        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
+        let tail = &vals[vals.len() - 3..];
+        assert!(
+            tail.iter().all(|&v| v > 0),
+            "the in-flight claim animates the sparkline as it runs: {tail:?}"
+        );
+        assert_eq!(
+            card(&m, "svc").busy_since,
+            Some(t),
+            "the span stays in flight (uncompleted)"
+        );
+        assert_eq!(
+            card(&m, "svc").badge,
+            Badge::Idle,
+            "a claim in flight still reads Idle — the marker feeds only the sparkline"
+        );
+    }
+
+    #[test]
+    fn a_busy_started_then_completion_folds_without_double_count() {
+        // The in-flight animation must not double-count: after the balancing `Busy` folds
+        // the authoritative 10s span, the summed ring pushes equal exactly 10s (not the
+        // ~19s an animated-then-refolded span would give), and `busy_since` clears.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "trello", false)],
+        );
+        let t = m.started;
+        m.apply(
+            ServiceEvent::BusyStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        // Sample through the settle window (t+1..t+9) while the span is in flight.
+        for s in 1..=9 {
+            m.sample_activity(t + Duration::from_secs(s));
+        }
+        // The poll completes carrying the engine-measured 10s span; then one more sample.
+        m.apply(
+            ServiceEvent::Busy {
+                service: "svc".into(),
+                elapsed: Duration::from_secs(10),
+            },
+            t + Duration::from_secs(10),
+        );
+        m.sample_activity(t + Duration::from_secs(10));
+        assert_eq!(
+            card(&m, "svc").activity_total,
+            Duration::from_secs(10),
+            "the completion folds the authoritative span exactly once"
+        );
+        assert_eq!(
+            card(&m, "svc").busy_since,
+            None,
+            "the completion clears the in-flight marker"
+        );
+        let sum: u64 = card(&m, "svc").ring.iter().map(|&v| u64::from(v)).sum();
+        assert_eq!(
+            sum, 10_000,
+            "the summed ring pushes equal the 10s span — animated, but no double-count"
         );
     }
 
