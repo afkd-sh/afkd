@@ -30,6 +30,8 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `sparkline_style <style>` | the dashboard activity-sparkline glyph style           |
 | `runs_dir <path>`   | the central root every service's run tree lives under          |
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
+| `map NAME { … }`    | a keyed data table; one entry per line, first atom is the unique key |
+| `foreach k v… in NAME { … }` | stamp a definition/step block once per map entry, binding one variable per atom |
 
 `sparkline_style` is a process-global directive taking one bare word —
 `block` (the default), `braille`, or `ascii`:
@@ -135,6 +137,133 @@ splice applies to an agent's `skills @CODE_SKILLS`.
 - **Everything is static.** Resolution is pure text substitution over the parsed
   config — it touches no filesystem or environment — so every const fault
   surfaces at load time, on `validate`, exactly like any other config error.
+
+---
+
+## Maps and foreach
+
+A `const` names a repeated *value*; a `map` plus a `foreach` name a repeated
+*block*. Where a real config once wrote the same three services out once per
+repo — twenty-one near-identical blocks differing only in a slug and a secret —
+a `map` holds the rows as data and a `foreach` stamps the block once per row. The
+config shrinks to the block plus a table, and adding a row adds one line instead
+of copying a block.
+
+### map — a keyed table
+
+```conf
+map NAME {
+  <key> <atom>…      # one entry per line
+  <key> <atom>…
+}
+```
+
+- The **first atom is the key**, unique within the map — a duplicate key is a
+  hard error against the second entry's line. The remaining atoms are the value,
+  read with the same `value := atom+` reader as any right-hand side.
+- Entries are stored **raw**, before substitution: an entry may hold `@{env:…}`
+  or `@{OTHER_CONST}`, and those ride through expansion as literal text to be
+  resolved later by the const pass, not at map time.
+- **Strict arity.** Every entry has exactly N atoms, where N is the variable
+  count of the `foreach` that consumes it; a mismatch in either direction is an
+  error against the entry's line. There are no list-valued entries and no greedy
+  tail — the extra or missing atom is caught, not absorbed.
+- A `map` is **top-level only**. A map with **zero entries** is an error (a
+  `foreach` over nothing is almost certainly a mistake), and a **bare key with no
+  value** is an error. Two maps with the same name is a hard error.
+
+```conf
+map repos {
+  blog            "@{env:AFKD_HOOK_BLOG}"
+  api             "@{env:AFKD_HOOK_API}"
+  docs-site       "@{env:AFKD_HOOK_DOCS_SITE}"
+}
+```
+
+### foreach — stamp a block per entry
+
+```conf
+foreach k v… in NAME { <body> }
+```
+
+`foreach` binds one loop variable per atom, **positionally** — the first variable
+binds the key, the rest bind the value atoms — and repeats `body` once per entry,
+in map order. `in` is a keyword only in this operand position. Inside the body a
+loop variable is referenced with the **same `@{var}` sigil as a const**; a name
+that is not a loop variable **falls through to the const namespace**, so
+`"@{OWNER}/@{repo}"` mixes a const and a loop var freely.
+
+`foreach` is legal in **two positions**, the same directive and the same
+expansion in both — only the body's node type differs:
+
+- **Top level**, where the body is definitions → N definitions:
+
+  ```conf
+  foreach repo hook in repos {
+    service "@{repo}" {
+      work_dir "@{REPOS}/@{repo}"
+      trigger gitea { repo "@{OWNER}/@{repo}"; source_label "@{LBL_READY}" }
+      run { run_workflow handle_issue }
+    }
+    service "@{repo}_hook" {
+      trigger webhook { id "@{hook}"; listen "@{HOOK_LISTEN}" }
+      run { afkd_trigger "@{repo}" }
+    }
+  }
+  ```
+
+- **Inside a workflow body**, where the body is steps → N inline steps:
+
+  ```conf
+  workflow deploy_all {
+    foreach repo hook in repos {
+      run_cmd "deploy @{repo}"
+    }
+  }
+  ```
+
+**A templated name must be quoted.** `@{…}` is meaningful only inside a string,
+so a definition name that interpolates a loop variable is written
+`service "@{repo}_pr"`; a bare `service @{repo}` mis-lexes and is unsupported.
+
+The remaining faults are all hard errors:
+
+- an **undefined map** in a `foreach` (with a "did you mean …?" hint);
+- a **map used before it is declared** — a `map` must precede its `foreach` in
+  merged order, the deliberate divergence from order-independent `const`;
+- a **loop variable whose name equals a defined const** (the const namespace
+  stays no-shadowing);
+- a top-level body item that is **not a definition**;
+- a `break` that binds to a `foreach` (real `break` semantics are not offered);
+- a **nested `foreach`**.
+
+### @{MAP:key} — reading a map outside a loop
+
+A map is also readable outside any `foreach`, with the same namespaced shape as
+`@{env:NAME}`:
+
+```conf
+run_cmd "curl @{repos:blog}"
+```
+
+`@{MAP:key}` resolves to that entry's value atoms — well-defined precisely because
+the key is unique. An **undefined key is a hard error**, with a "did you mean …?"
+hint.
+
+The one non-error fault lives here: a **`map` named `env` is legal but warns**,
+because its keys shadow the `@{env:…}` environment namespace (the map is consulted
+first, then the real environment). Rename it to avoid the confusion.
+
+### Semantics
+
+- **Everything is static.** Expansion is pure text substitution at load time: a
+  `foreach` over a static map needs no runtime loop, and after expansion the
+  config holds ordinary services, workflows, and steps that every downstream
+  consumer treats like hand-written ones. Every map/foreach fault surfaces on
+  `validate`, exactly like any other config error.
+- **Templated names are not greppable.** After expansion a service is named
+  `blog_pr`, but that string appears nowhere in the config — only `"@{repo}_pr"`
+  does. `@{MAP:key}` at least keeps the *keys* greppable.
 
 ---
 
