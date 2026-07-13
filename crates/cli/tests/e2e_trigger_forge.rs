@@ -545,7 +545,7 @@ fn trello_forge_reread(reread_body: &str) -> Loopback {
         .start()
 }
 
-/// The won re-read: our claim is the sole live comment, so `wins_claim` wins it.
+/// The won re-read: our claim is the sole live comment, so `won_claim` wins it.
 fn trello_forge_won() -> Loopback {
     trello_forge_reread(&format!(
         r#"[{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#
@@ -553,7 +553,7 @@ fn trello_forge_won() -> Loopback {
 }
 
 /// The lost re-read: an **earlier**, still-live rival claim precedes ours, so
-/// `wins_claim` returns false and the claim is released.
+/// `won_claim` returns false and the claim is released.
 fn trello_forge_lost() -> Loopback {
     trello_forge_reread(&format!(
         r#"[{{"id":"{RIVAL}","data":{{"text":"[afkd-claim] owner=rival"}}}},{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#
@@ -598,7 +598,7 @@ fn trello_poll_claims_an_eligible_card_and_runs_it() {
 }
 
 /// Claim lost → no fire, claim released: the re-read shows an **earlier**, still-live
-/// rival claim, so `wins_claim` returns false, the claim comment is released
+/// rival claim, so `won_claim` returns false, the claim comment is released
 /// (`DELETE …/actions/<id>/comments`), and no fire happens.
 ///
 /// The lost discriminator is weaker than the forge triggers': trello deletes the

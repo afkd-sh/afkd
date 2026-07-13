@@ -450,7 +450,7 @@ impl TrelloTrigger {
                 return Err(e);
             }
         };
-        if wins_claim(&comments, &claim.id, self.claim_lifetime) {
+        if won_claim(&comments, &claim.id, self.claim_lifetime) {
             // Commit point: we hold the sole live claim. But a stop observed here
             // — a realistic landing spot, since the `card_comments` read above is
             // a real HTTP round-trip — means we must not *begin* a unit. Abandon:
@@ -1103,7 +1103,7 @@ fn released_line(card: &Card) -> String {
 /// `lifetime` of `t0` *and* strictly earlier in the order —
 /// `c.posted_at < t0 || (c.posted_at == t0 && c.id < my_id)`. A same-second rival
 /// has age 0 (live); the smaller id wins it. We win iff nothing threatens.
-fn wins_claim(comments: &[Comment], my_id: &str, lifetime: Duration) -> bool {
+fn won_claim(comments: &[Comment], my_id: &str, lifetime: Duration) -> bool {
     let claims: Vec<&Comment> = comments.iter().filter(|c| is_claim(&c.text)).collect();
     let Some(mine) = claims.iter().find(|c| c.id == my_id) else {
         return false;
@@ -1635,24 +1635,24 @@ mod tests {
     }
 
     #[test]
-    fn wins_claim_when_sole_live_and_earliest() {
+    fn won_claim_when_sole_live_and_earliest() {
         let mine = comment("mine", &claim_text("me"), 100);
         // Sole claim.
-        assert!(wins_claim(
+        assert!(won_claim(
             std::slice::from_ref(&mine),
             "mine",
             CLAIM_LIFETIME
         ));
         // A later rival does not beat us.
         let later = comment("r", &claim_text("rival"), 200);
-        assert!(wins_claim(&[mine.clone(), later], "mine", CLAIM_LIFETIME));
+        assert!(won_claim(&[mine.clone(), later], "mine", CLAIM_LIFETIME));
     }
 
     #[test]
     fn loses_claim_to_an_earlier_still_live_claim() {
         let earlier = comment("r", &claim_text("rival"), 50);
         let mine = comment("mine", &claim_text("me"), 100);
-        assert!(!wins_claim(&[earlier, mine], "mine", CLAIM_LIFETIME));
+        assert!(!won_claim(&[earlier, mine], "mine", CLAIM_LIFETIME));
     }
 
     #[test]
@@ -1660,7 +1660,7 @@ mod tests {
         // Rival posted 2h before ours: aged out, so we win.
         let stale = comment("r", &claim_text("rival"), 100);
         let mine = comment("mine", &claim_text("me"), 100 + 7200);
-        assert!(wins_claim(&[stale, mine], "mine", CLAIM_LIFETIME));
+        assert!(won_claim(&[stale, mine], "mine", CLAIM_LIFETIME));
     }
 
     // Regression: two `afkd` instances racing for one card processed it 0
@@ -1676,8 +1676,8 @@ mod tests {
         let b = comment("bbb", &claim_text("inst-b"), 100);
         let pair = [a, b];
         // The smaller-id claim wins; the larger-id claim loses.
-        let a_wins = wins_claim(&pair, "aaa", CLAIM_LIFETIME);
-        let b_wins = wins_claim(&pair, "bbb", CLAIM_LIFETIME);
+        let a_wins = won_claim(&pair, "aaa", CLAIM_LIFETIME);
+        let b_wins = won_claim(&pair, "bbb", CLAIM_LIFETIME);
         assert!(a_wins);
         assert!(!b_wins);
         // Exactly one of the contenders considers itself the winner.
@@ -1694,11 +1694,11 @@ mod tests {
             .collect();
         let winners = ids
             .iter()
-            .filter(|id| wins_claim(&claims, id, CLAIM_LIFETIME))
+            .filter(|id| won_claim(&claims, id, CLAIM_LIFETIME))
             .count();
         assert_eq!(winners, 1);
         // It is the unique minimum id ("a").
-        assert!(wins_claim(&claims, "a", CLAIM_LIFETIME));
+        assert!(won_claim(&claims, "a", CLAIM_LIFETIME));
     }
 
     // --- Feedback delta + brief (pure helpers, no seam) ---
@@ -4685,7 +4685,7 @@ mod tests {
             for (i, dt) in laters.iter().enumerate() {
                 comments.push(comment(&format!("r{i}"), &claim_text("rival"), base + dt));
             }
-            prop_assert!(wins_claim(&comments, "mine", CLAIM_LIFETIME));
+            prop_assert!(won_claim(&comments, "mine", CLAIM_LIFETIME));
         }
     }
 

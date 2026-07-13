@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use crate::layout::{fmt_tokens, format_elapsed};
+use crate::layout::{format_elapsed, format_tokens};
 use crate::model::{Badge, CardModel, DashboardModel};
 
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
@@ -66,7 +66,7 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         ("Total run time".to_string(), format_elapsed(total_run_time)),
         // The per-service usage counter (session-only): tokens + cost summed from each
         // `AgentFinished`. A never-fired (or non-agent) service reads a calm `0` / `$0.00`.
-        ("Tokens".to_string(), fmt_tokens(card.tokens_total)),
+        ("Tokens".to_string(), format_tokens(card.tokens_total)),
         ("Cost".to_string(), format!("${:.2}", card.cost_total)),
         ("Last fire".to_string(), last_fire_phrase(card, model)),
         (
@@ -126,7 +126,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
     match card.badge {
         Badge::Busy => format!("{word} {elapsed} (fire in flight)"),
         Badge::Stopped | Badge::Crashed => {
-            let at = fmt_hm(time_of_day_secs(model, entered));
+            let at = format_hm(time_of_day_secs(model, entered));
             format!("{word} since {at} ({elapsed} ago)")
         }
         Badge::Starting | Badge::Idle | Badge::Stopping => {
@@ -140,7 +140,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
 /// the elapsed since. Falls back to the model launch instant when `started_at` is unset.
 fn started_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     let at = card.started_at.unwrap_or(model.started);
-    let tod = fmt_hms(time_of_day_secs(model, at));
+    let tod = format_hms(time_of_day_secs(model, at));
     let ago = format_elapsed(now.saturating_duration_since(at));
     format!("{tod} ({ago} ago)")
 }
@@ -152,7 +152,7 @@ fn last_fire_phrase(card: &CardModel, model: &DashboardModel) -> String {
     match card.last_fire {
         None => "none".to_string(),
         Some(fire) => {
-            let at = fmt_hms(time_of_day_secs(model, fire.at));
+            let at = format_hms(time_of_day_secs(model, fire.at));
             format!(
                 "{at} ({}, {})",
                 fire.outcome.word(),
@@ -173,14 +173,14 @@ fn time_of_day_secs(model: &DashboardModel, t: Instant) -> u32 {
 
 /// Format a time of day (seconds since midnight) as `HH:MM:SS` (ADR-0034) — the second
 /// precision the `Started` / `Last fire` rows show.
-fn fmt_hms(tod: u32) -> String {
+fn format_hms(tod: u32) -> String {
     let tod = tod % SECS_PER_DAY;
     format!("{:02}:{:02}:{:02}", tod / 3600, (tod % 3600) / 60, tod % 60)
 }
 
 /// Format a time of day (seconds since midnight) as `HH:MM` (ADR-0034) — the minute
 /// precision the terminal `State`-row "since" anchor shows.
-fn fmt_hm(tod: u32) -> String {
+fn format_hm(tod: u32) -> String {
     let tod = tod % SECS_PER_DAY;
     format!("{:02}:{:02}", tod / 3600, (tod % 3600) / 60)
 }

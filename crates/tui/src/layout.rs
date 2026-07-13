@@ -191,7 +191,7 @@ pub fn list_view(
     // with no agent runs reads a calm `0 tok · $0.00`.
     let usage = format!(
         "{} tok · ${:.2}",
-        fmt_tokens(model.total_tokens()),
+        format_tokens(model.total_tokens()),
         model.total_cost(),
     );
     let header = match model.run_state {
@@ -502,7 +502,7 @@ fn format_uptime(d: std::time::Duration) -> String {
 /// (`"1.2k"`, `"12.3k"`), else millions to one decimal (`"2.3M"`). The chosen unit is
 /// the largest that keeps the leading number small (mirroring
 /// [`narrate::format_duration`](afkd_engine::narrate::format_duration)'s magnitude rule).
-pub(crate) fn fmt_tokens(n: u64) -> String {
+pub(crate) fn format_tokens(n: u64) -> String {
     if n < 1_000 {
         format!("{n}")
     } else if n < 1_000_000 {
@@ -589,12 +589,12 @@ mod tests {
     }
 
     #[test]
-    fn fmt_tokens_scales_by_magnitude() {
-        assert_eq!(fmt_tokens(0), "0");
-        assert_eq!(fmt_tokens(942), "942");
-        assert_eq!(fmt_tokens(1_234), "1.2k");
-        assert_eq!(fmt_tokens(12_345), "12.3k");
-        assert_eq!(fmt_tokens(2_300_000), "2.3M");
+    fn format_tokens_scales_by_magnitude() {
+        assert_eq!(format_tokens(0), "0");
+        assert_eq!(format_tokens(942), "942");
+        assert_eq!(format_tokens(1_234), "1.2k");
+        assert_eq!(format_tokens(12_345), "12.3k");
+        assert_eq!(format_tokens(2_300_000), "2.3M");
     }
 
     #[test]
