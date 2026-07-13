@@ -23,7 +23,7 @@ use crate::model::{
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
-use crate::warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
+use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};
 
 /// The inclusive upper bound on a service's `instances N` count (ADR-0047 decision
 /// #6). Held as a named constant so raising the cap is a one-line bump; `0` and
@@ -189,7 +189,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // warning). Static, off `raw.maps` (borrowed above by `check_unique_map_names`),
     // and pushed here so it rides both the run and `validate` paths — the operator
     // sees the shadow when running, not only under `afkd validate`.
-    warnings.extend(collect_map_env_warnings(&raw.maps));
+    warnings.extend(collect_map_reserved_warnings(&raw.maps));
 
     let config = if errors.is_empty() {
         // Unwrap the `Located` provenance the raw DTO carried for the fault locations:
@@ -508,17 +508,25 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
     }
 }
 
-/// Collect one [`ConfigWarning::MapNamedEnv`] per top-level `map` named `env`
-/// (ADR-0061 §5). A `map env` is legal but shadows the `@{env:…}` namespace, so it
-/// warns — the record's one warning. Static and config-only: located at the `map`
-/// block line, in its source file, never touching the environment (that shadow is
-/// the const pass's concern; this only nudges).
-fn collect_map_env_warnings(maps: &[Located<RawMap>]) -> Vec<ConfigWarning> {
+/// Collect one [`ConfigWarning::MapNamedReserved`] per top-level `map` named after a
+/// reserved namespace — `env` (ADR-0061 §5) or `run` (ADR-0064). Either `map` is
+/// legal but shadows its `@{…}` namespace, so it warns — the record's one warning,
+/// one rule for both. Static and config-only: located at the `map` block line, in
+/// its source file, never touching the environment or the run (those are the const
+/// pass's / the vendor's concern; this only nudges).
+fn collect_map_reserved_warnings(maps: &[Located<RawMap>]) -> Vec<ConfigWarning> {
     maps.iter()
-        .filter(|located| located.item.name == "env")
-        .map(|located| ConfigWarning::MapNamedEnv {
-            line: located.item.line,
-            file: located.file.clone(),
+        .filter_map(|located| {
+            let namespace = match located.item.name.as_str() {
+                "env" => ReservedNamespace::Env,
+                "run" => ReservedNamespace::Run,
+                _ => return None,
+            };
+            Some(ConfigWarning::MapNamedReserved {
+                namespace,
+                line: located.item.line,
+                file: located.file.clone(),
+            })
         })
         .collect()
 }
@@ -3067,11 +3075,41 @@ mod tests {
         assert_eq!(cfg.services.len(), 1);
         let w = warnings
             .iter()
-            .find(|w| matches!(w, ConfigWarning::MapNamedEnv { .. }))
-            .unwrap_or_else(|| panic!("expected a MapNamedEnv warning in {warnings:?}"));
+            .find(|w| matches!(w, ConfigWarning::MapNamedReserved { .. }))
+            .unwrap_or_else(|| panic!("expected a MapNamedReserved warning in {warnings:?}"));
         match w {
-            ConfigWarning::MapNamedEnv { line, .. } => assert_eq!(*line, 1),
-            other => panic!("expected MapNamedEnv, got {other:?}"),
+            ConfigWarning::MapNamedReserved {
+                namespace, line, ..
+            } => {
+                assert_eq!(*namespace, ReservedNamespace::Env);
+                assert_eq!(*line, 1);
+            }
+            other => panic!("expected MapNamedReserved, got {other:?}"),
+        }
+    }
+
+    /// A `map` named `run` is the same rule (ADR-0064): legal, loads `✓`, but warns
+    /// that it shadows the `@{run:…}` run-facts namespace, at the `map` block line.
+    #[test]
+    fn a_map_named_run_warns() {
+        let (cfg, warnings) = load_with_warnings(
+            "map run {\n  duration forever\n}\n\
+             service s { trigger interval { every 1h }\nrun { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 1);
+        let w = warnings
+            .iter()
+            .find(|w| matches!(w, ConfigWarning::MapNamedReserved { .. }))
+            .unwrap_or_else(|| panic!("expected a MapNamedReserved warning in {warnings:?}"));
+        match w {
+            ConfigWarning::MapNamedReserved {
+                namespace, line, ..
+            } => {
+                assert_eq!(*namespace, ReservedNamespace::Run);
+                assert_eq!(*line, 1);
+            }
+            other => panic!("expected MapNamedReserved, got {other:?}"),
         }
     }
 }

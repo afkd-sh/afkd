@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use afkd_config::{DurationSpec, SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+use afkd_engine::run_ref::{self, RunRefFault};
 
 use crate::client::TRELLO_BASE;
 
@@ -253,9 +254,11 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
             "poll_interval",
             DurationSpec::Fixed(Duration::from_secs(10)),
         )?,
-        on_claim: parse_actions(settings.block("on_claim"))?,
-        on_done: parse_actions(settings.block("on_done"))?,
-        on_fail: parse_actions(settings.block("on_fail"))?,
+        // `on_claim` runs before any fire, so a `@{run:…}` reference is illegal there
+        // (no run facts yet); the terminal moments receive the attempt's real facts.
+        on_claim: parse_actions(settings.block("on_claim"), false)?,
+        on_done: parse_actions(settings.block("on_done"), true)?,
+        on_fail: parse_actions(settings.block("on_fail"), true)?,
     };
     // The board address and credentials are required in the config (`api_key`/`token`
     // flow config → child env with no process-env fallback — an omitted cred injects
@@ -289,7 +292,13 @@ pub fn derive_board_id(address: &str) -> String {
 /// `move_to` whose own scalar value names the destination list and whose nested
 /// block (if any) gives the position (ADR-0007 §2.3 — value and block are read as
 /// separate parts, no `to` fold). An absent block is an empty list.
-fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, SettingsError> {
+/// `run_refs_allowed` is whether this moment receives the run's facts (`true` for
+/// `on_done`/`on_fail`, `false` for the pre-run `on_claim`); it gates a `@{run:…}`
+/// reference in a `comment` (ADR-0064).
+fn parse_actions(
+    block: Option<&SettingsTree>,
+    run_refs_allowed: bool,
+) -> Result<Vec<LifecycleAction>, SettingsError> {
     let Some(tree) = block else {
         return Ok(Vec::new());
     };
@@ -304,7 +313,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "remove_label" => parse_remove_label(entry)?,
             "add_member" => parse_add_member(entry)?,
             "remove_member" => parse_remove_member(entry)?,
-            "comment" => parse_comment(entry)?,
+            "comment" => parse_comment(entry, run_refs_allowed)?,
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -363,18 +372,47 @@ fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsErr
 
 /// Parse a `comment` entry into a [`LifecycleAction::Comment`].
 ///
-/// The entry's own scalar value is the literal comment text: `comment "handled by
-/// afkd"`. A non-scalar/missing value is a fault, mirroring `parse_add_label`. An
-/// empty string is accepted (the API rejects an empty body — not our business); the
-/// text is posted verbatim, with no substitution.
-fn parse_comment(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
-    match &entry.value {
-        Some(SettingsValue::Scalar(text)) => Ok(LifecycleAction::Comment(text.clone())),
-        _ => Err(SettingsError {
+/// The entry's own scalar value is the comment text: `comment "handled by afkd"`. A
+/// non-scalar/missing value is a fault, mirroring `parse_add_label`. An empty string
+/// is accepted (the API rejects an empty body — not our business). The text is checked
+/// for `@{run:…}` legality (ADR-0064) given `run_refs_allowed`: a run reference in a
+/// claim-time comment, or an unknown run key, is a hard `path:line` fault here, never
+/// a silent empty string. Substitution happens later, in `do_action` against the facts.
+fn parse_comment(
+    entry: &SettingsEntry,
+    run_refs_allowed: bool,
+) -> Result<LifecycleAction, SettingsError> {
+    let text = match &entry.value {
+        Some(SettingsValue::Scalar(text)) => text.clone(),
+        _ => {
+            return Err(SettingsError {
+                key: "comment".to_string(),
+                line: entry.line,
+                problem: "`comment` expects a comment".to_string(),
+            });
+        }
+    };
+    if let Err(fault) = run_ref::check(&text, run_refs_allowed) {
+        return Err(SettingsError {
             key: "comment".to_string(),
             line: entry.line,
-            problem: "`comment` expects a comment".to_string(),
-        }),
+            problem: run_ref_problem(fault),
+        });
+    }
+    Ok(LifecycleAction::Comment(text))
+}
+
+/// Word a [`RunRefFault`] into a `comment` fault's `problem` (ADR-0064). The `path`
+/// half of `path:line` is stamped by the existing `SettingsError → ConfigError`
+/// conversion, exactly as `comment`'s other faults are located.
+fn run_ref_problem(fault: RunRefFault) -> String {
+    match fault {
+        RunRefFault::ReservedContext { key } => {
+            format!("`@{{run:{key}}}` references the run's facts, but no run happens at claim time")
+        }
+        RunRefFault::UnknownKey { key } => {
+            format!("unknown run fact `{key}` (valid: duration, cost, turns)")
+        }
     }
 }
 
@@ -696,6 +734,71 @@ mod tests {
         assert_eq!(err.key, "comment");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("expects a comment"), "{}", err.problem);
+    }
+
+    #[test]
+    fn a_run_reference_in_a_terminal_comment_parses() {
+        // `on_done`/`on_fail` receive the run's facts, so a `@{run:…}` comment there is
+        // legal and carried verbatim (substituted at run end, ADR-0064).
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_done",
+                    vec![scalar("comment", "done in @{run:duration}")],
+                )],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_done,
+            vec![LifecycleAction::Comment("done in @{run:duration}".into())]
+        );
+    }
+
+    #[test]
+    fn a_run_reference_in_a_claim_comment_faults() {
+        // No run at claim time: a `@{run:…}` reference in `on_claim` is a hard fault
+        // stamped at the comment's line (ADR-0064).
+        let err = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block(
+                    "on_claim",
+                    vec![scalar("comment", "cost @{run:cost}")],
+                )],
+            ]
+            .concat(),
+        ))
+        .unwrap_err();
+        assert_eq!(err.key, "comment");
+        assert_eq!(err.line, 3);
+        assert!(
+            err.problem.contains("no run happens at claim time"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
+    fn an_unknown_run_key_faults() {
+        // An unrecognized run fact is a loud parse fault naming the key and valid set.
+        let err = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block("on_done", vec![scalar("comment", "@{run:bogus}")])],
+            ]
+            .concat(),
+        ))
+        .unwrap_err();
+        assert_eq!(err.key, "comment");
+        assert!(
+            err.problem.contains("unknown run fact `bogus`")
+                && err.problem.contains("duration, cost, turns"),
+            "{}",
+            err.problem
+        );
     }
 
     #[test]

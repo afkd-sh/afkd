@@ -81,4 +81,4 @@ pub use triggers::{
     DailyConfig, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, INTERVAL_DURATION_KEYS, WATCH_DURATION_KEYS,
 };
-pub use warning::{ConfigWarning, WideningAxis, WideningFs, WideningNetwork};
+pub use warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};

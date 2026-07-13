@@ -1259,6 +1259,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gitea_factory_rejects_a_run_reference_in_a_claim_comment() {
+        // ADR-0064, the full app-path proof: a `@{run:…}` reference in a claim-time
+        // `on_claim` comment surfaces through the vendor → `invalid_setting` seam as a
+        // `ConfigError::InvalidSetting` stamped with the gitea kind, the `comment` key,
+        // and the comment's line — exactly as `validate`/reconcile would report it.
+        use afkd_config::{SettingsEntry, SettingsValue};
+        let comment = SettingsEntry {
+            key: "comment".to_string(),
+            line: 7,
+            value: Some(SettingsValue::Scalar("cost @{run:cost}".to_string())),
+            block: None,
+        };
+        let on_claim = SettingsEntry {
+            key: "on_claim".to_string(),
+            line: 6,
+            value: None,
+            block: Some(SettingsTree::from_entries(vec![comment])),
+        };
+        let tree = SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "repo".to_string(),
+                line: 4,
+                value: Some(SettingsValue::Scalar("acme/widgets".to_string())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "token".to_string(),
+                line: 5,
+                value: Some(SettingsValue::Scalar("PAT".to_string())),
+                block: None,
+            },
+            on_claim,
+        ]);
+        let groups = ChildProcessGroups::new();
+        match gitea_issue_trigger_factory(&tree, &ctx("intake"), &groups) {
+            Err(ConfigError::InvalidSetting {
+                kind,
+                key,
+                line,
+                problem,
+            }) => {
+                assert_eq!(kind, afkd_gitea::ISSUE_TRIGGER_KIND);
+                assert_eq!(key, "comment");
+                assert_eq!(line, 7);
+                assert!(
+                    problem.contains("no run happens at claim time"),
+                    "{problem}"
+                );
+            }
+            Err(other) => panic!("expected InvalidSetting, got {other:?}"),
+            Ok(_) => panic!("a claim-time run reference must be refused"),
+        }
+    }
+
     /// A settings tree whose entries carry **scalar** values (not the `settings` helper's
     /// whitespace lists), for driving the webhook factory whose `id`/`listen` are scalars.
     fn scalar_settings(entries: &[(&str, &str)]) -> SettingsTree {

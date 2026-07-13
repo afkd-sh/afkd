@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use afkd_engine::log::RunFileTee;
 use afkd_engine::logclock::LogClock;
+use afkd_engine::run_ref;
 use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::step::RunFacts;
 
@@ -148,8 +149,8 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
 /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch hands
 /// them in so an action can read what the run actually did. The pre-run `on_claim`
-/// dispatch (no run yet) passes [`RunFacts::none`]. The value is unread here — this
-/// is the plumbing seam for the `@{run:…}` card, which consumes it in `do_action`.
+/// dispatch (no run yet) passes [`RunFacts::none`]. A `comment` action interpolates
+/// its `@{run:…}` references against them in [`do_action`] (ADR-0064).
 pub fn apply_actions(
     client: &dyn GitlabClient,
     project: &Project,
@@ -159,9 +160,8 @@ pub fn apply_actions(
     me: &User,
     facts: &RunFacts,
 ) -> Result<(), GitlabError> {
-    let _ = facts;
     for action in actions {
-        do_action(client, project, kind, iid, action, me)?;
+        do_action(client, project, kind, iid, action, me, facts)?;
     }
     Ok(())
 }
@@ -178,6 +178,7 @@ pub fn do_action(
     iid: u64,
     action: &LifecycleAction,
     me: &User,
+    facts: &RunFacts,
 ) -> Result<(), GitlabError> {
     match action {
         LifecycleAction::AssignMe => client.set_assignees(project, kind, iid, &[me.id]),
@@ -185,7 +186,11 @@ pub fn do_action(
         LifecycleAction::LabelAdd(name) => client.add_label(project, kind, iid, name),
         LifecycleAction::LabelRemove(name) => client.remove_label(project, kind, iid, name),
         LifecycleAction::Close => client.set_state(project, kind, iid, "close"),
-        LifecycleAction::Comment(text) => client.post_comment(project, kind, iid, text),
+        // Interpolate `@{run:…}` against the finishing run's facts (ADR-0064). The
+        // settings parser has already proven every reference legal for this moment.
+        LifecycleAction::Comment(text) => {
+            client.post_comment(project, kind, iid, &run_ref::substitute(text, facts))
+        }
     }
 }
 
@@ -306,6 +311,7 @@ mod tests {
             7,
             &LifecycleAction::LabelRemove("afkd::claimed".into()),
             &me(),
+            &RunFacts::none(),
         )
         .unwrap();
         assert!(c.actions().iter().any(|a| matches!(
@@ -326,6 +332,7 @@ mod tests {
             7,
             &LifecycleAction::Close,
             &me(),
+            &RunFacts::none(),
         )
         .unwrap();
         assert!(c.actions().iter().any(|a| matches!(
@@ -345,6 +352,7 @@ mod tests {
             3,
             &LifecycleAction::Comment("handled by afkd".into()),
             &me(),
+            &RunFacts::none(),
         )
         .unwrap();
         assert!(c.actions().iter().any(|a| matches!(
@@ -352,5 +360,40 @@ mod tests {
             crate::client::Action::Comment { kind: ItemKind::MergeRequest, body, .. }
                 if body == "handled by afkd"
         )));
+    }
+
+    #[test]
+    fn do_action_comment_substitutes_run_facts() {
+        // A `@{run:…}` comment posts the rendered facts at run end (ADR-0064).
+        let c = MockClient::new(1, "me");
+        c.add_mr(3, 1, "me", "topic");
+        let facts = RunFacts {
+            outcome: afkd_engine::signal::Signal::Proceed,
+            duration: std::time::Duration::from_secs(5),
+            cost: 1.5,
+            turns: Some(3),
+            tokens: None,
+        };
+        do_action(
+            &c,
+            &project(),
+            ItemKind::MergeRequest,
+            3,
+            &LifecycleAction::Comment(
+                "done in @{run:duration} — @{run:cost}, @{run:turns} turns".into(),
+            ),
+            &me(),
+            &facts,
+        )
+        .unwrap();
+        assert!(
+            c.actions().iter().any(|a| matches!(
+                a,
+                crate::client::Action::Comment { body, .. }
+                    if body == "done in 5.00s — $1.50, 3 turns"
+            )),
+            "{:?}",
+            c.actions()
+        );
     }
 }

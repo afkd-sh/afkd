@@ -159,20 +159,34 @@ pub enum ConfigWarning {
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A top-level `map` was named `env`, which **shadows the environment namespace**
-    /// for `@{env:key}` lookups (ADR-0061 §5): a key present in the map wins, and only
-    /// an absent key falls through to the real environment. Legal — reserving the word
-    /// would be a second special case — but a footgun, so it warns. This is the **only**
-    /// warning ADR-0061 defines; every other map/foreach fault is a hard error. Emitted
+    /// A top-level `map` was named after a **reserved namespace** (`env` or `run`),
+    /// which shadows that namespace for `@{env:key}`/`@{run:key}` lookups (ADR-0061 §5,
+    /// ADR-0064): a key present in the map wins. Legal — reserving the word would be a
+    /// second special case — but a footgun, so it warns. This is the **only** warning
+    /// ADR-0061 defines; every other map/foreach fault is a hard error. Emitted
     /// statically off `raw.maps` by [`crate::validate`], reported against the `map` block
     /// line, so it surfaces on both the run and `validate` paths.
-    MapNamedEnv {
-        /// Line of the `map env` keyword.
+    MapNamedReserved {
+        /// Which reserved namespace the map name shadows.
+        namespace: ReservedNamespace,
+        /// Line of the `map <namespace>` keyword.
         line: usize,
-        /// The source file the `map env` was written in, stamped through `include`s
+        /// The source file the `map` was written in, stamped through `include`s
         /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
         file: PathBuf,
     },
+}
+
+/// A reserved `@{…}` namespace a top-level `map` can shadow (ADR-0061 §5,
+/// ADR-0064). `Env` falls a missing key through to the real environment; `Run` is a
+/// deferred run-facts namespace resolved by the vendor at run end — either shadow is
+/// a footgun worth a nudge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReservedNamespace {
+    /// The `@{env:NAME}` environment namespace (ADR-0056).
+    Env,
+    /// The `@{run:KEY}` run-facts namespace (ADR-0064).
+    Run,
 }
 
 /// The axis a [`ConfigWarning::SandboxWidening`] fired on, carrying the compared
@@ -261,7 +275,7 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
             | ConfigWarning::WeakWebhookId { file, line, .. }
-            | ConfigWarning::MapNamedEnv { file, line } => {
+            | ConfigWarning::MapNamedReserved { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -282,7 +296,7 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
             | ConfigWarning::WeakWebhookId { file, .. }
-            | ConfigWarning::MapNamedEnv { file, .. } => *file = source,
+            | ConfigWarning::MapNamedReserved { file, .. } => *file = source,
         }
         self
     }
@@ -317,9 +331,14 @@ impl ConfigWarning {
             ConfigWarning::WeakWebhookId {
                 service, id_len, ..
             } => format!("webhook id in `{service}` is short ({id_len} chars) — a weak id is an unauthenticated trigger"),
-            ConfigWarning::MapNamedEnv { .. } => {
-                "map named `env` shadows the environment namespace".to_string()
-            }
+            ConfigWarning::MapNamedReserved { namespace, .. } => match namespace {
+                ReservedNamespace::Env => {
+                    "map named `env` shadows the environment namespace".to_string()
+                }
+                ReservedNamespace::Run => {
+                    "map named `run` shadows the run-facts namespace".to_string()
+                }
+            },
         }
     }
 
@@ -350,10 +369,15 @@ impl ConfigWarning {
             ConfigWarning::WeakWebhookId { .. } => {
                 "use a random id of at least 32 characters".to_string()
             }
-            ConfigWarning::MapNamedEnv { .. } => {
-                "a @{env:…} key falls through to the real environment; rename to avoid confusion"
-                    .to_string()
-            }
+            ConfigWarning::MapNamedReserved { namespace, .. } => match namespace {
+                ReservedNamespace::Env => {
+                    "a @{env:…} key falls through to the real environment; rename to avoid confusion"
+                        .to_string()
+                }
+                ReservedNamespace::Run => {
+                    "@{run:…} is reserved for run facts; rename to avoid confusion".to_string()
+                }
+            },
         }
     }
 
@@ -538,10 +562,10 @@ impl std::fmt::Display for ConfigWarning {
                 self.card_body(),
                 self.card_fix(),
             ),
-            // A `map env` shadow reads `<file>:<line>  map named `env` shadows the
-            // environment namespace  → a @{env:…} key falls through to the real
-            // environment; rename to avoid confusion` — the same body→fix shape.
-            ConfigWarning::MapNamedEnv { .. } => write!(
+            // A `map env`/`map run` shadow reads `<file>:<line>  map named `<ns>`
+            // shadows the … namespace  → …; rename to avoid confusion` — the same
+            // body→fix shape, with the namespace-specific wording from `card_body`/`card_fix`.
+            ConfigWarning::MapNamedReserved { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -858,7 +882,8 @@ mod tests {
     /// the deprecation-only accessors stay empty.
     #[test]
     fn map_named_env_renders() {
-        let w = ConfigWarning::MapNamedEnv {
+        let w = ConfigWarning::MapNamedReserved {
+            namespace: ReservedNamespace::Env,
             line: 1,
             file: PathBuf::from("afkd.conf"),
         };
@@ -879,6 +904,31 @@ mod tests {
         assert_eq!(w.deprecation_note(), "");
         assert_eq!(w.fix_note(), "");
         assert_eq!(w.mapping(), "");
+    }
+
+    /// The `map run` shadow warning (ADR-0064) shares the shape but names the
+    /// run-facts namespace instead — one rule (the same variant), two namespaces.
+    #[test]
+    fn map_named_run_renders() {
+        let w = ConfigWarning::MapNamedReserved {
+            namespace: ReservedNamespace::Run,
+            line: 4,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:4");
+        assert_eq!(
+            w.card_body(),
+            "map named `run` shadows the run-facts namespace"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "@{run:…} is reserved for run facts; rename to avoid confusion"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:4  map named `run` shadows the run-facts namespace  → \
+             @{run:…} is reserved for run facts; rename to avoid confusion",
+        );
     }
 
     /// A warning produced without a source path (the vendor crate builds `UnknownModel`

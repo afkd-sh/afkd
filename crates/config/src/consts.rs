@@ -45,6 +45,14 @@
 //! that runs a `run_cmd` and to the agent that reads a `prompt`, both of which
 //! expand it long after this pass has finished.
 //!
+//! A **second** reserved namespace, `@{run:…}` (ADR-0064), names the finishing
+//! run's facts (duration/cost/turns) in a lifecycle comment. Unlike `env:`, this
+//! pass resolves it to nothing: it leaves the reference **literal** and neither
+//! resolves nor faults on it. The pass is vendor-blind (ADR-0006) — it walks an
+//! opaque `SettingsTree` and cannot tell an `on_claim` comment from an `on_done`
+//! one — so the vendor settings parser owns the reference's legality and the vendor
+//! dispatch substitutes it at run end (`afkd_engine::run_ref`).
+//!
 //! Two entry points share the core, mirroring [`crate::resolve`]'s two load
 //! paths: [`resolve`] (first fault, the run path) and [`resolve_collecting`]
 //! (gather all, behind `validate`). Both mutate the tree in place; the run path
@@ -211,6 +219,15 @@ fn resolve_defs(
 /// two namespaces cannot collide.
 const ENV_PREFIX: &str = "env:";
 
+/// The `@{run:…}` prefix marking a reference to the finishing run's facts
+/// (ADR-0064) — the **second** reserved namespace after `env:`. Unlike `env:`, this
+/// pass resolves it to **nothing**: it is a deliberately-deferred, two-layer form.
+/// The pass is vendor-blind (ADR-0006) and cannot tell an `on_claim` comment from an
+/// `on_done` one, so it leaves `@{run:…}` literal and neither resolves nor faults on
+/// it; the vendor settings parser owns its legality and the vendor dispatch
+/// substitutes it at run end (`afkd_engine::run_ref`).
+const RUN_PREFIX: &str = "run:";
+
 /// The outcome of looking a const name up during substitution.
 enum Lookup {
     /// The name resolves to these `@`-free atoms.
@@ -235,6 +252,13 @@ enum Lookup {
     },
     /// The name is part of an already-reported reference cycle.
     Cycle,
+    /// A `@{run:…}` reference to the finishing run's facts (ADR-0064) — a **reserved**
+    /// namespace this pass deliberately leaves literal (like [`Lookup::Cycle`]'s
+    /// literal survival, but never faulted). It is resolved downstream by the vendor
+    /// dispatch against the run's `RunFacts` (`afkd_engine::run_ref`), not here; the
+    /// vendor settings parser owns its legality (a claim-time reference, an unknown
+    /// key). This pass is vendor-blind (ADR-0006) and cannot judge either.
+    Reserved,
     /// A **body** reference (usage surface) to a `const` declared later in merged order
     /// — a forward reference and a hard [`ConfigError::ConstReferencedBeforeDeclared`]
     /// (ADR-0051). Only ever raised for a `Some`-order site; a definition-side
@@ -254,6 +278,18 @@ fn env_lookup(name: &str, env: &dyn EnvLookup) -> Option<Lookup> {
         Some(value) => Lookup::Found(vec![value]),
         None => Lookup::UndefinedEnv(var.to_string()),
     })
+}
+
+/// Resolve `name` as a `@{run:…}` reference (ADR-0064) when it carries the
+/// [`RUN_PREFIX`]. Returns [`Lookup::Reserved`] so the reference stays literal and
+/// never faults — this pass defers the whole run namespace to the vendor. Returns
+/// `None` for a plain const name, leaving the caller's own lookup to run.
+///
+/// Like [`env_lookup`], a `run:` name carries a `:` so it is never a whole-atom
+/// reference (`as_ref_name` rejects the `:`); it only ever arrives through `@{…}`
+/// interpolation.
+fn run_lookup(name: &str) -> Option<Lookup> {
+    name.starts_with(RUN_PREFIX).then_some(Lookup::Reserved)
 }
 
 /// The `map` namespace the phase-3 resolver reads for `@{MAP:key}` lookups
@@ -446,6 +482,11 @@ impl Resolver for MapResolver<'_> {
         if let Some(found) = env_lookup(name, self.env) {
             return found;
         }
+        // `@{run:…}` is reserved (ADR-0064): left literal here, resolved by the vendor
+        // at run end. Checked after the map namespace so a `map run` still shadows it.
+        if let Some(reserved) = run_lookup(name) {
+            return reserved;
+        }
         if self.cyclic.contains(name) {
             return Lookup::Cycle;
         }
@@ -487,6 +528,11 @@ impl DefResolver<'_> {
         // memoized under a const name nor take part in a cycle. Answer it first.
         if let Some(found) = env_lookup(name, self.env) {
             return found;
+        }
+        // A `@{run:…}` reference is likewise a leaf, reserved and left literal
+        // (ADR-0064) — a `const c "@{run:x}"` value survives verbatim.
+        if let Some(reserved) = run_lookup(name) {
+            return reserved;
         }
         if let Some(atoms) = self.resolved.get(name) {
             return Lookup::Found(atoms.clone());
@@ -589,6 +635,9 @@ fn splice_atoms(
                     out.push(atom.clone());
                 }
                 Lookup::Cycle => out.push(atom.clone()),
+                // Unreachable for a whole atom (a `run:` name carries a `:`, so
+                // `as_ref_name` rejects it); left literal for exhaustiveness (ADR-0064).
+                Lookup::Reserved => out.push(atom.clone()),
             },
             None => out.push(interpolate(atom, resolver, names, site, errors)),
         }
@@ -645,6 +694,9 @@ fn subst_scalar(
             } => errors.push(undefined_map_key_finding(map, key, suggestion, site)),
             Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
             Lookup::Cycle => {}
+            // Unreachable for a whole atom (a `run:` name carries a `:`); left literal
+            // for exhaustiveness — `*s` keeps its verbatim `@run:…` text (ADR-0064).
+            Lookup::Reserved => {}
         }
         return;
     }
@@ -713,6 +765,10 @@ fn interpolate(
                             push_literal_ref(&mut out, &name);
                         }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
+                        // The real `@{run:KEY}` path (ADR-0064): reserved, left
+                        // literal and **not** faulted, so the vendor sees it intact and
+                        // resolves it at run end against the run's facts.
+                        Lookup::Reserved => push_literal_ref(&mut out, &name),
                     }
                     i += 2 + rel + 1; // past the closing `}`
                 }
@@ -1513,6 +1569,60 @@ mod tests {
             out
         };
         assert_eq!(paths(guard), vec!["a.txt", "b.txt", "c.txt"]);
+    }
+
+    // --- @{run:KEY} reserved namespace (ADR-0064) -----------------------------
+
+    #[test]
+    fn a_run_reference_in_a_comment_survives_literal() {
+        // The const pass is vendor-blind (ADR-0006): it cannot tell `on_done` from
+        // `on_claim`, so it leaves `@{run:…}` intact — no `UndefinedConst`, no resolve.
+        // The vendor substitutes it at run end; here it must load clean and verbatim.
+        let cfg = load(
+            r#"service s { trigger ticker { on_done { comment "done in @{run:duration}" } } }"#,
+        )
+        .unwrap();
+        let on_done = cfg.services[0]
+            .trigger
+            .settings
+            .block("on_done")
+            .expect("on_done block");
+        assert_eq!(
+            on_done.opt_scalar("comment").expect("comment"),
+            "done in @{run:duration}"
+        );
+    }
+
+    #[test]
+    fn a_run_reference_in_a_const_value_stays_literal() {
+        // A `const c "@{run:x}"` value goes through `DefResolver`, which must also treat
+        // `run:` as reserved — the const resolves to the verbatim reference text, not a
+        // fault, so a comment referencing the const carries the literal `@{run:…}` on.
+        let cfg = load(
+            "const MSG \"cost @{run:cost}\"\n\
+             service s { trigger ticker { on_done { comment \"@{MSG}\" } } }",
+        )
+        .unwrap();
+        let on_done = cfg.services[0]
+            .trigger
+            .settings
+            .block("on_done")
+            .expect("on_done block");
+        assert_eq!(
+            on_done.opt_scalar("comment").expect("comment"),
+            "cost @{run:cost}"
+        );
+    }
+
+    #[test]
+    fn a_bare_at_run_without_a_colon_is_an_ordinary_const_ref() {
+        // Regression lock: `@run` (no colon) is a whole-atom const reference, unaffected
+        // by the `run:` namespace — an undefined `run` const still faults as before.
+        let err = load(r#"service s { trigger ticker { on_done { comment @run } } }"#).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UndefinedConst { ref name, .. } if name == "run"),
+            "expected UndefinedConst(run), got {err:?}"
+        );
     }
 
     // --- @{NAME} interpolation ------------------------------------------------

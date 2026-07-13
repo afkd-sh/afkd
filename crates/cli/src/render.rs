@@ -526,7 +526,7 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     for line in weak_webhook_id_lines(warnings) {
         write_severity_line(out, &line)?;
     }
-    for line in map_named_env_lines(warnings) {
+    for line in map_named_reserved_lines(warnings) {
         write_severity_line(out, &line)?;
     }
     if let Some(caveat) = deprecation_caveat(warnings) {
@@ -736,15 +736,16 @@ pub(crate) fn weak_webhook_id_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
-/// Render each `map env` shadow warning ([`ConfigWarning::MapNamedEnv`], ADR-0061 §5)
+/// Render each reserved-namespace `map` shadow warning
+/// ([`ConfigWarning::MapNamedReserved`], `map env` ADR-0061 §5 / `map run` ADR-0064)
 /// as a standalone `  ⚠ <message>` line (its own [`Display`] owns the wording, incl. the
 /// `→ … rename to avoid confusion` tail), for the warnings-only `✓` path. Empty for a
-/// config with no `map env`, so a config that raises none is byte-for-byte unchanged.
+/// config with no such `map`, so a config that raises none is byte-for-byte unchanged.
 /// Mirrors [`weak_webhook_id_lines`].
-pub(crate) fn map_named_env_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+pub(crate) fn map_named_reserved_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
-        .filter(|w| matches!(w, ConfigWarning::MapNamedEnv { .. }))
+        .filter(|w| matches!(w, ConfigWarning::MapNamedReserved { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1870,24 +1871,39 @@ mod tests {
     }
 
     #[test]
-    fn map_named_env_lines_renders_the_variant() {
-        // A `MapNamedEnv` (ADR-0061 §5) renders as one self-contained `  ⚠ …` line whose
-        // text is the variant's own `Display` (location, body, `→ fix`), prefixed with the
-        // glyph — the warnings-only `✓` path for a `map env` shadow.
-        let w = ConfigWarning::MapNamedEnv {
+    fn map_named_reserved_lines_renders_the_variant() {
+        use afkd_app::afkd_config::ReservedNamespace;
+        // A `MapNamedReserved` renders as one self-contained `  ⚠ …` line whose text is
+        // the variant's own `Display` (location, body, `→ fix`), prefixed with the glyph
+        // — the warnings-only `✓` path. `env` (ADR-0061 §5) and `run` (ADR-0064) share it.
+        let env = ConfigWarning::MapNamedReserved {
+            namespace: ReservedNamespace::Env,
             line: 1,
             file: std::path::PathBuf::from("afkd.conf"),
         };
         assert_eq!(
-            map_named_env_lines(&[w]),
+            map_named_reserved_lines(&[env]),
             vec![
                 "  ⚠ afkd.conf:1  map named `env` shadows the environment namespace  → \
                  a @{env:…} key falls through to the real environment; rename to avoid confusion"
                     .to_string()
             ]
         );
-        // A slice with no `map env` contributes nothing.
-        assert!(map_named_env_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+        let run = ConfigWarning::MapNamedReserved {
+            namespace: ReservedNamespace::Run,
+            line: 4,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            map_named_reserved_lines(&[run]),
+            vec![
+                "  ⚠ afkd.conf:4  map named `run` shadows the run-facts namespace  → \
+                 @{run:…} is reserved for run facts; rename to avoid confusion"
+                    .to_string()
+            ]
+        );
+        // A slice with no reserved-map shadow contributes nothing.
+        assert!(map_named_reserved_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
     }
 
     #[test]

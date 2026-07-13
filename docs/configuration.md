@@ -257,7 +257,34 @@ hint.
 
 The one non-error fault lives here: a **`map` named `env` is legal but warns**,
 because its keys shadow the `@{env:…}` environment namespace (the map is consulted
-first, then the real environment). Rename it to avoid the confusion.
+first, then the real environment). Rename it to avoid the confusion. The same warning
+fires for a **`map` named `run`**, which shadows the `@{run:…}` run-facts namespace
+below.
+
+### @{run:…} — the finishing run's facts in a lifecycle comment
+
+A lifecycle `comment` on a terminal moment can name what the run just did:
+
+```conf
+on_done { comment "done in @{run:duration} — @{run:cost}, @{run:turns} turns" }
+```
+
+`run` is a **reserved namespace** alongside `env`. Unlike every other reference, it
+is **not** resolved at config load — a run has not happened yet, and the load-time
+resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitutes it
+**at run end**, against the attempt's own facts. Three keys are readable:
+
+- `@{run:duration}` — the run's wall-clock span (`5.00s`, `2m48s`);
+- `@{run:cost}` — the summed agent cost, with a leading `$` (`$1.50`);
+- `@{run:turns}` — the summed turn count as a bare integer (`0` for a run with no
+  agent — you write the literal ` turns` after it).
+
+Legality is checked at load, stamped `path:line`: a `@{run:…}` reference is **only**
+valid in a moment that has a run behind it — `on_done`, `on_fail`, and gitea's
+`on_needs_input`. In the pre-run `on_claim`, where no run has happened, it is a **hard
+error**, never a silent empty string; so is an **unknown key** (only `duration`,
+`cost`, `turns` are valid). Because the escape `@@{` is collapsed before the vendor
+sees the text, a literal `@{run:…}` cannot be written into a comment body.
 
 ### Semantics
 
@@ -578,7 +605,7 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `remove_label "<name>"`             | remove a named label from the card; idempotent (removing a label not on the card is a no-op) |
 | `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
 | `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
-| `comment "<text>"`                  | post a literal comment on the card      |
+| `comment "<text>"`                  | post a comment on the card; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
 **Cadence.** **Polls** the board every `poll_interval` and fires for cards in
 `pick_from`; a service works **one card at a time, to completion**, and
@@ -674,7 +701,7 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | `label_add "<name>"`    | add a named label                       |
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
-| `comment "<text>"`      | post a literal comment on the issue/PR  |
+| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_needs_input`, rejected in `on_claim` |
 
 **Cadence.** Polls the forge every `poll_interval` for open issues **assigned to
 the bot** (or carrying `source_label`, if set) across a single `repo` or every
@@ -791,7 +818,7 @@ issue's *claim* only (assignees, labels, state), through one `PUT` per action:
 | `label_add "<name>"`    | add a named label (`add_labels`)                |
 | `label_remove "<name>"` | remove a named label (`remove_labels`, by name) |
 | `close`                 | close the issue (`state_event=close`)           |
-| `comment "<text>"`      | post a literal comment on the issue/MR (a note) |
+| `comment "<text>"`      | post a comment on the issue/MR (a note); `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
 ```conf
 trigger gitlab {
@@ -862,7 +889,7 @@ label removal is by name (never GitHub's all-clearing `…/labels` path):
 | `label_add "<name>"`    | add a named label                               |
 | `label_remove "<name>"` | remove a named label (by name)                  |
 | `close`                 | close the issue (`state=closed`)                |
-| `comment "<text>"`      | post a literal comment on the issue/PR          |
+| `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
 ```conf
 trigger github {

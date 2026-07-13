@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use afkd_engine::log::RunFileTee;
 use afkd_engine::logclock::LogClock;
+use afkd_engine::run_ref;
 use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::step::RunFacts;
 
@@ -166,8 +167,8 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
 /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch hands
 /// them in so an action can read what the run actually did. The pre-run `on_claim`
-/// dispatch (no run yet) passes [`RunFacts::none`]. The value is unread here — this
-/// is the plumbing seam for the `@{run:…}` card, which consumes it in `do_action`.
+/// dispatch (no run yet) passes [`RunFacts::none`]. A `comment` action interpolates
+/// its `@{run:…}` references against them in [`do_action`] (ADR-0064).
 pub fn apply_actions(
     client: &dyn GiteaClient,
     repo: &Repo,
@@ -176,9 +177,8 @@ pub fn apply_actions(
     me: &str,
     facts: &RunFacts,
 ) -> Result<(), GiteaError> {
-    let _ = facts;
     for action in actions {
-        do_action(client, repo, index, action, me)?;
+        do_action(client, repo, index, action, me, facts)?;
     }
     Ok(())
 }
@@ -194,6 +194,7 @@ pub fn do_action(
     index: u64,
     action: &LifecycleAction,
     me: &str,
+    facts: &RunFacts,
 ) -> Result<(), GiteaError> {
     match action {
         LifecycleAction::AssignMe => client
@@ -206,7 +207,11 @@ pub fn do_action(
             None => Ok(()),
         },
         LifecycleAction::Close => client.set_state(repo, index, "closed"),
-        LifecycleAction::Comment(text) => client.post_comment(repo, index, text),
+        // Interpolate `@{run:…}` against the finishing run's facts (ADR-0064). The
+        // settings parser has already proven every reference legal for this moment.
+        LifecycleAction::Comment(text) => {
+            client.post_comment(repo, index, &run_ref::substitute(text, facts))
+        }
     }
 }
 
@@ -353,6 +358,7 @@ mod tests {
             7,
             &LifecycleAction::LabelRemove("afkd/claimed".into()),
             "me",
+            &RunFacts::none(),
         )
         .unwrap();
         // The recorded action names the label id, never the all-clearing bare path.
@@ -376,6 +382,7 @@ mod tests {
             7,
             &LifecycleAction::LabelRemove("afkd/absent".into()),
             "me",
+            &RunFacts::none(),
         )
         .unwrap();
         assert!(
@@ -399,7 +406,15 @@ mod tests {
     fn do_action_close_sets_state_closed() {
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &[]);
-        do_action(&c, &repo(), 7, &LifecycleAction::Close, "me").unwrap();
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::Close,
+            "me",
+            &RunFacts::none(),
+        )
+        .unwrap();
         assert!(c
             .actions()
             .iter()
@@ -416,10 +431,65 @@ mod tests {
             7,
             &LifecycleAction::Comment("handled by afkd".into()),
             "me",
+            &RunFacts::none(),
         )
         .unwrap();
         assert!(c.actions().iter().any(
             |a| matches!(a, crate::client::Action::Comment { body, .. } if body == "handled by afkd")
+        ));
+    }
+
+    #[test]
+    fn do_action_comment_substitutes_run_facts() {
+        // The primary run-end proof (ADR-0064): a `@{run:…}` comment posts the rendered
+        // facts — `format_duration` output, `$<2dp>`, and the bare turn count.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+        let facts = RunFacts {
+            outcome: afkd_engine::signal::Signal::Proceed,
+            duration: std::time::Duration::from_secs(5),
+            cost: 1.5,
+            turns: Some(3),
+            tokens: None,
+        };
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::Comment(
+                "done in @{run:duration} — @{run:cost}, @{run:turns} turns".into(),
+            ),
+            "me",
+            &facts,
+        )
+        .unwrap();
+        assert!(
+            c.actions().iter().any(|a| matches!(
+                a,
+                crate::client::Action::Comment { body, .. }
+                    if body == "done in 5.00s — $1.50, 3 turns"
+            )),
+            "{:?}",
+            c.actions()
+        );
+    }
+
+    #[test]
+    fn do_action_comment_renders_absent_turns_as_zero() {
+        // A run with no agent (no confirmed turn count) honestly renders `0`.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::Comment("@{run:turns} turns".into()),
+            "me",
+            &RunFacts::none(),
+        )
+        .unwrap();
+        assert!(c.actions().iter().any(
+            |a| matches!(a, crate::client::Action::Comment { body, .. } if body == "0 turns")
         ));
     }
 

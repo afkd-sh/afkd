@@ -37,6 +37,7 @@ use afkd_engine::fire::FireGate;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
+use afkd_engine::run_ref;
 use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
@@ -724,9 +725,8 @@ impl TrelloTrigger {
     /// unread here — this is the plumbing seam for the `@{run:…}` card, which
     /// consumes it in `do_action`.
     fn apply_actions(&self, actions: &[LifecycleAction], card: &Card, facts: &RunFacts) -> bool {
-        let _ = facts;
         for action in actions {
-            if let Err(e) = self.do_action(action, card) {
+            if let Err(e) = self.do_action(action, card, facts) {
                 self.log_board(&e);
                 return false;
             }
@@ -738,7 +738,15 @@ impl TrelloTrigger {
     /// success narrate it into the service log. Each fallible board call is
     /// `?`-propagated *before* the narration, so a failing action returns `Err`
     /// and emits no success line — the error path stays the caller's `log_board`.
-    fn do_action(&self, action: &LifecycleAction, card: &Card) -> Result<(), BoardError> {
+    ///
+    /// `facts` are the finishing run's [`RunFacts`], read by a `comment`'s `@{run:…}`
+    /// interpolation (ADR-0064); `on_claim`'s dispatch passes [`RunFacts::none`].
+    fn do_action(
+        &self,
+        action: &LifecycleAction,
+        card: &Card,
+        facts: &RunFacts,
+    ) -> Result<(), BoardError> {
         match action {
             LifecycleAction::MarkComplete => self.board.complete_card(&card.id)?,
             LifecycleAction::Archive => self.board.archive_card(&card.id)?,
@@ -759,9 +767,12 @@ impl TrelloTrigger {
                 self.board.remove_member(&self.board_id, &card.id, member)?;
             }
             LifecycleAction::Comment(text) => {
-                // A literal comment beside afkd's own `[afkd-ran]` watermark — the
-                // created comment is discarded (nothing downstream reads it).
-                self.board.post_comment(&card.id, text)?;
+                // A comment beside afkd's own `[afkd-ran]` watermark, with `@{run:…}`
+                // interpolated against the run's facts (ADR-0064); the settings parser
+                // proved every reference legal for this moment. The created comment is
+                // discarded (nothing downstream reads it).
+                self.board
+                    .post_comment(&card.id, &run_ref::substitute(text, facts))?;
             }
         }
         self.narrate(&action_line(action, card));
@@ -3142,6 +3153,46 @@ mod tests {
                 .iter()
                 .any(|c| c.text == "handled by afkd"),
             "on_done must post the literal comment, saw {:?}",
+            h.board.comments_on("card1"),
+        );
+    }
+
+    #[test]
+    fn on_done_comment_substitutes_run_facts_onto_the_card() {
+        // The run-end proof, driven through `run_unit` (ADR-0064): a clean run's on_done
+        // `comment` posts the rendered facts — `format_duration`, `$<2dp>`, bare turns —
+        // interpolated from the attempt's own `RunFacts`, not the literal reference text.
+        let h = Harness::new(
+            cfg(
+                1,
+                vec![],
+                vec![comment_action(
+                    "done in @{run:duration} — @{run:cost}, @{run:turns} turns",
+                )],
+                vec![],
+            ),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = FactsRunner(RunFacts {
+            outcome: Signal::Proceed,
+            duration: std::time::Duration::from_secs(5),
+            cost: 1.5,
+            turns: Some(3),
+            tokens: None,
+        });
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| c.text == "done in 5.00s — $1.50, 3 turns"),
+            "on_done must post the substituted comment, saw {:?}",
             h.board.comments_on("card1"),
         );
     }
