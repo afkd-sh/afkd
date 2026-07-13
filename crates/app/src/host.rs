@@ -574,6 +574,7 @@ impl BroadcastReporter {
                     trigger_detail: String::new(),
                     confined: false,
                     busy_ms: 0,
+                    group: String::new(),
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -1193,6 +1194,7 @@ mod tests {
                 trigger_detail: String::new(),
                 confined: false,
                 busy_ms: 0,
+                group: String::new(),
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1225,6 +1227,7 @@ mod tests {
                 trigger_detail: String::new(),
                 confined: false,
                 busy_ms: 0,
+                group: String::new(),
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1442,6 +1445,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
             busy_ms: 0,
+            group: "web.conf".into(),
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1470,6 +1474,7 @@ mod tests {
             trigger_detail: "interval · every 100ms".into(),
             confined: true,
             busy_ms: 0,
+            group: "web.conf".into(),
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1565,6 +1570,7 @@ mod tests {
             trigger_detail: "interval · every 1h".into(),
             confined: true,
             busy_ms: 0,
+            group: "worker.conf".into(),
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -1615,6 +1621,7 @@ mod tests {
                 trigger_detail: String::new(),
                 confined: false,
                 busy_ms: 0,
+                group: String::new(),
             });
         }
         let full = ServiceState {
@@ -1624,6 +1631,7 @@ mod tests {
             trigger_detail: "watch · paths src".into(),
             confined: true,
             busy_ms: 0,
+            group: "worker.conf".into(),
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),

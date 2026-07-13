@@ -180,7 +180,7 @@ pub fn run_headless(
     // fire/lifecycle events), so neither seam bypasses clients. `socket_host` is kept in
     // scope for the whole run — a reload broadcasts its outcome through it, and its `Drop`
     // unlinks the socket after a clean drain.
-    // Compute the attach seed app-side from the same helpers `seed_dashboard` uses
+    // Compute the attach seed app-side from `service_state`'s config helpers
     // (ADR-0060 §3): one entry per service in config order carrying its trigger
     // label/detail, sandbox flag, and autostart-aware initial state, so a late
     // client renders a full dashboard without reading the daemon config. The host
@@ -570,13 +570,14 @@ fn service_state(
 ) -> ServiceState {
     ServiceState {
         name: svc.name.clone(),
-        // Mirror `seed_dashboard`: an autostart service seeds `starting` (the coarse
-        // label for `Badge::Starting`), a non-autostart one `stopped`.
+        // An autostart service seeds `starting` (the coarse label for
+        // `Badge::Starting`), a non-autostart one `stopped`.
         state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
         trigger_label: trigger_label(svc),
         trigger_detail: trigger_detail(svc),
         confined: uses_in_sandbox(config, svc, registry),
         busy_ms: 0,
+        group: svc.group.clone(),
     }
 }
 

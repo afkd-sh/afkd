@@ -232,6 +232,10 @@ pub struct CardModel {
     /// config (ADR-0024 §0.5) — the sandbox/net indicator source, never probed.
     // retained for ADR-0026 sandbox/net indicator (control seam slice consumes it)
     pub confined: bool,
+    /// The service's dashboard group (ADR-0066), seeded from the snapshot — defaults to
+    /// the basename of the defining `.conf`. Empty until stamped by
+    /// `seed_from_snapshot`; the collapsible tree view (a later slice) buckets on it.
+    pub group: String,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -356,6 +360,9 @@ impl CardModel {
             trigger_detail: trigger_label.clone(),
             trigger_label,
             confined,
+            // Seeded empty; `seed_from_snapshot` stamps the real group post-seed
+            // (like `trigger_detail`), keeping this constructor 3-arg.
+            group: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,

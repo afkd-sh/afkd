@@ -905,7 +905,7 @@ fn dispatch_top_control(
 /// service (name, trigger label/detail, sandbox flag, and a badge derived from the
 /// coarse state), the header labelled with the endpoint (the socket path or TCP address —
 /// there is no config path on the wire), the wall-clock anchor read once via
-/// [`SystemWallClock`] (as `seed_dashboard` does), and the header version stamped to the
+/// [`SystemWallClock`], and the header version stamped to the
 /// `daemon`'s wire version so it names the daemon it watches. Called on the initial attach
 /// and every re-attach, so a self-updated daemon's new version re-seeds cleanly.
 fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) -> DashboardModel {
@@ -916,6 +916,7 @@ fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) 
             let mut card =
                 CardModel::seed(svc.name.clone(), svc.trigger_label.clone(), svc.confined);
             card.trigger_detail.clone_from(&svc.trigger_detail);
+            card.group.clone_from(&svc.group);
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
             // its real start (`started − busy_ms`) so the activity graph shows the ongoing
@@ -1255,6 +1256,7 @@ mod tests {
                     trigger_detail: "interval · every 1h".into(),
                     confined: true,
                     busy_ms: 0,
+                    group: "fresh.conf".into(),
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1364,6 +1366,7 @@ mod tests {
                 trigger_detail: "interval · every 30s".into(),
                 confined: true,
                 busy_ms: 0,
+                group: "web.conf".into(),
             },
             ServiceState {
                 name: "worker".into(),
@@ -1372,6 +1375,7 @@ mod tests {
                 trigger_detail: "watch · paths src".into(),
                 confined: false,
                 busy_ms: 5_000,
+                group: "workers.conf".into(),
             },
         ];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/afkd.sock".into()));
@@ -1393,12 +1397,15 @@ mod tests {
         assert_eq!(web.trigger_label, "interval 30s");
         assert_eq!(web.trigger_detail, "interval · every 30s");
         assert!(web.confined);
+        // Each card lands stamped with its snapshot group (ADR-0066).
+        assert_eq!(web.group, "web.conf");
         assert_eq!(web.badge, Badge::Stopped);
         // A non-firing card carries no in-flight marker.
         assert_eq!(web.in_flight_since, None);
         let worker = &model.cards[1];
         assert_eq!(worker.name, "worker");
         assert_eq!(worker.trigger_detail, "watch · paths src");
+        assert_eq!(worker.group, "workers.conf");
         assert!(!worker.confined);
         assert_eq!(worker.badge, Badge::Busy);
         // The busy card's fire is back-dated ~5s so the graph shows it from attach — the
@@ -1641,6 +1648,7 @@ mod tests {
             trigger_detail: "interval · every 1h".into(),
             confined: false,
             busy_ms: 0,
+            group: "afkd.conf".into(),
         }];
         let ok = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -1767,6 +1775,7 @@ mod tests {
             trigger_detail: "interval · every 1h".into(),
             confined: false,
             busy_ms: 0,
+            group: "afkd.conf".into(),
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
