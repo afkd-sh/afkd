@@ -4035,7 +4035,7 @@ mod tests {
         // The `"""…"""` prompt the worker actually RECEIVES has its common
         // indentation stripped (lexer `dedent`), with relative indentation
         // preserved and the delimiter lines dropped. The worker is not reachable
-        // through a full-binary e2e (only `claude` is registered at runtime), so
+        // through a full-binary e2e (only the real worker is registered at runtime), so
         // this is the one seam that can observe the delivered prompt: parse the
         // `"""` block through the real config lexer/parser, then deliver the
         // resulting `Step` through the interpreter to a capturing `Worker` and

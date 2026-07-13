@@ -72,7 +72,7 @@ pub enum ConfigWarning {
         /// [`crate::validate`]).
         file: PathBuf,
     },
-    /// A `worker claude { model … }` value not in the provider's recognized-model set.
+    /// A worker `model` value not in the provider's recognized-model set.
     /// Unlike an unknown `effort`/`permission_mode` (a hard [`crate::SettingsError`]),
     /// this is **non-fatal**: the value still forwards to `--model` verbatim (the
     /// runtime is the final judge of validity/access), so a brand-new model works
@@ -312,7 +312,7 @@ impl ConfigWarning {
             ConfigWarning::EmptyWorkflow { name, .. } => format!("empty workflow `{name}`"),
             ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
-                "unrecognized model `{model}` in agent `{agent}` — forwarded to claude as-is"
+                "unrecognized model `{model}` in agent `{agent}` — forwarded to the worker as-is"
             ),
             ConfigWarning::MonthlyDayOvershoot { service, days, .. } => {
                 let joined = days
@@ -527,7 +527,7 @@ impl std::fmt::Display for ConfigWarning {
                 write!(f, "{}  {}", self.location(), self.card_body())
             }
             // An unrecognized model reads `<file>:<line>  unrecognized model `m` in
-            // agent `a` — forwarded to claude as-is  → did you mean `s`?`, dropping the
+            // agent `a` — forwarded to the worker as-is  → did you mean `s`?`, dropping the
             // `  → …` tail when there is no near match (the same compose-from-pieces
             // wording the aligned card reuses via `card_body`/`card_fix`).
             ConfigWarning::UnknownModel { .. } => {
@@ -687,13 +687,13 @@ mod tests {
         assert_eq!(with_hint.location(), "selfdev.conf:45");
         assert_eq!(
             with_hint.card_body(),
-            "unrecognized model `fable` in agent `selfdev_critic` — forwarded to claude as-is"
+            "unrecognized model `fable` in agent `selfdev_critic` — forwarded to the worker as-is"
         );
         assert_eq!(with_hint.card_fix(), "did you mean `claude-fable-5`?");
         assert_eq!(
             with_hint.to_string(),
             "selfdev.conf:45  unrecognized model `fable` in agent `selfdev_critic` \
-             — forwarded to claude as-is  → did you mean `claude-fable-5`?",
+             — forwarded to the worker as-is  → did you mean `claude-fable-5`?",
         );
         // A widening/deprecation accessor never fires for this variant.
         assert_eq!(with_hint.deprecation_note(), "");
@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(no_hint.card_fix(), "");
         assert_eq!(
             no_hint.to_string(),
-            "afkd.conf:7  unrecognized model `gpt-5` in agent `a` — forwarded to claude as-is",
+            "afkd.conf:7  unrecognized model `gpt-5` in agent `a` — forwarded to the worker as-is",
         );
     }
 

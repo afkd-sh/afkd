@@ -514,12 +514,12 @@ mod tests {
         // mid-run. With the per-service namespace the branch/dir carry a leading
         // `<service>` segment, so the two runs are independent. Token-agnostic: exercise
         // all three exposed kinds' shapes — Interval (no suffix), Manual (`-m`), and Unit
-        // (gitea vs github both claiming issue #42) — since the service segment is what
+        // (two providers both claiming the same subject id) — since the service segment is what
         // disambiguates, not the token.
         for raw in [
             "260709-141530",            // Interval — no suffix
             "260709-141530-m",          // Manual — the `t` force-fire path
-            "260709-141530-issue-42-1", // Unit — a gitea/github service over one repo
+            "260709-141530-issue-42-1", // Unit — a provider service over one repo
         ] {
             let repo = init_repo();
             let pg = ChildProcessGroups::new();

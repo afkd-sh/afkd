@@ -184,7 +184,7 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
     assert_eq!(code, Some(0), "a warning never changes the exit code");
     assert!(
         stderr.contains(
-            "unrecognized model `fable` in agent `bot` — forwarded to claude as-is  \
+            "unrecognized model `fable` in agent `bot` — forwarded to the worker as-is  \
              → did you mean `claude-fable-5`?"
         ),
         "{stderr}"
@@ -209,7 +209,8 @@ fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     let out = run_subcommand(dir.path(), "doctor");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("unrecognized model `fable` in agent `bot` — forwarded to claude as-is"),
+        stderr
+            .contains("unrecognized model `fable` in agent `bot` — forwarded to the worker as-is"),
         "{stderr}"
     );
     assert_ne!(

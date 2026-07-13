@@ -163,7 +163,7 @@ mod tests {
         let src = dir.path().join("skill-src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("SKILL.md"), "do a thing").unwrap();
-        // An executable helper (skills ship these, e.g. a trello `*.py`); the exec
+        // An executable helper (skills ship these, e.g. a skill's `*.py`); the exec
         // bit must survive the copy or the helper silently stops running.
         let helper = src.join("helper.py");
         std::fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();

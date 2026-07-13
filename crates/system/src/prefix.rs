@@ -77,8 +77,8 @@ impl LinePrefix {
 /// line and on which stream (the service-log overhaul).
 ///
 /// This is the **one** place the source-tag form is rendered, shared by both
-/// runners (`run_cmd` and the `claude` worker). Pure: bytes in, bytes out, no sink
-/// and no process.
+/// runners (`run_cmd` and the worker). Pure: bytes in, bytes out, no sink and no
+/// process.
 pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> Vec<u8> {
     let suffix: &[u8] = match stream {
         LogStream::Stdout => b"] ",

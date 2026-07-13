@@ -383,8 +383,7 @@ fn drive_wall_clock(
     }
 }
 
-/// The shared claim-and-run poll loop the seven provider triggers drive — Trello and
-/// the six forge (issue / PR / MR) triggers.
+/// The shared claim-and-run poll loop every provider trigger drives.
 ///
 /// Each beat waits the (jittered) `interval` on `clock` through the shared
 /// [`wait_or_fire`] seam — so an operator `[t]` force-fire and a real stop are both

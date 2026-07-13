@@ -15,7 +15,7 @@
 //! **not** require it, and neither does `Trigger`. A construct opts in by simply
 //! `impl DeclaresHostNeeds for …`, and a construct with **no** local host
 //! dependency declares nothing by **not implementing the trait at all** — silence
-//! by omission, the SoC payoff (ADR-0014 §3/§7). The interval and Trello triggers
+//! by omission, the SoC payoff (ADR-0014 §3/§7). The interval and provider triggers
 //! contribute no requirement (they never implement this trait), so `doctor` says
 //! nothing about them, with no empty/no-op probe.
 //!
@@ -42,8 +42,8 @@
 //!
 //! - [`HostRequirement::Executable`] — an executable that must resolve on `PATH`
 //!   **and** be runnable (a benign `--version`-class run). The provider that needs
-//!   a tool names it here; the core never spells the tool (the word `claude` lives
-//!   only in `afkd-claude`).
+//!   a tool names it here; the core never spells the tool (the worker program name
+//!   lives only in the vendor worker crate).
 //! - [`HostRequirement::Confinable`] — a composed sandbox [`SandboxStack`] that a
 //!   `Confiner` backend must be able to confine on this host, named by the sandbox
 //!   policy (`in_sandbox NAME`) it was resolved from. Expressed against the
@@ -67,7 +67,7 @@ pub enum HostRequirement {
     /// tool (`program`) and the benign, idempotent probe arguments
     /// (`probe_args`, e.g. `["--version"]`) it is safe to spawn with.
     Executable {
-        /// The program name to resolve on `PATH` and run (e.g. `claude`). Named by
+        /// The program name to resolve on `PATH` and run. Named by
         /// the provider that needs it; the core never spells the vendor tool.
         program: String,
         /// The benign, read-only, idempotent arguments the probe spawns the

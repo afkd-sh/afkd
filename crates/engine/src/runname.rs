@@ -21,8 +21,8 @@ pub enum RunKind {
     Unit {
         /// The per-trigger constant label (`issue`/`pr`/`mr`/`card`).
         kind: &'static str,
-        /// The issue/pr/mr number, or the trello card's short link (the id in its
-        /// `trello.com/c/<shortLink>` URL, not the internal 24-hex one).
+        /// The opaque provider-supplied id for the subject (an issue/pr/mr number, a
+        /// card short link — the core never parses its shape).
         id: String,
         /// The 1-based retry counter within one claim.
         attempt: u32,

@@ -117,7 +117,7 @@ pub struct ServiceRunner {
     /// The **resolved** service-level environment baseline (ADR-0023): the `env`
     /// block's literal bindings, computed once at construction. Merged onto every
     /// fire's context in [`Self::context_for`] (after the scratch-policy match, so it
-    /// reaches both the interval and the caller-prepared/Trello path), winning a
+    /// reaches both the interval and the caller-prepared path), winning a
     /// clash with a wiring-injected base var. Empty for a service with no `env`.
     service_env: BTreeMap<String, String>,
     /// The skill-preparation config the interpreter resolves/stages/grants an
@@ -365,7 +365,7 @@ impl ServiceRunner {
         };
         // Merge the resolved service `env` baseline AFTER the match (ADR-0023, B1):
         // both scratch policies route through here, so applying it post-match reaches
-        // the interval path AND the caller-prepared/Trello path — the exact services
+        // the interval path AND the caller-prepared path — the exact services
         // carrying the wiring-injected creds this feature composes with. The baseline
         // wins a clash with the wiring-injected base var (deliberate shadowing, Q3);
         // an enclosing `in_env` later wins over it (applied by the interpreter).
@@ -387,7 +387,7 @@ impl ServiceRunner {
         // Stamp the per-fire captured-output payload AFTER the scratch-policy match
         // (ADR-0027), so it reaches BOTH the `PerRunSubdir` rebuild — which mints a
         // fresh `RunContext` that would otherwise drop a base-stamped field — and the
-        // `CallerPrepared`/Trello path. This is what lets a `run_agent` worker stream
+        // `CallerPrepared` path. This is what lets a `run_agent` worker stream
         // its child output into the service's scrollback. `None` headless.
         ctx.captured_output.clone_from(&self.worker_capture);
         // Stamp the per-fire narration channel the SAME way and for the SAME
@@ -710,7 +710,7 @@ mod tests {
         // the per-run context every lifecycle body (`init`/`on_trigger`/`cleanup`)
         // runs under, and WINNING over a clashing wiring-injected base var. Checked
         // over BOTH scratch policies (B1): the bug was the baseline being dropped on
-        // the `CallerPrepared`/Trello arm, so without a `CallerPrepared` assertion
+        // the `CallerPrepared` arm, so without a `CallerPrepared` assertion
         // the gap is invisible.
         let dir = TempDir::new().unwrap();
         let env = vec![

@@ -351,7 +351,7 @@ mod tests {
 
     /// A bound registry on an ephemeral loopback port, armed, with `ids` registered.
     /// Returns the registry, the bound address, and the per-id sources. Binds `127.0.0.1:0`
-    /// so the OS assigns a free port (like the github test stub).
+    /// so the OS assigns a free port (like a minimal, dependency-free test stub).
     fn bound(
         ids: &[&str],
     ) -> (
@@ -369,7 +369,7 @@ mod tests {
     }
 
     /// Send a raw `POST /hook/<id>` over a fresh TCP connection and return the response
-    /// status line (dependency-free, like the github test stub).
+    /// status line (dependency-free, like a minimal test stub).
     fn post(addr: SocketAddr, path: &str) -> String {
         raw_request(
             addr,

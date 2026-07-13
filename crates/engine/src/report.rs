@@ -102,7 +102,7 @@ pub trait Reporter: Send + Sync {
 
     /// A unit of **non-fire service-thread work** is about to begin — the in-flight
     /// *start* whose end is [`service_busy`](Reporter::service_busy). A long poll (a
-    /// trello claim sits ~10s inside one poll span) otherwise reads as a single
+    /// provider claim sits ~10s inside one poll span) otherwise reads as a single
     /// saturated bar at completion, so the sparkline stays flat while the work runs;
     /// this start-marker lets the front-end animate the in-flight remainder every
     /// sample tick, exactly as [`fire_started`](Reporter::fire_started) does for a

@@ -1278,7 +1278,7 @@ mod tests {
     #[test]
     fn different_services_can_name_different_variables() {
         // Why this is a use-site reference and not one baked-in variable name: two
-        // services, two tokens, no coupling to a magic name in the gitea crate.
+        // services, two tokens, no coupling to a magic name in the vendor crate.
         let cfg = load_env(
             "service one { trigger gitea { repo \"o/1\"; token \"@{env:TOK_ONE}\" } \
                run { run_cmd \"true\" } }\n\

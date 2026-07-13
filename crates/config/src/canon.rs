@@ -8,7 +8,7 @@
 //!
 //! The rule that closes the gap is that the value's **type is declared, not inferred**.
 //! Parsing every scalar that happens to look like a duration would trade the false positive
-//! for a false negative, which is strictly worse: a Trello list literally named `1m` and one
+//! for a false negative, which is strictly worse: a provider list literally named `1m` and one
 //! named `60s` are different lists, and no comparison may call them equal. So each provider
 //! declares which of *its own* keys hold a duration — a `&'static [&'static str]` beside the
 //! reader that consumes them — and this module applies the declaration.

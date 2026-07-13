@@ -7,7 +7,7 @@
 //! process-wide side effect — the interactive front-end installs a global hook
 //! that tears the terminal down (leaves the alternate screen, disables raw mode)
 //! on *any* panic on *any* thread. A service thread that catches its own panic to
-//! keep running (the trello trigger keeping its poll loop alive, ADR-0024) would
+//! keep running (a poll-loop trigger keeping its loop alive, ADR-0024) would
 //! otherwise trip that hook and corrupt a still-live session.
 //!
 //! This leaf is OS-free and front-end-blind: a self-recovering thread wraps its
