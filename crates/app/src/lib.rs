@@ -88,6 +88,8 @@ pub(crate) use daemonlog::DaemonLog;
 mod headless;
 pub use headless::run_headless;
 
+mod atomic;
+
 mod status;
 pub use status::{now_ms, render_status, StatusHandle, StatusReport};
 

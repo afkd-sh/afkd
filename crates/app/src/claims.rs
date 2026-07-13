@@ -75,10 +75,7 @@ impl FileClaimJournal {
     /// Persist the live set to `path` atomically (temp + rename), best-effort.
     fn flush(&self, live: &BTreeMap<String, BTreeSet<String>>) {
         let json = serialize(live);
-        let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        crate::atomic::write_atomic_json(&self.path, json.as_bytes());
     }
 }
 

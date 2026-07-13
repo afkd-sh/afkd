@@ -197,10 +197,7 @@ impl StatusHandle {
             let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
             model.to_json()
         };
-        let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        crate::atomic::write_atomic_json(&self.path, json.as_bytes());
     }
 
     // --- the folds, one per meaningful Reporter event -----------------------
