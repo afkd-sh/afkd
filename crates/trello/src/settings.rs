@@ -234,8 +234,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         board_id,
         base_url: settings
             .opt_scalar("base_url")
-            .map(str::to_string)
-            .unwrap_or_else(|| TRELLO_BASE.to_string()),
+            .map_or_else(|| TRELLO_BASE.to_string(), str::to_string),
         api_key: settings
             .opt_scalar("api_key")
             .unwrap_or_default()

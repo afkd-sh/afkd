@@ -167,11 +167,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // unrecognized input, refused with the flag name.
     if matches!(
         command,
-        Some(Command::Validate)
-            | Some(Command::Doctor)
-            | Some(Command::Status)
-            | Some(Command::Top)
-            | Some(Command::UnpackSkills)
+        Some(
+            Command::Validate
+                | Command::Doctor
+                | Command::Status
+                | Command::Top
+                | Command::UnpackSkills
+        )
     ) {
         // `--log-format` is run-only; with a read-only diagnostic, the `top` client, or
         // `unpack-skills` it is unrecognized, refused with the flag name.
@@ -182,7 +184,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // `status` and `unpack-skills` take no positional (both act on the per-home tree, not
     // a config file): a value after either is a surplus refusal. (`top` DOES take one
     // optional `<ip:port>` positional, §7.)
-    if matches!(command, Some(Command::Status) | Some(Command::UnpackSkills)) {
+    if matches!(command, Some(Command::Status | Command::UnpackSkills)) {
         if let Some(surplus) = positional.take() {
             unrecognized.push(surplus);
         }

@@ -780,8 +780,7 @@ fn setting_line(settings: &SettingsTree, key: &str) -> usize {
         .entries()
         .iter()
         .find(|e| e.key == key)
-        .map(|e| e.line)
-        .unwrap_or_else(|| settings.block_line())
+        .map_or_else(|| settings.block_line(), |e| e.line)
 }
 
 /// Build a [`SettingsError`] for `key` at `line` with `problem`.

@@ -197,7 +197,7 @@ fn require_repo(settings: &SettingsTree, repo: &str) -> Result<(), SettingsError
 
 /// The line of the first entry (for a block-level fault), or 0 when empty.
 fn settings_line(settings: &SettingsTree) -> usize {
-    settings.entries().first().map(|e| e.line).unwrap_or(0)
+    settings.entries().first().map_or(0, |e| e.line)
 }
 
 /// Parse a lifecycle `on_*` block into a flat, ordered list of leaf actions.

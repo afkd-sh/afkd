@@ -636,8 +636,7 @@ fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox], errors: &mut V
         line: sandboxes
             .iter()
             .find(|s| s.name == name)
-            .map(|s| s.line)
-            .unwrap_or(0),
+            .map_or(0, |s| s.line),
     });
 }
 

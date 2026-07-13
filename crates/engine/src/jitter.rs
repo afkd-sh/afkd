@@ -38,8 +38,7 @@ fn next_entropy() -> u64 {
     let state = STATE.get_or_init(|| {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos() as u64);
         AtomicU64::new(seed)
     });
     let z = state

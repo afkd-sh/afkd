@@ -139,8 +139,10 @@ impl WatchFilter {
                     .map(|rel| (r.as_os_str().len(), rel))
             })
             .max_by_key(|(len, _)| *len)
-            .map(|(_, rel)| rel.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned())
+            .map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |(_, rel)| rel.to_string_lossy().into_owned(),
+            )
     }
 }
 

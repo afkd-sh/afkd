@@ -469,7 +469,7 @@ fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
     // Candidate paths: the union of every declared prefix across the set levels.
     let mut candidates: BTreeMap<PathBuf, ()> = BTreeMap::new();
     for grant in &set {
-        for (path, _) in grant.iter() {
+        for (path, _) in *grant {
             candidates.insert(path.clone(), ());
         }
     }

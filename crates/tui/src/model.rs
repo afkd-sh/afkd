@@ -1257,8 +1257,7 @@ impl DashboardModel {
         // its full span. Uses the last render width the shell stamped.
         let width = self.ui.log_content_width;
         self.log_card()
-            .map(|c| crate::logview::physical_rows(&c.log, width))
-            .unwrap_or(0)
+            .map_or(0, |c| crate::logview::physical_rows(&c.log, width))
     }
 
     /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state,
@@ -1419,14 +1418,10 @@ impl DashboardModel {
                 let l0 = it.next();
                 let next_date = it
                     .next()
-                    .map(|e| civil_date(&e.stamp))
-                    .unwrap_or_else(|| civil_date(&incoming.stamp));
-                Some(
-                    l0.map(|e0| {
-                        wrap_rows_of(e0, width) + (next_date != civil_date(&e0.stamp)) as usize
-                    })
-                    .unwrap_or(1),
-                )
+                    .map_or_else(|| civil_date(&incoming.stamp), |e| civil_date(&e.stamp));
+                Some(l0.map_or(1, |e0| {
+                    wrap_rows_of(e0, width) + (next_date != civil_date(&e0.stamp)) as usize
+                }))
             } else {
                 None
             }
@@ -1510,7 +1505,7 @@ impl DashboardModel {
                     if card.badge == Badge::Busy {
                         card.enter(Badge::Idle, at);
                     }
-                    card.breadcrumb = reason.clone();
+                    card.breadcrumb.clone_from(&reason);
                     // Record the fault reason for the info view's "last error" line (ADR-0030).
                     card.last_error = Some(reason);
                 }
@@ -1545,7 +1540,7 @@ impl DashboardModel {
                     // "last error" line, so a non-fire trigger error never masquerades as
                     // a state change.
                     card.errors += 1;
-                    card.breadcrumb = reason.clone();
+                    card.breadcrumb.clone_from(&reason);
                     // Record the fault reason for the info view's "last error" line (ADR-0030).
                     card.last_error = Some(reason);
                 }
@@ -1583,7 +1578,7 @@ impl DashboardModel {
                     card.errors += 1;
                     card.enter(Badge::Crashed, at);
                     card.in_flight_since = None;
-                    card.breadcrumb = reason.clone();
+                    card.breadcrumb.clone_from(&reason);
                     card.last_error = Some(reason);
                 }
             }

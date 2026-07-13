@@ -1012,7 +1012,7 @@ impl<'t> Productions<'t> {
     /// verbs); the grammar does *not* read the referenced file.
     fn parse_include(&mut self) -> Result<Item, ConfigError> {
         let include_tok = self.cur.bump().cloned();
-        let line = include_tok.map(|t| t.line).unwrap_or(0);
+        let line = include_tok.map_or(0, |t| t.line);
         let target = read_value(&mut self.cur);
         Ok(Item::Include { target, line })
     }
@@ -1813,7 +1813,7 @@ impl<'t> Productions<'t> {
     /// returning its parsed [`SettingsTree`]. `fallback` is the line attributed
     /// to an unclosed block when the brace token has no line of its own.
     fn consume_block(&mut self, fallback: usize) -> Result<SettingsTree, ConfigError> {
-        let open = self.cur.bump().map(|t| t.line).unwrap_or(fallback);
+        let open = self.cur.bump().map_or(fallback, |t| t.line);
         self.parse_settings_block(open)
     }
 
@@ -1916,7 +1916,7 @@ impl<'t> Productions<'t> {
                 // block, so a bare `run_agent NAME` never mistakes a following
                 // step's block for its override.
                 let over = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
-                    let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
+                    let open = self.cur.bump().map_or(line, |t| t.line);
                     self.parse_run_agent_override(open)?
                 } else {
                     AgentOverride::default()
@@ -1969,7 +1969,7 @@ impl<'t> Productions<'t> {
                 // rule verbatim (a `Newline` token intervenes otherwise), so a bare
                 // `afkd_stop nightly` never swallows the next step's block.
                 let props = if matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::LBrace)) {
-                    let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
+                    let open = self.cur.bump().map_or(line, |t| t.line);
                     self.parse_lifecycle_props(action, open)?
                 } else {
                     LifecycleProps::default()
@@ -2497,7 +2497,7 @@ impl<'t> Productions<'t> {
     ) -> Result<Guard, ConfigError> {
         let mut lhs = self.parse_and_expr(pos, budget, line)?;
         while matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::OrOr)) {
-            let op = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            let op = self.cur.bump().map_or(line, |t| t.line);
             self.charge_guard(budget, op)?;
             let rhs = self.parse_and_expr(pos, budget, line)?;
             lhs = Guard::Or(Box::new(lhs), Box::new(rhs));
@@ -2515,7 +2515,7 @@ impl<'t> Productions<'t> {
     ) -> Result<Guard, ConfigError> {
         let mut lhs = self.parse_unary(pos, budget, line)?;
         while matches!(self.cur.peek().map(|t| &t.kind), Some(TokKind::AndAnd)) {
-            let op = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            let op = self.cur.bump().map_or(line, |t| t.line);
             self.charge_guard(budget, op)?;
             let rhs = self.parse_unary(pos, budget, line)?;
             lhs = Guard::And(Box::new(lhs), Box::new(rhs));
@@ -2537,7 +2537,7 @@ impl<'t> Productions<'t> {
             self.cur.peek().map(|t| &t.kind),
             Some(TokKind::Word(w)) if w == "not"
         ) {
-            let not_line = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            let not_line = self.cur.bump().map_or(line, |t| t.line);
             self.charge_guard(budget, not_line)?;
             nots += 1;
         }
@@ -2599,7 +2599,7 @@ impl<'t> Productions<'t> {
         Err(ConfigError::GuardNotCommand {
             lead,
             found,
-            line: self.cur.peek().map(|t| t.line).unwrap_or(line),
+            line: self.cur.peek().map_or(line, |t| t.line),
             suggestion,
         })
     }
@@ -2636,7 +2636,7 @@ impl<'t> Productions<'t> {
             "run_cmd" => {
                 let cmd = read_value(&mut self.cur);
                 let props = if self.wants_bag(pos)? {
-                    let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
+                    let open = self.cur.bump().map_or(line, |t| t.line);
                     self.parse_run_cmd_props(open)?
                 } else {
                     RunCmdProps::default()
@@ -2737,7 +2737,7 @@ impl<'t> Productions<'t> {
         line: usize,
     ) -> Result<SettingsTree, ConfigError> {
         if self.wants_bag(pos)? {
-            let open = self.cur.bump().map(|t| t.line).unwrap_or(line);
+            let open = self.cur.bump().map_or(line, |t| t.line);
             self.parse_bool_props(step, declared, open)
         } else {
             Ok(SettingsTree::default())

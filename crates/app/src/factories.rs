@@ -945,7 +945,7 @@ pub(crate) fn build_worker_router(
                 role: "worker".to_string(),
                 suggestion: afkd_config::nearest_keyword(&kind, &providers.worker_kinds()),
                 kind: kind.clone(),
-                line: group.first().map(|a| a.line).unwrap_or(0),
+                line: group.first().map_or(0, |a| a.line),
             })?;
         let (worker, reqs, warns) = factory(&group, process_groups)?;
         for req in reqs {

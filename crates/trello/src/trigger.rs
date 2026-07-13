@@ -703,7 +703,7 @@ impl TrelloTrigger {
                     if let Err(e) = self.board.post_comment(&unit.card.id, &text) {
                         self.log_board(&e);
                     }
-                    last_reason = reason.clone();
+                    last_reason.clone_from(reason);
                     last = facts;
                 }
             }
@@ -1115,8 +1115,7 @@ fn wins_claim(comments: &[Comment], my_id: &str, lifetime: Duration) -> bool {
             && earlier_in_order
             && t0
                 .duration_since(c.posted_at)
-                .map(|age| age <= lifetime)
-                .unwrap_or(false)
+                .is_ok_and(|age| age <= lifetime)
     })
 }
 
@@ -1166,10 +1165,7 @@ fn render_checklist(list: &Checklist) -> String {
 /// the run's *delivered* line, not its post time, so it never advances past a
 /// comment the run never delivered.
 fn ran_text(owner: &str, upto: SystemTime) -> String {
-    let secs = upto
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = upto.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     format!("{RAN_MARKER} owner={owner} upto={secs}")
 }
 

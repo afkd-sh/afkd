@@ -356,7 +356,7 @@ impl ServiceRunner {
                 // hold the detached `ControlHandle::noop` and an unresolvable `self`,
                 // so `afkd_stop`/`afkd_trigger`/… would silently reach nothing.
                 ctx.control = base.control.clone();
-                ctx.service = base.service.clone();
+                ctx.service.clone_from(&base.service);
                 ctx
             }
             // The trigger already prepared (and populated) the scratch directory;
@@ -389,12 +389,12 @@ impl ServiceRunner {
         // fresh `RunContext` that would otherwise drop a base-stamped field — and the
         // `CallerPrepared`/Trello path. This is what lets a `run_agent` worker stream
         // its child output into the service's scrollback. `None` headless.
-        ctx.captured_output = self.worker_capture.clone();
+        ctx.captured_output.clone_from(&self.worker_capture);
         // Stamp the per-fire narration channel the SAME way and for the SAME
         // carry-forward reason (the service-log overhaul): it must reach both scratch
         // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
         // step lines land on every trigger, not just the caller-prepared one.
-        ctx.narration = self.narration.clone();
+        ctx.narration.clone_from(&self.narration);
         ctx
     }
 

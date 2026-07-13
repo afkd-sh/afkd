@@ -58,7 +58,7 @@ impl<'t> Cursor<'t> {
         let start = self.pos;
         while matches!(
             self.peek().map(|t| &t.kind),
-            Some(TokKind::Newline) | Some(TokKind::Semi)
+            Some(TokKind::Newline | TokKind::Semi)
         ) {
             self.pos += 1;
         }
@@ -91,7 +91,7 @@ impl<'t> Cursor<'t> {
         }
         while matches!(
             self.toks.get(i).map(|t| &t.kind),
-            Some(TokKind::Newline) | Some(TokKind::Semi)
+            Some(TokKind::Newline | TokKind::Semi)
         ) {
             i += 1;
         }
@@ -168,8 +168,7 @@ impl<'t> Cursor<'t> {
     pub(crate) fn current_line(&self) -> usize {
         self.peek()
             .or_else(|| self.toks.last())
-            .map(|t| t.line)
-            .unwrap_or(0)
+            .map_or(0, |t| t.line)
     }
 }
 
@@ -263,7 +262,7 @@ pub(crate) fn read_opt_value(cur: &mut Cursor) -> Option<String> {
             cur.bump();
             Some(w)
         }
-        Some(TokKind::Str(s)) | Some(TokKind::Prompt(s)) => {
+        Some(TokKind::Str(s) | TokKind::Prompt(s)) => {
             cur.bump();
             Some(s)
         }

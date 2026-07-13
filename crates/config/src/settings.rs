@@ -367,7 +367,7 @@ impl SettingsTree {
     /// The source line `key`'s entry appears on, or `0` when the key is absent —
     /// the line a provider attaches to a diagnostic about that setting.
     pub fn line_of(&self, key: &str) -> usize {
-        self.find(key).map(|e| e.line).unwrap_or(0)
+        self.find(key).map_or(0, |e| e.line)
     }
 
     /// Whether a bare flag with `key` is present: an entry with no value and no

@@ -240,7 +240,7 @@ impl GithubPrReviewTrigger {
                     return Ok(Some(Unit {
                         repo,
                         number: pr.number,
-                        head_branch: pr.head_branch.clone(),
+                        head_branch: pr.head_branch,
                         feedback: pr_feedback_delta(&comments, &reviews, me),
                     }));
                 }

@@ -232,9 +232,8 @@ fn usrmerge_links(fs: &BTreeMap<PathBuf, FsMode>) -> Vec<(PathBuf, PathBuf)> {
         let name = entry.file_name();
         let host_path = Path::new("/").join(&name);
         // Only top-level symlinks are candidates; `symlink_metadata` does NOT follow.
-        let is_symlink = std::fs::symlink_metadata(&host_path)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
+        let is_symlink =
+            std::fs::symlink_metadata(&host_path).is_ok_and(|m| m.file_type().is_symlink());
         if !is_symlink {
             continue;
         }

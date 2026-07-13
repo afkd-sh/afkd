@@ -299,8 +299,7 @@ fn version_reason(stdout: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "runs".to_string())
+        .map_or_else(|| "runs".to_string(), str::to_string)
 }
 
 /// Why a bounded benign run did not complete cleanly.

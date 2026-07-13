@@ -92,10 +92,10 @@ pub fn log_view(
     };
     let range = format!("{start}–{end}/{total}");
 
-    let elapsed = card
-        .in_flight_since
-        .map(|since| format_elapsed(now.saturating_duration_since(since)))
-        .unwrap_or_else(|| "—".to_string());
+    let elapsed = card.in_flight_since.map_or_else(
+        || "—".to_string(),
+        |since| format_elapsed(now.saturating_duration_since(since)),
+    );
 
     let title = format!(
         "afkd › {} · {} · {} · {}",

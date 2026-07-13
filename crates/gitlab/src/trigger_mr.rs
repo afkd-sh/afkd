@@ -239,7 +239,7 @@ impl GitlabMrReviewTrigger {
                 }
                 return Ok(Some(Unit {
                     iid: mr.iid,
-                    source_branch: mr.source_branch.clone(),
+                    source_branch: mr.source_branch,
                     feedback: mr_feedback_delta(&notes, &me.username),
                 }));
             }

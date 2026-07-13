@@ -915,7 +915,7 @@ fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) 
         .map(|svc| {
             let mut card =
                 CardModel::seed(svc.name.clone(), svc.trigger_label.clone(), svc.confined);
-            card.trigger_detail = svc.trigger_detail.clone();
+            card.trigger_detail.clone_from(&svc.trigger_detail);
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
             // its real start (`started − busy_ms`) so the activity graph shows the ongoing

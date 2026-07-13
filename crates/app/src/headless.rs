@@ -92,11 +92,10 @@ pub fn run_headless(
     // daemon that dies overnight leaves evidence of why. Best-effort: a home/file fault
     // degrades to a no-op log (like the status file and socket), never faulting the run.
     // The caller holds the per-home lock, so this run is the single writer.
-    let daemon: Arc<DaemonLog> = Arc::new(
-        crate::paths::afkd_home_dir()
-            .map(|home| DaemonLog::start(&home, format, Arc::new(SystemLogClock::new())))
-            .unwrap_or_else(|_| DaemonLog::disabled()),
-    );
+    let daemon: Arc<DaemonLog> = Arc::new(crate::paths::afkd_home_dir().map_or_else(
+        |_| DaemonLog::disabled(),
+        |home| DaemonLog::start(&home, format, Arc::new(SystemLogClock::new())),
+    ));
 
     // A panicking daemon must not die silently (ADR-0065): chain the previous hook so the
     // default stderr backtrace is preserved, then record the panic in the daemon log —
@@ -362,7 +361,7 @@ pub fn run_headless(
     // Block until the supervisor drains, servicing reloads as they arrive. The loop
     // ends on `Wake::Done` (the drain ran to completion) or a closed channel — anything
     // that is not a reload request.
-    while let Ok(Wake::Reload) = wake_rx.recv() {
+    while matches!(wake_rx.recv(), Ok(Wake::Reload)) {
         headless_reload(
             config_path,
             &process_groups,
