@@ -17,6 +17,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::sync::lock;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::{LaunchPlan, SandboxStack, SpawnDirs};
 use afkd_sandbox::{compose, Confiner};
@@ -584,13 +585,6 @@ impl EscalationOps for RealOps {
 /// still exists but we may not signal it, so it counts as present.
 fn group_present(pgid: Pid) -> bool {
     !matches!(killpg(pgid, None::<Signal>), Err(Errno::ESRCH))
-}
-
-/// Lock a mutex, recovering the guard even if a previous holder panicked: the
-/// adapter holds only a `Vec` of plain records, so a poisoned lock carries no
-/// torn invariant and recovering it keeps this crate free of `unwrap` panics.
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]

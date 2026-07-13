@@ -43,6 +43,7 @@ use std::time::Duration;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::sync::lock;
 use afkd_engine::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use afkd_engine::log::{stdio_sink, LogSink, LogStream};
 use afkd_engine::sync::StopToken;
@@ -284,12 +285,6 @@ fn one(paths: &[PathBuf], kind: EventKind) -> Vec<PathEvent> {
         .iter()
         .map(|p| PathEvent::new(p.clone(), kind))
         .collect()
-}
-
-/// Lock a mutex, recovering the guard if a previous holder panicked. The receiver
-/// behind it carries no torn invariant, so recovering is correct.
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// A failure to begin watching a root (absent path, permission, or watcher setup) —

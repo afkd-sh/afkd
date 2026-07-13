@@ -39,12 +39,13 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tiny_http::{Method, Request, Response, Server};
 
+use crate::sync::lock;
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::sync::StopToken;
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
@@ -320,12 +321,6 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-/// Lock a mutex, recovering the guard if a previous holder panicked. The data behind it
-/// carries no torn invariant, so recovering is correct (mirrors `fswatch::lock`).
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Read-lock the routes table, recovering a poisoned lock.
