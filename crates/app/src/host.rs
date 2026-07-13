@@ -434,6 +434,24 @@ impl SocketHost {
         })
     }
 
+    /// Broadcast a config-reload outcome to every attached client as a
+    /// [`Frame::Meta(Meta::Reloaded)`], so `Ctrl-R` lands in the client footer
+    /// (the daemon narrates the same text to its own stderr). The host stays a
+    /// pure relay: it is handed a finished `String`, never a config. Folds no
+    /// per-service state (a reload message carries none), so it cannot desync a
+    /// client's card model — it only posts a transient flash. Best-effort: a
+    /// full or gone client is pruned on a failed `try_send`, and a broadcast with
+    /// zero clients attached is a no-op.
+    pub fn broadcast_reload(&self, message: String) {
+        let line = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::Reloaded { message }))
+        );
+        lock(&self.shared)
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+
     /// Publish this host's registry as the process-global log-broadcast target
     /// (ADR-0063), so the per-service sinks minted deep in the build path
     /// ([`tap_log_broadcast`]) fan their lines out to attached clients. Set **once**
@@ -1392,6 +1410,37 @@ mod tests {
                 })
             );
         }
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_outcome_fans_out_to_every_client() {
+        // A reload outcome reaches every attached client as a `Meta::Reloaded` flash
+        // (ADR-0060: `Ctrl-R` lands in the client footer), carrying the finished text.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut a = TestClient::connect(&path);
+        let mut b = TestClient::connect(&path);
+        a.attach();
+        b.attach();
+
+        host.broadcast_reload("config reloaded - no changes".to_string());
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Meta(Meta::Reloaded {
+                    message: "config reloaded - no changes".into(),
+                })
+            );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_outcome_with_no_clients_is_a_noop() {
+        // A SIGHUP-driven reload with no `afkd top` attached behaves as before: the
+        // best-effort fan-out over an empty registry does nothing and never panics.
+        let (host, _path, _rx, _dir) = started(&["web"]);
+        host.broadcast_reload("config reloaded (1 change(s) applied)".to_string());
         drop(host);
     }
 

@@ -353,6 +353,13 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "Ctrl-R never reloaded the daemon (b.marker did not appear); last screen:\n{}",
         tui.screen()
     );
+    // The reload outcome flashes the change count in the footer (the AC end-to-end over
+    // the real socket): a short leading substring, since the vt100 grid truncates to width.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("change(s) applied")),
+        "Ctrl-R never flashed the change count in the footer; last screen:\n{}",
+        tui.screen()
+    );
 
     tui.send(b"q");
     assert_eq!(
@@ -365,6 +372,66 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         wait_or_kill(daemon, BUDGET).status.code(),
         Some(0),
         "the daemon drains cleanly after the wire reload"
+    );
+}
+
+/// A daemon runs service `a`; the client attaches; the on-disk config is rewritten to a
+/// garbage tree and `Ctrl-R` is sent. The daemon rejects the build, keeps the last-good
+/// config running, and broadcasts the fault — which lands in the client footer as `reload
+/// failed`. The daemon still drains cleanly (exit 0), proving the last-good config stayed
+/// active through the rejected reload.
+#[test]
+fn top_ctrl_r_flashes_a_malformed_config_fault() {
+    let dir = dir_with_config(
+        r#"
+        service a {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("a") && s.contains("Idle")),
+        "the client never rendered service `a` as Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Rewrite the config to a malformed tree, then reload: the build fails, last-good stays.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        "service a { this is not valid afkd config",
+    )
+    .expect("rewrite config to a malformed tree");
+
+    tui.send(b"\x12");
+    // The rejected reload flashes the fault in the footer (`reload failed` sorts first, so it
+    // survives width truncation), rather than silently keeping the last-good config.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("reload failed")),
+        "Ctrl-R never flashed the reload fault in the footer; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    // The daemon drains cleanly: the malformed reload kept the last-good config running.
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly on the last-good config after a rejected reload"
     );
 }
 

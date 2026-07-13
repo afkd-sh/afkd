@@ -674,8 +674,8 @@ where
 /// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
 /// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
-/// meta-`Error` flashes, and every other frame (snapshot / command / unknown) is
-/// ignored.
+/// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash, and
+/// every other frame (snapshot / command / unknown meta / unknown) is ignored.
 fn apply_frame<F>(
     frame: Frame,
     model: &mut DashboardModel,
@@ -696,8 +696,11 @@ fn apply_frame<F>(
                 .or_insert_with(|| log_sink_for(&log.service));
             sink.write_line(engine_stream(log.stream), log.line.as_bytes());
         }
-        Frame::Meta(Meta::Error { message }) => model.flash(message, Instant::now()),
-        Frame::Meta(Meta::Snapshot { .. }) | Frame::Command(_) | Frame::Unknown => {}
+        Frame::Meta(Meta::Error { message } | Meta::Reloaded { message }) => {
+            model.flash(message, Instant::now())
+        }
+        Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown) | Frame::Command(_) | Frame::Unknown => {
+        }
     }
 }
 
@@ -1157,6 +1160,45 @@ mod tests {
         );
         // An unknown event folds to nothing (the §3 skew rule).
         assert_eq!(event_to_service_event(Event::Unknown), None);
+    }
+
+    #[test]
+    fn a_reload_meta_frame_flashes_in_the_footer() {
+        // A `Meta::Reloaded` frame lands in the flash exactly like a `Meta::Error` —
+        // the client is message-agnostic, so this covers every reload outcome (no-op,
+        // change count, malformed fault) uniformly.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let now = Instant::now();
+        apply_frame(
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded - no changes".into(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(
+            model.flash_message(now),
+            Some("config reloaded - no changes")
+        );
+    }
+
+    #[test]
+    fn an_unknown_meta_frame_is_ignored() {
+        // A future daemon's `Meta::Unknown` (the §3 skew catch-all) folds to nothing —
+        // no flash, no panic.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Meta(Meta::Unknown),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(model.flash_message(Instant::now()), None);
     }
 
     #[test]

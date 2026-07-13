@@ -286,8 +286,9 @@ pub enum Command {
 
 /// Handshake-adjacent metadata, internally tagged on the `meta` key (§3): the
 /// seed [`Snapshot`](Meta::Snapshot) the server replays on attach so a late
-/// client renders a full dashboard immediately, and an out-of-band
-/// [`Error`](Meta::Error).
+/// client renders a full dashboard immediately, an out-of-band
+/// [`Error`](Meta::Error), and the [`Reloaded`](Meta::Reloaded) outcome the
+/// daemon broadcasts after a `reload` so `Ctrl-R` lands in the client footer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
@@ -304,6 +305,19 @@ pub enum Meta {
         /// The error text.
         message: String,
     },
+    /// The outcome of a config reload (a build fault, a sandbox refusal, a
+    /// no-change, or an applied change count), broadcast to attached clients so
+    /// `Ctrl-R` flashes in the footer. The message is the finished text the
+    /// daemon also narrates to stderr, minus the `afkd: ` log prefix.
+    Reloaded {
+        /// The reload-outcome text to flash.
+        message: String,
+    },
+    /// An unrecognised meta tag — decoded to this catch-all rather than failing
+    /// the frame, so a new daemon's `Meta` variant does not break an older
+    /// client (§3 skew, mirroring `Frame`/`Event`/`Command`).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One service's identity and seed fields in the attach
@@ -637,6 +651,10 @@ mod tests {
             message: "no such service".into(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
+        let reloaded = Frame::Meta(Meta::Reloaded {
+            message: "config reloaded (1 change(s) applied)".into(),
+        });
+        assert_eq!(from_line::<Frame>(&to_line(&reloaded)).unwrap(), reloaded);
     }
 
     #[test]
@@ -721,6 +739,16 @@ mod tests {
         assert_eq!(
             from_line::<Frame>(r#"{"type":"event","event":"future_thing","service":"x"}"#).unwrap(),
             Frame::Event(Event::Unknown)
+        );
+    }
+
+    #[test]
+    fn unknown_meta_tag_decodes_to_the_catch_all() {
+        // A new daemon's unknown `meta` variant does not break an older client:
+        // the frame decodes to `Meta::Unknown` rather than failing (§3 skew).
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"meta","meta":"future_meta"}"#).unwrap(),
+            Frame::Meta(Meta::Unknown)
         );
     }
 

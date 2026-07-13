@@ -141,8 +141,9 @@ pub fn run_headless(
     // that fans every engine event out to attached clients while still forwarding to the
     // `HeadlessReporter` (status file + running set + restart latch); it is the one Arc
     // handed to BOTH `build_first` (trigger-origin diagnostics) and `Supervisor` (the
-    // fire/lifecycle events), so neither seam bypasses clients. `_socket_host` is kept in
-    // scope for the whole run; its `Drop` unlinks the socket after a clean drain.
+    // fire/lifecycle events), so neither seam bypasses clients. `socket_host` is kept in
+    // scope for the whole run — a reload broadcasts its outcome through it, and its `Drop`
+    // unlinks the socket after a clean drain.
     // Compute the attach seed app-side from the same helpers `seed_dashboard` uses
     // (ADR-0060 §3): one entry per service in config order carrying its trigger
     // label/detail, sandbox flag, and autostart-aware initial state, so a late
@@ -186,7 +187,7 @@ pub fn run_headless(
             }
         }
     });
-    let (observer, _socket_host) =
+    let (observer, socket_host) =
         match crate::socket_path()
             .map_err(io::Error::other)
             .and_then(|path| {
@@ -309,6 +310,7 @@ pub fn run_headless(
             &reporter,
             &mut cor,
             format,
+            socket_host.as_ref(),
         );
     }
 
@@ -339,6 +341,7 @@ fn headless_reload(
     reporter: &Arc<HeadlessReporter>,
     cor: &mut ConfigOfRecord,
     format: LogFormat,
+    host: Option<&SocketHost>,
 ) {
     let build = build_reload(
         config_path,
@@ -347,13 +350,22 @@ fn headless_reload(
         Some(Arc::clone(reporter) as Arc<dyn Reporter>),
         format,
     );
+    // Narrate one outcome to stderr (the operator's log) and, when a client is
+    // attached, flash the same finished text in its footer (ADR-0060): the `afkd: `
+    // prefix is a stderr log convention, so the wire message drops it.
+    let narrate = |msg: String| {
+        eprintln!("afkd: {msg}");
+        if let Some(host) = host {
+            host.broadcast_reload(msg);
+        }
+    };
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
-        Err(err) => eprintln!("afkd: reload failed: {err} - previous config still active"),
+        Err(err) => narrate(format!(
+            "reload failed: {err} - previous config still active"
+        )),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good.
-        Ok(ReloadBuild::Refused(why)) => {
-            eprintln!("afkd: {why} - previous config still active")
-        }
+        Ok(ReloadBuild::Refused(why)) => narrate(format!("{why} - previous config still active")),
         Ok(ReloadBuild::Ready {
             config: new,
             services,
@@ -362,7 +374,7 @@ fn headless_reload(
             // (a comment, a reflow, or `every 1m` rewritten `every 60s` is not a change),
             // compared span-blind and duration-blind through the same `BuiltinSchema`.
             if behaves_the_same(&new, &cor.config, &BuiltinSchema) {
-                eprintln!("afkd: config reloaded - no changes");
+                narrate("config reloaded - no changes".to_string());
                 return;
             }
             let recipes: HashMap<String, SupervisedService> = services
@@ -427,7 +439,7 @@ fn headless_reload(
                 recipes,
                 orphan_defs: result.orphan_defs,
             };
-            eprintln!("afkd: config reloaded ({changes} change(s) applied)");
+            narrate(format!("config reloaded ({changes} change(s) applied)"));
         }
     }
 }
