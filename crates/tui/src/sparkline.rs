@@ -30,7 +30,10 @@
 //! column, older-left, real data newest-right). A **stopped/dead** service renders a blank
 //! idle cell (`U+2800`) but lights any non-zero busy sample at ≥ 1 dot (no longer dropping
 //! sub-threshold fires), and is not padded, so a short stopped lane stays short. The ramp
-//! styles ignore `alive` (dormant fallbacks, no baseline).
+//! styles ignore `alive` (dormant fallbacks, no baseline) but still honour the magnitude
+//! floor: any `ms > 0` sample renders ≥ the ramp's lowest non-zero glyph (`▂` / `-`), so
+//! only a genuinely idle `0 ms` sample renders the bottom/blank idle glyph. The floor is a
+//! style-independent magnitude rule keyed on `ms > 0` — see [`busy_level`].
 
 /// The glyph style a [`sparkline`] renders with — the degradation ladder (ADR-0036).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,12 +149,27 @@ fn level(ms: u32, levels: usize) -> usize {
     (pos as usize).min(top)
 }
 
+/// The magnitude floor (ADR-0036), keyed on `ms > 0`: any non-zero busy sample renders at
+/// **least** level `1` (the lowest non-zero glyph of its ramp), so a sub-threshold fire that
+/// [`level`] would round to `0` never reads as idle; only a genuinely idle `0 ms` sample maps
+/// to level `0`. Style-independent — the single place the floor lives, so every style (the
+/// ramps and the Braille stopped path) shares it and a future style cannot reintroduce the
+/// gap.
+fn busy_level(ms: u32, levels: usize) -> usize {
+    if ms > 0 {
+        level(ms, levels).max(1)
+    } else {
+        0
+    }
+}
+
 /// Render `samples` onto a one-per-cell glyph `ramp` by absolute scaling (the Block and
-/// ASCII styles).
+/// ASCII styles). Floored via [`busy_level`]: any `ms > 0` sample renders ≥ the ramp's
+/// second glyph, so the bottom glyph is idle-only.
 fn ramp_cells(samples: &[u32], ramp: &[char]) -> String {
     samples
         .iter()
-        .map(|&ms| ramp[level(ms, ramp.len())])
+        .map(|&ms| ramp[busy_level(ms, ramp.len())])
         .collect()
 }
 
@@ -169,13 +187,13 @@ fn braille_bits(height: usize, dots: &[u8; 4]) -> u8 {
 /// five-level magnitude scale above the floor is preserved).
 fn braille_height(sample: Option<u32>, alive: bool) -> usize {
     match (alive, sample) {
-        // Stopped: a pad/absent partner and an idle (`0 ms`) sample are blank; a busy
-        // (`> 0 ms`) sample is `level(ms, 5)` floored to ≥ 1 so a sub-125 ms fire never
-        // vanishes (the `.max(1)` lifts only the bottom non-zero band; higher magnitudes
-        // already map to ≥ 1 and keep their scale).
+        // Stopped: a pad/absent partner is blank; a sample is floored via `busy_level` so an
+        // idle (`0 ms`) sample is blank and any busy (`> 0 ms`) sample is `level(ms, 5)`
+        // floored to ≥ 1 (a sub-125 ms fire never vanishes; the floor lifts only the bottom
+        // non-zero band, higher magnitudes keep their scale) — the same magnitude floor the
+        // ramps use, shared through [`busy_level`].
         (false, None) => 0,
-        (false, Some(0)) => 0,
-        (false, Some(ms)) => level(ms, 5).max(1),
+        (false, Some(ms)) => busy_level(ms, 5),
         // Alive: a pad/absent partner and an idle sample render the baseline floor; a
         // non-zero busy sample is ≥ baseline+1, clamped to a full bar (busy resolution
         // narrows to three heights above the baseline — see ADR-0036).
@@ -717,22 +735,81 @@ mod tests {
         );
     }
 
+    // ---- the magnitude floor across every style (the card: ms > 0 ⇒ ≥ 1) ---------
+
+    #[test]
+    fn every_style_floors_a_nonzero_sample_above_idle() {
+        // The floor is a style-independent magnitude rule keyed on `ms > 0`. For
+        // every style, `0 ms` renders the idle glyph and `1 ms` renders strictly above
+        // it — the table-driven proof whose absence let the bug ship in the ramps.
+        // Braille is the stopped path (`alive = false`): idle `U+2800` blank, floor `U+2840`
+        // (one left dot). The missing test that let block/ascii ship without the floor.
+        for (style, idle, floor) in [
+            (SparkStyle::Block, "▁", "▂"),
+            (SparkStyle::Ascii, ".", "-"),
+            (SparkStyle::Braille, "\u{2800}", "\u{2840}"),
+        ] {
+            assert_eq!(
+                sparkline(&[0], style, 1, false),
+                idle,
+                "{style:?}: 0 ms renders the idle glyph"
+            );
+            let busy = sparkline(&[1], style, 1, false);
+            assert_eq!(busy, floor, "{style:?}: 1 ms floors to the second level");
+            assert_ne!(busy, idle, "{style:?}: 1 ms renders strictly above idle");
+        }
+    }
+
+    #[test]
+    fn block_window_floors_and_stays_monotonic() {
+        // A `[0, 1, 84, 500, 1000]` window on the Block ramp is monotonically
+        // non-decreasing in ramp index, `0 → ▁` (idle), `1 → ▂` (floor).
+        let chars: Vec<char> = sparkline(&[0, 1, 84, 500, CEILING], SparkStyle::Block, 5, false)
+            .chars()
+            .collect();
+        let idx = |c: char| BLOCK_RAMP.iter().position(|&r| r == c).unwrap();
+        let indices: Vec<usize> = chars.iter().map(|&c| idx(c)).collect();
+        assert!(
+            indices.windows(2).all(|w| w[0] <= w[1]),
+            "non-decreasing ramp indices: {indices:?}"
+        );
+        assert_eq!(chars[0], '▁', "0 ms is the idle glyph");
+        assert_eq!(chars[1], '▂', "1 ms floors to the second glyph");
+    }
+
+    #[test]
+    fn ascii_window_floors_and_stays_monotonic() {
+        // The same window on the ASCII ramp `.-+#`, `0 → .` (idle), `1 → -` (floor).
+        let chars: Vec<char> = sparkline(&[0, 1, 84, 500, CEILING], SparkStyle::Ascii, 5, false)
+            .chars()
+            .collect();
+        let idx = |c: char| ASCII_RAMP.iter().position(|&r| r == c).unwrap();
+        let indices: Vec<usize> = chars.iter().map(|&c| idx(c)).collect();
+        assert!(
+            indices.windows(2).all(|w| w[0] <= w[1]),
+            "non-decreasing ramp indices: {indices:?}"
+        );
+        assert_eq!(chars[0], '.', "0 ms is the idle glyph");
+        assert_eq!(chars[1], '-', "1 ms floors to the second glyph");
+    }
+
     // ---- updated existing tests (visible absolute-scaling change, ADR-0036) -------
 
     #[test]
-    fn a_near_idle_sample_reads_lowest_because_the_magnitude_is_low() {
-        // Re-anchored to absolute scaling: a single near-idle sample (42 ms ≪ ceiling) is
-        // the lowest glyph because its MAGNITUDE is low — not because "there is no spread".
-        assert_eq!(sparkline(&[42], SparkStyle::Block, 1, false), "▁");
-        assert_eq!(sparkline(&[42], SparkStyle::Ascii, 1, false), ".");
+    fn a_near_idle_busy_sample_floors_to_the_second_glyph() {
+        // Re-anchored to the magnitude floor: a single near-idle BUSY sample (42 ms ≪ ceiling,
+        // which `level` rounds to 0) floors to the ramp's second glyph — the bottom glyph
+        // (`▁` / `.`) is now idle-only, reserved for a genuinely `0 ms` sample.
+        assert_eq!(sparkline(&[42], SparkStyle::Block, 1, false), "▂");
+        assert_eq!(sparkline(&[42], SparkStyle::Ascii, 1, false), "-");
     }
 
     #[test]
     fn all_equal_low_is_a_flat_low_baseline() {
-        // Equal LOW samples still read as a flat low baseline — but now because the
-        // magnitude is low (absolute), not because the window is uniform. (A uniformly-busy
-        // window reads high instead — see `fully_busy_reads_high`.)
-        assert_eq!(sparkline(&[5, 5, 5], SparkStyle::Block, 3, false), "▁▁▁");
+        // Equal LOW busy samples read as a flat baseline at the FLOOR (`▂`), not the idle
+        // glyph — the magnitude floor lifts every non-zero sample off the bottom band. (A
+        // uniformly-busy window reads high instead — see `fully_busy_reads_high`.)
+        assert_eq!(sparkline(&[5, 5, 5], SparkStyle::Block, 3, false), "▂▂▂");
     }
 
     #[test]

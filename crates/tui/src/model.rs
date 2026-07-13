@@ -1726,8 +1726,13 @@ impl DashboardModel {
                     .busy_since
                     .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
             // The per-interval delta is the rise since the last sample; advance the baseline.
+            // The ring holds per-interval busy time in ms with a 1 ms floor on any non-zero
+            // delta: a real-but-sub-ms interval (an instant `run`, a native `is_file` guard)
+            // pushes `1` rather than truncating to `0` and vanishing before the renderer's own
+            // magnitude floor sees it — a genuinely idle interval (zero delta) still pushes `0`.
             let delta = now_elapsed.saturating_sub(card.busy_sampled);
-            card.ring.push(delta.as_millis() as u32);
+            let ms = delta.as_millis() as u32;
+            card.ring.push(if delta.is_zero() { 0 } else { ms.max(1) });
             card.busy_sampled = now_elapsed;
         }
     }
@@ -2808,6 +2813,77 @@ mod tests {
         assert_ne!(
             rendered, flat,
             "the short fire lifts the chart above baseline"
+        );
+    }
+
+    #[test]
+    fn printouts_short_fire_lights_the_block_cell() {
+        // The engine-measured 8 ms lands in the ring, and the Block render sits above the
+        // idle glyph `▁` (before the ramp floor it read the same glyph as idle — the bug).
+        let mut m = one("printouts");
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "printouts".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "printouts".into(),
+                elapsed: Duration::from_millis(8),
+            },
+            t, // start + complete in one window, as `[t]` force-fires a pgrep
+        );
+        m.sample_activity(t + Duration::from_secs(1));
+        assert_eq!(
+            card(&m, "printouts").ring.iter().last().copied(),
+            Some(8),
+            "the 8 ms fire lands in the bin"
+        );
+        assert_ne!(
+            crate::sparkline::sparkline(&[8], crate::sparkline::SparkStyle::Block, 1, false),
+            "▁",
+            "the 8 ms fire renders above the idle Block glyph"
+        );
+    }
+
+    #[test]
+    fn sub_millisecond_fire_still_registers() {
+        // A genuinely instant fire (500 µs, under the ring's 1 ms resolution) still
+        // registers — `sample_activity` floors a non-zero delta to 1 ms rather than truncating
+        // it to 0, and the Block render then floors that 1 above idle.
+        let mut m = one("instant");
+        let t = m.started;
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "instant".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "instant".into(),
+                elapsed: Duration::from_micros(500),
+            },
+            t,
+        );
+        m.sample_activity(t + Duration::from_secs(1));
+        let last = card(&m, "instant").ring.iter().last().copied();
+        assert_eq!(
+            last,
+            Some(1),
+            "a sub-ms fire floors to 1 on the ring, not 0"
+        );
+        assert_ne!(
+            crate::sparkline::sparkline(
+                &[last.unwrap()],
+                crate::sparkline::SparkStyle::Block,
+                1,
+                false
+            ),
+            "▁",
+            "the sub-ms fire renders above the idle Block glyph"
         );
     }
 
