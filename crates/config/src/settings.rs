@@ -455,7 +455,7 @@ impl SettingsTree {
 /// lowercase bare words, matching `parse_duration`'s strictness.
 ///
 /// [`Self::bool`]: SettingsTree::bool
-pub fn parse_bool(s: &str) -> Option<bool> {
+pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "yes" | "true" | "1" | "on" => Some(true),
         "no" | "false" | "0" | "off" => Some(false),
@@ -485,7 +485,7 @@ pub fn parse_bool(s: &str) -> Option<bool> {
 /// supplies it (so a bad override setting points at the call site), else the
 /// definition's line — exactly what load-time validation of the resulting
 /// effective variant wants to report (ADR-0007 §5.1).
-pub fn deep_merge(base: &SettingsTree, over: &SettingsTree) -> SettingsTree {
+pub(crate) fn deep_merge(base: &SettingsTree, over: &SettingsTree) -> SettingsTree {
     let mut entries: Vec<SettingsEntry> = Vec::with_capacity(base.entries.len());
     // Carry every base entry, merging in the override's entry of the same key.
     for base_entry in &base.entries {

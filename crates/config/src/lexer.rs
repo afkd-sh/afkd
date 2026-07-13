@@ -25,7 +25,7 @@
 
 /// A lexed token together with the 1-based source line it began on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Token {
+pub(crate) struct Token {
     /// What kind of token this is.
     pub kind: TokKind,
     /// 1-based line the token began on.
@@ -34,7 +34,7 @@ pub struct Token {
 
 /// The kinds of token the lexer produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokKind {
+pub(crate) enum TokKind {
     /// A bare word: identifier, kind name, duration, integer, or unquoted value.
     Word(String),
     /// A double-quoted string with escapes already resolved.
@@ -68,7 +68,7 @@ pub enum TokKind {
 /// The lexer itself never fails: malformed-but-tokenizable input is left for the
 /// parser to reject. An unterminated string or prompt simply consumes to end of
 /// input.
-pub fn lex(src: &str) -> Vec<Token> {
+pub(crate) fn lex(src: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = src.chars().collect();
     let mut i = 0;

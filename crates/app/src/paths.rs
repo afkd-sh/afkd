@@ -81,7 +81,7 @@ pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
 /// same structured [`DefaultConfigPathError::HomeUnset`]. These files are per-*home*,
 /// not per-config: only one afkd supervises a given home at a time (the run lock),
 /// so they never collide.
-pub fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
+pub(crate) fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
     let home = home_dir().ok_or(DefaultConfigPathError::HomeUnset)?;
     Ok(home.join(AFKD_HOME_SUBDIR))
 }

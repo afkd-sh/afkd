@@ -91,7 +91,7 @@ const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// (unlike [`ControlSender`]), so the host stays decoupled from the reload mechanism
 /// and closes over nothing but this. The headless daemon builds one over its
 /// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
-pub type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 
 /// A live connection over either transport: a local unix-domain stream or a TCP one. The
 /// one [`handle_connection`] serves both by owning a `ServerStream` rather than a concrete
@@ -183,7 +183,7 @@ enum AuthPolicy {
 /// … }` block (§5/§6): the parsed listen address and the required shared secret. Built by
 /// [`parse_tcp_endpoint`] in the wiring layer, so the config core stays address-blind.
 #[derive(Debug)]
-pub struct TcpEndpoint {
+pub(crate) struct TcpEndpoint {
     /// The address to bind the TCP listener on.
     pub listen: SocketAddr,
     /// The shared secret every TCP client's `Hello` must match (constant-time).
@@ -198,7 +198,10 @@ pub struct TcpEndpoint {
 /// Fail-closed: a `bind` with no `listen`, an unparseable one, or a missing/empty
 /// `password` returns `Err` — the caller warns and stays UDS-only, so an unauthenticated
 /// TCP endpoint is never exposed.
-pub fn parse_tcp_endpoint(bind: &BindSetting, config_path: &Path) -> Result<TcpEndpoint, String> {
+pub(crate) fn parse_tcp_endpoint(
+    bind: &BindSetting,
+    config_path: &Path,
+) -> Result<TcpEndpoint, String> {
     let settings = &bind.settings;
     // A key's source line, falling back to the `bind` block line when the key is absent
     // (`line_of` returns 0 for a missing key) so the stamp always points somewhere real.
@@ -300,7 +303,7 @@ type Shared = Arc<Mutex<Inner>>;
 /// The per-home control-socket host (ADR-0060 §4): the bound listener, its accept
 /// loop, and the shared client/state registry. Constructed only inside the run
 /// wiring, so the hermetic `validate`/`doctor` build never binds a socket.
-pub struct SocketHost {
+pub(crate) struct SocketHost {
     /// The client + state registry the accept handlers and the broadcaster share.
     shared: Shared,
     /// Flipped on drop to wind the accept loops down.
@@ -332,7 +335,7 @@ impl SocketHost {
     /// bind failure **degrades, never fails the run**: it prints a warning and stays
     /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
     /// endpoint is ever exposed, so degrading is fail-closed-safe.
-    pub fn start(
+    pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
         reload: ReloadTrigger,
@@ -435,7 +438,7 @@ impl SocketHost {
     /// client. This is the one `Reporter` the run wires to **both** `build_first` and
     /// the supervisor, so trigger-origin diagnostics and fire/lifecycle events alike
     /// reach clients.
-    pub fn reporter(&self, inner: Arc<dyn Reporter>) -> Arc<dyn Reporter> {
+    pub(crate) fn reporter(&self, inner: Arc<dyn Reporter>) -> Arc<dyn Reporter> {
         Arc::new(BroadcastReporter {
             inner,
             shared: Arc::clone(&self.shared),
@@ -450,7 +453,7 @@ impl SocketHost {
     /// client's card model — it only posts a transient flash. Best-effort: a
     /// full or gone client is pruned on a failed `try_send`, and a broadcast with
     /// zero clients attached is a no-op.
-    pub fn broadcast_reload(&self, message: String) {
+    pub(crate) fn broadcast_reload(&self, message: String) {
         let line = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::reloaded(message)))
@@ -471,7 +474,7 @@ impl SocketHost {
     /// the boot seed never saw. `orphaned`/`adopted` touch no snapshot state (orphan is
     /// a client-model flag with no `ServiceState` field). Best-effort fan-out, pruning a
     /// full or gone client on a failed `try_send`.
-    pub fn broadcast_reload_result(
+    pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
         added: Vec<ServiceState>,
@@ -508,7 +511,7 @@ impl SocketHost {
     /// by the headless daemon; the `OnceLock` ignores a second call. Never set by the
     /// interactive/`validate`/`doctor` paths, so their `build_service` stays a
     /// transparent pass-through (see [`tap_log_broadcast`]).
-    pub fn install_log_broadcast(&self) {
+    pub(crate) fn install_log_broadcast(&self) {
         let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
     }
 

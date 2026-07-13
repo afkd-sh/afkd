@@ -17,7 +17,7 @@ use lexopt::prelude::*;
 
 /// The resolved invocation, decided entirely from the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Route {
+pub(crate) enum Route {
     /// Print banner + tagline + usage; exit success.
     Help,
     /// Print the bare version string; exit success.
@@ -89,7 +89,7 @@ enum Command {
 }
 
 /// Parse the process arguments into a [`Route`].
-pub fn parse() -> Result<Route> {
+pub(crate) fn parse() -> Result<Route> {
     parse_from(lexopt::Parser::from_env())
 }
 

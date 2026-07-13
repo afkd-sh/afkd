@@ -51,7 +51,7 @@ fn stderr_stream() -> StandardStream {
 
 /// Print the polished help screen to stdout — the `-h`/`--help` path; the caller
 /// exits with success.
-pub fn help(version: &str) {
+pub(crate) fn help(version: &str) {
     let mut out = stdout_stream();
     let _ = write_usage(&mut out, version);
 }
@@ -180,14 +180,14 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
 }
 
 /// Refuse unrecognized input, naming the offending words; written to stderr.
-pub fn refusal(words: &[String]) {
+pub(crate) fn refusal(words: &[String]) {
     eprintln!("afkd: refusing unrecognized input: {}", words.join(" "));
 }
 
 /// The one-line stderr deprecation notice for the hidden `run` alias (ADR-0029).
 /// It is the *sole* intentional difference from a bare invocation — stdout and the
 /// exit code stay byte-for-byte identical — steering the operator to bare `afkd`.
-pub fn run_alias_deprecation() {
+pub(crate) fn run_alias_deprecation() {
     eprintln!("{}", run_alias_deprecation_notice());
 }
 
@@ -199,14 +199,14 @@ pub(crate) fn run_alias_deprecation_notice() -> &'static str {
 }
 
 /// The run-mode refusal when no runnable service is configured.
-pub fn no_service() {
+pub(crate) fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
 /// Print the `afkd unpack-skills` confirmation to stdout: how many bundled skills were
 /// unpacked and where (ADR-0062 amendment). The wording is split into
 /// [`unpack_skills_success_line`] so a unit test pins it without capturing stdout.
-pub fn unpack_skills_success(report: &UnpackReport) {
+pub(crate) fn unpack_skills_success(report: &UnpackReport) {
     println!("{}", unpack_skills_success_line(report));
 }
 
@@ -224,14 +224,14 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
 /// (non-empty tier / HOME-unset) or I/O fault, worded by the error's own `Display`
 /// (which names the offending path). Plain `afkd: <message>`, matching the
 /// unrecognized-input refusal idiom; the caller exits 1.
-pub fn unpack_skills_error(err: &UnpackSkillsError) {
+pub(crate) fn unpack_skills_error(err: &UnpackSkillsError) {
     eprintln!("afkd: {err}");
 }
 
 /// Print the `afkd status` report (ADR-0059): the header line to stdout, then one line
 /// per service. The whole report is composed in `afkd-app` (liveness + relative ages);
 /// the CLI only writes the lines, so a `status` piped to a file is plain.
-pub fn status_report(report: &StatusReport) {
+pub(crate) fn status_report(report: &StatusReport) {
     for line in &report.lines {
         println!("{line}");
     }
@@ -239,7 +239,7 @@ pub fn status_report(report: &StatusReport) {
 
 /// One descriptive line per configured service (name, trigger kind, working
 /// location), written to stdout on the headless run path before supervision starts.
-pub fn service_plan(services: &[ServiceDescription]) {
+pub(crate) fn service_plan(services: &[ServiceDescription]) {
     for svc in services {
         println!("{}", service_plan_line(svc));
     }
@@ -270,7 +270,7 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
 ///
 /// The glyphs and column alignment live **here** (the presentation layer); the *wording*
 /// is composed from the config core's own accessors, never re-phrased.
-pub fn validate_report(path: &str, report: &ValidationReport) {
+pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
     // Any error ⇒ the unified aligned card: the mixed error+warning findings to
     // **stderr** (the glyph coloured through a color-aware sink), the verdict to
     // **stdout** (the established "notices to stderr, verdict to stdout" split).
@@ -817,7 +817,7 @@ pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
 /// tool".
 /// `files` is the config closure the up-front `validate_report` gate read (see
 /// [`checked_files_lines`]); it is listed under the config verdict it belongs to.
-pub fn report(path: &str, report: &ReadinessReport, files: &[PathBuf]) {
+pub(crate) fn report(path: &str, report: &ReadinessReport, files: &[PathBuf]) {
     let _ = write_report(&mut stdout_stream(), path, report, files);
 }
 
@@ -949,7 +949,7 @@ fn finding_id(finding: &ProbeFinding) -> String {
 /// validate up front and render every load/construct fault through the aligned findings
 /// card ([`validate_report`] / [`config_fault`]). Should one somehow escape, it falls
 /// through to `unexpected_error`.
-pub fn error(err: &anyhow::Error) {
+pub(crate) fn error(err: &anyhow::Error) {
     if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
         // The app's "$HOME unset ⇒ no default config path" fault (ADR-0020 §7) is a
         // distinct, app-owned type — `$HOME`/home-path resolution is not a config-core
@@ -994,7 +994,7 @@ fn config_message(err: &dyn std::fmt::Display) {
 /// desync the parser's cascade guard swallows), keeping the two paths on one card and
 /// off the `unexpected_error` path. The fault's `file` is the config the run tried to
 /// load (its own path), so the row carries no `(included by …)` trail.
-pub fn config_fault(path: &Path, err: ConfigError) {
+pub(crate) fn config_fault(path: &Path, err: ConfigError) {
     let finding = Finding {
         file: path.to_path_buf(),
         error: err,
