@@ -13,7 +13,7 @@
 
 use std::time::Instant;
 
-use crate::model::{Badge, DashboardModel, Filter, RunState};
+use crate::model::{Badge, DashboardModel, Filter, RunState, VisibleRow};
 use crate::sparkline::{sparkline, SparkStyle};
 
 #[cfg(test)]
@@ -57,6 +57,14 @@ pub(crate) const COLUMN_ORDER: [Column; 8] = [
     Column::Activity,
     Column::Elapsed,
 ];
+
+/// The tree connector prefixing a **non-last** visible group member's name (`├─ `,
+/// ADR-0066) — three display cells, part of the measured Service cell.
+pub(crate) const TREE_CONNECTOR_MID: &str = "├─ ";
+
+/// The tree connector prefixing the **last** visible group member's name (`└─ `,
+/// ADR-0066) — three display cells, part of the measured Service cell.
+pub(crate) const TREE_CONNECTOR_LAST: &str = "└─ ";
 
 impl Column {
     /// The header label for this column. The shell aligns the body cells under these.
@@ -117,12 +125,34 @@ pub struct Row {
     /// service, empty when not busy. It is honestly *elapsed*, not next-fire timing — the
     /// seam is clock-free (the front-end owns the clock).
     pub elapsed: String,
-    /// The badge this row carries, for the shell's styling.
-    pub badge: Badge,
-    /// Whether the service was removed from the config but is still running (ADR-0028):
-    /// the shell renders a trailing `!` sigil on the name. A flag, not a badge — the
-    /// orphan keeps its running badge.
-    pub orphan: bool,
+    /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
+    /// flag for the shell's styling; a group header carries only its collapse state. A
+    /// group row leaves every string cell above empty except [`index`](Self::index) (the
+    /// chevron), [`service`](Self::service) (icon + name), and [`trigger`](Self::trigger)
+    /// (the member count).
+    pub kind: RowKind,
+}
+
+/// Which kind of tree row a [`Row`] is (ADR-0066), holding the per-kind data the shell
+/// styles from. A [`Service`](RowKind::Service) row keeps the [`Badge`] (the single
+/// source for its `state` cell) and the ADR-0028 orphan flag; a [`Group`](RowKind::Group)
+/// header carries only its collapse state (its `state` cell is empty and its whole line
+/// takes the neutral row style, no badge tint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    /// A service row: its state badge and whether it is an orphan (removed from config but
+    /// still running — the shell renders a trailing `!` sigil on the name).
+    Service {
+        /// The badge this row carries, for the shell's styling.
+        badge: Badge,
+        /// Whether the service was removed from the config but is still running (ADR-0028).
+        orphan: bool,
+    },
+    /// A group header row: whether the group is collapsed (its members hidden).
+    Group {
+        /// Whether the group is collapsed.
+        collapsed: bool,
+    },
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -217,55 +247,92 @@ pub fn list_view(
         ),
     };
 
-    // Rows reflect only the VISIBLE (filtered) services, renumbered 1..N over the
-    // matches (ADR-0025 filter). Selection indexes over this same set.
+    // Rows reflect the VISIBLE (filtered) tree (ADR-0066): one header per group, then its
+    // member services indented beneath (unless collapsed). The `#` cell numbers **services**
+    // globally 1..N (group rows have no number — a chevron sits there instead). Selection
+    // indexes over this same flattened sequence.
+    let mut service_no = 0usize;
     let rows: Vec<Row> = model
-        .visible_cards()
-        .enumerate()
-        .map(|(i, card)| {
-            let runs = card.fires.to_string();
-            // The Errors cell is the bare failure count: a healthy service reads a calm
-            // `0`, never a scary secondary number. afkd's own swallowed trigger diagnostics
-            // (the `errors` tally) are deliberately kept out of the list row and surfaced
-            // only in the info view's `Diagnostics (swallowed)` row, so a background poll
-            // hiccup never makes an idle service look broken (ADR-0030 §B). The shell styles
-            // this cell red when `fail > 0`, dim otherwise.
-            let fails = card.fail.to_string();
-            // The ring is `VecDeque`-backed (it can wrap), so collect its small window
-            // (≤ the card's ring capacity) into a contiguous `Vec` for the sparkline.
-            let magnitudes: Vec<u32> = card.ring.iter().copied().collect();
-            // Render each card by its REAL badge, including during a drain (ADR-0026 quit
-            // frame): the engine emits `service_stopping` at the `Running → Stopping`
-            // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
-            // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
-            // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
-            // remap — the model already carries the truthful drain state, and abort is a
-            // badge no-op by construction. `elapsed_cell` keys off `in_flight_since`, so a
-            // still-draining busy card keeps its elapsed time and a settled card shows an
-            // empty elapsed cell.
-            let badge = card.badge;
-            // Gate the sparkline baseline on the badge (ADR-0036): an alive lane renders a
-            // baseline low line and fills the column; a stopped/dead lane may go blank. A
-            // genuinely-`Stopping` card is still alive (`Badge::Stopping.is_alive()`), so a
-            // draining card keeps its baseline; a settled `Stopped` card goes blank.
-            let alive = badge.is_alive();
-            let activity = sparkline(&magnitudes, style, activity_width, alive);
-            let elapsed = elapsed_cell(card, now);
-            Row {
-                index: (i + 1).to_string(),
-                service: card.name.clone(),
-                trigger: card.trigger_label.clone(),
-                runs,
-                fails,
-                fail_count: card.fail,
-                activity,
-                elapsed,
-                badge,
-                // The ADR-0028 orphan flag rides the row so the shell can render the
-                // trailing `!` name sigil. Suppressed while quitting (the rows show per-card
-                // `stopping`/`stopped` drain progress then — a transient drain frame, not a
-                // config-state surface).
-                orphan: !model.is_quitting() && card.orphan,
+        .visible_rows()
+        .into_iter()
+        .map(|row| match row {
+            VisibleRow::Group {
+                name,
+                members,
+                collapsed,
+            } => {
+                // A group header shows only chevron + icon + name + member count; every
+                // other cell is empty (the aggregates are a later ADR-0066 slice).
+                let chevron = if collapsed { "▸" } else { "▾" };
+                let svc_word = if members == 1 { "service" } else { "services" };
+                Row {
+                    index: chevron.to_string(),
+                    service: format!("{} {}", group_icon(name), group_display_name(name)),
+                    trigger: format!("{members} {svc_word}"),
+                    runs: String::new(),
+                    fails: String::new(),
+                    fail_count: 0,
+                    activity: String::new(),
+                    elapsed: String::new(),
+                    kind: RowKind::Group { collapsed },
+                }
+            }
+            VisibleRow::Service { card, last } => {
+                service_no += 1;
+                let runs = card.fires.to_string();
+                // The Errors cell is the bare failure count: a healthy service reads a calm
+                // `0`, never a scary secondary number. afkd's own swallowed trigger
+                // diagnostics (the `errors` tally) are deliberately kept out of the list row
+                // and surfaced only in the info view's `Diagnostics (swallowed)` row, so a
+                // background poll hiccup never makes an idle service look broken (ADR-0030 §B).
+                // The shell styles this cell red when `fail > 0`, dim otherwise.
+                let fails = card.fail.to_string();
+                // The ring is `VecDeque`-backed (it can wrap), so collect its small window
+                // (≤ the card's ring capacity) into a contiguous `Vec` for the sparkline.
+                let magnitudes: Vec<u32> = card.ring.iter().copied().collect();
+                // Render each card by its REAL badge, including during a drain (ADR-0026 quit
+                // frame): the engine emits `service_stopping` at the `Running → Stopping`
+                // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
+                // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
+                // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
+                // remap — the model already carries the truthful drain state, and abort is a
+                // badge no-op by construction. `elapsed_cell` keys off `in_flight_since`, so a
+                // still-draining busy card keeps its elapsed time and a settled card shows an
+                // empty elapsed cell.
+                let badge = card.badge;
+                // Gate the sparkline baseline on the badge (ADR-0036): an alive lane renders a
+                // baseline low line and fills the column; a stopped/dead lane may go blank. A
+                // genuinely-`Stopping` card is still alive (`Badge::Stopping.is_alive()`), so a
+                // draining card keeps its baseline; a settled `Stopped` card goes blank.
+                let alive = badge.is_alive();
+                let activity = sparkline(&magnitudes, style, activity_width, alive);
+                let elapsed = elapsed_cell(card, now);
+                // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
+                // visible member of the group, `├─ ` otherwise. It is part of the measured
+                // Service cell (`service_col_width`), so it never clips.
+                let connector = if last {
+                    TREE_CONNECTOR_LAST
+                } else {
+                    TREE_CONNECTOR_MID
+                };
+                Row {
+                    index: (service_no).to_string(),
+                    service: format!("{connector}{}", card.name),
+                    trigger: card.trigger_label.clone(),
+                    runs,
+                    fails,
+                    fail_count: card.fail,
+                    activity,
+                    elapsed,
+                    // The ADR-0028 orphan flag rides the row so the shell can render the
+                    // trailing `!` name sigil. Suppressed while quitting (the rows show
+                    // per-card `stopping`/`stopped` drain progress then — a transient drain
+                    // frame, not a config-state surface).
+                    kind: RowKind::Service {
+                        badge,
+                        orphan: !model.is_quitting() && card.orphan,
+                    },
+                }
             }
         })
         .collect();
@@ -300,6 +367,34 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.in_flight_since {
         Some(since) => format_elapsed(now.saturating_duration_since(since)),
         None => String::new(),
+    }
+}
+
+/// The icon for a group header (ADR-0066): 📁 for a **file-derived** group, 📦 for a
+/// **custom** one. The client cannot see the config layer's resolution, so it infers:
+/// the config layer defaults an otherwise-ungrouped service's `group` to the basename of
+/// its defining file, so a name ending in `.conf` is file-derived — this is the sole
+/// reason the `.conf` suffix is kept on the default group name, rather than stripped. The
+/// synthetic `(ungrouped)` bucket (the empty key) reads 📦. Both emoji have
+/// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so
+/// `service_col_width` measures the icon with `unicode-width` and gets a stable width.
+/// Shared with the shell so the inference lives in one place.
+pub(crate) fn group_icon(name: &str) -> &'static str {
+    if name.ends_with(".conf") {
+        "📁"
+    } else {
+        "📦"
+    }
+}
+
+/// The display name for a group header: the synthetic empty-key bucket renders
+/// `(ungrouped)`, every real group renders its own name. Shared with the shell so the two
+/// surfaces measure and draw the same string.
+pub(crate) fn group_display_name(name: &str) -> &str {
+    if name.is_empty() {
+        "(ungrouped)"
+    } else {
+        name
     }
 }
 
@@ -406,22 +501,47 @@ fn footer(
         _ => String::new(),
     };
     match selected.and_then(|i| rows.get(i)) {
-        Some(row) => {
+        // A group header is selected: no operator/log/info keys apply (they are inert on a
+        // group), so its footer names the group, its member count, and only the keys that
+        // do work there — the collapse toggle (verb reflecting the current state) plus the
+        // globals. The `service`/`trigger` cells are reused (icon+name, member count); the
+        // 3-space gap before the hints mirrors the drain footer so the legend scanner keeps
+        // the prose dim (ADR-0066).
+        Some(
+            row @ Row {
+                kind: RowKind::Group { collapsed },
+                ..
+            },
+        ) => {
+            let verb = if *collapsed { "expand" } else { "collapse" };
+            let footer = format!(
+                "{} {} · {}   [enter] {verb}  [ctrl-r] reload  [/] find  [?] help  [q] quit{affordance}",
+                row.index, row.service, row.trigger,
+            );
+            (footer, true)
+        }
+        Some(
+            row @ Row {
+                kind: RowKind::Service { badge, orphan },
+                ..
+            },
+        ) => {
+            let (badge, orphan) = (*badge, *orphan);
             // The whole hint sequence is one joined vec so spacing stays correct by
             // construction for 0/1/2 live control keys: an empty `control_hints`
             // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
             // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
-            let mut hints = control_hints(row.badge);
+            let mut hints = control_hints(badge);
             // Any idle service advertises its force-fire key (`t`), state-gated exactly
             // like `[s]`/`[x]`: only when a fire is live (`can_fire`, i.e. Idle), matching
             // the `fire_selected` dispatch so the key is never inert when shown.
-            if row.badge.can_fire() {
+            if badge.can_fire() {
                 hints.push("[t] trigger");
             }
             // Omit `[r] restart` while the card is mid-transition (Starting/Stopping), so
             // the advertised hint matches the now-inert restart routing — mirrors how
             // `control_hints` omits `[s]`/`[x]`. A settled orphan still shows it (drop).
-            if !matches!(row.badge, Badge::Starting | Badge::Stopping) {
+            if !matches!(badge, Badge::Starting | Badge::Stopping) {
                 hints.push("[r] restart");
             }
             hints.extend([
@@ -432,18 +552,24 @@ fn footer(
                 "[?] help",
                 "[q] quit",
             ]);
-            // Spell the config-state out for the selected service (the row's compact `!`
-            // sigil has no room for a word). Lowercase tag.
-            let name = if row.orphan {
-                format!("{} (orphan)", row.service)
+            // The footer names the bare service, not its tree-connector-prefixed cell —
+            // strip the `├─ `/`└─ ` the Service cell carries. Spell the config-state out
+            // (the row's compact `!` sigil has no room for a word). Lowercase tag.
+            let bare = row
+                .service
+                .strip_prefix(TREE_CONNECTOR_MID)
+                .or_else(|| row.service.strip_prefix(TREE_CONNECTOR_LAST))
+                .unwrap_or(&row.service);
+            let name = if orphan {
+                format!("{bare} (orphan)")
             } else {
-                row.service.clone()
+                bare.to_string()
             };
             let footer = format!(
                 "▸ #{} {} · {} · {}{affordance}",
                 row.index,
                 name,
-                row.badge.label(),
+                badge.label(),
                 hints.join("  "),
             );
             (footer, true)
@@ -534,6 +660,37 @@ mod tests {
         // The tests assert column offsets/names and cell content, not glyphs, so they use
         // the default style and a representative Activity width.
         list_view(m, now, DEFAULT_SPARK_STYLE, 16)
+    }
+
+    /// The **service** rows of a view, in order — skipping the group header(s) the tree
+    /// always leads with (ADR-0066). Bare empty-group seeds all bucket into one leading
+    /// `(ungrouped)` header, so content assertions read `service_rows(&v)[i]` rather than
+    /// `v.rows[i]` (which would land on the header). Absolute-position assertions that pin
+    /// the `#` cell or the header itself stay on `v.rows`.
+    fn service_rows(v: &ListView) -> Vec<&Row> {
+        v.rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Service { .. }))
+            .collect()
+    }
+
+    /// The badge of a service row (panics on a group header — a test that reads a badge is
+    /// asserting over a service).
+    #[track_caller]
+    fn badge_of(row: &Row) -> Badge {
+        match row.kind {
+            RowKind::Service { badge, .. } => badge,
+            RowKind::Group { .. } => panic!("group header row has no badge"),
+        }
+    }
+
+    /// Whether a service row carries the orphan flag (panics on a group header).
+    #[track_caller]
+    fn orphan_of(row: &Row) -> bool {
+        match row.kind {
+            RowKind::Service { orphan, .. } => orphan,
+            RowKind::Group { .. } => panic!("group header row has no orphan flag"),
+        }
     }
 
     #[test]
@@ -644,13 +801,123 @@ mod tests {
     fn one_row_per_service_with_each_field_and_one_based_index() {
         let m = model();
         let v = view(&m, m.started);
-        assert_eq!(v.rows.len(), 2);
-        assert_eq!(v.rows[0].index, "1");
-        assert_eq!(v.rows[0].service, "deploy_stage");
-        assert_eq!(v.rows[0].trigger, "manual");
-        assert_eq!(v.rows[1].index, "2");
-        assert_eq!(v.rows[1].service, "nightly_docs");
-        assert_eq!(v.rows[1].trigger, "interval·1h");
+        // Two empty-group services bucket under one leading `(ungrouped)` header, so three
+        // rows: the header then the two `#`-numbered, connector-indented services.
+        assert_eq!(v.rows.len(), 3);
+        let sr = service_rows(&v);
+        assert_eq!(sr[0].index, "1");
+        assert_eq!(sr[0].service, "├─ deploy_stage");
+        assert_eq!(sr[0].trigger, "manual");
+        assert_eq!(sr[1].index, "2");
+        assert_eq!(sr[1].service, "└─ nightly_docs");
+        assert_eq!(sr[1].trigger, "interval·1h");
+    }
+
+    /// A three-service, two-group model (`s1`/`s2` in `web.conf`, `s3` in `workers.conf`),
+    /// seeded out of group order so first-member ordering is exercised (ADR-0066).
+    fn grouped() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("s1", "manual", false),
+                CardModel::seed("s3", "manual", false),
+                CardModel::seed("s2", "manual", false),
+            ],
+        );
+        m.cards[0].group = "web.conf".to_string();
+        m.cards[1].group = "workers.conf".to_string();
+        m.cards[2].group = "web.conf".to_string();
+        m
+    }
+
+    #[test]
+    fn group_rows_carry_chevron_icon_name_and_member_count() {
+        // Two file-derived groups in first-member order, each with a chevron in the `#`
+        // cell, `icon name` in the Service cell, and a pluralized member count in Trigger;
+        // the members render `├─`/`└─` connectors and keep the global `#` numbering.
+        let m = grouped();
+        let v = view(&m, m.started);
+        assert_eq!(v.rows.len(), 5);
+
+        // web.conf header + its two members.
+        assert_eq!(v.rows[0].index, "▾");
+        assert_eq!(v.rows[0].service, "📁 web.conf");
+        assert_eq!(v.rows[0].trigger, "2 services");
+        assert!(matches!(
+            v.rows[0].kind,
+            RowKind::Group { collapsed: false }
+        ));
+        assert_eq!(v.rows[1].index, "1");
+        assert_eq!(v.rows[1].service, "├─ s1");
+        assert_eq!(v.rows[2].index, "2");
+        assert_eq!(v.rows[2].service, "└─ s2");
+
+        // workers.conf header + its lone member (singular "service").
+        assert_eq!(v.rows[3].index, "▾");
+        assert_eq!(v.rows[3].service, "📁 workers.conf");
+        assert_eq!(v.rows[3].trigger, "1 service");
+        assert_eq!(v.rows[4].index, "3");
+        assert_eq!(v.rows[4].service, "└─ s3");
+    }
+
+    #[test]
+    fn group_icon_is_folder_for_conf_and_package_otherwise() {
+        // A file-derived group (`.conf` suffix) renders 📁; a custom group renders 📦;
+        // the synthetic empty bucket renders `📦 (ungrouped)`.
+        let mut m = grouped();
+        m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
+        m.cards.push(CardModel::seed("loose", "manual", false)); // empty group
+        let v = view(&m, m.started);
+        let group_cells: Vec<&str> = v
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Group { .. }))
+            .map(|r| r.service.as_str())
+            .collect();
+        assert_eq!(group_cells, ["📁 web.conf", "📦 selfdev", "📦 (ungrouped)"]);
+    }
+
+    #[test]
+    fn a_collapsed_group_hides_its_members_and_flips_the_chevron() {
+        // The chevron reads `▸` when collapsed and the member rows are gone from the view.
+        let mut m = grouped();
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let v = view(&m, m.started);
+        assert_eq!(v.rows[0].index, "▸");
+        assert!(matches!(v.rows[0].kind, RowKind::Group { collapsed: true }));
+        assert!(
+            !v.rows.iter().any(|r| r.service.ends_with("s1")),
+            "collapsed members are gone",
+        );
+    }
+
+    #[test]
+    fn group_selected_footer_offers_the_collapse_toggle_and_globals_only() {
+        // Decision-7: with a group row selected the footer names the group, its member
+        // count, and only the keys that work there — the collapse toggle (verb reflecting
+        // state) plus the globals. No operator/log/info keys (inert on a group).
+        let mut m = grouped();
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        let v = view(&m, m.started);
+        assert!(v.footer_is_legend);
+        assert!(v.footer.contains("📁 web.conf"), "got {:?}", v.footer);
+        assert!(v.footer.contains("2 services"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[enter] collapse"), "got {:?}", v.footer);
+        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
+        // Inert keys are absent.
+        for absent in ["[l] log", "[i] info", "[s] start", "[r] restart"] {
+            assert!(
+                !v.footer.contains(absent),
+                "{absent} leaked: {:?}",
+                v.footer
+            );
+        }
+        // Collapsing flips the verb to "expand".
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("[enter] expand"), "got {:?}", v.footer);
     }
 
     #[test]
@@ -678,8 +945,13 @@ mod tests {
             .collect();
         let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         let v = view(&m, m.started);
-        assert_eq!(v.rows.len(), 40);
-        assert_eq!(v.rows[39].index, "40");
+        // 40 services all bucket into one leading `(ungrouped)` header, so 41 rows total and
+        // the 40th service (`#40`) is the last row.
+        assert_eq!(v.rows.len(), 41);
+        assert_eq!(v.rows[40].index, "40");
+        let sr = service_rows(&v);
+        assert_eq!(sr.len(), 40);
+        assert_eq!(sr[39].index, "40");
     }
 
     #[test]
@@ -687,9 +959,10 @@ mod tests {
         let m = model();
         let v = view(&m, m.started);
         // A freshly seeded card is `starting` (arming) until `service_armed` lands it idle.
-        assert_eq!(v.rows[0].badge, Badge::Starting);
-        assert_eq!(v.rows[0].badge.label(), "Starting");
-        assert_eq!(v.rows[0].badge.glyph(), '◌');
+        let sr = service_rows(&v);
+        assert_eq!(badge_of(sr[0]), Badge::Starting);
+        assert_eq!(badge_of(sr[0]).label(), "Starting");
+        assert_eq!(badge_of(sr[0]).glyph(), '◌');
     }
 
     #[test]
@@ -800,14 +1073,15 @@ mod tests {
             t,
         );
         let v = view(&m, t);
-        assert_eq!(v.rows[0].runs, "2");
-        assert_eq!(v.rows[0].fails, "1");
-        assert_eq!(v.rows[0].fail_count, 1);
+        let sr = service_rows(&v);
+        assert_eq!(sr[0].runs, "2");
+        assert_eq!(sr[0].fails, "1");
+        assert_eq!(sr[0].fail_count, 1);
         // A transient fire fault does NOT change service state: the service stays armed
         // and returns to `idle`; only the fail count records the fault.
-        assert_eq!(v.rows[0].badge, Badge::Idle);
-        assert_eq!(v.rows[0].badge.label(), "Idle");
-        assert_eq!(v.rows[0].badge.glyph(), '●');
+        assert_eq!(badge_of(sr[0]), Badge::Idle);
+        assert_eq!(badge_of(sr[0]).label(), "Idle");
+        assert_eq!(badge_of(sr[0]).glyph(), '●');
     }
 
     #[test]
@@ -815,7 +1089,7 @@ mod tests {
         let mut m = model();
         let t = m.started;
         // A healthy card with no failures → a calm bare `0`.
-        assert_eq!(view(&m, t).rows[0].fails, "0");
+        assert_eq!(service_rows(&view(&m, t))[0].fails, "0");
         // A swallowed trigger diagnostic bumps the internal `errors` tally but does NOT
         // surface in the list row: the Errors cell stays the bare `fail` count, so a
         // healthy service that merely had a background poll hiccup never reads as broken
@@ -828,20 +1102,18 @@ mod tests {
             t,
         );
         let v = view(&m, t);
-        assert_eq!(
-            v.rows[0].fails, "0",
-            "the cell is still the bare fail count"
-        );
-        assert_eq!(v.rows[0].fail_count, 0);
+        let sr = service_rows(&v);
+        assert_eq!(sr[0].fails, "0", "the cell is still the bare fail count");
+        assert_eq!(sr[0].fail_count, 0);
         // No `· err M` dual number is ever emitted, for any count.
         assert!(
-            !v.rows[0].fails.contains("· err") && !v.rows[0].fails.contains("err "),
+            !sr[0].fails.contains("· err") && !sr[0].fails.contains("err "),
             "no diagnostic suffix in the list row: {:?}",
-            v.rows[0].fails
+            sr[0].fails
         );
         // A swallowed diagnostic is transient: it does NOT change service state (the card
         // keeps its prior badge).
-        assert_eq!(v.rows[0].badge, Badge::Starting);
+        assert_eq!(badge_of(sr[0]), Badge::Starting);
     }
 
     #[test]
@@ -856,11 +1128,12 @@ mod tests {
         );
         // 134s into the current fire → "2m 14s" elapsed (word-form, two largest units).
         let v = view(&m, t + Duration::from_secs(134));
-        assert_eq!(v.rows[0].badge, Badge::Busy);
-        assert_eq!(v.rows[0].badge.label(), "Busy");
-        assert_eq!(v.rows[0].elapsed, "2m 14s");
+        let sr = service_rows(&v);
+        assert_eq!(badge_of(sr[0]), Badge::Busy);
+        assert_eq!(badge_of(sr[0]).label(), "Busy");
+        assert_eq!(sr[0].elapsed, "2m 14s");
         // The idle service shows an empty elapsed cell (no in-flight clock).
-        assert_eq!(v.rows[1].elapsed, "");
+        assert_eq!(sr[1].elapsed, "");
     }
 
     #[test]
@@ -911,9 +1184,10 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(!v.rows[0].orphan, "the running service is not orphan");
+        let sr = service_rows(&v);
+        assert!(!orphan_of(sr[0]), "the running service is not orphan");
         assert!(
-            v.rows[1].orphan,
+            orphan_of(sr[1]),
             "the removed-but-running service is orphan"
         );
     }
@@ -932,7 +1206,7 @@ mod tests {
         m.begin_quitting();
         let v = view(&m, m.started);
         assert!(
-            v.rows.iter().all(|r| !r.orphan),
+            service_rows(&v).iter().all(|r| !orphan_of(r)),
             "the tag is suppressed while quitting"
         );
     }
@@ -946,18 +1220,25 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         let v = view(&m, m.started);
-        assert_eq!(v.rows.len(), 1);
-        assert_eq!(v.rows[0].index, "1");
-        assert_eq!(v.rows[0].service, "nightly_docs");
-        assert_eq!(v.selected, Some(0));
+        // The one match sits under the `(ungrouped)` header: header + one service row, the
+        // service renumbered `#1`.
+        assert_eq!(v.rows.len(), 2);
+        let sr = service_rows(&v);
+        assert_eq!(sr.len(), 1);
+        assert_eq!(sr[0].index, "1");
+        assert_eq!(sr[0].service, "└─ nightly_docs");
+        // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
+        // remaining service row (row 1, under the header).
+        assert_eq!(v.selected, Some(1));
     }
 
     #[test]
     fn the_selected_index_is_carried_and_clamped() {
+        // Boot selects the first service (row 1); one down lands on row 2.
         let mut m = model();
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
-        assert_eq!(v.selected, Some(1));
+        assert_eq!(v.selected, Some(2));
     }
 
     #[test]
@@ -1461,10 +1742,14 @@ mod tests {
         let now = m.started + Duration::from_secs(134);
         let v = view(&m, now);
 
-        // The still-draining busy card: `stopping`, with its elapsed time intact.
-        let busy = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
+        // The still-draining busy card: `stopping`, with its elapsed time intact. Rows carry
+        // the tree connector on the name, so match on the suffix.
+        let busy = service_rows(&v)
+            .into_iter()
+            .find(|r| r.service.ends_with("deploy_stage"))
+            .unwrap();
         assert_eq!(
-            busy.badge,
+            badge_of(busy),
             Badge::Stopping,
             "a still-draining card is stopping"
         );
@@ -1475,13 +1760,20 @@ mod tests {
         // The sparkline baseline reads the REAL badge (remap removed): a genuinely-
         // `Stopping` card is still alive, so its lane keeps its baseline during the drain.
         assert!(
-            busy.badge.is_alive(),
+            badge_of(busy).is_alive(),
             "a draining Stopping card keeps a live sparkline lane"
         );
 
         // The settled idle card: `stopped`, with an empty elapsed cell (nothing in flight).
-        let settled = v.rows.iter().find(|r| r.service == "nightly_docs").unwrap();
-        assert_eq!(settled.badge, Badge::Stopped, "a settled card is stopped");
+        let settled = service_rows(&v)
+            .into_iter()
+            .find(|r| r.service.ends_with("nightly_docs"))
+            .unwrap();
+        assert_eq!(
+            badge_of(settled),
+            Badge::Stopped,
+            "a settled card is stopped"
+        );
         assert_eq!(settled.elapsed, "", "a settled card shows no elapsed");
 
         // The header still announces quitting + the one in-flight service. The run-state
@@ -1595,10 +1887,13 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        let row = v.rows.iter().find(|r| r.service == "deploy_stage").unwrap();
-        assert_eq!(row.badge, Badge::Stopping);
-        assert_eq!(row.badge.label(), "Stopping");
-        assert_eq!(row.badge.glyph(), '◐');
+        let row = service_rows(&v)
+            .into_iter()
+            .find(|r| r.service.ends_with("deploy_stage"))
+            .unwrap();
+        assert_eq!(badge_of(row), Badge::Stopping);
+        assert_eq!(badge_of(row).label(), "Stopping");
+        assert_eq!(badge_of(row).glyph(), '◐');
         // The row renders the card's REAL badge (no remap): the stored badge is `Stopping`.
         let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
         assert_eq!(card.badge, Badge::Stopping);
@@ -1655,27 +1950,27 @@ mod tests {
         );
         let v = view(&m, m.started);
 
-        for row in &v.rows {
-            if row.service == "weekly_report" {
-                assert_eq!(row.badge, Badge::Stopped, "the settled card is stopped");
-                assert_eq!(row.badge.glyph(), '○');
+        for row in service_rows(&v) {
+            if row.service.ends_with("weekly_report") {
+                assert_eq!(badge_of(row), Badge::Stopped, "the settled card is stopped");
+                assert_eq!(badge_of(row).glyph(), '○');
             } else {
                 assert_eq!(
-                    row.badge,
+                    badge_of(row),
                     Badge::Stopping,
                     "the unsettled {} card is stopping",
                     row.service
                 );
-                assert_eq!(row.badge.glyph(), '◐');
+                assert_eq!(badge_of(row).glyph(), '◐');
             }
             // No row ever renders the superseded stopping/stopped glyphs.
             assert_ne!(
-                row.badge.glyph(),
+                badge_of(row).glyph(),
                 '◓',
                 "no card renders the old stopping glyph"
             );
             assert_ne!(
-                row.badge.glyph(),
+                badge_of(row).glyph(),
                 '◒',
                 "no card renders the old stopped glyph"
             );
@@ -1823,8 +2118,9 @@ mod tests {
         // AC-B1: the drain frame draws no selection — `selected` is `None` even on a
         // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
         let mut m = model();
-        // Sanity: the same model shows a selection while not quitting.
-        assert_eq!(view(&m, m.started).selected, Some(0));
+        // Sanity: the same model shows a selection while not quitting (the boot selection is
+        // the first service row, row 1, under the `(ungrouped)` header).
+        assert_eq!(view(&m, m.started).selected, Some(1));
         m.begin_quitting();
         assert_eq!(view(&m, m.started).selected, None);
     }
@@ -1842,14 +2138,14 @@ mod tests {
         m.abort_quitting();
         assert_eq!(
             view(&m, m.started).selected,
-            Some(0),
+            Some(1),
             "the cursor is drawn again after abort",
         );
         // Navigation moves the selection again (suppressed during the drain).
         m.apply_intent(crate::model::UiIntent::SelectDown);
         assert_eq!(
             view(&m, m.started).selected,
-            Some(1),
+            Some(2),
             "selection moves again"
         );
     }

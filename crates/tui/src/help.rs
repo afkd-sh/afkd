@@ -23,6 +23,7 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[↑/k  ↓/j]  move selection",
             "[g/G]       first / last",
             "[1–9]       jump to row",
+            "[enter/spc] collapse/expand group",
             "[s]         start service",
             "[x]         stop service",
             "[t]         trigger an idle service",
@@ -68,8 +69,20 @@ mod tests {
 
         let list = joined(&ViewMode::List);
         for needle in [
-            "start", "stop", "trigger", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "!",
+            "start",
+            "stop",
+            "trigger",
+            "restart",
+            "g/G",
+            "ctrl-r",
+            "esc",
+            "log",
+            "info",
+            "?",
+            "!",
             "orphan",
+            // ADR-0066: the list legend documents the collapse/expand key it now binds.
+            "collapse/expand group",
         ] {
             assert!(
                 list.contains(needle),

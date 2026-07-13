@@ -5,6 +5,7 @@
 //! the whole model is a deterministic fold over [`ServiceEvent`]s and is
 //! unit-tested without a terminal.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::event::ServiceEvent;
@@ -477,6 +478,40 @@ pub enum UiIntent {
     HelpToggle,
     /// Close the `?` help overlay (`Esc`); a no-op when it is not open.
     HelpClose,
+    /// Toggle the collapse state of the **selected** group row in the tree view
+    /// (`Enter`/`Space`, ADR-0066): a collapsed group hides its member rows but keeps its
+    /// own. A no-op when the selected row is a service (`selected_card().is_some()`).
+    ToggleCollapse,
+}
+
+/// One row of the collapsible tree view (ADR-0066): either a **group header** or a
+/// **service** nested under one. This is the flattened sequence selection indexes over —
+/// group rows are selectable (you can press a key on one), but [`selected_card`] returns
+/// `None` on a group. The layer that renders it ([`crate::layout`]) projects each variant
+/// onto a neutral row; the pure model owns the flattening so the "row *n* is row *n*"
+/// invariant lives in exactly one place.
+///
+/// [`selected_card`]: DashboardModel::selected_card
+#[derive(Debug, Clone, Copy)]
+pub enum VisibleRow<'a> {
+    /// A group header: its name (`""` for the synthetic ungrouped bucket), how many
+    /// members it holds under the active filter, and whether it is collapsed.
+    Group {
+        /// The group name; the empty string is the synthetic `(ungrouped)` bucket.
+        name: &'a str,
+        /// How many **visible** (filtered) member services the group holds.
+        members: usize,
+        /// Whether the group is collapsed (its members hidden).
+        collapsed: bool,
+    },
+    /// A service row nested under a group. `last` marks the final visible member of its
+    /// group, so the renderer draws a `└─` connector instead of `├─`.
+    Service {
+        /// The card this row renders.
+        card: &'a CardModel,
+        /// Whether this is the last visible member of its group.
+        last: bool,
+    },
 }
 
 /// The **pure** filter state, the single source of truth for filtering (ADR-0025).
@@ -783,6 +818,15 @@ pub struct UiState {
     /// wholesale, so a fresh `UiState` is born `false` and the overlay clears with no
     /// explicit teardown. Defaults connected (`false`).
     disconnected: bool,
+    /// The set of **collapsed** group names in the collapsible tree view (ADR-0066).
+    /// Per-session and client-side: never persisted, never on the wire. A group **absent**
+    /// from the set is expanded, so a fresh `UiState::default()` (an empty set) is fully
+    /// expanded — and because a re-attach reseeds the model wholesale, a reconnect is fully
+    /// expanded too. The synthetic `(ungrouped)` bucket is keyed by the empty string, so it
+    /// collapses like any other group. Mutated only through
+    /// [`toggle_collapse`](UiState::toggle_collapse); queried through
+    /// [`is_collapsed`](UiState::is_collapsed).
+    collapsed: BTreeSet<String>,
 }
 
 impl UiState {
@@ -835,14 +879,6 @@ impl UiState {
         self.selected = (cur + 1).min(visible - 1);
     }
 
-    /// Jump to the 1-based visible row `n`; ignored if `n` is `0` or exceeds the
-    /// visible count.
-    fn select_index(&mut self, n: usize, visible: usize) {
-        if n >= 1 && n <= visible {
-            self.selected = n - 1;
-        }
-    }
-
     /// Jump to the first visible row (`g`).
     fn select_first(&mut self) {
         self.selected = 0;
@@ -851,6 +887,28 @@ impl UiState {
     /// Jump to the last visible row (`G`); the empty set stays at `0`.
     fn select_last(&mut self, visible: usize) {
         self.selected = visible.saturating_sub(1);
+    }
+
+    /// Set the selection to an already-resolved visible-row index. Used by the number-jump
+    /// (`1`–`9`), which maps a 1-based **service** number to a flattened row index through
+    /// [`DashboardModel::service_row_index`] before setting it here; the caller has already
+    /// bounded `idx`, so this is a plain store (mirroring [`select_first`](Self::select_first)).
+    fn select_to(&mut self, idx: usize) {
+        self.selected = idx;
+    }
+
+    /// Whether `name` is currently collapsed in the tree view (ADR-0066). A group absent
+    /// from the set is expanded.
+    fn is_collapsed(&self, name: &str) -> bool {
+        self.collapsed.contains(name)
+    }
+
+    /// Toggle the collapse state of the group `name` (ADR-0066): remove it if present
+    /// (expand), else insert it (collapse).
+    fn toggle_collapse(&mut self, name: String) {
+        if !self.collapsed.remove(&name) {
+            self.collapsed.insert(name);
+        }
     }
 }
 
@@ -945,7 +1003,7 @@ impl DashboardModel {
             card.started_at = Some(started);
             card.state_entered_at = Some(started);
         }
-        Self {
+        let mut model = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             config_path: config_path.into(),
             started,
@@ -956,6 +1014,26 @@ impl DashboardModel {
             ui: UiState::default(),
             ring_capacity: RING_CAPACITY_FLOOR,
             restarting: false,
+        };
+        model.select_initial();
+        model
+    }
+
+    /// Place the initial selection on the first **service** row rather than the leading
+    /// group header, so a freshly attached dashboard boots actionable — the operator can
+    /// act on a service straight away, exactly as the pre-tree flat list did. ADR-0066 adds
+    /// group rows to navigate *into*; it does not move where the cursor starts. Falls back
+    /// to row 0 when there are no service rows (an empty model). Called from
+    /// [`seed`](Self::seed), which is also the reconnect reseed path, so a re-attach boots
+    /// the same way. `g`/[`SelectFirst`](UiIntent::SelectFirst) still jumps to row 0 (the
+    /// group), so a group row stays reachable.
+    fn select_initial(&mut self) {
+        if let Some(idx) = self
+            .visible_rows()
+            .iter()
+            .position(|r| matches!(r, VisibleRow::Service { .. }))
+        {
+            self.ui.selected = idx;
         }
     }
 
@@ -1150,20 +1228,67 @@ impl DashboardModel {
         })
     }
 
-    /// How many cards are visible under the active filter — counted **without**
-    /// allocating a `Vec` (the needle is lower-cased once, matches are counted). Used
-    /// wherever only the count is needed (e.g. clamping in [`apply_intent`]).
-    pub fn visible_count(&self) -> usize {
-        match self.ui.filter().needle() {
-            None => self.cards.len(),
-            Some(needle) => {
-                let needle = needle.to_lowercase();
-                self.cards
-                    .iter()
-                    .filter(|c| c.name.to_lowercase().contains(needle.as_str()))
-                    .count()
+    /// The flattened tree rows (ADR-0066) currently visible: one [`VisibleRow::Group`]
+    /// header per group, followed — unless the group is collapsed — by one
+    /// [`VisibleRow::Service`] per member, in config order. Groups appear in **first-member
+    /// config order** (no sorting); members keep config order within a group. Empty-group
+    /// cards (reload-added services, and the bare unit-test seed) bucket into a trailing
+    /// synthetic `(ungrouped)` group keyed by the empty string, ordered after every real
+    /// group. The `/` filter still applies to service names (via [`visible_cards`]): a
+    /// group with no matching member does not appear.
+    ///
+    /// This is the sequence selection indexes over ([`selected_index`], [`selected_card`],
+    /// the `apply_intent` clamping) and the layout renders `#`-numbered `1..N` over its
+    /// service rows. Recomputed per call, matching [`visible_cards`]'s recompute pattern (N
+    /// is small; the `Vec` is negligible).
+    ///
+    /// [`selected_index`]: Self::selected_index
+    /// [`selected_card`]: Self::selected_card
+    pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
+        // Bucket the visible cards by group, keeping real groups in first-member order and
+        // holding empty-group cards aside for a trailing `(ungrouped)` bucket.
+        let mut groups: Vec<(&str, Vec<&CardModel>)> = Vec::new();
+        let mut ungrouped: Vec<&CardModel> = Vec::new();
+        for card in self.visible_cards() {
+            if card.group.is_empty() {
+                ungrouped.push(card);
+            } else if let Some(entry) = groups.iter_mut().find(|(k, _)| *k == card.group.as_str()) {
+                entry.1.push(card);
+            } else {
+                groups.push((card.group.as_str(), vec![card]));
             }
         }
+        if !ungrouped.is_empty() {
+            groups.push(("", ungrouped));
+        }
+
+        let mut rows = Vec::new();
+        for (name, members) in groups {
+            let collapsed = self.ui.is_collapsed(name);
+            rows.push(VisibleRow::Group {
+                name,
+                members: members.len(),
+                collapsed,
+            });
+            if !collapsed {
+                let last = members.len() - 1;
+                for (i, card) in members.into_iter().enumerate() {
+                    rows.push(VisibleRow::Service {
+                        card,
+                        last: i == last,
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    /// How many **rows** are visible in the tree — group headers plus each expanded
+    /// group's members (ADR-0066). This is the selection domain: `apply_intent` clamps
+    /// against it and [`selected_index`](Self::selected_index) bounds against it, so a
+    /// group row is selectable just like a service row.
+    pub fn visible_count(&self) -> usize {
+        self.visible_rows().len()
     }
 
     /// The selected row index over the **visible** set, clamped to the visible count
@@ -1181,11 +1306,33 @@ impl DashboardModel {
         self.ui.filter().is_typing()
     }
 
-    /// The selected card (over the visible/filtered set), if any. `None` only when no
-    /// card is visible (empty model or a filter matching nothing).
+    /// The selected card, if the selected row is a **service** (ADR-0066). Returns `None`
+    /// when the selection sits on a group header — which is the sharp edge the tree view
+    /// depends on: it keeps every operator key ([`crate::top`]) and the `l`/`i` views a
+    /// clean no-op on a group, rather than silently acting on a neighbouring card. Indexes
+    /// the flattened [`visible_rows`](Self::visible_rows), so a collapsed group above the
+    /// selection can never shift it onto the wrong card.
     pub fn selected_card(&self) -> Option<&CardModel> {
-        let idx = self.selected_index();
-        self.visible_cards().nth(idx)
+        match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Service { card, .. }) => Some(card),
+            _ => None,
+        }
+    }
+
+    /// The flattened-row index of the 1-based **service** number `n` (the `#` column), or
+    /// `None` if out of range — the number-jump (`1`–`9`) target, which mirrors the `#`
+    /// column and so skips group rows. Filters [`visible_rows`](Self::visible_rows) to its
+    /// service rows and takes the `n`-th.
+    fn service_row_index(&self, n: usize) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
+        self.visible_rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, VisibleRow::Service { .. }))
+            .nth(n - 1)
+            .map(|(idx, _)| idx)
     }
 
     /// Stamp the log view's viewport height (visible log rows), called by the shell
@@ -1279,7 +1426,13 @@ impl DashboardModel {
         match intent {
             UiIntent::SelectUp => self.ui.select_up(visible),
             UiIntent::SelectDown => self.ui.select_down(visible),
-            UiIntent::SelectIndex(n) => self.ui.select_index(n, visible),
+            UiIntent::SelectIndex(n) => {
+                // Map the 1-based service number to its flattened row index (skipping group
+                // rows), so `4` lands on service 4 regardless of the group headers above it.
+                if let Some(idx) = self.service_row_index(n) {
+                    self.ui.select_to(idx);
+                }
+            }
             UiIntent::SelectFirst => self.ui.select_first(),
             UiIntent::SelectLast => self.ui.select_last(visible),
             UiIntent::FilterBegin => self.ui.filter.begin(),
@@ -1346,6 +1499,7 @@ impl DashboardModel {
             UiIntent::InfoExit => self.exit_info_view(),
             UiIntent::HelpToggle => self.toggle_help(),
             UiIntent::HelpClose => self.close_help(),
+            UiIntent::ToggleCollapse => self.toggle_selected_collapse(),
         }
     }
 
@@ -1383,6 +1537,17 @@ impl DashboardModel {
     /// list (ADR-0030).
     fn exit_info_view(&mut self) {
         self.ui.view = ViewMode::List;
+    }
+
+    /// Toggle the collapse state of the selected **group** row (`Enter`/`Space`, ADR-0066);
+    /// a no-op when the selected row is a service. The group name is cloned to a `String`
+    /// to end the immutable borrow of `visible_rows()` before mutating `self.ui`.
+    fn toggle_selected_collapse(&mut self) {
+        let name = match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Group { name, .. }) => name.to_string(),
+            _ => return,
+        };
+        self.ui.toggle_collapse(name);
     }
 
     /// Find a card by service name (mutable).
@@ -3042,10 +3207,180 @@ mod tests {
         )
     }
 
+    /// Three services across two groups, seeded **out** of group order — `s1`/`s2` in
+    /// `web.conf`, `s3` in `workers.conf`, config order `s1, s3, s2` — so the bucketing's
+    /// first-member ordering is actually exercised (ADR-0066).
+    fn grouped() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("s1", "manual", false),
+                CardModel::seed("s3", "manual", false),
+                CardModel::seed("s2", "manual", false),
+            ],
+        );
+        m.cards[0].group = "web.conf".to_string();
+        m.cards[1].group = "workers.conf".to_string();
+        m.cards[2].group = "web.conf".to_string();
+        m
+    }
+
     #[test]
-    fn selection_defaults_to_the_first_row() {
-        let m = five();
+    fn visible_rows_bucket_groups_in_first_member_order_with_last_flags() {
+        // Groups appear in first-member config order (web before workers), members keep
+        // config order within a group, and the final visible member carries `last`.
+        let m = grouped();
+        let rows = m.visible_rows();
+        match rows.as_slice() {
+            [VisibleRow::Group {
+                name: "web.conf",
+                members: 2,
+                collapsed: false,
+            }, VisibleRow::Service {
+                card: s1,
+                last: false,
+            }, VisibleRow::Service {
+                card: s2,
+                last: true,
+            }, VisibleRow::Group {
+                name: "workers.conf",
+                members: 1,
+                collapsed: false,
+            }, VisibleRow::Service {
+                card: s3,
+                last: true,
+            }] => {
+                assert_eq!(s1.name, "s1");
+                assert_eq!(s2.name, "s2");
+                assert_eq!(s3.name, "s3");
+            }
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_group_cards_bucket_into_a_trailing_ungrouped_group() {
+        let mut m = grouped();
+        m.cards.push(CardModel::seed("loose", "manual", false)); // group == ""
+        let rows = m.visible_rows();
+        match rows.last() {
+            Some(VisibleRow::Service { card, last: true }) => assert_eq!(card.name, "loose"),
+            other => panic!("the ungrouped card is not last: {other:?}"),
+        }
+        // The bucket header just before it is the empty-keyed group.
+        let groups: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                VisibleRow::Group { name, .. } => Some(*name),
+                VisibleRow::Service { .. } => None,
+            })
+            .collect();
+        assert_eq!(groups, ["web.conf", "workers.conf", ""]);
+    }
+
+    #[test]
+    fn selection_walks_group_rows_and_number_jump_skips_them() {
+        // SelectDown steps across the whole flattened set (group→service→…); a group
+        // row yields `selected_card() == None`; SelectIndex jumps to the Nth SERVICE,
+        // regardless of the group headers above it.
+        let mut m = grouped(); // [G web, s1, s2, G workers, s3]
+        m.apply_intent(UiIntent::SelectFirst);
         assert_eq!(m.selected_index(), 0);
+        assert!(m.selected_card().is_none(), "row 0 is the web.conf header");
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        // Service 3 is `s3`, sitting at flattened row 4 (below two group headers).
+        m.apply_intent(UiIntent::SelectIndex(3));
+        assert_eq!(m.selected_index(), 4);
+        assert_eq!(m.selected_card().unwrap().name, "s3");
+        // Out-of-range service numbers are ignored.
+        m.apply_intent(UiIntent::SelectIndex(4));
+        assert_eq!(m.selected_card().unwrap().name, "s3");
+    }
+
+    #[test]
+    fn collapse_hides_members_but_keeps_the_group_row() {
+        // Collapsing a selected group drops its service rows but keeps its own row
+        // (now marked collapsed); toggling again restores the members.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst); // the web.conf header
+        m.apply_intent(UiIntent::ToggleCollapse);
+        let rows = m.visible_rows();
+        assert!(
+            matches!(
+                rows.first(),
+                Some(VisibleRow::Group {
+                    name: "web.conf",
+                    collapsed: true,
+                    ..
+                })
+            ),
+            "the header stays, now collapsed",
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.group == "web.conf")),
+            "web.conf's members are hidden",
+        );
+        // workers.conf is untouched — its member is still visible.
+        assert!(rows
+            .iter()
+            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s3")));
+        // Toggle back: the members return.
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(m.visible_rows().len(), 5);
+    }
+
+    #[test]
+    fn toggle_collapse_is_a_no_op_on_a_service_row() {
+        // Decision-3: the collapse intent only acts on a group row. Selecting a service and
+        // pressing it leaves the tree unchanged.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1, a service row
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        let before = m.visible_rows().len();
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(m.visible_rows().len(), before, "no group toggled");
+    }
+
+    #[test]
+    fn collapsed_group_never_mis_resolves_the_selected_card() {
+        // With a group collapsed, for EVERY selection index
+        // `selected_card()` is either `None` (a group row) or exactly the card at that
+        // visible row — never a neighbour shifted by the hidden members.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse); // collapse web.conf
+                                                  // Snapshot the expected per-row card (owned, ending the borrow of `m`) so the loop
+                                                  // can drive the raw selection.
+        let expected: Vec<Option<String>> = m
+            .visible_rows()
+            .iter()
+            .map(|r| match r {
+                VisibleRow::Group { .. } => None,
+                VisibleRow::Service { card, .. } => Some(card.name.clone()),
+            })
+            .collect();
+        for (i, want) in expected.iter().enumerate() {
+            m.ui.selected = i;
+            assert_eq!(
+                m.selected_card().map(|c| c.name.clone()),
+                *want,
+                "row {i} must resolve to its own card (or none for a group)",
+            );
+        }
+    }
+
+    #[test]
+    fn selection_defaults_to_the_first_service() {
+        // A fresh dashboard boots on the first *service* row (row 1, after the leading
+        // `(ungrouped)` header), so it is immediately actionable (ADR-0066 adds group rows
+        // to navigate into; it does not move where the cursor starts).
+        let m = five();
+        assert_eq!(m.selected_index(), 1);
         assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
     }
 
@@ -3069,10 +3404,15 @@ mod tests {
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
         m.apply_intent(UiIntent::SelectUp);
         assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
-        // Past the top stays at the top (no wrap).
-        m.apply_intent(UiIntent::SelectUp);
+        // Up past the first service lands on the leading group header (row 0), then stays
+        // there (no wrap) — a group row, so `selected_card()` is `None`.
         m.apply_intent(UiIntent::SelectUp);
         assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_index(), 0);
+        assert!(m.selected_card().is_none(), "row 0 is the group header");
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_index(), 0);
     }
 
     #[test]
@@ -3100,11 +3440,12 @@ mod tests {
     #[test]
     fn selection_clamps_when_the_set_shrinks_and_survives_growth() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(5)); // last row
+        m.apply_intent(UiIntent::SelectIndex(5)); // service 5, the last row
         assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
-        // Shrink: drop to two cards → selection clamps to the last visible (idx 1).
+        // Shrink: drop to two cards → three rows (header + two services); selection clamps
+        // to the last visible row (idx 2).
         m.cards.truncate(2);
-        assert_eq!(m.selected_index(), 1);
+        assert_eq!(m.selected_index(), 2);
         assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
         // The raw index is preserved, so re-growing restores the deeper selection.
         let restored = five();
@@ -3145,13 +3486,14 @@ mod tests {
         for c in "poll".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        // Only one match remains → selection clamps onto it (was idx 4).
-        assert_eq!(m.visible_count(), 1);
+        // Only one match remains → selection clamps onto it.
+        assert_eq!(m.visible_cards().count(), 1);
         let names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
         assert_eq!(names, vec!["poll_inbox"]);
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
-        // The first (and only) visible row renumbers to 1.
-        assert_eq!(m.selected_index(), 0);
+        // The one visible service sits at row 1, under the `(ungrouped)` header; its `#`
+        // cell still renumbers to 1.
+        assert_eq!(m.selected_index(), 1);
     }
 
     #[test]
@@ -3161,10 +3503,10 @@ mod tests {
         for c in "doc".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        assert_eq!(m.visible_count(), 2);
+        assert_eq!(m.visible_cards().count(), 2);
         m.apply_intent(UiIntent::FilterClear);
         assert_eq!(m.ui.filter(), &Filter::Off);
-        assert_eq!(m.visible_count(), 5);
+        assert_eq!(m.visible_cards().count(), 5);
     }
 
     #[test]
@@ -3179,7 +3521,7 @@ mod tests {
         // Still filtered (Active), but no longer typing.
         assert!(!m.is_filter_typing());
         assert_eq!(m.ui.filter(), &Filter::Active("doc".to_string()));
-        assert_eq!(m.visible_count(), 2);
+        assert_eq!(m.visible_cards().count(), 2);
     }
 
     #[test]
@@ -3188,7 +3530,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterBegin);
         m.apply_intent(UiIntent::FilterConfirm);
         assert_eq!(m.ui.filter(), &Filter::Off);
-        assert_eq!(m.visible_count(), 5);
+        assert_eq!(m.visible_cards().count(), 5);
     }
 
     #[test]
@@ -3233,11 +3575,13 @@ mod tests {
     #[test]
     fn selected_exposes_the_raw_unclamped_index() {
         // The raw `selected()` accessor tracks the moves directly (the render-safe read is
-        // `selected_index`, which clamps to the visible set) — two downs land on row 2.
+        // `selected_index`, which clamps to the visible set). Boot selects the first service
+        // row (row 1, after the leading `(ungrouped)` header, ADR-0066), so two downs land
+        // on row 3.
         let mut m = five();
         m.apply_intent(UiIntent::SelectDown);
         m.apply_intent(UiIntent::SelectDown);
-        assert_eq!(m.ui.selected(), 2);
+        assert_eq!(m.ui.selected(), 3);
     }
 
     #[test]
@@ -3261,10 +3605,10 @@ mod tests {
         for c in "docs".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        assert_eq!(m.visible_count(), 2);
+        assert_eq!(m.visible_cards().count(), 2);
         m.apply_intent(UiIntent::FilterPop); // "doc" still matches both
         assert_eq!(m.ui.filter(), &Filter::Typing("doc".to_string()));
-        assert_eq!(m.visible_count(), 2);
+        assert_eq!(m.visible_cards().count(), 2);
     }
 
     #[test]
@@ -3273,7 +3617,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterBegin);
         assert_eq!(m.ui.filter(), &Filter::Typing(String::new()));
         assert!(m.is_filter_typing());
-        assert_eq!(m.visible_count(), 5);
+        assert_eq!(m.visible_cards().count(), 5);
     }
 
     #[test]
@@ -3286,7 +3630,7 @@ mod tests {
 
         // First open: an empty needle shows everything.
         m.apply_intent(UiIntent::FilterBegin);
-        let first_count = m.visible_count();
+        let first_count = m.visible_cards().count();
         let first_names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
         assert_eq!(first_count, 5);
         assert_eq!(first_names, full);
@@ -3294,7 +3638,7 @@ mod tests {
         // Esc then reopen: the snapshots are unchanged and still the full set.
         m.apply_intent(UiIntent::FilterClear);
         m.apply_intent(UiIntent::FilterBegin);
-        assert_eq!(m.visible_count(), first_count);
+        assert_eq!(m.visible_cards().count(), first_count);
         assert_eq!(
             m.visible_cards()
                 .map(|c| c.name.clone())
@@ -3314,10 +3658,11 @@ mod tests {
         for c in "zzz".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
+        // Nothing matches → no service rows and no group header either, so zero rows.
         assert_eq!(m.visible_count(), 0);
         m.apply_intent(UiIntent::FilterClear);
         m.apply_intent(UiIntent::FilterBegin);
-        assert_eq!(m.visible_count(), 5);
+        assert_eq!(m.visible_cards().count(), 5);
         assert_eq!(
             m.visible_cards()
                 .map(|c| c.name.clone())
@@ -3327,29 +3672,37 @@ mod tests {
     }
 
     #[test]
-    fn visible_count_matches_visible_cards() {
+    fn visible_count_counts_rows_group_headers_included() {
+        // `visible_count()` is the selection domain — the flattened tree rows, not the
+        // service count (ADR-0066). The `five()` seed is all empty-group, so it buckets into
+        // one leading `(ungrouped)` header: five services + one header = six rows.
         let mut m = five();
-        assert_eq!(m.visible_count(), m.visible_cards().count());
+        assert_eq!(m.visible_count(), m.visible_rows().len());
+        assert_eq!(m.visible_count(), m.visible_cards().count() + 1);
+        assert_eq!(m.visible_count(), 6);
         m.apply_intent(UiIntent::FilterBegin);
         for c in "doc".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        assert_eq!(m.visible_count(), m.visible_cards().count());
-        assert_eq!(m.visible_count(), 2);
+        // Two matches under the header → three rows.
+        assert_eq!(m.visible_count(), m.visible_rows().len());
+        assert_eq!(m.visible_count(), 3);
     }
 
     #[test]
     fn selected_index_clamps_to_the_visible_set() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(5)); // raw idx 4
-        assert_eq!(m.selected_index(), 4);
-        // Filter to a single match → the clamp pins selected_index to 0.
+        m.apply_intent(UiIntent::SelectIndex(5)); // service 5 → row 5 (row 0 is the header)
+        assert_eq!(m.selected_index(), 5);
+        // Filter to a single match → two rows (header + poll_inbox); the clamp pins
+        // selected_index onto the service row.
         m.apply_intent(UiIntent::FilterBegin);
         for c in "poll".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        assert_eq!(m.visible_count(), 1);
-        assert_eq!(m.selected_index(), 0);
+        assert_eq!(m.visible_cards().count(), 1);
+        assert_eq!(m.selected_index(), 1);
+        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
     }
 
     // ---- ADR-0027 log view: view-mode toggle + scroll/follow -----------------
@@ -3698,8 +4051,11 @@ mod tests {
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
         m.apply_intent(UiIntent::SelectLast);
         assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
+        // `g` jumps to the very first row — the leading group header (ADR-0066), so
+        // `selected_card()` is `None` there.
         m.apply_intent(UiIntent::SelectFirst);
-        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+        assert_eq!(m.selected_index(), 0);
+        assert!(m.selected_card().is_none());
     }
 
     #[test]

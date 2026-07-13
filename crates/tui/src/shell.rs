@@ -32,9 +32,11 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
-use crate::layout::{list_view, Column, ListView, Row, COLUMN_ORDER};
+use crate::layout::{
+    group_display_name, group_icon, list_view, Column, ListView, Row, RowKind, COLUMN_ORDER,
+};
 use crate::logview::{self, log_view, LogView};
-use crate::model::{Badge, DashboardModel, RunState, UiIntent, RING_CAPACITY_FLOOR};
+use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
 
 /// A control the user asked of the shell, handed back to the app.
@@ -392,6 +394,11 @@ const SERVICE_COL_MAX: u16 = 24;
 /// The modest padding added to the measured content width before clamping the `Service`
 /// column to [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`].
 const SERVICE_COL_PAD: u16 = 1;
+
+/// The display width of a service row's tree connector (`├─ `/`└─ `, ADR-0066) — three
+/// cells prefixing the name in the `Service` cell, measured into
+/// [`service_col_width`] so an indented name never clips.
+const SERVICE_INDENT_WIDTH: u16 = 3;
 
 impl Shell {
     /// Enter raw mode and the alternate screen, restoring on drop. Renders its
@@ -1112,25 +1119,34 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
     match col {
         Column::Index => Cell::from(row.index.as_str()),
-        Column::State => {
-            let state = Line::from(vec![
-                Span::raw(row.badge.glyph().to_string()),
-                Span::raw(" "),
-                Span::raw(row.badge.label()),
-            ]);
-            Cell::from(state).style(badge_style(row.badge, color))
-        }
-        // The service cell carries the name plus a single trailing ADR-0028 reconcile sigil
-        // (`!` orphan) when set — bound directly to the name with no separating space, styled
-        // additively so with color off the literal glyph carries the meaning and the hue is
-        // purely redundant when on. Coexists with any badge.
-        Column::Service => {
-            let mut service = vec![Span::raw(row.service.as_str())];
-            if row.orphan {
-                service.push(Span::styled("!", tag_style(color, Color::Gray)));
+        // A service row's state cell is its badge glyph + label; a group header has no state
+        // (its aggregate badge is a later ADR-0066 slice), so the cell is empty.
+        Column::State => match row.kind {
+            RowKind::Service { badge, .. } => {
+                let state = Line::from(vec![
+                    Span::raw(badge.glyph().to_string()),
+                    Span::raw(" "),
+                    Span::raw(badge.label()),
+                ]);
+                Cell::from(state).style(badge_style(badge, color))
             }
-            Cell::from(Line::from(service))
-        }
+            RowKind::Group { .. } => Cell::from(""),
+        },
+        // A service cell carries the name (tree-connector-prefixed) plus a single trailing
+        // ADR-0028 reconcile sigil (`!` orphan) when set — bound directly to the name with no
+        // separating space, styled additively so with color off the literal glyph carries the
+        // meaning and the hue is purely redundant when on. A group cell carries its
+        // icon-prefixed name raw (no sigil).
+        Column::Service => match row.kind {
+            RowKind::Service { orphan, .. } => {
+                let mut service = vec![Span::raw(row.service.as_str())];
+                if orphan {
+                    service.push(Span::styled("!", tag_style(color, Color::Gray)));
+                }
+                Cell::from(Line::from(service))
+            }
+            RowKind::Group { .. } => Cell::from(row.service.as_str()),
+        },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
         Column::Errors => Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
@@ -1149,8 +1165,13 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
 /// tint. The `Row` stays fully populated at every width: `cols` alone decides which cells
 /// are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
-    TableRow::new(cols.iter().map(|c| row_cell(row, *c, color)))
-        .style(row_line_style(row.badge, selected, color))
+    // A service row takes its badge-tinted whole-line style; a group header has no badge, so
+    // it takes the neutral selection style (no state tint), ADR-0066.
+    let line_style = match row.kind {
+        RowKind::Service { badge, .. } => row_line_style(badge, selected, color),
+        RowKind::Group { .. } => row_style(selected, color),
+    };
+    TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
 
 /// The content-derived fixed width for the `Service` column: the widest **visible**
@@ -1169,15 +1190,28 @@ fn service_col_width(model: &DashboardModel) -> u16 {
     // While quitting, `list_view` suppresses the orphan sigil, so the rendered cell is the
     // bare name then — measure the same way the row will render.
     let quitting = model.is_quitting();
+    // Measure over the whole tree (ADR-0066): a group header cell is `icon + space + name`,
+    // a service cell is the `├─ ` indent + name + the optional orphan sigil. Both are part
+    // of the same content-sized column, so the widest of *either* sets its width.
     let widest = model
-        .visible_cards()
-        .map(|card| {
-            let mut cells = card.name.chars().count();
-            // One trailing `!` orphan sigil — a single cell.
-            if !quitting && card.orphan {
-                cells += 1;
+        .visible_rows()
+        .into_iter()
+        .map(|row| match row {
+            VisibleRow::Group { name, .. } => {
+                // 📁/📦 are two cells (measured with `unicode-width`, not hardcoded, so a
+                // future per-group custom icon has a safe path), then a space, then the name.
+                UnicodeWidthStr::width(group_icon(name)) as u16
+                    + 1
+                    + group_display_name(name).chars().count() as u16
             }
-            cells as u16
+            VisibleRow::Service { card, .. } => {
+                let mut cells = SERVICE_INDENT_WIDTH + card.name.chars().count() as u16;
+                // One trailing `!` orphan sigil — a single cell.
+                if !quitting && card.orphan {
+                    cells += 1;
+                }
+                cells
+            }
         })
         .max()
         .unwrap_or(0);
@@ -1511,7 +1545,8 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// (`s`/`x`, ADR-0026), fire the selected idle service (`t`), restart the selected
 /// service (`r`) / reload the config
 /// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
-/// number-jump (`1`–`9`, 1-based over the visible set), `/` to begin filtering, Esc to
+/// number-jump (`1`–`9`, 1-based over the visible **service** rows), `Enter`/`Space` to
+/// collapse/expand the selected group (ADR-0066), `/` to begin filtering, Esc to
 /// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
 /// unconditionally here (the app gates/resolves them by the selected service's state);
 /// `l` opens the selected service's log view (ADR-0027) and `i` opens its info/detail
@@ -1550,6 +1585,9 @@ fn translate_list_key(key: KeyEvent) -> Control {
             let n = c.to_digit(10).unwrap() as usize;
             Control::Intent(UiIntent::SelectIndex(n))
         }
+        // Enter/Space toggle the selected group's collapse state (ADR-0066); a no-op on a
+        // service row (`selected_card()` is `Some` there, so the model ignores it).
+        KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::ToggleCollapse),
         KeyCode::Char('/') => Control::Intent(UiIntent::FilterBegin),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
@@ -1957,12 +1995,28 @@ mod tests {
         assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
         assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
         assert_eq!(list(key('1')), Control::Intent(UiIntent::SelectIndex(1)));
+        assert_eq!(
+            list(code(KeyCode::Enter)),
+            Control::Intent(UiIntent::ToggleCollapse)
+        );
+        assert_eq!(list(key(' ')), Control::Intent(UiIntent::ToggleCollapse));
         assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
         assert_eq!(list(key('?')), Control::Intent(UiIntent::HelpToggle));
         assert_eq!(
             list(code(KeyCode::Esc)),
             Control::Intent(UiIntent::FilterClear)
         );
+    }
+
+    #[test]
+    fn enter_and_space_toggle_the_selected_group_collapse() {
+        // ADR-0066: both `Enter` and `Space` toggle the selected group's collapse state;
+        // the model makes them a no-op on a service row.
+        assert_eq!(
+            list(code(KeyCode::Enter)),
+            Control::Intent(UiIntent::ToggleCollapse)
+        );
+        assert_eq!(list(key(' ')), Control::Intent(UiIntent::ToggleCollapse));
     }
 
     #[test]
@@ -2503,6 +2557,51 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_paints_a_group_header_and_indented_members() {
+        // Observed on a real `TestBackend`: a file-derived group header (📁 + name + member
+        // count) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
+        // (ADR-0066). The whole-buffer scan proves the tree actually renders, not just that
+        // the neutral `Row`s carry the right strings.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+        }
+        let (w, h) = (120u16, 12u16);
+        let terminal = render_list_buf(&m, w, h, false);
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        // The `📁` occupies two cells; `TestBackend` paints its continuation cell as a space,
+        // so scan the icon and name separately rather than pinning the exact gap.
+        assert!(
+            whole.contains("📁"),
+            "the folder icon is painted: {whole:?}"
+        );
+        assert!(
+            whole.contains("web.conf"),
+            "the group name is painted: {whole:?}",
+        );
+        assert!(
+            whole.contains("2 services"),
+            "the member count is painted: {whole:?}",
+        );
+        assert!(
+            whole.contains("├─ deploy"),
+            "the first member's connector is painted: {whole:?}",
+        );
+        assert!(
+            whole.contains("└─ nightly"),
+            "the last member's connector is painted: {whole:?}",
+        );
+    }
+
+    #[test]
     fn footer_never_swallows_the_list() {
         // AC "guard the pathological case": on a tiny terminal the footer is capped and the
         // table keeps its floor — the list does not vanish.
@@ -2772,7 +2871,13 @@ mod tests {
             );
         }
         let v = list_view(&m, t, DEFAULT_SPARK_STYLE, 16);
-        let fails = &v.rows[0].fails;
+        // Row 0 is the `(ungrouped)` header; the service row carries the count.
+        let row = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Service { .. }))
+            .unwrap();
+        let fails = &row.fails;
         assert_eq!(fails, "99", "the bare failure count, no `· err` suffix");
         assert!(
             fails.chars().count() as u16 <= FAILS_COL_WIDTH,
@@ -2898,9 +3003,16 @@ mod tests {
         );
     }
 
-    /// Seed a model from `(name, orphan)` pairs, for the width helper. The orphan flag is
-    /// applied via the fold so the cards render exactly as a live one would (the helper
-    /// measures the same content [`render_row`] draws).
+    /// A deliberately short group name for [`width_model`]: `📦 g` measures four cells, well
+    /// under `SERVICE_COL_MIN`, so the group header never dominates the measured width — the
+    /// service *cells* set it, keeping the short/medium/long name cases meaningful (ADR-0066;
+    /// otherwise the default `(ungrouped)` header, 14 cells, would swamp them).
+    const WIDTH_GROUP: &str = "g";
+
+    /// Seed a model from `(name, orphan)` pairs, for the width helper. Every card is stamped
+    /// into one short [`WIDTH_GROUP`] so the tree's group header stays out of the way of the
+    /// name being measured. The orphan flag is applied via the fold so the cards render
+    /// exactly as a live one would (the helper measures the same content [`render_row`] draws).
     fn width_model(cards: &[(&str, bool)]) -> DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::CardModel;
@@ -2909,6 +3021,9 @@ mod tests {
             .map(|(name, _)| CardModel::seed(*name, "manual", false))
             .collect();
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
+        for card in &mut m.cards {
+            card.group = WIDTH_GROUP.to_string();
+        }
         for (name, orphan) in cards {
             if *orphan {
                 m.apply(
@@ -2930,8 +3045,8 @@ mod tests {
         // No cards: the floor holds so the "Service" header never clips.
         assert_eq!(service_col_width(&width_model(&[])), SERVICE_COL_MIN);
 
-        // All-short names → the floor (8), which is < the old Min(12): content sizing gives
-        // the previously-fitting narrow case *more* room, not less.
+        // All-short names → the floor (8). Even with the 3-cell tree indent, `svc` measures
+        // `3 + 3 = 6`, under the floor, so content sizing still yields the narrow floor.
         let short = width_model(&[("svc", false), ("db", false)]);
         assert_eq!(service_col_width(&short), SERVICE_COL_MIN);
         const _: () = assert!(
@@ -2939,14 +3054,31 @@ mod tests {
             "the floor is narrower than the old Min(12)"
         );
 
-        // A medium name (12 chars) tracks the actual longest visible name: 12 + PAD.
+        // A medium name (12 chars) tracks the longest visible service cell: the 3-cell tree
+        // indent + the name + PAD.
         let medium = width_model(&[("deploy_stage", false)]);
-        assert_eq!(service_col_width(&medium), 12 + SERVICE_COL_PAD);
+        assert_eq!(
+            service_col_width(&medium),
+            SERVICE_INDENT_WIDTH + 12 + SERVICE_COL_PAD
+        );
 
         // A pathological 40-char name clamps to the ceiling, defeating single-name sprawl.
         let long_name = "x".repeat(40);
         let long = width_model(&[(long_name.as_str(), false)]);
         assert_eq!(service_col_width(&long), SERVICE_COL_MAX);
+
+        // A long GROUP header is measured too — with short service cells, the header
+        // sets the width. `📦` (2) + space + a 15-char group = 18 cells → 18 + PAD, still
+        // under the ceiling, so the header is neither clipped nor clamped here.
+        let mut group_dominant = width_model(&[("svc", false)]);
+        let long_group = "g".repeat(15);
+        for card in &mut group_dominant.cards {
+            card.group = long_group.clone();
+        }
+        assert_eq!(
+            service_col_width(&group_dominant),
+            UnicodeWidthStr::width("📦") as u16 + 1 + 15 + SERVICE_COL_PAD
+        );
     }
 
     #[test]
@@ -2958,11 +3090,17 @@ mod tests {
         // the quitting bare width clear SERVICE_COL_MIN and stay distinct: the test proves
         // the sigil adds one cell *and* that quitting removes it.
         let mut orphan = width_model(&[("deploy_stage", true)]);
-        assert_eq!(service_col_width(&orphan), 12 + 1 + SERVICE_COL_PAD);
+        assert_eq!(
+            service_col_width(&orphan),
+            SERVICE_INDENT_WIDTH + 12 + 1 + SERVICE_COL_PAD
+        );
 
-        // Quitting drops the sigil → just the bare name (12 + PAD), one cell narrower.
+        // Quitting drops the sigil → indent + bare name + PAD, one cell narrower.
         orphan.begin_quitting();
-        assert_eq!(service_col_width(&orphan), 12 + SERVICE_COL_PAD);
+        assert_eq!(
+            service_col_width(&orphan),
+            SERVICE_INDENT_WIDTH + 12 + SERVICE_COL_PAD
+        );
     }
 
     #[test]
