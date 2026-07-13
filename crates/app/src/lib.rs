@@ -2211,7 +2211,7 @@ impl std::fmt::Display for InstanceLockError {
 impl std::error::Error for InstanceLockError {}
 
 /// Acquire the per-home single-instance run-lock (ADR-0058/0059). Locks
-/// `~/.afkd/afkd.lock` with an advisory `flock` held for the process lifetime, and
+/// `~/.afkd/lock` with an advisory `flock` held for the process lifetime, and
 /// writes this process's pid into it. A crash releases the `flock` (the kernel
 /// closes the fd), so there is nothing to clean up on the next start; the stale pid
 /// bytes are harmless (the `flock`, not the bytes, is the source of truth).
@@ -2224,7 +2224,7 @@ pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
     acquire_instance_lock_at(&home)
 }
 
-/// The env-free core of [`acquire_instance_lock`]: lock `<home>/afkd.lock`. Split so
+/// The env-free core of [`acquire_instance_lock`]: lock `<home>/lock`. Split so
 /// the lock semantics are unit-testable against a temp home without mutating the
 /// process environment.
 fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockError> {
@@ -2269,7 +2269,7 @@ pub fn running_instance_pid() -> Option<u32> {
     running_instance_pid_at(&paths::afkd_home_dir().ok()?)
 }
 
-/// The env-free core of [`running_instance_pid`]: probe `<home>/afkd.lock`.
+/// The env-free core of [`running_instance_pid`]: probe `<home>/lock`.
 fn running_instance_pid_at(home: &Path) -> Option<u32> {
     let lock_path = home.join(paths::RUN_LOCK_FILENAME);
     let file = std::fs::OpenOptions::new()
@@ -2294,20 +2294,56 @@ fn read_lock_pid(lock_path: &Path) -> Option<u32> {
     std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
 }
 
-/// The per-home status-snapshot path, `~/.afkd/afkd.status.json` (ADR-0059).
+/// The per-home status-snapshot path, `~/.afkd/status.json` (ADR-0059).
 pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::STATUS_FILENAME))
 }
 
-/// The per-home claim-journal path, `~/.afkd/afkd.claims.json` (ADR-0059).
+/// The per-home claim-journal path, `~/.afkd/claims.json` (ADR-0059).
 pub fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
 }
 
-/// The per-home control-socket path, `~/.afkd/afkd.sock` (ADR-0060 §4). `pub` so the
+/// The per-home control-socket path, `~/.afkd/sock` (ADR-0060 §4). `pub` so the
 /// `afkd top` client card can resolve the same default local endpoint the daemon binds.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::SOCKET_FILENAME))
+}
+
+/// Migrate any pre-rename per-home state files to their de-stuttered names (ADR-0059/
+/// 0060). Called once at the top of `run_headless` — the sole owner/writer of these
+/// files — before the run lock and claim journal are installed. No-op when the home is
+/// unset (nothing to migrate against).
+pub(crate) fn migrate_legacy_state_files() {
+    if let Ok(home) = paths::afkd_home_dir() {
+        migrate_legacy_state_files_at(&home);
+    }
+}
+
+/// The env-free core of [`migrate_legacy_state_files`]: migrate `<home>/afkd.*` state
+/// files. Split so the migration is unit-testable against a temp home without mutating
+/// the process environment.
+///
+/// `afkd.lock` / `afkd.status.json` / `afkd.sock` are rebuilt from scratch on every
+/// start, so a stale old-named one is just unlinked (best-effort). **`afkd.claims.json`
+/// is renamed, not unlinked** — on construction the claim journal loads the persisted
+/// set and freezes it as the crash-victim set (ADR-0059 §3), so unlinking it would
+/// silently strand every unit a crash had left claimed. Only rename when the new name
+/// is absent: if `claims.json` already exists the new file wins and the old is left
+/// untouched (never destroy claim data).
+fn migrate_legacy_state_files_at(home: &Path) {
+    let claims = home.join(paths::CLAIM_JOURNAL_FILENAME);
+    let legacy_claims = home.join(paths::LEGACY_CLAIM_JOURNAL_FILENAME);
+    if !claims.exists() && legacy_claims.exists() {
+        let _ = std::fs::rename(&legacy_claims, &claims);
+    }
+    for legacy in [
+        paths::LEGACY_RUN_LOCK_FILENAME,
+        paths::LEGACY_STATUS_FILENAME,
+        paths::LEGACY_SOCKET_FILENAME,
+    ] {
+        let _ = std::fs::remove_file(home.join(legacy));
+    }
 }
 
 /// Repo-wide proptest sample count: every `proptest!` block in this crate draws this
@@ -3284,6 +3320,73 @@ mod tests {
         drop(first);
         assert_eq!(running_instance_pid_at(&home), None);
         let _reacquired = acquire_instance_lock_at(&home).expect("re-acquires after release");
+    }
+
+    #[test]
+    fn migrate_renames_claims_and_unlinks_the_rebuilt_siblings() {
+        // Drop-the-stutter rename (ADR-0059/0060): a first post-rename start migrates any
+        // pre-rename per-home files. `afkd.claims.json` is RENAMED (it carries the frozen
+        // crash-victim set — unlinking it would strand every unit a crash left claimed),
+        // byte-for-byte; the other three are just unlinked (they are rebuilt each start).
+        // Uses the env-free `_at` core so the test controls the home without touching env.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let home = dir.path();
+        let claims_body = r#"{"worker":["acme/widgets#7"]}"#;
+        std::fs::write(home.join(paths::LEGACY_CLAIM_JOURNAL_FILENAME), claims_body).unwrap();
+        std::fs::write(home.join(paths::LEGACY_RUN_LOCK_FILENAME), "123\n").unwrap();
+        std::fs::write(home.join(paths::LEGACY_STATUS_FILENAME), "{}").unwrap();
+        std::fs::write(home.join(paths::LEGACY_SOCKET_FILENAME), "").unwrap();
+
+        migrate_legacy_state_files_at(home);
+
+        // The claim journal arrived under the new name with its bytes intact...
+        assert_eq!(
+            std::fs::read_to_string(home.join(paths::CLAIM_JOURNAL_FILENAME)).unwrap(),
+            claims_body,
+            "the claim journal is renamed byte-identical, not destroyed"
+        );
+        assert!(
+            !home.join(paths::LEGACY_CLAIM_JOURNAL_FILENAME).exists(),
+            "the old-named claim journal is gone after the rename"
+        );
+        // ...and the three rebuilt-each-start siblings were unlinked.
+        for legacy in [
+            paths::LEGACY_RUN_LOCK_FILENAME,
+            paths::LEGACY_STATUS_FILENAME,
+            paths::LEGACY_SOCKET_FILENAME,
+        ] {
+            assert!(
+                !home.join(legacy).exists(),
+                "the stale {legacy} is unlinked on migration"
+            );
+        }
+    }
+
+    #[test]
+    fn migrate_leaves_an_existing_new_claims_file_untouched() {
+        // Both names present (new wins): the migration must never overwrite a live
+        // `claims.json` with a stale `afkd.claims.json` — that would destroy the current
+        // claim set. The new file is left byte-for-byte as it was.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let home = dir.path();
+        std::fs::write(
+            home.join(paths::CLAIM_JOURNAL_FILENAME),
+            r#"{"worker":["new#1"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(paths::LEGACY_CLAIM_JOURNAL_FILENAME),
+            r#"{"worker":["old#2"]}"#,
+        )
+        .unwrap();
+
+        migrate_legacy_state_files_at(home);
+
+        assert_eq!(
+            std::fs::read_to_string(home.join(paths::CLAIM_JOURNAL_FILENAME)).unwrap(),
+            r#"{"worker":["new#1"]}"#,
+            "the existing new claim file wins; the old is not merged in or overwritten"
+        );
     }
 
     #[test]

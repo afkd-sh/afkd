@@ -1,6 +1,6 @@
 //! The per-home status snapshot (ADR-0059): a running headless daemon folds its
 //! [`Reporter`](afkd_engine::report::Reporter) events into a small per-service model
-//! and writes it, atomically, to `~/.afkd/afkd.status.json` on each event. `afkd
+//! and writes it, atomically, to `~/.afkd/status.json` on each event. `afkd
 //! status` reads that snapshot (plus the run-lock for liveness) and renders it.
 //!
 //! Times are stored as **epoch milliseconds**, so the reader computes *relative*
@@ -73,6 +73,13 @@ struct StatusModel {
     config_path: String,
     started_ms: u64,
     updated_ms: u64,
+    /// When the daemon exited cleanly (epoch ms), `None` while running. Stamped on a
+    /// graceful/forced shutdown so a raw read of the surviving file is self-describing
+    /// — a crash (SIGKILL/panic) writes nothing and the lock cross-check stays the
+    /// backstop (ADR-0059).
+    exited_ms: Option<u64>,
+    /// Why the daemon exited (`"graceful"` / `"forced"`), `None` while running.
+    exit_reason: Option<String>,
     /// Per-service state, name-ordered so the rendered output is stable.
     services: BTreeMap<String, ServiceState>,
 }
@@ -97,6 +104,8 @@ impl StatusModel {
             config_path: config_path.display().to_string(),
             started_ms: now,
             updated_ms: now,
+            exited_ms: None,
+            exit_reason: None,
             services,
         }
     }
@@ -141,6 +150,8 @@ impl StatusModel {
             "config_path": self.config_path,
             "started_ms": self.started_ms,
             "updated_ms": self.updated_ms,
+            "exited_ms": self.exited_ms,
+            "exit_reason": self.exit_reason,
             "services": services,
         })
         .to_string()
@@ -157,7 +168,7 @@ pub struct StatusHandle {
 
 impl StatusHandle {
     /// Seed the snapshot for a run with `service_names` and write the initial file.
-    /// `path` is `~/.afkd/afkd.status.json` (ADR-0059).
+    /// `path` is `~/.afkd/status.json` (ADR-0059).
     pub fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
         let handle = Self {
             model: Mutex::new(StatusModel::new(
@@ -296,6 +307,17 @@ impl StatusHandle {
     /// A graceful-drain stop is transitioning this running service to stopping.
     pub fn stopping(&self, service: &str) {
         self.update(|m| m.service_mut(service).state = "stopping".to_string());
+    }
+
+    /// The daemon exited cleanly (ADR-0059): stamp `exited_ms` + `reason` so the file
+    /// — which outlives the process by design — reads as gone rather than lying frozen
+    /// at its last live state. `update` refreshes `updated_ms`, so "last seen" lands at
+    /// the exit instant. Called once by `run_headless` after the supervisor drains.
+    pub fn mark_exited(&self, reason: &str) {
+        self.update(|m| {
+            m.exited_ms = Some(now_ms());
+            m.exit_reason = Some(reason.to_string());
+        });
     }
 }
 
@@ -461,6 +483,41 @@ mod tests {
         // cleared once the fire completes.
         assert_eq!(svc["busy_ms"], 1500);
         assert!(svc["fire_started_ms"].is_null());
+    }
+
+    #[test]
+    fn mark_exited_stamps_exit_and_reason() {
+        // The status file outlives the daemon by design (ADR-0059); a clean shutdown
+        // stamps `exited_ms` + `exit_reason` so the surviving file is self-describing
+        // rather than frozen mid-state. A fresh handle carries both as `null`; after
+        // `mark_exited` they read the exit instant + reason, and `updated_ms` advanced.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["s".to_string()],
+        );
+
+        let fresh: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(fresh["exited_ms"].is_null(), "running: no exit stamp yet");
+        assert!(fresh["exit_reason"].is_null());
+        let seeded_updated = fresh["updated_ms"].as_u64().unwrap();
+
+        handle.mark_exited("graceful");
+
+        let exited: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            exited["exited_ms"].as_u64().unwrap() > 0,
+            "the exit instant is stamped"
+        );
+        assert_eq!(exited["exit_reason"], "graceful");
+        assert!(
+            exited["updated_ms"].as_u64().unwrap() >= seeded_updated,
+            "\"last seen\" advances to the exit instant"
+        );
     }
 
     #[test]

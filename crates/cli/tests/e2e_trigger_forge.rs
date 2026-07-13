@@ -149,10 +149,13 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
 }
 
 /// ADR-0059 — the stale-claim reaper, end-to-end through the headless binary. A
-/// previous run's crash left issue #7 claimed (a journal entry at
-/// `~/.afkd/afkd.claims.json`); on startup the gitea trigger releases it on the forge
-/// (remove `afkd/claimed` by id + clear assignees) so it is retried. The poll returns
-/// no *new* eligible issue, so the ONLY forge writes are the reap's.
+/// previous run's crash left issue #7 claimed (a journal entry at the pre-rename
+/// `~/.afkd/afkd.claims.json`); on startup the daemon **migrates** that file to
+/// `~/.afkd/claims.json` — rename, never unlink, so the frozen crash-victim set
+/// survives — then the gitea trigger releases the claim on the forge (remove
+/// `afkd/claimed` by id + clear assignees) so it is retried. The poll returns no *new*
+/// eligible issue, so the ONLY forge writes are the reap's. Seeding the OLD name and
+/// reading back the MIGRATED one proves rename-not-unlink through the real binary.
 #[test]
 fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     // The forge: bot user, an empty eligible list (nothing new to claim), the claimed
@@ -169,7 +172,9 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
         .start();
     let dir = dir_for_gitea(&forge, "", GUARDED_BODY);
 
-    // Seed a crash victim: the service `worker` was mid-fire on `acme/widgets#7`.
+    // Seed a crash victim at the PRE-RENAME name: the service `worker` was mid-fire on
+    // `acme/widgets#7`. The daemon migrates `afkd.claims.json` → `claims.json` on start,
+    // so the reaper reads the renamed file — proving rename-not-unlink end-to-end.
     write_sibling(
         dir.path(),
         "afkd.claims.json",
@@ -195,9 +200,10 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
         forge.saw_body("PATCH", "/issues/7", "assignees"),
         "the reap also clears the assignees"
     );
-    // The journal entry is cleared after the release (so it is not reaped again).
-    let journal = std::fs::read_to_string(dir.path().join(".afkd").join("afkd.claims.json"))
-        .unwrap_or_default();
+    // The journal entry is cleared after the release (so it is not reaped again). Read the
+    // MIGRATED `claims.json` — the daemon renamed the seeded `afkd.claims.json` on start.
+    let journal =
+        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
     assert!(
         !journal.contains("widgets#7"),
         "the reaped claim is cleared from the journal: {journal}"

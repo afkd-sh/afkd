@@ -12,7 +12,7 @@
 //! ## The two-process harness
 //!
 //! [`spawn_headless`] starts a bare `afkd` (the server/daemon path) with `HOME` pinned to
-//! the tempdir, so it binds `~/.afkd/afkd.sock`; [`wait_for`] the socket confirms it is
+//! the tempdir, so it binds `~/.afkd/sock`; [`wait_for`] the socket confirms it is
 //! up. [`spawn_captured`] then attaches `afkd top` against the **same** `HOME`, so its
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
@@ -80,9 +80,9 @@ use common::*;
 /// test binary's own timeout, rather than hanging.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/afkd.sock`).
+/// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/sock`).
 fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join(".afkd").join("afkd.sock")
+    dir.join(".afkd").join("sock")
 }
 
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
@@ -228,7 +228,7 @@ fn top_two_clients_concurrently_control_a_service() {
 }
 
 /// No daemon reachable → exit 1 with a start-a-daemon pointer. A fresh `HOME` with no
-/// running daemon (so `~/.afkd/afkd.sock` does not exist): `afkd top` refuses **before**
+/// running daemon (so `~/.afkd/sock` does not exist): `afkd top` refuses **before**
 /// entering the TUI, so a plain piped `Command` (no PTY) captures the stderr pointer and
 /// the exit code.
 #[test]

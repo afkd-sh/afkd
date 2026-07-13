@@ -87,7 +87,7 @@ fn a_reload_command_over_the_socket_reconciles_config() {
         &format!("{}\n{}", guarded_service("a"), guarded_service("b")),
     );
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = dir.path().join(".afkd").join("sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let stream = UnixStream::connect(&socket).expect("attach to the control socket");
@@ -296,7 +296,7 @@ fn log_format_json_emits_one_json_object_per_line() {
 
 #[test]
 fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
-    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/afkd.sock`
+    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/sock`
     // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
     // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
     // `auth: none` (local trust) — receives the seed snapshot and the live event stream,
@@ -309,7 +309,7 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     let child = spawn_headless(dir.path(), &[]);
 
     // The socket appears under the per-home `.afkd` dir once the daemon is up.
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = dir.path().join(".afkd").join("sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
@@ -409,7 +409,7 @@ fn a_headless_daemon_fans_log_lines_to_afkd_top() {
     );
     let child = spawn_headless(dir.path(), &[]);
 
-    let socket = dir.path().join(".afkd").join("afkd.sock");
+    let socket = dir.path().join(".afkd").join("sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
 

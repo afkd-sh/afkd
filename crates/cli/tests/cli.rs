@@ -352,7 +352,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     // slow CI. The per-home status snapshot (ADR-0059) is written only AFTER the signal
     // handlers install, so its appearance is the "signals are armed" barrier to sync on.
     let armed = wait_path(
-        &home.path().join(".afkd").join("afkd.status.json"),
+        &home.path().join(".afkd").join("status.json"),
         Duration::from_secs(10),
     );
     assert!(
@@ -370,6 +370,27 @@ fn bare_run_bootstraps_home_then_supervises() {
         out.status.code(),
         Some(0),
         "SIGINT drains the seeded run → exit 0"
+    );
+    // The status file outlives the daemon by design (ADR-0059) — `afkd status` crosses
+    // it against the run-lock to report "not running". A clean drain now stamps the exit
+    // into it, so a raw read of the dead daemon's file is self-describing rather than
+    // frozen mid-state with a live-looking pid. Read the post-drain file and prove the
+    // `run_headless` join→map→mark_exited wiring stamped a graceful, non-zero exit.
+    let status = std::fs::read_to_string(home.path().join(".afkd").join("status.json"))
+        .expect("the status snapshot survives the drain");
+    assert!(
+        status.contains(r#""exit_reason":"graceful""#),
+        "the drained daemon stamps a graceful exit reason; status=\n{status}"
+    );
+    let exited_ms = status
+        .split(r#""exited_ms":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .filter(|&ms| ms > 0);
+    assert!(
+        exited_ms.is_some(),
+        "the drained daemon stamps a non-zero exit instant; status=\n{status}"
     );
 }
 
@@ -1372,7 +1393,7 @@ fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
     // SIGINT drains rather than killing by default disposition.
     assert!(
         wait_path(
-            &home.path().join(".afkd").join("afkd.status.json"),
+            &home.path().join(".afkd").join("status.json"),
             Duration::from_secs(10),
         ),
         "the supervisor armed before the stop"

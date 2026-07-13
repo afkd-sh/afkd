@@ -13,7 +13,7 @@
 //! write-side [`ServiceControl`](afkd_engine::control::ServiceControl) inbound.
 //!
 //! **Two transports, one handler (ADR-0060 §6).** The host always binds the per-home
-//! `~/.afkd/afkd.sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
+//! `~/.afkd/sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
 //! … password … }` block is present — additionally binds a TCP listener. The UDS trusts the
 //! per-home dir + socket perms as the authority (§6 "the local UDS does not need the
 //! password"), so its `Hello` is welcomed with `auth: none` and any carried password is

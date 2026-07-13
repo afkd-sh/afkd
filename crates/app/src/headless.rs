@@ -78,6 +78,12 @@ pub fn run_headless(
     // the shared `build_first`/`reconcile`/`outcome_of` seams (unit-tested); the
     // `cli` e2e suite covers the headless run path end-to-end.
 
+    // Migrate any pre-rename per-home state files to their de-stuttered names before
+    // anything reads them (ADR-0059/0060): the old `afkd.lock`/`afkd.status.json`/
+    // `afkd.sock` are unlinked (rebuilt this start), while `afkd.claims.json` is renamed
+    // so the claim journal below loads its frozen crash-victim set intact.
+    crate::migrate_legacy_state_files();
+
     // Single-instance guard (headless daemon hardening, ADR-0058/0059): refuse to
     // start a second supervisor in this afkd home — unattended on a server there is no
     // TUI to reveal the first, two would double-fire every trigger and race the same
@@ -136,7 +142,7 @@ pub fn run_headless(
     reporter.set_control(control_sender.clone());
 
     // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
-    // UDS at `~/.afkd/afkd.sock` that `afkd top` attaches to. Best-effort — a missing
+    // UDS at `~/.afkd/sock` that `afkd top` attaches to. Best-effort — a missing
     // home or a failed bind degrades to no socket (observability, not run state), exactly
     // like the status file below. When it starts, `observer` is a broadcasting reporter
     // that fans every engine event out to attached clients while still forwarding to the
@@ -307,6 +313,18 @@ pub fn run_headless(
     }
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
+
+    // Stamp the exit into the status snapshot before the handle drops (ADR-0059). The
+    // file outlives the daemon by design (`afkd status` crosses it against the run-lock
+    // to report "not running"), so a raw read of a dead daemon's file otherwise lies —
+    // services frozen mid-state with a live-looking pid. A clean shutdown records
+    // `exited_ms` + reason so the file is self-describing; a crash (SIGKILL/panic) never
+    // reaches this line and writes nothing, and the lock cross-check stays the backstop.
+    let reason = match shutdown {
+        Shutdown::Graceful => "graceful",
+        Shutdown::Forced => "forced",
+    };
+    reporter.mark_exited(reason);
 
     // Whether the drain was raised by `afkd_quit` (ADR-0049), a SIGINT/SIGTERM, or a
     // `systemctl stop`, it maps through the same graceful/forced outcome: `afkd_quit`
@@ -672,6 +690,14 @@ impl HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(name.to_string(), recipe);
+    }
+
+    /// Stamp a clean exit into the status snapshot (ADR-0059) — no-op when the run has
+    /// no status handle. Forwarded from `run_headless` after the supervisor drains.
+    fn mark_exited(&self, reason: &str) {
+        if let Some(status) = self.status() {
+            status.mark_exited(reason);
+        }
     }
 }
 

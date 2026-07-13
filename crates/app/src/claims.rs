@@ -1,7 +1,7 @@
 //! The file-backed claim journal (ADR-0059): the effectful
 //! [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) adapter a headless run
 //! installs, persisting the in-flight forge `unit_key`s to
-//! `~/.afkd/afkd.claims.json` so a crash mid-fire is recoverable.
+//! `~/.afkd/claims.json` so a crash mid-fire is recoverable.
 //!
 //! **Crash-victim snapshot.** On construction the journal loads the persisted set and
 //! *freezes a copy* as the crash victims — the units a previous run left claimed but
@@ -157,7 +157,7 @@ fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
     Some(map)
 }
 
-/// The path the file journal persists to, `~/.afkd/afkd.claims.json` — a thin wrapper
+/// The path the file journal persists to, `~/.afkd/claims.json` — a thin wrapper
 /// over [`crate::claim_journal_path`] so `run_headless` names it in one place.
 pub(crate) fn journal_path() -> Option<PathBuf> {
     crate::claim_journal_path().ok()

@@ -86,24 +86,42 @@ pub fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(home.join(AFKD_HOME_SUBDIR))
 }
 
-/// The per-home run-lock filename, `~/.afkd/afkd.lock` (ADR-0058/0059): an advisory
+/// The per-home run-lock filename, `~/.afkd/lock` (ADR-0058/0059): an advisory
 /// `flock` a headless run holds for its lifetime, carrying the holder's pid, so a
 /// second `afkd` in the same home refuses and `afkd status` can read liveness + pid.
-pub(crate) const RUN_LOCK_FILENAME: &str = "afkd.lock";
+/// Nothing inside `.afkd/` carries an `afkd.` prefix — the directory already said it.
+pub(crate) const RUN_LOCK_FILENAME: &str = "lock";
 
-/// The per-home status-snapshot filename, `~/.afkd/afkd.status.json` (ADR-0059): the
+/// The per-home status-snapshot filename, `~/.afkd/status.json` (ADR-0059): the
 /// running daemon's last-written per-service state, which `afkd status` renders.
-pub(crate) const STATUS_FILENAME: &str = "afkd.status.json";
+pub(crate) const STATUS_FILENAME: &str = "status.json";
 
-/// The per-home claim-journal filename, `~/.afkd/afkd.claims.json` (ADR-0059): the
+/// The per-home claim-journal filename, `~/.afkd/claims.json` (ADR-0059): the
 /// in-flight forge `unit_key`s a run is mid-fire on, so a crashed run's abandoned
 /// claims are released (unclaimed) on the next start.
-pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "afkd.claims.json";
+pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
-/// The per-home control-socket filename, `~/.afkd/afkd.sock` (ADR-0060 §4): the
+/// The per-home control-socket filename, `~/.afkd/sock` (ADR-0060 §4): the
 /// unix-domain listener a running daemon hosts for `afkd top` to attach to, in the
 /// same per-home file family as the run lock / status snapshot / claim journal.
-pub(crate) const SOCKET_FILENAME: &str = "afkd.sock";
+pub(crate) const SOCKET_FILENAME: &str = "sock";
+
+/// The pre-rename run-lock name, `~/.afkd/afkd.lock`, migrated away (unlinked) on
+/// start (ADR-0059). See [`crate::migrate_legacy_state_files`].
+pub(crate) const LEGACY_RUN_LOCK_FILENAME: &str = "afkd.lock";
+
+/// The pre-rename status-snapshot name, `~/.afkd/afkd.status.json`, migrated away
+/// (unlinked) on start (ADR-0059). See [`crate::migrate_legacy_state_files`].
+pub(crate) const LEGACY_STATUS_FILENAME: &str = "afkd.status.json";
+
+/// The pre-rename claim-journal name, `~/.afkd/afkd.claims.json`, migrated on start
+/// (ADR-0059). Unlike its siblings it is **renamed, not unlinked** — it carries the
+/// frozen crash-victim set. See [`crate::migrate_legacy_state_files`].
+pub(crate) const LEGACY_CLAIM_JOURNAL_FILENAME: &str = "afkd.claims.json";
+
+/// The pre-rename control-socket name, `~/.afkd/afkd.sock`, migrated away (unlinked)
+/// on start (ADR-0060). See [`crate::migrate_legacy_state_files`].
+pub(crate) const LEGACY_SOCKET_FILENAME: &str = "afkd.sock";
 
 /// The bare `skills` leaf under the user's home — search root 2 (ADR-0017 §5):
 /// the user's personal, machine-local skills, at `~/.afkd/skills`. Joined onto

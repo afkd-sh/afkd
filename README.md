@@ -307,8 +307,8 @@ the process manager relaunches it) · `1` failure (config, bootstrap, or runtime
 
 A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
 handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config. A per-home lock (`~/.afkd/afkd.lock`, pid-stamped) refuses a second
-instance; `afkd status` prints what it's doing from `~/.afkd/afkd.status.json`.
+the config. A per-home lock (`~/.afkd/lock`, pid-stamped) refuses a second
+instance; `afkd status` prints what it's doing from `~/.afkd/status.json`.
 
 To run it unattended under systemd, use the reference unit at
 [`packaging/afkd.service`](packaging/afkd.service): it wires SIGHUP to
