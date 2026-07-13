@@ -578,6 +578,7 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `remove_label "<name>"`             | remove a named label from the card; idempotent (removing a label not on the card is a no-op) |
 | `add_member "<name>" \| self`       | add a member to the card (`self` = the member the trigger's credentials authenticate as); additive and idempotent |
 | `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
+| `comment "<text>"`                  | post a literal comment on the card      |
 
 **Cadence.** **Polls** the board every `poll_interval` and fires for cards in
 `pick_from`; a service works **one card at a time, to completion**, and
@@ -673,6 +674,7 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | `label_add "<name>"`    | add a named label                       |
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
+| `comment "<text>"`      | post a literal comment on the issue/PR  |
 
 **Cadence.** Polls the forge every `poll_interval` for open issues **assigned to
 the bot** (or carrying `source_label`, if set) across a single `repo` or every
@@ -789,6 +791,7 @@ issue's *claim* only (assignees, labels, state), through one `PUT` per action:
 | `label_add "<name>"`    | add a named label (`add_labels`)                |
 | `label_remove "<name>"` | remove a named label (`remove_labels`, by name) |
 | `close`                 | close the issue (`state_event=close`)           |
+| `comment "<text>"`      | post a literal comment on the issue/MR (a note) |
 
 ```conf
 trigger gitlab {
@@ -859,6 +862,7 @@ label removal is by name (never GitHub's all-clearing `…/labels` path):
 | `label_add "<name>"`    | add a named label                               |
 | `label_remove "<name>"` | remove a named label (by name)                  |
 | `close`                 | close the issue (`state=closed`)                |
+| `comment "<text>"`      | post a literal comment on the issue/PR          |
 
 ```conf
 trigger github {

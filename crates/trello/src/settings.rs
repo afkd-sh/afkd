@@ -98,6 +98,8 @@ pub enum LifecycleAction {
         /// The label's name on the board.
         name: String,
     },
+    /// Post a literal comment on the card.
+    Comment(String),
 }
 
 /// A validated Trello trigger configuration, parsed from the generic settings
@@ -218,6 +220,7 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "remove_label",
     "add_member",
     "remove_member",
+    "comment",
 ];
 
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
@@ -301,6 +304,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "remove_label" => parse_remove_label(entry)?,
             "add_member" => parse_add_member(entry)?,
             "remove_member" => parse_remove_member(entry)?,
+            "comment" => parse_comment(entry)?,
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -353,6 +357,23 @@ fn parse_add_label(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsErr
             key: "add_label".to_string(),
             line: entry.line,
             problem: "`add_label` expects a label name".to_string(),
+        }),
+    }
+}
+
+/// Parse a `comment` entry into a [`LifecycleAction::Comment`].
+///
+/// The entry's own scalar value is the literal comment text: `comment "handled by
+/// afkd"`. A non-scalar/missing value is a fault, mirroring `parse_add_label`. An
+/// empty string is accepted (the API rejects an empty body — not our business); the
+/// text is posted verbatim, with no substitution.
+fn parse_comment(entry: &SettingsEntry) -> Result<LifecycleAction, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(text)) => Ok(LifecycleAction::Comment(text.clone())),
+        _ => Err(SettingsError {
+            key: "comment".to_string(),
+            line: entry.line,
+            problem: "`comment` expects a comment".to_string(),
         }),
     }
 }
@@ -638,6 +659,43 @@ mod tests {
         assert_eq!(err.key, "add_label");
         assert_eq!(err.line, 9);
         assert!(err.problem.contains("label name"), "{}", err.problem);
+    }
+
+    #[test]
+    fn comment_parses_into_the_action() {
+        // `on_done { comment "handled by afkd" }` parses to a single Comment action
+        // carrying the literal text verbatim.
+        let cfg = board_config(&SettingsTree::from_entries(
+            [
+                creds(),
+                vec![block("on_done", vec![scalar("comment", "handled by afkd")])],
+            ]
+            .concat(),
+        ))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_done,
+            vec![LifecycleAction::Comment("handled by afkd".into())]
+        );
+    }
+
+    #[test]
+    fn comment_without_text_faults() {
+        // A `comment` whose value is not a scalar (here: no value) has no text,
+        // which is a configuration fault tagged to its line.
+        let err = board_config(&SettingsTree::from_entries(vec![block(
+            "on_done",
+            vec![SettingsEntry {
+                key: "comment".into(),
+                line: 9,
+                value: None,
+                block: None,
+            }],
+        )]))
+        .unwrap_err();
+        assert_eq!(err.key, "comment");
+        assert_eq!(err.line, 9);
+        assert!(err.problem.contains("expects a comment"), "{}", err.problem);
     }
 
     #[test]

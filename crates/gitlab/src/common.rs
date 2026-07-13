@@ -185,6 +185,7 @@ pub fn do_action(
         LifecycleAction::LabelAdd(name) => client.add_label(project, kind, iid, name),
         LifecycleAction::LabelRemove(name) => client.remove_label(project, kind, iid, name),
         LifecycleAction::Close => client.set_state(project, kind, iid, "close"),
+        LifecycleAction::Comment(text) => client.post_comment(project, kind, iid, text),
     }
 }
 
@@ -330,6 +331,26 @@ mod tests {
         assert!(c.actions().iter().any(|a| matches!(
             a,
             crate::client::Action::State { event, .. } if event == "close"
+        )));
+    }
+
+    #[test]
+    fn do_action_comment_posts_the_text_on_the_kind() {
+        let c = MockClient::new(1, "me");
+        c.add_mr(3, 1, "me", "topic");
+        do_action(
+            &c,
+            &project(),
+            ItemKind::MergeRequest,
+            3,
+            &LifecycleAction::Comment("handled by afkd".into()),
+            &me(),
+        )
+        .unwrap();
+        assert!(c.actions().iter().any(|a| matches!(
+            a,
+            crate::client::Action::Comment { kind: ItemKind::MergeRequest, body, .. }
+                if body == "handled by afkd"
         )));
     }
 }

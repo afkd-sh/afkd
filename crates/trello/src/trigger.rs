@@ -758,6 +758,11 @@ impl TrelloTrigger {
             LifecycleAction::RemoveMember(member) => {
                 self.board.remove_member(&self.board_id, &card.id, member)?;
             }
+            LifecycleAction::Comment(text) => {
+                // A literal comment beside afkd's own `[afkd-ran]` watermark — the
+                // created comment is discarded (nothing downstream reads it).
+                self.board.post_comment(&card.id, text)?;
+            }
         }
         self.narrate(&action_line(action, card));
         Ok(())
@@ -920,6 +925,11 @@ fn action_line(action: &LifecycleAction, card: &Card) -> String {
         LifecycleAction::RemoveMember(member) => {
             let who = member_word(member);
             format!("{ACTION_TAG} removing member \"{who}\" from card \"{title}\"")
+        }
+        LifecycleAction::Comment(_) => {
+            // Name the card, never the comment body: bodies can be long/multi-line,
+            // so echoing arbitrary text into the log would be noise.
+            format!("{ACTION_TAG} commenting on card \"{title}\"")
         }
     }
 }
@@ -1366,6 +1376,10 @@ mod tests {
         LifecycleAction::RemoveLabel {
             name: name.to_string(),
         }
+    }
+
+    fn comment_action(text: &str) -> LifecycleAction {
+        LifecycleAction::Comment(text.to_string())
     }
 
     fn add_member_named(username: &str) -> LifecycleAction {
@@ -3103,6 +3117,50 @@ mod tests {
             "on_done must apply the configured list AND position, saw {:?}",
             h.board.actions(),
         );
+    }
+
+    #[test]
+    fn on_done_comment_posts_the_literal_text_to_the_card() {
+        // A clean run's on_done `comment` posts the literal text as an ordinary
+        // comment on the card — beside, not replacing, afkd's own `[afkd-ran]`
+        // watermark. The posted text survives verbatim (no substitution).
+        let h = Harness::new(
+            cfg(1, vec![], vec![comment_action("handled by afkd")], vec![]),
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_comment("card1", "myclaim", &claim_text("me"), 1);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        h.trigger
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| c.text == "handled by afkd"),
+            "on_done must post the literal comment, saw {:?}",
+            h.board.comments_on("card1"),
+        );
+    }
+
+    #[test]
+    fn comment_action_line_names_the_card_not_the_body() {
+        // The friendly log line names the card, never the (possibly long/multi-line)
+        // comment body.
+        let card = Card {
+            id: "card1".into(),
+            short_link: "sl-1".into(),
+            title: "Fix the thing".into(),
+            description: String::new(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+            labels: Vec::new(),
+        };
+        let line = action_line(&comment_action("a long\nmulti-line body"), &card);
+        assert_eq!(line, "[trello] commenting on card \"Fix the thing\"");
     }
 
     #[test]

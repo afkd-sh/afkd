@@ -29,6 +29,8 @@ pub enum LifecycleAction {
     LabelRemove(String),
     /// Close the issue (state → `closed`).
     Close,
+    /// Post a literal comment on the issue/PR.
+    Comment(String),
 }
 
 /// A validated GitHub trigger configuration, parsed from the generic settings tree
@@ -123,6 +125,7 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "label_add",
     "label_remove",
     "close",
+    "comment",
 ];
 
 /// Validate `settings` into a [`GithubConfig`] for the **issue** trigger, or report
@@ -212,6 +215,7 @@ fn parse_actions(block: Option<&SettingsTree>) -> Result<Vec<LifecycleAction>, S
             "close" => LifecycleAction::Close,
             "label_add" => LifecycleAction::LabelAdd(label_name(entry, "label_add")?),
             "label_remove" => LifecycleAction::LabelRemove(label_name(entry, "label_remove")?),
+            "comment" => LifecycleAction::Comment(comment_text(entry)?),
             other => {
                 // reject_unknown already guards this, so it is unreachable in
                 // practice; fault defensively rather than silently dropping it.
@@ -236,6 +240,20 @@ fn label_name(entry: &SettingsEntry, key: &str) -> Result<String, SettingsError>
             key: key.to_string(),
             line: entry.line,
             problem: format!("`{key}` expects a label name"),
+        }),
+    }
+}
+
+/// Read a `comment` entry's scalar value as the literal comment text, or fault when
+/// it is missing. An empty string is accepted (the API rejects an empty body — not
+/// our business); the literal text is posted verbatim, with no substitution.
+fn comment_text(entry: &SettingsEntry) -> Result<String, SettingsError> {
+    match &entry.value {
+        Some(SettingsValue::Scalar(text)) => Ok(text.clone()),
+        _ => Err(SettingsError {
+            key: "comment".to_string(),
+            line: entry.line,
+            problem: "`comment` expects a comment".to_string(),
         }),
     }
 }
@@ -390,7 +408,10 @@ mod tests {
                 "on_fail",
                 vec![scalar("label_remove", "afkd/claimed"), flag("unassign")],
             ),
-            block("on_done", vec![flag("close")]),
+            block(
+                "on_done",
+                vec![flag("close"), scalar("comment", "handled by afkd")],
+            ),
         ]))
         .expect("valid");
         assert_eq!(
@@ -407,7 +428,24 @@ mod tests {
                 LifecycleAction::Unassign,
             ]
         );
-        assert_eq!(cfg.on_done, vec![LifecycleAction::Close]);
+        assert_eq!(
+            cfg.on_done,
+            vec![
+                LifecycleAction::Close,
+                LifecycleAction::Comment("handled by afkd".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_without_text_faults() {
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            block("on_done", vec![flag("comment")]),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "comment");
+        assert!(err.problem.contains("expects a comment"), "{}", err.problem);
     }
 
     #[test]

@@ -262,6 +262,16 @@ pub trait GitlabClient: Send + Sync {
 
     /// List an MR's notes — `GET /projects/:id/merge_requests/:iid/notes`.
     fn list_mr_notes(&self, project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError>;
+
+    /// Post a literal comment (note) on an item —
+    /// `POST /projects/:id/{issues|merge_requests}/:iid/notes { body }`.
+    fn post_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        text: &str,
+    ) -> Result<(), GitlabError>;
 }
 
 /// Sharing a client behind an [`Arc`](std::sync::Arc) keeps it a [`GitlabClient`],
@@ -327,6 +337,15 @@ impl<T: GitlabClient> GitlabClient for std::sync::Arc<T> {
     }
     fn list_mr_notes(&self, project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError> {
         (**self).list_mr_notes(project, iid)
+    }
+    fn post_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        text: &str,
+    ) -> Result<(), GitlabError> {
+        (**self).post_comment(project, kind, iid, text)
     }
 }
 
@@ -610,6 +629,27 @@ impl GitlabClient for Gitlab {
             &format!("/projects/{}/merge_requests/{iid}/notes", project.encoded()),
         )?;
         parse_notes(stage, &body)
+    }
+
+    fn post_comment(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+        text: &str,
+    ) -> Result<(), GitlabError> {
+        let stage = "post comment";
+        // POST /api/v4/projects/:id/{issues|merge_requests}/:iid/notes { body } →
+        // a note (GitLab's comment), routed by `kind` like every other item write.
+        let req = self
+            .agent
+            .post(&self.url(&format!(
+                "/projects/{}/{}/{iid}/notes",
+                project.encoded(),
+                kind.path()
+            )))
+            .set("PRIVATE-TOKEN", &self.token);
+        send_json(stage, req, &json!({ "body": text })).map(|_| ())
     }
 }
 
@@ -919,6 +959,15 @@ mod mock {
             iid: u64,
             /// The state event (`close`).
             event: String,
+        },
+        /// A literal comment (note) was posted on an item.
+        Comment {
+            /// Which resource.
+            kind: ItemKind,
+            /// The item's iid.
+            iid: u64,
+            /// The comment body posted.
+            body: String,
         },
     }
 
@@ -1235,6 +1284,22 @@ mod mock {
         fn list_mr_notes(&self, _project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError> {
             self.guard("list notes")?;
             Ok(lock(&self.notes).get(&iid).cloned().unwrap_or_default())
+        }
+
+        fn post_comment(
+            &self,
+            _project: &Project,
+            kind: ItemKind,
+            iid: u64,
+            text: &str,
+        ) -> Result<(), GitlabError> {
+            self.guard("post comment")?;
+            lock(&self.actions).push(Action::Comment {
+                kind,
+                iid,
+                body: text.to_string(),
+            });
+            Ok(())
         }
     }
 
@@ -1764,6 +1829,32 @@ mod http_tests {
         assert_eq!(
             req.path(),
             "/api/v4/projects/acme%2Fwidgets/merge_requests/5/notes"
+        );
+    }
+
+    #[test]
+    fn post_comment_posts_the_body_on_the_kind_notes_path() {
+        // Issue routes to `issues`; MR routes to `merge_requests` — the `kind`
+        // selects the segment exactly as every other item write does.
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("t");
+        client
+            .post_comment(&project(), ItemKind::Issue, 5, "handled by afkd")
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path(), "/api/v4/projects/acme%2Fwidgets/issues/5/notes");
+        assert!(req.body.contains("handled by afkd"));
+
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("t");
+        client
+            .post_comment(&project(), ItemKind::MergeRequest, 7, "hi")
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(
+            req.path(),
+            "/api/v4/projects/acme%2Fwidgets/merge_requests/7/notes"
         );
     }
 

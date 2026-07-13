@@ -206,6 +206,7 @@ pub fn do_action(
             None => Ok(()),
         },
         LifecycleAction::Close => client.set_state(repo, index, "closed"),
+        LifecycleAction::Comment(text) => client.post_comment(repo, index, text),
     }
 }
 
@@ -403,6 +404,23 @@ mod tests {
             .actions()
             .iter()
             .any(|a| matches!(a, crate::client::Action::State { state, .. } if state == "closed")));
+    }
+
+    #[test]
+    fn do_action_comment_posts_the_text() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::Comment("handled by afkd".into()),
+            "me",
+        )
+        .unwrap();
+        assert!(c.actions().iter().any(
+            |a| matches!(a, crate::client::Action::Comment { body, .. } if body == "handled by afkd")
+        ));
     }
 
     #[test]

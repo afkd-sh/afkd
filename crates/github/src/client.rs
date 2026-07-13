@@ -237,6 +237,10 @@ pub trait GithubClient: Send + Sync {
         index: u64,
     ) -> Result<Vec<IssueComment>, GithubError>;
 
+    /// Post a literal comment on an issue/PR —
+    /// `POST /repos/{o}/{r}/issues/{number}/comments`.
+    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError>;
+
     /// List a PR's reviews — `GET /repos/{o}/{r}/pulls/{number}/reviews`.
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError>;
 }
@@ -292,6 +296,9 @@ impl<T: GithubClient> GithubClient for std::sync::Arc<T> {
         index: u64,
     ) -> Result<Vec<IssueComment>, GithubError> {
         (**self).list_issue_comments(repo, index)
+    }
+    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+        (**self).post_comment(repo, index, text)
     }
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
         (**self).list_pull_reviews(repo, index)
@@ -606,6 +613,20 @@ impl GithubClient for Github {
             ),
         )?;
         parse_comments(stage, &body)
+    }
+
+    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+        let stage = "post comment";
+        // POST /repos/{o}/{r}/issues/{number}/comments { body } → a top-level
+        // comment (a PR is an issue, so its comments live on this path).
+        let req = self
+            .agent
+            .post(&self.url(&format!(
+                "/repos/{}/{}/issues/{index}/comments",
+                repo.owner, repo.name
+            )))
+            .set("Authorization", &self.auth_header());
+        send_json(stage, req, &json!({ "body": text })).map(|_| ())
     }
 
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
@@ -932,6 +953,13 @@ mod mock {
             /// The new state (`open`/`closed`).
             state: String,
         },
+        /// A literal comment was posted on an issue/PR.
+        Comment {
+            /// The issue/PR number.
+            index: u64,
+            /// The comment body posted.
+            body: String,
+        },
     }
 
     /// An in-memory forge: tests seed issues/PRs/comments/reviews (each with an
@@ -1218,6 +1246,15 @@ mod mock {
                 .get(&index)
                 .cloned()
                 .unwrap_or_default())
+        }
+
+        fn post_comment(&self, _repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+            self.guard("post comment")?;
+            lock(&self.actions).push(Action::Comment {
+                index,
+                body: text.to_string(),
+            });
+            Ok(())
         }
 
         fn list_pull_reviews(&self, _repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
@@ -1756,6 +1793,17 @@ mod http_tests {
         let req = stub.captured();
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/repos/acme/widgets/issues/5/comments");
+    }
+
+    #[test]
+    fn post_comment_posts_the_body() {
+        let stub = Stub::serve(ok_json("{}"));
+        let client = stub.client("t");
+        client.post_comment(&repo(), 5, "handled by afkd").unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path(), "/repos/acme/widgets/issues/5/comments");
+        assert!(req.body.contains("handled by afkd"));
     }
 
     #[test]
