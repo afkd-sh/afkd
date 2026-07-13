@@ -148,7 +148,7 @@ pub fn scrollbar(total: usize, viewport: usize, top: usize) -> Option<Scrollbar>
 /// The log-view footer (ADR-0027): the keybindings with a follow indicator (`●` lit
 /// when following). The footer is purely the key legend so it stays stable across
 /// states (a fault is already hinted in the title-bar badge).
-fn footer(following: bool) -> String {
+pub(crate) fn footer(following: bool) -> String {
     // Only `f` is the key, so only it sits inside the brackets + white; the live `●`/`○`
     // follow glyph stays in the label, outside the brackets, free to change with state.
     let follow = if following {

@@ -28,11 +28,12 @@ use ratatui::widgets::{
     Block, Borders, Cell, Clear, HighlightSpacing, Paragraph, Row as TableRow, Table, TableState,
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
+use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{list_view, Column, ListView, Row, COLUMN_ORDER};
-use crate::logview::{log_view, LogView};
+use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
 
@@ -502,12 +503,18 @@ impl Shell {
     /// terminal size, stamps that viewport height onto the model (so scroll math
     /// clamps right), then lays out and renders the neutral [`LogView`].
     fn draw_log(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
-        // The content geometry: the pinned title and footer lines each eat a row; what is
-        // left is the log body. A scrollbar rides the last content column, so the line
-        // content width is one narrower. Both helpers saturate, so a tiny terminal floors
-        // to 0 rather than underflowing.
+        // The content geometry: the pinned title eats a row and the footer eats however
+        // many rows its (possibly wrapped) legend takes at this width; what is left is the
+        // log body. The footer height is computed from the exact legend `render_log` will
+        // render, through the same pure `footer_rows`, so the stamped viewport and the drawn
+        // body cannot disagree. A scrollbar rides the last content column, so the line
+        // content width is one narrower. Both helpers saturate, so a tiny terminal floors to
+        // 0 rather than underflowing.
         let size = self.terminal.size()?;
-        let body_h = log_body_height(size.height);
+        let following = model.ui.log_scroll().is_following();
+        let footer_h =
+            footer_rows(&logview::footer(following), size.width, size.height).len() as u16;
+        let body_h = log_body_height(size.height, footer_h);
         let content_w = log_content_width(size.width);
         model.set_log_viewport(body_h);
         // Stamp the render width too (ADR-0042): the physical-row eviction math in
@@ -784,13 +791,19 @@ fn render_list(
         None => Line::from(format!("{prefix}{} ", view.header)),
     };
 
-    // title(pinned) · table(flex) · footer(pinned)
+    // The footer wraps to as many lines as its legend needs at this width (ADR-0036:
+    // geometry resolved shell-side), capped so the table keeps its body floor; the table
+    // flexes against whatever height that takes.
+    let area = frame.area();
+    let footer_rows = footer_rows(&view.footer, area.width, area.height);
+
+    // title(pinned) · table(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(footer_rows.len() as u16),
     ])
-    .split(frame.area());
+    .split(area);
 
     frame.render_widget(Paragraph::new(title), chunks[0]);
 
@@ -838,14 +851,14 @@ fn render_list(
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
-    frame.render_widget(
-        Paragraph::new(styled_list_footer(
-            &view.footer,
-            view.footer_is_legend,
-            color,
-        )),
-        chunks[2],
-    );
+    // Each wrapped line is styled independently: line 1 keeps the `▸ … state   ` prefix
+    // peel, continuation lines are pure hints `legend_spans` whitens, and the trailing
+    // `(esc)` affordance — the last token — lands on the last line where its peel fires.
+    let footer: Vec<Line> = footer_rows
+        .iter()
+        .map(|l| styled_list_footer(l, view.footer_is_legend, color))
+        .collect();
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
 /// Render the neutral [`LogView`] into the frame (ADR-0027): a pinned title line, the
@@ -854,13 +867,16 @@ fn render_list(
 /// discipline: the title and footer are `Constraint::Length(1)`; the body
 /// (`Constraint::Min(0)`) flexes between them.
 fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
-    // title(pinned) · body(flex) · footer(pinned)
+    let area = frame.area();
+    let footer = footer_rows(&view.footer, area.width, area.height);
+
+    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(footer.len() as u16),
     ])
-    .split(frame.area());
+    .split(area);
     frame.render_widget(
         Paragraph::new(Line::from(format!("{} ", view.title))),
         chunks[0],
@@ -894,7 +910,8 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
         );
     }
 
-    frame.render_widget(Paragraph::new(footer_line(&view.footer, color)), chunks[2]);
+    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
 /// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the
@@ -904,13 +921,16 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
 /// gutter — the info view is a static detail page. The label column is padded to the widest
 /// label so the values align (pure formatting, owned by the shell).
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
-    // title(pinned) · body(flex) · footer(pinned)
+    let area = frame.area();
+    let footer = footer_rows(&view.footer, area.width, area.height);
+
+    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(footer.len() as u16),
     ])
-    .split(frame.area());
+    .split(area);
     frame.render_widget(
         Paragraph::new(Line::from(format!("{} ", view.title))),
         chunks[0],
@@ -937,7 +957,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         .collect();
     frame.render_widget(Paragraph::new(lines), chunks[1]);
 
-    frame.render_widget(Paragraph::new(footer_line(&view.footer, color)), chunks[2]);
+    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
 /// Draw the active **capturing overlay** on top of the base frame, if any (ADR-0026
@@ -1209,12 +1230,87 @@ fn ring_capacity_for(term_w: u16, service_w: u16) -> usize {
         .max(RING_CAPACITY_FLOOR)
 }
 
-/// The height of the log/info **body** between the pinned title and footer lines
+/// The body-row floor for the pathological narrow-and-short terminal: the wrapped footer
+/// is capped so at least this many rows are always left for the view's body — room for the
+/// list's column-header row + ≥1 data row plus a margin — rather than letting a tall footer
+/// swallow the list ([`footer_rows`]). Any legend overflow past the cap reverts to today's
+/// horizontal clip; the table never vanishes.
+const FOOTER_BODY_FLOOR: u16 = 3;
+
+/// Split a footer legend into its atomic tokens on runs of **two or more** spaces — the
+/// hint separator [`crate::layout`] and [`crate::logview`] join their key hints with. A
+/// single space inside a hint (`[s] start`) or a prose phrase (`draining 1 service`) never
+/// splits, so every token is a whole `[key] label` hint or an unsplittable prose atom. The
+/// drain footer's 3-space prose→hints gap collapses like any wider run. Empty tokens (from a
+/// leading/trailing or wider gap) are dropped. **Pure** — unit-tested without a terminal.
+fn footer_tokens(footer: &str) -> Vec<&str> {
+    footer
+        .split("  ")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Wrap a footer legend to lines of at most `width` **display columns**, breaking only on
+/// [`footer_tokens`] boundaries so a `[key] label` hint is never split across lines. When
+/// the whole legend already fits it is returned unchanged as a single line (byte-for-byte —
+/// the fits-case is untouched, preserving every existing footer assertion and the drain
+/// footer's 3-space gap). Otherwise tokens are greedily packed, rejoined with two spaces,
+/// breaking before a token that would overflow `width`; a lone token wider than `width` takes
+/// its own line and is left for the caller's clip. Always returns ≥ 1 line. **Pure** —
+/// unit-tested without a terminal.
+fn wrap_footer(footer: &str, width: usize) -> Vec<String> {
+    if UnicodeWidthStr::width(footer) <= width {
+        return vec![footer.to_string()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for tok in footer_tokens(footer) {
+        if current.is_empty() {
+            current.push_str(tok);
+            continue;
+        }
+        // Break before a token that (with its two-space join) would overflow the width;
+        // otherwise pack it onto the current line.
+        let joined = UnicodeWidthStr::width(current.as_str()) + 2 + UnicodeWidthStr::width(tok);
+        if joined > width {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(tok);
+        } else {
+            current.push_str("  ");
+            current.push_str(tok);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    // A blank/whitespace-only legend still occupies its one line.
+    if lines.is_empty() {
+        lines.push(footer.to_string());
+    }
+    lines
+}
+
+/// The wrapped footer rows the shell renders — the single source of truth for footer
+/// geometry, shared by all three render fns and by [`draw_log`]'s viewport stamp so the
+/// stamped body height and the drawn footer height cannot disagree. [`wrap_footer`] to the
+/// terminal width, then cap to `term_h - 1 - FOOTER_BODY_FLOOR` rows (min 1) so a footer can
+/// never eat past the [`FOOTER_BODY_FLOOR`] the body keeps. **Pure** — unit-tested without a
+/// terminal.
+fn footer_rows(footer: &str, width: u16, term_h: u16) -> Vec<String> {
+    let mut rows = wrap_footer(footer, width as usize);
+    let cap = term_h.saturating_sub(1 + FOOTER_BODY_FLOOR).max(1) as usize;
+    rows.truncate(cap);
+    rows
+}
+
+/// The height of the log/info **body** between the pinned title and footer
 /// ([`render_log`]/[`render_info`]): the terminal height minus the title row (1) and the
-/// footer row (1) — no outer frame rows. Saturating, so a 0/1-cell terminal floors to 0
-/// rather than underflowing. **Pure** — unit-tested without a terminal.
-fn log_body_height(term_h: u16) -> usize {
-    (term_h as usize).saturating_sub(2) // title(1) + footer(1)
+/// `footer_h` footer rows — no outer frame rows. Saturating, so a tiny terminal floors to 0
+/// rather than underflowing. `footer_h` is the wrapped footer's row count ([`footer_rows`]),
+/// 1 in the common fits-case. **Pure** — unit-tested without a terminal.
+fn log_body_height(term_h: u16, footer_h: u16) -> usize {
+    (term_h as usize).saturating_sub(1 + footer_h as usize) // title(1) + footer(footer_h)
 }
 
 /// The width of a log line's **content** ([`render_log`]): the terminal width minus the
@@ -2278,6 +2374,241 @@ mod tests {
         );
         let joined_plain: String = plain.spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(joined_plain, v.footer, "NO_COLOR reproduces the footer");
+    }
+
+    /// The one-service model with its service armed to `Idle`, so the contextual footer
+    /// advertises the full legend (the idle service's `[t] trigger`/`[r] restart` plus every
+    /// global key) — the long legend the wrap tests exercise.
+    fn idle_service_model() -> crate::model::DashboardModel {
+        use crate::event::ServiceEvent;
+        let mut m = one_service_model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        m
+    }
+
+    /// The contextual list footer for the armed one-service model — the long legend the
+    /// wrap tests exercise.
+    fn contextual_footer() -> String {
+        use crate::layout::list_view;
+        let m = idle_service_model();
+        list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16).footer
+    }
+
+    #[test]
+    fn footer_wraps_on_hint_boundaries_never_mid_key() {
+        let footer = contextual_footer();
+        let lines = wrap_footer(&footer, 40);
+        assert!(lines.len() > 1, "a 40-col legend wraps: {lines:?}");
+
+        // Every hint token lands intact on exactly one line — no line breaks inside a hint.
+        for hint in [
+            "[ctrl-r] reload",
+            "[l] log",
+            "[i] info",
+            "[/] find",
+            "[?] help",
+            "[q] quit",
+            "[t] trigger",
+            "[r] restart",
+        ] {
+            let count = lines.iter().filter(|l| l.contains(hint)).count();
+            assert_eq!(count, 1, "hint {hint:?} sits intact on one line: {lines:?}");
+        }
+        // No line dangles an open bracket at its edge (a split key), and none overflows the
+        // width (every token fits 40 cols here).
+        for l in &lines {
+            assert!(
+                !l.ends_with('['),
+                "no line ends on a dangling bracket: {l:?}"
+            );
+            assert!(
+                UnicodeWidthStr::width(l.as_str()) <= 40,
+                "no wrapped line overflows the width: {l:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_footer_is_identity_when_it_fits() {
+        // Regression guard: when the legend already fits, the wrap is byte-for-byte a no-op
+        // — one line equal to the original, so every existing footer assertion is untouched.
+        let footer = contextual_footer();
+        assert_eq!(
+            wrap_footer(&footer, 200),
+            vec![footer.clone()],
+            "a fitting legend is returned unchanged as one line",
+        );
+        // The drain footer's 3-space prose→hints gap survives the fits-case verbatim.
+        let drain = "Quitting…  draining 1 service   [q] force-kill  [a] abort";
+        assert_eq!(wrap_footer(drain, 200), vec![drain.to_string()]);
+    }
+
+    #[test]
+    fn non_legend_footer_stays_one_line() {
+        // A filter prompt / flash has no two-space hint boundary, so it tokenizes as one
+        // atom and never wraps mid-word — an over-wide one stays a single (clipped) line,
+        // exactly as today.
+        let prompt = "/ filter: a_long_needle_being_typed_right_now_";
+        assert_eq!(
+            wrap_footer(prompt, 20),
+            vec![prompt.to_string()],
+            "a needle prompt never breaks mid-word",
+        );
+    }
+
+    #[test]
+    fn footer_rows_caps_at_the_body_floor() {
+        // The pathological guard: on a short terminal the footer is capped so at least
+        // `FOOTER_BODY_FLOOR` rows are left for the body, even when the legend would wrap to
+        // more. At h = 8 the cap is `8 - 1 - 3 = 4`.
+        let footer = contextual_footer();
+        assert!(
+            wrap_footer(&footer, 20).len() > 4,
+            "the legend wraps past the cap at 20 cols",
+        );
+        assert_eq!(
+            footer_rows(&footer, 20, 8).len(),
+            4,
+            "the footer is capped to term_h - 1 - FOOTER_BODY_FLOOR rows",
+        );
+        // The cap never falls below one row, even on a 1-cell-tall terminal.
+        assert_eq!(footer_rows(&footer, 20, 1).len(), 1);
+    }
+
+    #[test]
+    fn list_footer_wraps_and_keeps_all_keys() {
+        // AC "applies to list": at a narrow width the list footer spans >1 row and the
+        // buffer carries `quit` — a key a single-row footer would have truncated away.
+        let (w, h) = (40u16, 24u16);
+        let footer = contextual_footer();
+        assert!(
+            footer_rows(&footer, w, h).len() > 1,
+            "the list footer wraps at 40 cols",
+        );
+        let terminal = render_list_buf(&idle_service_model(), w, h, false);
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            whole.contains("quit"),
+            "the wrapped footer keeps the last key visible: {whole:?}",
+        );
+        assert!(
+            whole.contains("trigger"),
+            "a mid-legend key stays visible too: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn footer_never_swallows_the_list() {
+        // AC "guard the pathological case": on a tiny terminal the footer is capped and the
+        // table keeps its floor — the list does not vanish.
+        use crate::layout::list_view;
+        let (w, h) = (20u16, 8u16);
+        let m = idle_service_model();
+        let view = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
+        assert!(
+            wrap_footer(&view.footer, w as usize).len() > (h - 1 - FOOTER_BODY_FLOOR) as usize,
+            "the legend would wrap past the cap here",
+        );
+        assert_eq!(
+            footer_rows(&view.footer, w, h).len(),
+            (h - 1 - FOOTER_BODY_FLOOR) as usize,
+            "the footer is capped at the body floor",
+        );
+        let terminal = render_list_buf(&m, w, h, false);
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            whole.contains("svc"),
+            "the table still shows its service row — the list did not vanish: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn log_footer_wraps_at_eighty_columns() {
+        // AC "applies to log": the real (long) log legend wraps to two rows at 80 cols with
+        // `[q] quit` still visible, and the stamped body height shrinks by the extra footer
+        // row so the drawn body and the viewport agree.
+        use ratatui::backend::TestBackend;
+        let (w, h) = (80u16, 24u16);
+        let footer = crate::logview::footer(true);
+        let rows = footer_rows(&footer, w, h);
+        assert_eq!(rows.len(), 2, "the log legend wraps to two rows at 80 cols");
+        assert_eq!(
+            log_body_height(h, rows.len() as u16),
+            21,
+            "a two-row footer shrinks the body by one row",
+        );
+        let view = LogView {
+            title: "afkd › svc · idle · — · 1–2/2".to_string(),
+            lines: vec!["alpha".to_string(), "beta".to_string()],
+            scrollbar: None,
+            footer,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &view, false))
+            .unwrap();
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            whole.contains("quit"),
+            "the wrapped log footer keeps `[q] quit` visible: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn info_footer_wraps_when_narrow() {
+        // AC "applies to info": a width that overflows the info legend wraps it to two rows,
+        // both `back` and `quit` staying visible.
+        use ratatui::backend::TestBackend;
+        let view = InfoView {
+            title: "afkd › svc · idle".to_string(),
+            rows: vec![("state".to_string(), "idle".to_string())],
+            footer: "[i/esc] back  [?] help  [q] quit".to_string(),
+        };
+        let (w, h) = (16u16, 12u16);
+        assert!(
+            footer_rows(&view.footer, w, h).len() > 1,
+            "the info footer wraps at 16 cols",
+        );
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            whole.contains("back"),
+            "the info footer keeps `back`: {whole:?}"
+        );
+        assert!(
+            whole.contains("quit"),
+            "the info footer keeps `quit`: {whole:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_drain_footer_wraps_without_dropping_keys() {
+        // AC "quitting/filter/flash go through the same path, must not break": the drain
+        // legend wraps at a narrow width keeping both `[q]` and `[a]`, no panic.
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.begin_quitting();
+        let view = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
+        let lines = wrap_footer(&view.footer, 20);
+        let joined = lines.join(" | ");
+        assert!(
+            joined.contains("[q]"),
+            "the force-kill key survives: {lines:?}"
+        );
+        assert!(joined.contains("[a]"), "the abort key survives: {lines:?}");
     }
 
     #[test]
@@ -4073,13 +4404,16 @@ mod tests {
 
     #[test]
     fn log_body_height_and_content_width_account_for_title_and_footer() {
-        // The body is the terminal height minus the pinned title (1) and footer (1); the
-        // log content width is the terminal width minus the one-column scrollbar gutter.
-        assert_eq!(log_body_height(24), 22);
+        // The body is the terminal height minus the pinned title (1) and the `footer_h`
+        // footer rows; the log content width is the terminal width minus the one-column
+        // scrollbar gutter. A one-row footer leaves the common `term_h - 2`; a wrapped
+        // two-row footer eats one row more.
+        assert_eq!(log_body_height(24, 1), 22);
+        assert_eq!(log_body_height(24, 2), 21);
         assert_eq!(log_content_width(100), 99);
         // A 0/1-cell terminal floors to 0 rather than underflowing.
-        assert_eq!(log_body_height(1), 0);
-        assert_eq!(log_body_height(0), 0);
+        assert_eq!(log_body_height(1, 1), 0);
+        assert_eq!(log_body_height(0, 1), 0);
         assert_eq!(log_content_width(0), 0);
     }
 
@@ -4089,7 +4423,7 @@ mod tests {
         use ratatui::backend::TestBackend;
 
         let (w, h) = (40u16, 12u16);
-        let body_h = log_body_height(h); // term_h - 2 = 10, one row taller than with a frame.
+        let body_h = log_body_height(h, 1); // term_h - 2 = 10, one row taller than with a frame.
         let view = LogView {
             title: "afkd › svc · idle · — · 1–10/40".to_string(),
             lines: (0..body_h).map(|i| format!("line {i}")).collect(),
@@ -4170,10 +4504,10 @@ mod tests {
             m.apply_log(line);
         }
         let (w, h) = (40u16, 12u16);
-        m.set_log_viewport(log_body_height(h));
+        m.set_log_viewport(log_body_height(h, 1));
         m.apply_intent(UiIntent::LogToggle);
         let view =
-            log_view(&m, m.started, log_body_height(h), log_content_width(w)).expect("log view");
+            log_view(&m, m.started, log_body_height(h, 1), log_content_width(w)).expect("log view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_log(frame, &view, false))
