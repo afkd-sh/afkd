@@ -279,6 +279,17 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome
             // card above (the up-front `validate_report` gate) before the supervisor
             // starts.
             //
+            // Take the single-instance lock BEFORE printing anything: a start refused
+            // because another afkd already runs in this home prints only its one-line
+            // reason (no plan, no service list). The held lock is handed to
+            // `run_headless`, which keeps it for the whole run.
+            let lock = match afkd_app::acquire_instance_lock() {
+                Ok(lock) => lock,
+                Err(err) => {
+                    eprintln!("afkd: {err}");
+                    return Ok(Outcome::Failure);
+                }
+            };
             // The headless (console or JSON) supervisor — the server/daemon path. The
             // plain-console form prints the `[name]`-prefixed service plan first; JSON
             // suppresses it (the stream must be pure JSON). Then hand off: a first
@@ -287,7 +298,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome
             if matches!(format, afkd_app::LogFormat::Console) {
                 render::service_plan(&services);
             }
-            Ok(afkd_app::run_headless(config, &path, format)?)
+            Ok(afkd_app::run_headless(config, &path, format, lock)?)
         }
     }
 }

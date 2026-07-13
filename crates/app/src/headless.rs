@@ -44,8 +44,8 @@ use crate::host::SocketHost;
 use crate::proto::ServiceState;
 use crate::status::StatusHandle;
 use crate::{
-    acquire_instance_lock, behaves_the_same, build_first, build_reload, outcome_of, reconcile,
-    sandbox_registry, status_file_path, uses_in_sandbox, ConfigOfRecord, FirstBuild, LogFormat,
+    behaves_the_same, build_first, build_reload, outcome_of, reconcile, sandbox_registry,
+    status_file_path, uses_in_sandbox, ConfigOfRecord, FirstBuild, InstanceLock, LogFormat,
     Outcome, ReloadBuild, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, WATCH_KIND,
 };
 
@@ -71,6 +71,7 @@ pub fn run_headless(
     config: Config,
     config_path: &Path,
     format: LogFormat,
+    _lock: InstanceLock,
 ) -> Result<Outcome, ConfigError> {
     // coverage: Category-A effectful exclusion — this body needs a live supervisor
     // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`) and real
@@ -84,18 +85,12 @@ pub fn run_headless(
     // so the claim journal below loads its frozen crash-victim set intact.
     crate::migrate_legacy_state_files();
 
-    // Single-instance guard (headless daemon hardening, ADR-0058/0059): refuse to
-    // start a second supervisor in this afkd home — unattended on a server there is no
-    // TUI to reveal the first, two would double-fire every trigger and race the same
-    // forge claim, and the per-home status snapshot + claim journal assume one writer.
-    // Held for the whole run (the `flock` releases on return, or on a crash).
-    let _lock = match acquire_instance_lock() {
-        Ok(lock) => lock,
-        Err(err) => {
-            eprintln!("afkd: {err}");
-            return Ok(Outcome::Failure);
-        }
-    };
+    // Single-instance guard (headless daemon hardening, ADR-0058/0059): the caller
+    // acquired the instance lock — refusing a second supervisor in this afkd home —
+    // *before* printing the service plan, and handed us the held `_lock`. Two daemons
+    // would double-fire every trigger and race the same forge claim, and the per-home
+    // status snapshot + claim journal assume one writer. The bound `_lock` holds the
+    // `flock` for the whole run (it releases on return, or on a crash).
 
     // Install the shutdown (SIGINT/SIGTERM) + reload (SIGHUP) handlers. Without them
     // the run cannot be supervised safely, so refuse rather than run unstoppable.

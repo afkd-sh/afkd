@@ -328,6 +328,13 @@ fn a_second_headless_run_in_the_same_home_refuses() {
         "the second names the conflict; stderr=\n{}",
         String::from_utf8_lossy(&second_out.stderr)
     );
+    // The lock is taken before the plan is printed, so a refused start emits its one-line
+    // reason (on stderr) and NOTHING to stdout — no service plan, no `s - interval trigger`.
+    assert!(
+        second_out.stdout.is_empty(),
+        "a refused start prints no service plan; stdout=\n{}",
+        String::from_utf8_lossy(&second_out.stdout)
+    );
     assert_eq!(
         first_out.status.code(),
         Some(0),
