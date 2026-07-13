@@ -514,6 +514,43 @@ pub enum VisibleRow<'a> {
     },
 }
 
+/// A folded rollup of a group's **visible** members (ADR-0066/ADR-0064), the source of a
+/// group header row's aggregate cells. **Pure** and **clock-free**: it returns the oldest
+/// member `in_flight_since` as an `Instant`, never an elapsed duration, so the layout owns
+/// the clock (the ADR-0025 boundary) exactly as the per-service `elapsed_cell` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRollup {
+    /// Whether any member is [`Crashed`](Badge::Crashed) — the **only** state a group
+    /// header surfaces (its `✕ Crashed` badge). There is deliberately no busy/idle/stopped
+    /// aggregate (ADR-0064): health is the exception, not the resting state, so a crash is
+    /// the one thing that must survive a collapse.
+    pub any_crashed: bool,
+    /// Whether any member is **alive** (its badge [`is_alive`](Badge::is_alive)) — the
+    /// sparkline baseline gate the layout feeds [`sparkline`](crate::sparkline::sparkline),
+    /// exactly as a service row gates on its own badge (ADR-0036).
+    pub any_alive: bool,
+    /// The summed fires across members — the group `Runs` cell.
+    pub runs: u64,
+    /// The summed failures across members — the group `Errors` cell (styled red when
+    /// `> 0` via the shell's `fails_style`, the same per-cell path a service row takes).
+    pub fails: u64,
+    /// The **earliest** member [`in_flight_since`](CardModel::in_flight_since), i.e. the
+    /// **longest-running** member — the group `Elapsed` cell answers "how long has this
+    /// group been stuck". `None` when no member is in flight.
+    pub oldest_in_flight_since: Option<Instant>,
+    /// The sample-wise **mean** activity ring (oldest → newest) the group sparkline draws.
+    /// Each member ring is right-aligned by its **newest** sample, summed position-wise,
+    /// then divided by the member count — so the group line reads on the **same absolute
+    /// scale** as its members' lines. [`sparkline`](crate::sparkline::sparkline) scales each
+    /// sample against a fixed `BUSY_CEILING_MS` ceiling (not the series max), so a naive sum
+    /// would peg the group to full the moment two members are busy at once and break the
+    /// column comparability ADR-0036 is built on; the mean keeps it comparable. Any
+    /// **non-zero** summed magnitude floors to `≥ 1` (mirroring `sparkline`'s own
+    /// busy-sample floor) so a genuinely-busy sub-`member_count` interval never
+    /// integer-divides down to idle.
+    pub activity: Vec<u32>,
+}
+
 /// The **pure** filter state, the single source of truth for filtering (ADR-0025).
 /// The shell holds **no** parallel input-mode flag; it asks the model whether it is
 /// [typing](Filter::is_typing) to decide if a keystroke is filter input or a list
@@ -1283,6 +1320,45 @@ impl DashboardModel {
         rows
     }
 
+    /// Fold the **visible** members of the group named `name` into a [`GroupRollup`]
+    /// (ADR-0066/ADR-0064) — the empty string is the synthetic `(ungrouped)` bucket,
+    /// matching how [`visible_rows`](Self::visible_rows) buckets. Re-derived from the model
+    /// by name rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
+    /// only the member count), matching `visible_rows`'s recompute-per-call posture — N is
+    /// small. See [`GroupRollup`] for the aggregation rules (notably the sparkline
+    /// mean-with-floor and the earliest-in-flight `Elapsed`).
+    pub fn group_rollup(&self, name: &str) -> GroupRollup {
+        let members: Vec<&CardModel> = self
+            .visible_cards()
+            .filter(|c| c.group.as_str() == name)
+            .collect();
+        let mut any_crashed = false;
+        let mut any_alive = false;
+        let mut runs = 0u64;
+        let mut fails = 0u64;
+        let mut oldest_in_flight_since: Option<Instant> = None;
+        for card in &members {
+            any_crashed |= card.badge == Badge::Crashed;
+            any_alive |= card.badge.is_alive();
+            runs += card.fires;
+            fails += card.fail;
+            if let Some(since) = card.in_flight_since {
+                oldest_in_flight_since = Some(match oldest_in_flight_since {
+                    Some(cur) => cur.min(since),
+                    None => since,
+                });
+            }
+        }
+        GroupRollup {
+            any_crashed,
+            any_alive,
+            runs,
+            fails,
+            oldest_in_flight_since,
+            activity: mean_activity(&members),
+        }
+    }
+
     /// How many **rows** are visible in the tree — group headers plus each expanded
     /// group's members (ADR-0066). This is the selection domain: `apply_intent` clamps
     /// against it and [`selected_index`](Self::selected_index) bounds against it, so a
@@ -1937,6 +2013,43 @@ impl DashboardModel {
             Some(_) => None,
         }
     }
+}
+
+/// The sample-wise **mean** activity ring for a group's `members` (oldest → newest), the
+/// group sparkline's series (ADR-0066). Each member ring is right-aligned by its **newest**
+/// sample (so the freshest tick of every member lines up — a member holding fewer samples
+/// contributes `0` to the older positions), summed position-wise in `u64` (no overflow),
+/// then divided by the member count; any non-zero summed magnitude floors to `≥ 1`. See
+/// [`GroupRollup::activity`] for why the mean (not a naive sum) and why the floor. An empty
+/// group yields an empty ring, which [`sparkline`](crate::sparkline::sparkline) renders as
+/// the same blank baseline a stopped service shows.
+fn mean_activity(members: &[&CardModel]) -> Vec<u32> {
+    let width = members.iter().map(|c| c.ring.len()).max().unwrap_or(0);
+    if width == 0 {
+        return Vec::new();
+    }
+    let count = members.len() as u64;
+    let mut sums = vec![0u64; width];
+    for card in members {
+        let samples: Vec<u32> = card.ring.iter().copied().collect();
+        // Right-align by newest: the shorter ring's newest sample lands at the same tail
+        // slot as every other member's newest sample.
+        let offset = width - samples.len();
+        for (i, &ms) in samples.iter().enumerate() {
+            sums[offset + i] += ms as u64;
+        }
+    }
+    sums.into_iter()
+        .map(|sum| {
+            if sum > 0 {
+                // Floor a genuinely-busy interval that integer division would otherwise
+                // drop to idle — the same `ms > 0 ⇒ ≥ 1` rule `sparkline` applies per sample.
+                ((sum / count) as u32).max(1)
+            } else {
+                0
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3277,6 +3390,145 @@ mod tests {
             })
             .collect();
         assert_eq!(groups, ["web.conf", "workers.conf", ""]);
+    }
+
+    #[test]
+    fn group_rollup_any_crashed_is_independent_of_collapse() {
+        // A crashed member turns `any_crashed`; an all-healthy group does not. The
+        // rollup filters by group (not row visibility), so the crash survives a collapse.
+        let mut m = grouped(); // s1/s2 in web.conf, s3 in workers.conf
+        m.cards[0].badge = Badge::Crashed; // s1
+        m.cards[2].badge = Badge::Idle; // s2
+        m.cards[1].badge = Badge::Busy; // s3 (workers.conf)
+        assert!(m.group_rollup("web.conf").any_crashed);
+        assert!(!m.group_rollup("workers.conf").any_crashed);
+        // Collapsing web.conf hides its member rows but does not change the rollup.
+        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert!(
+            m.group_rollup("web.conf").any_crashed,
+            "a crash survives a collapse",
+        );
+    }
+
+    #[test]
+    fn group_rollup_any_alive_folds_the_baseline_gate() {
+        // The sparkline baseline gate: alive when any member is alive, false when every
+        // member is terminal (stopped/crashed).
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Stopped; // s1
+        m.cards[2].badge = Badge::Crashed; // s2
+        assert!(
+            !m.group_rollup("web.conf").any_alive,
+            "an all-terminal group is not alive",
+        );
+        m.cards[2].badge = Badge::Idle;
+        assert!(
+            m.group_rollup("web.conf").any_alive,
+            "one idle member makes the group alive",
+        );
+    }
+
+    #[test]
+    fn group_rollup_sums_runs_and_fails_over_members() {
+        let mut m = grouped();
+        for c in &mut m.cards {
+            c.group = "lunchbox.conf".to_string();
+        }
+        m.cards[0].fires = 12;
+        m.cards[0].fail = 0;
+        m.cards[1].fires = 142;
+        m.cards[1].fail = 4;
+        m.cards[2].fires = 3;
+        m.cards[2].fail = 3;
+        let r = m.group_rollup("lunchbox.conf");
+        assert_eq!(r.runs, 157);
+        assert_eq!(r.fails, 7);
+    }
+
+    #[test]
+    fn group_rollup_activity_is_the_member_mean_not_a_sum() {
+        // One busy member at the ceiling in a 4-member group reads the CEILING/4 mean
+        // (well below full, and > 0 — the group line moves), an all-idle group reads
+        // all-zero, and a sub-count busy magnitude floors to ≥ 1 rather than dividing to 0.
+        use crate::sparkline::BUSY_CEILING_MS;
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("b", "manual", false),
+                CardModel::seed("c", "manual", false),
+                CardModel::seed("d", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "g".to_string();
+        }
+        // Every member holds one sample; only `a` is busy at the ceiling.
+        m.cards[0].ring.push(BUSY_CEILING_MS);
+        for i in 1..4 {
+            m.cards[i].ring.push(0);
+        }
+        let r = m.group_rollup("g");
+        assert_eq!(r.activity, vec![BUSY_CEILING_MS / 4]);
+        assert!(
+            r.activity[0] > 0 && r.activity[0] < BUSY_CEILING_MS,
+            "the mean is above idle but below full: {:?}",
+            r.activity,
+        );
+
+        // All idle ⇒ all-zero.
+        let reset = |m: &mut DashboardModel, i: usize, v: u32| {
+            m.cards[i].ring = FireRing::new(RING_CAPACITY_FLOOR);
+            m.cards[i].ring.push(v);
+        };
+        for i in 0..4 {
+            reset(&mut m, i, 0);
+        }
+        assert_eq!(m.group_rollup("g").activity, vec![0]);
+
+        // A sub-count summed magnitude (one member pushes 1 ms into the 4-member group)
+        // floors to 1, not integer-divided down to 0.
+        reset(&mut m, 0, 1);
+        assert_eq!(m.group_rollup("g").activity, vec![1]);
+    }
+
+    #[test]
+    fn group_rollup_activity_right_aligns_unequal_rings_by_newest() {
+        // The sample-wise walk aligns each member's NEWEST sample: a 2-sample member and a
+        // 1-sample member in a 2-member group sum at the tail (newest) position; the older
+        // position sees only the longer member.
+        use crate::sparkline::BUSY_CEILING_MS;
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("b", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "g".to_string();
+        }
+        // a = [0, CEILING] (2 samples); b = [CEILING] (1 sample), aligning to the tail.
+        m.cards[0].ring.push(0);
+        m.cards[0].ring.push(BUSY_CEILING_MS);
+        m.cards[1].ring.push(BUSY_CEILING_MS);
+        // width 2, count 2: older slot = 0/2 = 0; newest slot = (CEILING+CEILING)/2 = CEILING.
+        assert_eq!(m.group_rollup("g").activity, vec![0, BUSY_CEILING_MS]);
+    }
+
+    #[test]
+    fn group_rollup_oldest_in_flight_is_the_longest_running_member() {
+        let mut m = grouped(); // s1/s2 in web.conf
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(30);
+        m.cards[0].in_flight_since = Some(t1); // s1 started later
+        m.cards[2].in_flight_since = Some(t0); // s2 started earlier (longest-running)
+        assert_eq!(m.group_rollup("web.conf").oldest_in_flight_since, Some(t0));
+        // workers.conf has no in-flight member.
+        assert_eq!(m.group_rollup("workers.conf").oldest_in_flight_since, None);
     }
 
     #[test]

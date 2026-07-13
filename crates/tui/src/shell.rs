@@ -642,6 +642,19 @@ fn badge_style(badge: Badge, color: bool) -> Style {
     }
 }
 
+/// The `State`-cell for a `badge`: its glyph + label, styled by [`badge_style`]. Shared by a
+/// service row and a **crashed** group header (which renders [`Badge::Crashed`]), so the two
+/// state cells can never drift (ADR-0064). Owns its strings (`glyph().to_string()`; `label()`
+/// is `'static`), so the cell borrows nothing from the row.
+fn badge_cell(badge: Badge, color: bool) -> Cell<'static> {
+    let state = Line::from(vec![
+        Span::raw(badge.glyph().to_string()),
+        Span::raw(" "),
+        Span::raw(badge.label()),
+    ]);
+    Cell::from(state).style(badge_style(badge, color))
+}
+
 /// The accent style for the header status dot, by run state (the palette's header
 /// element). Plain when `color` is off — the dot **glyph** alone carries the state, as
 /// today — so the no-color title is unchanged.
@@ -1119,18 +1132,14 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
     match col {
         Column::Index => Cell::from(row.index.as_str()),
-        // A service row's state cell is its badge glyph + label; a group header has no state
-        // (its aggregate badge is a later ADR-0066 slice), so the cell is empty.
+        // A service row's state cell is its badge glyph + label. A group header surfaces
+        // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
+        // one state that must survive a collapse — and nothing in the resting/healthy case
+        // (no busy/idle/stopped aggregate).
         Column::State => match row.kind {
-            RowKind::Service { badge, .. } => {
-                let state = Line::from(vec![
-                    Span::raw(badge.glyph().to_string()),
-                    Span::raw(" "),
-                    Span::raw(badge.label()),
-                ]);
-                Cell::from(state).style(badge_style(badge, color))
-            }
-            RowKind::Group { .. } => Cell::from(""),
+            RowKind::Service { badge, .. } => badge_cell(badge, color),
+            RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, color),
+            RowKind::Group { crashed: false, .. } => Cell::from(""),
         },
         // A service cell carries the name (tree-connector-prefixed) plus a single trailing
         // ADR-0028 reconcile sigil (`!` orphan) when set — bound directly to the name with no
@@ -2598,6 +2607,154 @@ mod tests {
         assert!(
             whole.contains("└─ nightly"),
             "the last member's connector is painted: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn a_collapsed_group_paints_the_crashed_badge_and_a_healthy_group_is_blank() {
+        // A collapsed group with a crashed member paints `✕ Crashed` (red under color)
+        // in its State cell — the crash survives the collapse — while a group with no crashed
+        // member leaves State blank. Observed on a real `TestBackend`.
+        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false),
+                CardModel::seed("watch_repo", "manual", false),
+                CardModel::seed("infra_job", "manual", false),
+            ],
+        );
+        m.cards[0].group = "lunchbox.conf".to_string();
+        m.cards[1].group = "lunchbox.conf".to_string();
+        m.cards[2].group = "infra.conf".to_string();
+        // A crashed member of lunchbox.conf; collapse the group so the crash must ride the
+        // header alone.
+        m.cards[1].badge = Badge::Crashed;
+        m.apply_intent(UiIntent::SelectFirst); // the lunchbox.conf header (row 0)
+        m.apply_intent(UiIntent::ToggleCollapse);
+
+        let (w, h) = (120u16, 12u16);
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+        let whole = whole_buf(buf, w, h);
+        assert!(
+            whole.contains("Crashed"),
+            "the collapsed group paints the crash badge: {whole:?}",
+        );
+        // Exactly one `✕` on screen: the collapsed group header's (its crashed member is
+        // hidden), and the healthy `infra.conf` header's State cell is blank.
+        assert_eq!(
+            whole.matches('✕').count(),
+            1,
+            "one crash badge (the group header), none on the healthy group: {whole:?}",
+        );
+        // The `✕` glyph renders red under color.
+        let (cx, cy) = (0..h)
+            .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
+            .expect("the crash glyph renders somewhere");
+        assert_eq!(
+            cell_fg(buf, cx, cy),
+            Some(Color::Red),
+            "the group's crash badge is red",
+        );
+    }
+
+    #[test]
+    fn a_group_row_paints_summed_errors_red() {
+        // The group header's Errors cell shows the member-summed failure count, red when
+        // > 0 — the same per-cell `fails_style` a service row takes.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("b", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "web.conf".to_string();
+        }
+        // Failures sum to 7 with zero fires, so `7` is the only such digit on the group row
+        // (member count is 2, runs 0, elapsed blank — no colliding `7`).
+        m.cards[0].fail = 3;
+        m.cards[1].fail = 4;
+        let (w, h) = (120u16, 12u16);
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+        let gy = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("web.conf"))
+            .expect("the group header row renders");
+        let ex = (0..w)
+            .find(|&x| glyph(buf, x, gy) == "7")
+            .expect("the summed errors digit renders on the group row");
+        assert_eq!(
+            cell_fg(buf, ex, gy),
+            Some(Color::Red),
+            "the summed errors cell is red: {:?}",
+            row_text(buf, gy, w),
+        );
+    }
+
+    #[test]
+    fn a_narrow_terminal_drops_the_group_counts_without_misaligning() {
+        // At 80 cols `visible_columns` drops Runs/Errors, so a group's summed counts
+        // vanish WITH those columns (a decision, not an oversight); at 120 they render. The
+        // group row still aligns — icon/name/connectors intact, no panic.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "web.conf".to_string();
+        }
+        m.cards[0].fires = 100;
+        m.cards[1].fires = 57; // sum 157 — the unique count needle
+        let h = 12u16;
+
+        let wide = render_list_buf(&m, 120, h, false);
+        let wide_buf = whole_buf(wide.backend().buffer(), 120, h);
+        for label in ["Runs", "Errors"] {
+            assert!(
+                wide_buf.contains(label),
+                "the {label} header shows at 120: {wide_buf:?}",
+            );
+        }
+        assert!(
+            wide_buf.contains("157"),
+            "the summed runs count shows at 120: {wide_buf:?}",
+        );
+
+        let narrow = render_list_buf(&m, 80, h, false);
+        let narrow_buf = whole_buf(narrow.backend().buffer(), 80, h);
+        for label in ["Runs", "Errors"] {
+            assert!(
+                !narrow_buf.contains(label),
+                "the {label} header is dropped at 80: {narrow_buf:?}",
+            );
+        }
+        assert!(
+            !narrow_buf.contains("157"),
+            "the summed count vanishes with its column at 80: {narrow_buf:?}",
+        );
+        // The group row still aligns: the icon, name, and a member connector all render.
+        assert!(
+            narrow_buf.contains("📁"),
+            "the group icon still renders at 80: {narrow_buf:?}",
+        );
+        assert!(
+            narrow_buf.contains("web.conf"),
+            "the group name still renders at 80: {narrow_buf:?}",
+        );
+        assert!(
+            narrow_buf.contains("├─ deploy") || narrow_buf.contains("└─ nightly"),
+            "a member connector still renders at 80: {narrow_buf:?}",
         );
     }
 

@@ -136,8 +136,8 @@ pub struct Row {
 /// Which kind of tree row a [`Row`] is (ADR-0066), holding the per-kind data the shell
 /// styles from. A [`Service`](RowKind::Service) row keeps the [`Badge`] (the single
 /// source for its `state` cell) and the ADR-0028 orphan flag; a [`Group`](RowKind::Group)
-/// header carries only its collapse state (its `state` cell is empty and its whole line
-/// takes the neutral row style, no badge tint).
+/// header carries its collapse state plus whether any member is crashed (its `state` cell is
+/// empty unless crashed, and its whole line takes the neutral row style, no badge tint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowKind {
     /// A service row: its state badge and whether it is an orphan (removed from config but
@@ -148,10 +148,16 @@ pub enum RowKind {
         /// Whether the service was removed from the config but is still running (ADR-0028).
         orphan: bool,
     },
-    /// A group header row: whether the group is collapsed (its members hidden).
+    /// A group header row: whether the group is collapsed (its members hidden) and whether
+    /// any member is crashed (the `✕ Crashed` badge, the one state a group surfaces — the
+    /// crash must survive a collapse, ADR-0064).
     Group {
         /// Whether the group is collapsed.
         collapsed: bool,
+        /// Whether any member is crashed — the shell renders the `✕ Crashed` badge in the
+        /// group's `State` cell when set, and nothing there otherwise (no busy/idle/stopped
+        /// aggregate). The whole line keeps the neutral group style regardless.
+        crashed: bool,
     },
 }
 
@@ -261,20 +267,39 @@ pub fn list_view(
                 members,
                 collapsed,
             } => {
-                // A group header shows only chevron + icon + name + member count; every
-                // other cell is empty (the aggregates are a later ADR-0066 slice).
+                // A group header shows chevron + icon + name + member count, plus the
+                // aggregate cells folded from its visible members (ADR-0066/ADR-0064): summed
+                // Runs/Errors, the aggregate mean-scaled Activity sparkline, and the
+                // longest-running member's Elapsed. The rollup is re-derived from the model by
+                // name (VisibleRow::Group carries only the member count), matching
+                // `visible_rows`'s recompute posture.
+                let rollup = model.group_rollup(name);
                 let chevron = if collapsed { "▸" } else { "▾" };
                 let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
                     index: chevron.to_string(),
                     service: format!("{} {}", group_icon(name), group_display_name(name)),
                     trigger: format!("{members} {svc_word}"),
-                    runs: String::new(),
-                    fails: String::new(),
-                    fail_count: 0,
-                    activity: String::new(),
-                    elapsed: String::new(),
-                    kind: RowKind::Group { collapsed },
+                    // The Runs/Errors totals ride the same Runs/Errors columns a service row
+                    // uses, so on a narrow terminal (≤ NARROW_MAX_WIDTH) they vanish **with**
+                    // those columns — a deliberate decision, not an oversight: the counts are
+                    // non-lossy (they are on the info view), and the one thing that must
+                    // survive a collapse — the `✕` crash badge — lives in the State cell,
+                    // which never drops. No special-casing, one column set for both row kinds.
+                    runs: rollup.runs.to_string(),
+                    fails: rollup.fails.to_string(),
+                    fail_count: rollup.fails,
+                    // An empty ring (no alive members / no samples) ⇒ `sparkline` returns the
+                    // blank baseline a stopped service shows; `any_alive` gates the baseline
+                    // exactly as a service row gates on its own badge.
+                    activity: sparkline(&rollup.activity, style, activity_width, rollup.any_alive),
+                    elapsed: rollup.oldest_in_flight_since.map_or(String::new(), |s| {
+                        format_elapsed(now.saturating_duration_since(s))
+                    }),
+                    kind: RowKind::Group {
+                        collapsed,
+                        crashed: rollup.any_crashed,
+                    },
                 }
             }
             VisibleRow::Service { card, last } => {
@@ -509,7 +534,7 @@ fn footer(
         // the prose dim (ADR-0066).
         Some(
             row @ Row {
-                kind: RowKind::Group { collapsed },
+                kind: RowKind::Group { collapsed, .. },
                 ..
             },
         ) => {
@@ -846,7 +871,10 @@ mod tests {
         assert_eq!(v.rows[0].trigger, "2 services");
         assert!(matches!(
             v.rows[0].kind,
-            RowKind::Group { collapsed: false }
+            RowKind::Group {
+                collapsed: false,
+                ..
+            }
         ));
         assert_eq!(v.rows[1].index, "1");
         assert_eq!(v.rows[1].service, "├─ s1");
@@ -886,10 +914,120 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
         assert_eq!(v.rows[0].index, "▸");
-        assert!(matches!(v.rows[0].kind, RowKind::Group { collapsed: true }));
+        assert!(matches!(
+            v.rows[0].kind,
+            RowKind::Group {
+                collapsed: true,
+                ..
+            }
+        ));
         assert!(
             !v.rows.iter().any(|r| r.service.ends_with("s1")),
             "collapsed members are gone",
+        );
+    }
+
+    #[test]
+    fn group_row_carries_summed_runs_and_fails() {
+        // The group header's Runs/Errors cells are the member totals, and `fail_count`
+        // rides as data for the shell's red-when-nonzero styling.
+        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+        m.cards[0].fires = 100;
+        m.cards[0].fail = 3;
+        m.cards[2].fires = 57;
+        m.cards[2].fail = 4;
+        let v = view(&m, m.started);
+        // Row 0 is the web.conf header.
+        assert_eq!(v.rows[0].runs, "157");
+        assert_eq!(v.rows[0].fails, "7");
+        assert_eq!(v.rows[0].fail_count, 7);
+    }
+
+    #[test]
+    fn group_row_activity_is_the_member_mean_not_pegged_full() {
+        // A single busy member's group sparkline reads BELOW its own row's line
+        // (mean-scaled, not summed to full), and a busy group differs from an all-idle
+        // group's baseline.
+        use crate::sparkline::BUSY_CEILING_MS;
+        let mut m = grouped(); // web.conf = s1 + s2
+        m.cards[0].ring.push(BUSY_CEILING_MS); // s1 busy at the ceiling
+        m.cards[2].ring.push(0); // s2 idle
+        let v = view(&m, m.started);
+        let group = v.rows[0].activity.clone(); // web.conf header
+        let member = v.rows[1].activity.clone(); // s1 (the busy member)
+        assert_ne!(
+            group, member,
+            "the group line is not the busy member's own line"
+        );
+        assert!(
+            !group.contains('▇'),
+            "the group is not pegged full: {group:?}",
+        );
+        assert!(
+            member.contains('▇'),
+            "the busy member's own line reads full: {member:?}",
+        );
+        // An all-idle group reads a different (baseline) line than the busy one.
+        let mut idle = grouped();
+        idle.cards[0].ring.push(0);
+        idle.cards[2].ring.push(0);
+        let vi = view(&idle, idle.started);
+        assert_ne!(
+            vi.rows[0].activity, group,
+            "a busy group differs from an idle baseline",
+        );
+    }
+
+    #[test]
+    fn group_row_elapsed_is_the_longest_running_member() {
+        // The group Elapsed cell reads the earliest member start (the longest-running),
+        // formatted like a service's; blank with nothing in flight.
+        let mut m = grouped();
+        let t0 = m.started;
+        m.cards[0].in_flight_since = Some(t0 + Duration::from_secs(10)); // s1 started later
+        m.cards[2].in_flight_since = Some(t0); // s2 earliest ⇒ longest-running
+        let now = t0 + Duration::from_secs(134);
+        let v = view(&m, now);
+        assert_eq!(
+            v.rows[0].elapsed,
+            format_elapsed(now.saturating_duration_since(t0)),
+        );
+        assert_eq!(v.rows[0].elapsed, "2m 14s");
+        // workers.conf (row 3) has nothing in flight ⇒ a blank cell.
+        assert_eq!(v.rows[3].elapsed, "");
+    }
+
+    #[test]
+    fn group_row_kind_carries_the_crashed_flag_and_survives_collapse() {
+        // A crashed member sets `RowKind::Group { crashed: true }`, an all-healthy group
+        // leaves it false, and the flag survives a collapse (the crash must not vanish).
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Crashed; // s1 in web.conf
+        let v = view(&m, m.started);
+        assert!(
+            matches!(v.rows[0].kind, RowKind::Group { crashed: true, .. }),
+            "web.conf is crashed: {:?}",
+            v.rows[0].kind,
+        );
+        // workers.conf (row 3) has no crashed member.
+        assert!(matches!(
+            v.rows[3].kind,
+            RowKind::Group { crashed: false, .. }
+        ));
+        // Collapse web.conf → its header stays, still crashed.
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let v = view(&m, m.started);
+        assert!(
+            matches!(
+                v.rows[0].kind,
+                RowKind::Group {
+                    collapsed: true,
+                    crashed: true,
+                }
+            ),
+            "the crash survives a collapse: {:?}",
+            v.rows[0].kind,
         );
     }
 
