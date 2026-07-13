@@ -962,6 +962,7 @@ sequence of steps. The complete set of step keywords:
 | `afkd_restart <self\|name>`   | stop **one service** and re-arm it                         |
 | `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
 | `afkd_quit`                   | drain the **whole daemon** and exit 0; the process manager relaunches it |
+| `foreach k v… in NAME { … }`  | stamp the body once per entry of map `NAME` (see [Maps and foreach](#maps-and-foreach)) |
 
 Notes:
 
