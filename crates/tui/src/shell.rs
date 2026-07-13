@@ -983,8 +983,8 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
         )));
         render_popup(frame, "force quit", lines, color);
     } else if model.is_help_open() {
-        // Each help line is a legend row: the bracketed key cell whitens, the `*`/`!` sigil
-        // rows carry no brackets and so stay bare (the scanner naturally excludes them).
+        // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
+        // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
         let lines: Vec<Line> = help_lines(model.ui.view())
             .into_iter()
             .map(|l| Line::from(legend_spans(l, Style::default(), color)))
@@ -1098,15 +1098,12 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             Cell::from(state).style(badge_style(row.badge, color))
         }
         // The service cell carries the name plus a single trailing ADR-0028 reconcile sigil
-        // (`*` stale / `!` orphan) when set — bound directly to the name with no separating
-        // space, styled additively so with color off the literal glyph carries the meaning
-        // and the hue is purely redundant when on. Mutually exclusive (`else if`); coexists
-        // with any badge.
+        // (`!` orphan) when set — bound directly to the name with no separating space, styled
+        // additively so with color off the literal glyph carries the meaning and the hue is
+        // purely redundant when on. Coexists with any badge.
         Column::Service => {
             let mut service = vec![Span::raw(row.service.as_str())];
-            if row.stale {
-                service.push(Span::styled("*", tag_style(color, Color::Blue)));
-            } else if row.orphan {
+            if row.orphan {
                 service.push(Span::styled("!", tag_style(color, Color::Gray)));
             }
             Cell::from(Line::from(service))
@@ -1140,21 +1137,21 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
 /// Computed shell-side from the model so it can be resolved **before** [`list_view`] (the
 /// Activity width [`activity_col_width`] depends on it), then passed to both that helper
 /// and [`render_list`], so the two surfaces can never drift. The measured cell is the full
-/// content [`render_row`] draws: the name **plus** the one-cell `*`/`!` reconcile sigil
-/// when stale or orphan, so the sigil is never clipped — but while quitting the sigil is
-/// suppressed (the drain frame, mirroring [`list_view`]), so the bare name is measured
-/// then. `chars().count()` (afkd service names are ASCII/BMP) matches this file's existing
-/// width convention. **Pure** — unit-tested without a terminal.
+/// content [`render_row`] draws: the name **plus** the one-cell `!` orphan sigil when
+/// orphan, so the sigil is never clipped — but while quitting the sigil is suppressed (the
+/// drain frame, mirroring [`list_view`]), so the bare name is measured then.
+/// `chars().count()` (afkd service names are ASCII/BMP) matches this file's existing width
+/// convention. **Pure** — unit-tested without a terminal.
 fn service_col_width(model: &DashboardModel) -> u16 {
-    // While quitting, `list_view` suppresses the stale/orphan sigil, so the rendered cell
-    // is the bare name then — measure the same way the row will render.
+    // While quitting, `list_view` suppresses the orphan sigil, so the rendered cell is the
+    // bare name then — measure the same way the row will render.
     let quitting = model.is_quitting();
     let widest = model
         .visible_cards()
         .map(|card| {
             let mut cells = card.name.chars().count();
-            // One trailing sigil (`*` or `!`, mutually exclusive) — a single cell.
-            if !quitting && (card.stale || card.orphan) {
+            // One trailing `!` orphan sigil — a single cell.
+            if !quitting && card.orphan {
                 cells += 1;
             }
             cells as u16
@@ -1225,7 +1222,7 @@ fn log_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
-/// The style for a reconcile name sigil (`*` stale / `!` orphan, ADR-0028): DIM baseline
+/// The style for a reconcile name sigil (`!` orphan, ADR-0028): DIM baseline
 /// (so the no-color render reads as a quiet annotation, not an alarm — the literal glyph
 /// carries the meaning), with the given hue layered additively only when `color`, where it
 /// is a redundant cue. **Pure** — unit-tested without a terminal.
@@ -2030,8 +2027,8 @@ mod tests {
     fn popup_legends_are_bare_and_tight() {
         // The two centered-popup surfaces (force-quit modal + `?` help overlay) mark
         // keys identically — each pressable key wrapped in `[…]` and joined with a tight
-        // `/`. The exception is the list help overlay's `*`/`!` sigil rows, which are not
-        // pressable keys and stay bare (no brackets).
+        // `/`. The exception is the list help overlay's `!` orphan sigil row, which is not
+        // a pressable key and stays bare (no brackets).
         use crate::model::ViewMode;
         let modal = force_quit_legend();
         assert!(modal.contains("[y]"), "modal brackets keys");
@@ -2049,8 +2046,8 @@ mod tests {
             },
         ] {
             for line in help_lines(&view) {
-                // The sigil rows (`*`/`!`) are not keys — they stay bare.
-                if line.starts_with('*') || line.starts_with('!') {
+                // The `!` orphan sigil row is not a key — it stays bare.
+                if line.starts_with('!') {
                     assert!(!line.contains('['), "sigil row stays bare: {line:?}");
                     continue;
                 }
@@ -2362,18 +2359,17 @@ mod tests {
 
     #[test]
     fn reconcile_tag_style_is_dim_baseline_with_optional_hue() {
-        // ADR-0028 stale/orphan tags: DIM baseline (no-color quiet annotation), hue
-        // layered only under color — the modifier is retained either way.
-        let off = tag_style(false, Color::Blue);
+        // ADR-0028 orphan tag: DIM baseline (no-color quiet annotation), hue layered only
+        // under color — the modifier is retained either way.
+        let off = tag_style(false, Color::Gray);
         assert!(off.add_modifier.contains(Modifier::DIM));
         assert_eq!(off.fg, None, "no hue without color");
-        let on = tag_style(true, Color::Blue);
+        let on = tag_style(true, Color::Gray);
         assert!(
             on.add_modifier.contains(Modifier::DIM),
             "DIM retained under color"
         );
-        assert_eq!(on.fg, Some(Color::Blue));
-        assert_eq!(tag_style(true, Color::Gray).fg, Some(Color::Gray));
+        assert_eq!(on.fg, Some(Color::Gray));
     }
 
     #[test]
@@ -2569,27 +2565,18 @@ mod tests {
         );
     }
 
-    /// Seed a model from `(name, stale, orphan)` triples, for the width helper. The
-    /// reconcile flags are applied via the fold so the cards render exactly as a live one
-    /// would (the helper measures the same content [`render_row`] draws).
-    fn width_model(cards: &[(&str, bool, bool)]) -> DashboardModel {
+    /// Seed a model from `(name, orphan)` pairs, for the width helper. The orphan flag is
+    /// applied via the fold so the cards render exactly as a live one would (the helper
+    /// measures the same content [`render_row`] draws).
+    fn width_model(cards: &[(&str, bool)]) -> DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::CardModel;
         let seeded = cards
             .iter()
-            .map(|(name, ..)| CardModel::seed(*name, "manual", false))
+            .map(|(name, _)| CardModel::seed(*name, "manual", false))
             .collect();
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
-        for (name, stale, orphan) in cards {
-            if *stale {
-                m.apply(
-                    ServiceEvent::StaleChanged {
-                        service: (*name).into(),
-                        stale: true,
-                    },
-                    m.started,
-                );
-            }
+        for (name, orphan) in cards {
             if *orphan {
                 m.apply(
                     ServiceEvent::Orphaned {
@@ -2612,7 +2599,7 @@ mod tests {
 
         // All-short names → the floor (8), which is < the old Min(12): content sizing gives
         // the previously-fitting narrow case *more* room, not less.
-        let short = width_model(&[("svc", false, false), ("db", false, false)]);
+        let short = width_model(&[("svc", false), ("db", false)]);
         assert_eq!(service_col_width(&short), SERVICE_COL_MIN);
         const _: () = assert!(
             SERVICE_COL_MIN < 12,
@@ -2620,31 +2607,29 @@ mod tests {
         );
 
         // A medium name (12 chars) tracks the actual longest visible name: 12 + PAD.
-        let medium = width_model(&[("deploy_stage", false, false)]);
+        let medium = width_model(&[("deploy_stage", false)]);
         assert_eq!(service_col_width(&medium), 12 + SERVICE_COL_PAD);
 
         // A pathological 40-char name clamps to the ceiling, defeating single-name sprawl.
         let long_name = "x".repeat(40);
-        let long = width_model(&[(long_name.as_str(), false, false)]);
+        let long = width_model(&[(long_name.as_str(), false)]);
         assert_eq!(service_col_width(&long), SERVICE_COL_MAX);
     }
 
     #[test]
-    fn service_col_width_includes_tags_then_drops_them_while_quitting() {
-        // The one-cell `*`/`!` sigil widens the measured cell by exactly one, so it is
+    fn service_col_width_includes_the_orphan_sigil_then_drops_it_while_quitting() {
+        // The one-cell `!` orphan sigil widens the measured cell by exactly one, so it is
         // never clipped. But while quitting the sigil is suppressed (the drain frame), so
         // the bare name is measured — exactly mirroring `list_view`'s suppression. A name
         // above the floor (`deploy_stage`, 12) is used so both the sigil-bearing width and
         // the quitting bare width clear SERVICE_COL_MIN and stay distinct: the test proves
         // the sigil adds one cell *and* that quitting removes it.
-        let mut stale = width_model(&[("deploy_stage", true, false)]);
-        assert_eq!(service_col_width(&stale), 12 + 1 + SERVICE_COL_PAD);
-        let orphan = width_model(&[("deploy_stage", false, true)]);
+        let mut orphan = width_model(&[("deploy_stage", true)]);
         assert_eq!(service_col_width(&orphan), 12 + 1 + SERVICE_COL_PAD);
 
         // Quitting drops the sigil → just the bare name (12 + PAD), one cell narrower.
-        stale.begin_quitting();
-        assert_eq!(service_col_width(&stale), 12 + SERVICE_COL_PAD);
+        orphan.begin_quitting();
+        assert_eq!(service_col_width(&orphan), 12 + SERVICE_COL_PAD);
     }
 
     #[test]
@@ -3750,8 +3735,8 @@ mod tests {
         let (w, h) = (100u16, 24u16);
 
         // The table-body rows as one string, for substring scans. The footer (last row) is
-        // excluded: a selected stale/orphan service spells the word out *there* by design
-        // (`svc (stale)`), so the no-word assertion is about the row cells, not the footer.
+        // excluded: a selected orphan service spells the word out *there* by design
+        // (`svc (orphan)`), so the no-word assertion is about the row cells, not the footer.
         let body_text = |t: &Terminal<ratatui::backend::TestBackend>| -> String {
             let buf = t.backend().buffer();
             (0..h - 1)
@@ -3759,26 +3744,6 @@ mod tests {
                 .map(|(x, y)| glyph(buf, x, y))
                 .collect()
         };
-
-        // A stale service renders `svc*` (the sigil bound to the name), never the word.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: true,
-            },
-            m.started,
-        );
-        let stale = body_text(&render_list_buf(&m, w, h, false));
-        assert!(stale.contains("svc*"), "stale row shows `svc*`: {stale:?}");
-        assert!(
-            !stale.contains("stale"),
-            "no spelled-out word tag in the row: {stale:?}"
-        );
 
         // An orphan service renders `svc!`, never the word.
         let mut m = DashboardModel::seed(
@@ -3810,7 +3775,7 @@ mod tests {
         let (w, h) = (100u16, 24u16);
 
         // The `fg` of the first body cell holding `sym`, scanning the rows above the footer
-        // (row h-1 spells `(stale)`/`(orphan)` out for the selected service by design).
+        // (row h-1 spells `(orphan)` out for the selected service by design).
         let sigil_fg = |t: &Terminal<ratatui::backend::TestBackend>, sym: &str| -> Option<Color> {
             let buf = t.backend().buffer();
             (0..h - 1)
@@ -3819,26 +3784,7 @@ mod tests {
                 .and_then(|(x, y)| cell_fg(buf, x, y))
         };
 
-        // The stale `*` sigil carries the new Blue hue at its call site under color.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: true,
-            },
-            m.started,
-        );
-        assert_eq!(
-            sigil_fg(&render_list_buf(&m, w, h, true), "*"),
-            Some(Color::Blue),
-            "stale `*` sigil renders Blue under color"
-        );
-
-        // The orphan `!` sigil carries the new Gray hue at its call site under color.
+        // The orphan `!` sigil carries the Gray hue at its call site under color.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),

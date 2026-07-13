@@ -22,15 +22,14 @@ use afkd_engine::report::Reporter;
 /// stamps an arrival [`std::time::Instant`] when it folds the event).
 ///
 /// The **reconcile group** ([`Added`](ServiceEvent::Added),
-/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted),
-/// [`StaleChanged`](ServiceEvent::StaleChanged)) is different (ADR-0028): these are
-/// **app-synthesized** by the cold-reload wiring and applied **app-side** via
-/// [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the *same* single
-/// fold reducer the Reporter transcriptions take, so every model transition stays in one
-/// auditable place. They are **never** produced by [`ChannelReporter`] and **never**
-/// cross the engine channel; the engine `Reporter` trait is untouched and never learns
-/// the word "stale". Routing them through `apply` (rather than a second pure-model
-/// method) keeps the model's one-pathway boundary intact.
+/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted)) is different
+/// (ADR-0028): these are **app-synthesized** by the cold-reload wiring and applied
+/// **app-side** via [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the
+/// *same* single fold reducer the Reporter transcriptions take, so every model transition
+/// stays in one auditable place. They are **never** produced by [`ChannelReporter`] and
+/// **never** cross the engine channel; the engine `Reporter` trait is untouched. Routing
+/// them through `apply` (rather than a second pure-model method) keeps the model's
+/// one-pathway boundary intact.
 ///
 /// `Eq` is **not** derived: [`ServiceEvent::AgentFinished`] carries a
 /// `cost: Option<f64>` (the run cost from the provider envelope), and `f64` is not
@@ -184,14 +183,6 @@ pub enum ServiceEvent {
     Adopted {
         /// The re-bound service's name.
         service: String,
-    },
-    /// An effective-definition drift hint (the reconcile "stale" case): set or clear
-    /// the card's stale flag.
-    StaleChanged {
-        /// The service whose stale state changed.
-        service: String,
-        /// The new stale state.
-        stale: bool,
     },
 }
 

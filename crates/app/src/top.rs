@@ -674,8 +674,11 @@ where
 /// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
 /// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
-/// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash, and
-/// every other frame (snapshot / command / unknown meta / unknown) is ignored.
+/// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash — and a
+/// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
+/// ADR-0060 split): each `added` service becomes a card with its full trigger label +
+/// sandbox flag, each `orphaned` lights the `!` sigil, each `adopted` clears it. Every
+/// other frame (snapshot / command / unknown meta / unknown) is ignored.
 fn apply_frame<F>(
     frame: Frame,
     model: &mut DashboardModel,
@@ -696,8 +699,38 @@ fn apply_frame<F>(
                 .or_insert_with(|| log_sink_for(&log.service));
             sink.write_line(engine_stream(log.stream), log.line.as_bytes());
         }
-        Frame::Meta(Meta::Error { message } | Meta::Reloaded { message }) => {
-            model.flash(message, Instant::now())
+        Frame::Meta(Meta::Error { message }) => model.flash(message, Instant::now()),
+        Frame::Meta(Meta::Reloaded {
+            message,
+            added,
+            orphaned,
+            adopted,
+        }) => {
+            let now = Instant::now();
+            model.flash(message, now);
+            // Render the reconcile outcome across the split: an added service becomes a
+            // card carrying its full trigger label/detail + sandbox flag (not a husk), an
+            // orphaned one lights `!`, a re-adopted one clears it. Reusing the model's
+            // `ServiceEvent` handlers keeps the mid-session-add ring-capacity logic in the
+            // model; an autostart add's badge self-corrects when its later `armed` `Event`
+            // folds (badge is not an AC — the trigger label + flag are, and land at once).
+            for svc in added {
+                model.apply(
+                    ServiceEvent::Added {
+                        service: svc.name,
+                        trigger_label: svc.trigger_label,
+                        trigger_detail: svc.trigger_detail,
+                        confined: svc.confined,
+                    },
+                    now,
+                );
+            }
+            for service in orphaned {
+                model.apply(ServiceEvent::Orphaned { service }, now);
+            }
+            for service in adopted {
+                model.apply(ServiceEvent::Adopted { service }, now);
+            }
         }
         Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown) | Frame::Command(_) | Frame::Unknown => {
         }
@@ -1164,17 +1197,15 @@ mod tests {
 
     #[test]
     fn a_reload_meta_frame_flashes_in_the_footer() {
-        // A `Meta::Reloaded` frame lands in the flash exactly like a `Meta::Error` —
-        // the client is message-agnostic, so this covers every reload outcome (no-op,
-        // change count, malformed fault) uniformly.
+        // A bare `Meta::Reloaded` frame (no verdicts) lands in the flash exactly like a
+        // `Meta::Error` — the client is message-agnostic, so this covers every reload
+        // outcome (no-op, change count, malformed fault) uniformly.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
         apply_frame(
-            Frame::Meta(Meta::Reloaded {
-                message: "config reloaded - no changes".into(),
-            }),
+            Frame::Meta(Meta::reloaded("config reloaded - no changes".into())),
             &mut model,
             &sink_for,
             &mut sinks,
@@ -1183,6 +1214,107 @@ mod tests {
             model.flash_message(now),
             Some("config reloaded - no changes")
         );
+    }
+
+    #[test]
+    fn a_reload_result_renders_added_orphaned_and_adopted_verdicts() {
+        // An applied `Meta::Reloaded` folds its per-service verdicts (ADR-0028 across the
+        // ADR-0060 split): an added service becomes a card carrying its full trigger label +
+        // sandbox flag (not a husk), an orphaned name lights `!`, a re-adopted name clears it.
+        let mut model = model_with(vec![card("web", Badge::Idle), card("gone", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let now = Instant::now();
+        apply_frame(
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded (2 change(s) applied)".into(),
+                added: vec![ServiceState {
+                    name: "fresh".into(),
+                    state: "starting".into(),
+                    trigger_label: "interval 1h".into(),
+                    trigger_detail: "interval · every 1h".into(),
+                    confined: true,
+                    busy_ms: 0,
+                }],
+                orphaned: vec!["gone".into()],
+                adopted: Vec::new(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(
+            model.flash_message(now),
+            Some("config reloaded (2 change(s) applied)")
+        );
+        // The added service is a full card, not a blank husk.
+        let fresh = model
+            .cards
+            .iter()
+            .find(|c| c.name == "fresh")
+            .expect("added card");
+        assert_eq!(fresh.trigger_label, "interval 1h");
+        assert_eq!(fresh.trigger_detail, "interval · every 1h");
+        assert!(fresh.confined, "the sandbox flag crossed");
+        // The removed-but-running service lit the orphan sigil.
+        let gone = model
+            .cards
+            .iter()
+            .find(|c| c.name == "gone")
+            .expect("orphan card");
+        assert!(gone.orphan, "the orphaned service is flagged");
+
+        // A later reload re-adopts it: the orphan flag clears.
+        apply_frame(
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded (1 change(s) applied)".into(),
+                added: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: vec!["gone".into()],
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let gone = model
+            .cards
+            .iter()
+            .find(|c| c.name == "gone")
+            .expect("re-adopted card");
+        assert!(
+            !gone.orphan,
+            "the re-adopted service clears the orphan flag"
+        );
+    }
+
+    /// A compile-time exhaustiveness guard: every [`ServiceEvent`] variant must be
+    /// constructable from **outside** `crates/tui` — otherwise the reconcile family rots
+    /// again (it decayed precisely because nothing failed when a variant became unreachable).
+    /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
+    /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
+    /// (`Added`/`Orphaned`/`Adopted`) is constructed by [`apply_frame`]'s `Reloaded` arm; the
+    /// optimistic group (`Starting`/`Stopping`) is minted by the control dispatch.
+    #[allow(dead_code)]
+    fn every_service_event_is_constructable(e: ServiceEvent) {
+        match e {
+            ServiceEvent::Armed { .. }
+            | ServiceEvent::Paused { .. }
+            | ServiceEvent::FireStarted { .. }
+            | ServiceEvent::StepEntered { .. }
+            | ServiceEvent::FireOk { .. }
+            | ServiceEvent::FireFailed { .. }
+            | ServiceEvent::AgentFinished { .. }
+            | ServiceEvent::Busy { .. }
+            | ServiceEvent::Errored { .. }
+            | ServiceEvent::Crashed { .. }
+            | ServiceEvent::Draining { .. }
+            | ServiceEvent::RestartRequested { .. }
+            | ServiceEvent::Starting { .. }
+            | ServiceEvent::Stopping { .. }
+            | ServiceEvent::Added { .. }
+            | ServiceEvent::Orphaned { .. }
+            | ServiceEvent::Adopted { .. } => {}
+        }
     }
 
     #[test]

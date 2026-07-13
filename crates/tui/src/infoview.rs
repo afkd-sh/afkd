@@ -81,15 +81,10 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         ),
     ];
 
-    // The ADR-0028 reconcile state, only when the service has drifted (mutually
-    // exclusive). A healthy service has no `Config` row, so the fixed-label contract sees
-    // it only when present; the value sentence is actionable and lowercase.
-    if card.stale {
-        rows.push((
-            "Config".to_string(),
-            "stale - restart to use latest config".to_string(),
-        ));
-    } else if card.orphan {
+    // The ADR-0028 reconcile state, only when the service was orphaned (removed but still
+    // running). A healthy service has no `Config` row, so the fixed-label contract sees it
+    // only when present; the value sentence is actionable and lowercase.
+    if card.orphan {
         rows.push((
             "Config".to_string(),
             "orphan - removed from config; restart to stop, or re-add it".to_string(),
@@ -591,24 +586,8 @@ mod tests {
     }
 
     #[test]
-    fn info_view_shows_stale_and_orphan_actionably() {
-        // A stale card surfaces an actionable Config row; an orphan card surfaces the
-        // orphan line; a healthy card has neither (B5).
-        let mut stale = five();
-        stale.apply(
-            ServiceEvent::StaleChanged {
-                service: "deploy_stage".into(),
-                stale: true,
-            },
-            stale.started,
-        );
-        open_info(&mut stale);
-        let v = info_view(&stale, stale.started).unwrap();
-        assert_eq!(
-            row_value(&v, "Config"),
-            "stale - restart to use latest config"
-        );
-
+    fn info_view_shows_orphan_actionably() {
+        // An orphan card surfaces an actionable Config row; a healthy card has none (B5).
         let mut orphan = five();
         orphan.apply(
             ServiceEvent::Orphaned {

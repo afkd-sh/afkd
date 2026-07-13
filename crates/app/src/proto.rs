@@ -142,9 +142,11 @@ pub enum Frame {
 
 /// An outbound event, internally tagged on the `event` key. Its variants are the
 /// [`Reporter`](afkd_engine::report::Reporter) method surface **1:1** (ADR-0060
-/// §2 — not a new, TUI-shaped vocabulary); the app-synthesized `ServiceEvent`
-/// extras (`Starting`, `Added`, `Adopted`, …) are deliberately *not* on the wire.
-/// An unknown `event` decodes to [`Unknown`](Event::Unknown) (§3 skew rule).
+/// §2 — not a new, TUI-shaped vocabulary); the optimistic app-synthesized `ServiceEvent`
+/// extras (`Starting`, `Stopping`) are deliberately *not* on the wire. The reconcile
+/// verdicts (`Added`/`Orphaned`/`Adopted`) are also not `Event`s — they ride the reload
+/// summary on [`Meta::Reloaded`] instead, beside the outcome text. An unknown `event`
+/// decodes to [`Unknown`](Event::Unknown) (§3 skew rule).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
@@ -309,15 +311,53 @@ pub enum Meta {
     /// no-change, or an applied change count), broadcast to attached clients so
     /// `Ctrl-R` flashes in the footer. The message is the finished text the
     /// daemon also narrates to stderr, minus the `afkd: ` log prefix.
+    ///
+    /// An **applied** reload also carries its per-service reconcile verdicts so
+    /// the client renders the reconcile outcome (ADR-0028 across the ADR-0060
+    /// split): each `added` service crosses with the *same* seed fields the
+    /// attach [`Snapshot`](Meta::Snapshot) carries (real trigger label/detail +
+    /// sandbox flag, never a blank husk), each `orphaned` name lights the `!`
+    /// orphan sigil, and each `adopted` name clears it. All three are
+    /// `#[serde(default, skip_serializing_if)]`, so a no-change/failed reload (and
+    /// an older daemon) omits them and an older client ignores them — additive,
+    /// no [`PROTO_VERSION`] bump.
     Reloaded {
         /// The reload-outcome text to flash.
         message: String,
+        /// The reload-added services, each with the full seed metadata a card
+        /// needs (trigger label/detail, sandbox flag) — the same wire struct the
+        /// attach snapshot uses. Empty for a no-change/failed reload.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<ServiceState>,
+        /// The removed-but-still-running services (the reconcile "orphaned"
+        /// delta): each lights the client's `!` orphan sigil. Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        orphaned: Vec<String>,
+        /// The returning services that re-adopted their running orphan (the
+        /// reconcile "adopted" delta): each clears the orphan sigil. Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        adopted: Vec<String>,
     },
     /// An unrecognised meta tag — decoded to this catch-all rather than failing
     /// the frame, so a new daemon's `Meta` variant does not break an older
     /// client (§3 skew, mirroring `Frame`/`Event`/`Command`).
     #[serde(other)]
     Unknown,
+}
+
+impl Meta {
+    /// A bare [`Reloaded`](Meta::Reloaded) carrying only its outcome text and no
+    /// reconcile verdicts — the shape a no-change / failed reload broadcasts (and
+    /// the one every `message`-only call site wants), so those sites need not spell
+    /// the three empty verdict vecs.
+    pub fn reloaded(message: String) -> Self {
+        Meta::Reloaded {
+            message,
+            added: Vec::new(),
+            orphaned: Vec::new(),
+            adopted: Vec::new(),
+        }
+    }
 }
 
 /// One service's identity and seed fields in the attach
@@ -651,10 +691,33 @@ mod tests {
             message: "no such service".into(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&err)).unwrap(), err);
-        let reloaded = Frame::Meta(Meta::Reloaded {
-            message: "config reloaded (1 change(s) applied)".into(),
+        // A bare (no-change / failed) reload carries no verdicts — the three vecs
+        // are skipped from the wire, and an old `{message}`-only frame still decodes.
+        let bare = Frame::Meta(Meta::reloaded(
+            "config reloaded (1 change(s) applied)".into(),
+        ));
+        let bare_line = to_line(&bare);
+        assert_eq!(
+            bare_line,
+            r#"{"type":"meta","meta":"reloaded","message":"config reloaded (1 change(s) applied)"}"#
+        );
+        assert_eq!(from_line::<Frame>(&bare_line).unwrap(), bare);
+        // An applied reload carries its per-service verdicts: an added service with
+        // its full seed metadata, plus orphaned/adopted names.
+        let rich = Frame::Meta(Meta::Reloaded {
+            message: "config reloaded (3 change(s) applied)".into(),
+            added: vec![ServiceState {
+                name: "web".into(),
+                state: "starting".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: true,
+                busy_ms: 0,
+            }],
+            orphaned: vec!["worker".into()],
+            adopted: vec!["cron".into()],
         });
-        assert_eq!(from_line::<Frame>(&to_line(&reloaded)).unwrap(), reloaded);
+        assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
     }
 
     #[test]

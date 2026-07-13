@@ -66,7 +66,7 @@ impl Column {
     /// symbol. Status *state words* (see [`Badge::label`](crate::model::Badge::label)) and
     /// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
     /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
-    /// `afkd`, and the spelled `stale`/`orphan` config-state words (footer/help/info) stay
+    /// `afkd`, and the spelled `orphan` config-state word (footer/help/info) stay
     /// lowercase.
     pub fn label(self) -> &'static str {
         match self {
@@ -119,10 +119,6 @@ pub struct Row {
     pub elapsed: String,
     /// The badge this row carries, for the shell's styling.
     pub badge: Badge,
-    /// Whether the running service drifted from the config-of-record (ADR-0028): the
-    /// shell renders a trailing `*` sigil on the name. A flag, not a badge — it coexists
-    /// with any running state.
-    pub stale: bool,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// the shell renders a trailing `!` sigil on the name. A flag, not a badge — the
     /// orphan keeps its running badge.
@@ -261,11 +257,10 @@ pub fn list_view(
                 activity,
                 elapsed,
                 badge,
-                // The ADR-0028 reconcile flags ride the row so the shell can render the
-                // trailing `*`/`!` name sigils. They are suppressed while quitting (the
-                // rows show per-card `stopping`/`stopped` drain progress then — a transient
-                // drain frame, not a config-state surface).
-                stale: !model.is_quitting() && card.stale,
+                // The ADR-0028 orphan flag rides the row so the shell can render the
+                // trailing `!` name sigil. Suppressed while quitting (the rows show per-card
+                // `stopping`/`stopped` drain progress then — a transient drain frame, not a
+                // config-state surface).
                 orphan: !model.is_quitting() && card.orphan,
             }
         })
@@ -432,11 +427,9 @@ fn footer(
                 "[?] help",
                 "[q] quit",
             ]);
-            // Spell the config-state out for the selected service (the row's compact
-            // `*`/`!` sigil has no room for a word). Mutually exclusive, lowercase tag.
-            let name = if row.stale {
-                format!("{} (stale)", row.service)
-            } else if row.orphan {
+            // Spell the config-state out for the selected service (the row's compact `!`
+            // sigil has no room for a word). Lowercase tag.
+            let name = if row.orphan {
                 format!("{} (orphan)", row.service)
             } else {
                 row.service.clone()
@@ -886,20 +879,13 @@ mod tests {
     }
 
     #[test]
-    fn rows_carry_stale_and_orphan_flags_from_the_cards() {
-        // ADR-0028: a stale/orphan card surfaces the flags on its row so the shell can
-        // render the small tags. The flags are independent of the badge.
+    fn rows_carry_the_orphan_flag_from_the_cards() {
+        // ADR-0028: an orphan card surfaces the flag on its row so the shell can render the
+        // small tag. The flag is independent of the badge.
         let mut m = model();
         m.apply(
             ServiceEvent::FireStarted {
                 service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "deploy_stage".into(),
-                stale: true,
             },
             m.started,
         );
@@ -910,8 +896,7 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.rows[0].stale, "the running drifted service is stale");
-        assert!(!v.rows[0].orphan);
+        assert!(!v.rows[0].orphan, "the running service is not orphan");
         assert!(
             v.rows[1].orphan,
             "the removed-but-running service is orphan"
@@ -919,8 +904,8 @@ mod tests {
     }
 
     #[test]
-    fn quitting_suppresses_the_stale_and_orphan_tags() {
-        // While quitting every row is the `stopping` overlay; the reconcile tags are
+    fn quitting_suppresses_the_orphan_tag() {
+        // While quitting every row is the `stopping` overlay; the reconcile tag is
         // suppressed so the drain frame is not cluttered with config-state hints.
         let mut m = model();
         m.apply(
@@ -932,8 +917,8 @@ mod tests {
         m.begin_quitting();
         let v = view(&m, m.started);
         assert!(
-            v.rows.iter().all(|r| !r.stale && !r.orphan),
-            "tags suppressed while quitting"
+            v.rows.iter().all(|r| !r.orphan),
+            "the tag is suppressed while quitting"
         );
     }
 
@@ -1376,24 +1361,9 @@ mod tests {
     }
 
     #[test]
-    fn selected_stale_row_footer_spells_it_out() {
+    fn selected_orphan_row_footer_spells_it_out() {
         // The selected service's contextual footer spells the config-state out (the row's
-        // compact `*`/`!` sigil has no room for a word).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "deploy_stage".into(),
-                stale: true,
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert!(
-            v.footer.contains("deploy_stage (stale)"),
-            "got {:?}",
-            v.footer
-        );
-
+        // compact `!` sigil has no room for a word).
         let mut m = model();
         m.apply(
             ServiceEvent::Orphaned {

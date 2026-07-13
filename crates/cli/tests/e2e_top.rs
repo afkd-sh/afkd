@@ -35,14 +35,17 @@
 //! Each is retired here with its rationale rather than force-fit:
 //!
 //! - `interactive_reload_key_reloads_the_config` — renders a newly-added `beta` row after a
-//!   reload. **D2 limitation**: the client does not render reload deltas. The daemon-side
-//!   reconcile is already proven by [`top_ctrl_r_reloads_the_daemon_config`] via `b.marker`.
+//!   reload. The client **now** renders reload deltas (the reconcile outcome crosses the
+//!   split as `Meta::Reloaded` verdicts): [`top_ctrl_r_reloads_the_daemon_config`] asserts
+//!   the added row with its real trigger label, and
+//!   [`top_ctrl_r_orphans_a_removed_running_service`] asserts the `!` orphan sigil.
 //! - `interactive_reload_drops_a_removed_stopped_service`,
 //!   `interactive_reload_re_adds_an_orphan_verbatim_and_adopts_it`,
 //!   `interactive_reload_flipping_autostart_is_changed_but_not_stale` — all assert the
 //!   in-process **reload-summary flash** (`removed` / `1 service adopted` / `1 service
-//!   changed`) and the `*` stale sigil, computed by the reconcile front-end and not shipped
-//!   to the client. No client analogue.
+//!   changed`) computed by the reconcile front-end and not shipped to the client (the
+//!   client renders the per-service verdicts, not the summary counts). No client analogue;
+//!   the `*` stale sigil is retired (a headless reload *applies* a drift, never marks it).
 //! - `interactive_quit_key_drains_and_exits_zero` — asserts the in-process `q`-**drain**
 //!   followed by a clean exit 0. The client `q` **detaches** (no daemon drain), so the drain
 //!   half is `-i`-only; the clean-exit tail is the `detach_and_drain` assertion every `top_…`
@@ -301,8 +304,11 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 /// client attaches, the on-disk config is rewritten to add a service `b`, and `Ctrl-R`
 /// (raw byte `0x12` / DC2) is sent. The client's `Ctrl-R` → wire `reload` command →
 /// daemon config reconcile arms `b`, whose `init` touches `b.marker` — the deterministic
-/// daemon-side observable that the whole chain ran end to end (the client does not render
-/// `b`, an accepted D2 limitation, so the marker is asserted, not the row).
+/// daemon-side observable that the whole chain ran end to end. The reload result now also
+/// crosses the split: the client renders `b`'s row **with its real trigger
+/// label** (`interval 2h`, distinct from `a`'s `1h` so it cannot be `a`'s), proving the
+/// added service arrives with full metadata, not the blank husk the old side-effect path
+/// pushed.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
     let dir = dir_with_config(
@@ -329,6 +335,8 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     );
 
     // Add service `b` (an autostart init-marker service) to the on-disk config, then reload.
+    // `b`'s cadence is `2h` — distinct from `a`'s `1h` — so its trigger label is unique on
+    // screen and its presence proves the added service's *real* label crossed the wire.
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
@@ -339,7 +347,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         }
         service b {
           init { run_cmd "touch b.marker" }
-          trigger interval { every 1h }
+          trigger interval { every 2h }
           on_trigger { run_cmd "true" }
         }
         "#,
@@ -358,6 +366,83 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("change(s) applied")),
         "Ctrl-R never flashed the change count in the footer; last screen:\n{}",
+        tui.screen()
+    );
+    // The added service's row appears with its real trigger label — `2h`, which only `b`
+    // carries, so this proves full metadata crossed (a blank husk would show no cadence).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains('b') && s.contains("2h")),
+        "the client never rendered added service `b` with its `2h` trigger label; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly after the wire reload"
+    );
+}
+
+/// `victim` keeps running (an orphan — afkd will not re-arm it), so its row **survives**
+/// and the reconcile outcome crossing the split lights the `!` orphan sigil, which the
+/// contextual footer spells out as `(orphan)` for the selected service (`victim` is first,
+/// so it is the selection). This is the state the `!` sigil was made for, previously
+/// invisible to the client.
+#[test]
+fn top_ctrl_r_orphans_a_removed_running_service() {
+    let dir = dir_with_config(
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
+        "the client never rendered both services; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
+    // running, so it is orphaned — not dropped — and its row survives on the client.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service keep {
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config without service victim");
+
+    tui.send(b"\x12");
+    // The orphaned service's row survives and the footer names it `(orphan)` (the `!` sigil
+    // spelled out for the selected service — `victim` is the first, selected row).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        "Ctrl-R never surfaced the removed-but-running service as an orphan; last screen:\n{}",
         tui.screen()
     );
 

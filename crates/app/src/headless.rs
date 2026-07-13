@@ -35,6 +35,7 @@ use afkd_config::{Config, ConfigError, Service};
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
+use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
 use afkd_system::{ChildProcessGroups, SignalListener};
 
@@ -154,16 +155,7 @@ pub fn run_headless(
     let seed: Vec<ServiceState> = config
         .services
         .iter()
-        .map(|svc| ServiceState {
-            name: svc.name.clone(),
-            // Mirror `seed_dashboard`: an autostart service seeds `starting` (the
-            // coarse label for `Badge::Starting`), a non-autostart one `stopped`.
-            state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
-            trigger_label: trigger_label(svc),
-            trigger_detail: trigger_detail(svc),
-            confined: uses_in_sandbox(&config, svc, &registry),
-            busy_ms: 0,
-        })
+        .map(|svc| service_state(&config, svc, &registry))
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
     // The reload seam (ADR-0060 §2): a client's `reload` command feeds the SAME
@@ -430,6 +422,20 @@ fn headless_reload(
                 eprintln!("afkd: reload: service `{name}` removed from config");
             }
 
+            // Build each added service's full seed metadata via the SAME path the attach
+            // snapshot uses, *before* `*new` moves into the config-of-record, so a
+            // reload-added service crosses to the client with its real trigger label/detail
+            // + sandbox flag rather than the blank husk `BroadcastReporter::emit` appends.
+            let added_registry = sandbox_registry(&new.sandboxes);
+            let added: Vec<ServiceState> = result
+                .added
+                .iter()
+                .filter_map(|name| new.services.iter().find(|s| &s.name == name))
+                .map(|svc| service_state(&new, svc, &added_registry))
+                .collect();
+            let orphaned = result.orphaned.clone();
+            let adopted = result.adopted.clone();
+
             let changes = result.added.len()
                 + result.stale.len()
                 + result.orphaned.len()
@@ -439,8 +445,39 @@ fn headless_reload(
                 recipes,
                 orphan_defs: result.orphan_defs,
             };
-            narrate(format!("config reloaded ({changes} change(s) applied)"));
+            // The applied arm broadcasts the rich reload result (verdicts carried) rather
+            // than the message-only `narrate`, so the client renders the reconcile outcome —
+            // `!` for an orphan, a full card for an added service — not just a footer flash.
+            // (A double flash is avoided: this arm does not call `narrate`.)
+            let msg = format!("config reloaded ({changes} change(s) applied)");
+            eprintln!("afkd: {msg}");
+            if let Some(host) = host {
+                host.broadcast_reload_result(msg, added, orphaned, adopted);
+            }
         }
+    }
+}
+
+/// Build one service's [`ServiceState`] seed for the `afkd top` wire (ADR-0060 §3):
+/// its name, autostart-aware initial coarse state, trigger label/detail, and sandbox
+/// flag, all read from config — never probed. The **single** path that computes a
+/// service's seed metadata, shared by the attach snapshot and a reload-added service,
+/// so an added service crosses with the *identical* fields a boot-time one does (never
+/// the blank husk the broadcast reporter would otherwise append).
+fn service_state(
+    config: &Config,
+    svc: &Service,
+    registry: &[(String, SandboxPolicy)],
+) -> ServiceState {
+    ServiceState {
+        name: svc.name.clone(),
+        // Mirror `seed_dashboard`: an autostart service seeds `starting` (the coarse
+        // label for `Badge::Starting`), a non-autostart one `stopped`.
+        state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
+        trigger_label: trigger_label(svc),
+        trigger_detail: trigger_detail(svc),
+        confined: uses_in_sandbox(config, svc, registry),
+        busy_ms: 0,
     }
 }
 

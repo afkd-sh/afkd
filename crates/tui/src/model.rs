@@ -77,7 +77,7 @@ impl Badge {
     /// capital — the lone definition feeding the list cell, the contextual footer, and the
     /// info/log titles, so capitalizing here lands uniformly on every status surface. What
     /// stays lowercase is true connector prose, keybinding hints, the brand `afkd`, and the
-    /// `stale`/`orphan` config-state tags — not status values. The `Crashed` alarm still
+    /// `orphan` config-state tag — not status values. The `Crashed` alarm still
     /// carries its alarm in the red+bold style and the word, not in caps beyond the lead.
     /// The labels are full words (not the old jammed 4-char abbreviations), so the `state`
     /// column is sized to the widest (`Stopping`/`Starting`); casing leaves width unchanged.
@@ -287,11 +287,6 @@ pub struct CardModel {
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
     pub log: LogRing,
-    /// Whether the running service's effective definition drifted from the current
-    /// config-of-record (ADR-0028): a small `stale` tag rendered beside the state cell.
-    /// A **flag**, not a [`Badge`], so it can coexist with any running state (a busy
-    /// service can be stale); cleared when the service is restarted onto the new config.
-    pub stale: bool,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
@@ -361,7 +356,6 @@ impl CardModel {
             busy_sampled: Duration::ZERO,
             ring: FireRing::new(RING_CAPACITY_FLOOR),
             log: LogRing::default(),
-            stale: false,
             orphan: false,
             // The timing anchors are stamped to the launch/add instant by
             // `DashboardModel::seed` / the `Added` fold; a bare seed has none yet.
@@ -1437,9 +1431,6 @@ impl DashboardModel {
                     if card.badge != Badge::Busy {
                         card.enter(Badge::Idle, at);
                     }
-                    // A successful (re-)arm lands the service on the current config, so
-                    // it is no longer stale (ADR-0028 restart-clears-stale).
-                    card.stale = false;
                 }
             }
             ServiceEvent::Paused { service, paused } => {
@@ -1623,13 +1614,8 @@ impl DashboardModel {
             }
             ServiceEvent::Adopted { service } => {
                 if let Some(card) = self.card_mut(&service) {
-                    // Re-bound to its running instance; stale is set separately.
+                    // Re-bound to its running instance: clear the orphan flag.
                     card.orphan = false;
-                }
-            }
-            ServiceEvent::StaleChanged { service, stale } => {
-                if let Some(card) = self.card_mut(&service) {
-                    card.stale = stale;
                 }
             }
         }
@@ -3965,7 +3951,7 @@ mod tests {
         assert_eq!(fire.duration, Duration::from_secs(3));
     }
 
-    // ---- ADR-0028 cold reload: stale/orphan flags + reconcile fold -----------
+    // ---- ADR-0028 cold reload: orphan flag + reconcile fold ------------------
 
     #[test]
     fn added_event_appends_a_stopped_card_that_can_start() {
@@ -3994,7 +3980,7 @@ mod tests {
             c.badge.can_start(),
             "an added (stopped) card can be started"
         );
-        assert!(!c.stale && !c.orphan);
+        assert!(!c.orphan);
     }
 
     #[test]
@@ -4040,71 +4026,6 @@ mod tests {
             Instant::now(),
         );
         assert!(!card(&m, "svc").orphan, "adopted re-binds → orphan cleared");
-    }
-
-    #[test]
-    fn stale_changed_sets_and_clears_the_flag() {
-        let mut m = model();
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: true,
-            },
-            Instant::now(),
-        );
-        assert!(card(&m, "svc").stale);
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: false,
-            },
-            Instant::now(),
-        );
-        assert!(!card(&m, "svc").stale);
-    }
-
-    #[test]
-    fn restart_arms_and_clears_stale() {
-        // A restart lands the service on the current config: applying StaleChanged{true}
-        // then a subsequent Armed clears stale (ADR-0028 restart-clears-stale).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: true,
-            },
-            Instant::now(),
-        );
-        assert!(card(&m, "svc").stale);
-        m.apply(
-            ServiceEvent::Armed {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        assert!(!card(&m, "svc").stale, "a (re-)arm clears stale");
-    }
-
-    #[test]
-    fn stale_coexists_with_a_busy_badge() {
-        // Stale is a flag, not a badge: a busy service can be stale at once.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            Instant::now(),
-        );
-        m.apply(
-            ServiceEvent::StaleChanged {
-                service: "svc".into(),
-                stale: true,
-            },
-            Instant::now(),
-        );
-        let c = card(&m, "svc");
-        assert_eq!(c.badge, Badge::Busy);
-        assert!(c.stale, "a busy service can be stale");
     }
 
     #[test]

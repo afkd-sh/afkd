@@ -16,8 +16,8 @@ use crate::model::ViewMode;
 pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
     // Each pressable key is wrapped in `[…]` (the shell whitens the interior); the action
     // column is re-padded per mode to the widest bracketed key cell + a two-space gap, so
-    // the labels stay aligned. The list-mode `*`/`!` sigil rows are NOT keys — they explain
-    // what the row glyphs mean — so they stay bare (no brackets, never whitened).
+    // the labels stay aligned. The list-mode `!` orphan sigil row is NOT a key — it explains
+    // what the row glyph means — so it stays bare (no brackets, never whitened).
     match view {
         ViewMode::List => vec![
             "[↑/k  ↓/j]  move selection",
@@ -34,7 +34,6 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
             "[esc]       clear filter",
             "[q]         quit",
             "[?]         close help",
-            "*           stale (drifted from config)",
             "!           orphan (removed from config)",
         ],
         ViewMode::Log { .. } => vec![
@@ -69,18 +68,25 @@ mod tests {
 
         let list = joined(&ViewMode::List);
         for needle in [
-            "start", "stop", "trigger", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "*",
-            "!", "stale", "orphan",
+            "start", "stop", "trigger", "restart", "g/G", "ctrl-r", "esc", "log", "info", "?", "!",
+            "orphan",
         ] {
             assert!(
                 list.contains(needle),
                 "list legend names {needle:?}: {list}"
             );
         }
-        // Every pressable key row is now bracketed, but the `*`/`!` sigil-legend rows are
-        // not keys, so they stay bare (no brackets — never whitened as an affordance).
+        // The `*` stale sigil is gone (a headless reload applies a drift, never marks it), so
+        // the legend documents only sigils that can actually appear (the `!` orphan one).
+        assert!(!list.contains('*'), "no stale `*` sigil legend: {list}");
+        assert!(
+            !list.contains("stale"),
+            "no `stale` word in the legend: {list}"
+        );
+        // Every pressable key row is now bracketed, but the `!` sigil-legend row is not a
+        // key, so it stays bare (no brackets — never whitened as an affordance).
         for line in help_lines(&ViewMode::List) {
-            if line.starts_with('*') || line.starts_with('!') {
+            if line.starts_with('!') {
                 assert!(!line.contains('['), "sigil row stays bare: {line:?}");
             } else {
                 assert!(line.contains('['), "key row is bracketed: {line:?}");
@@ -104,10 +110,10 @@ mod tests {
             assert!(log.contains(needle), "log legend names {needle:?}: {log}");
         }
         // The log help must not carry list-only commands (it is the log mode's legend),
-        // including the list-only stale/orphan sigil legend.
+        // including the list-only orphan sigil legend.
         assert!(!log.contains("restart"), "log legend omits list-only keys");
         assert!(
-            !log.contains("stale") && !log.contains("orphan"),
+            !log.contains("orphan"),
             "log legend omits the list-only sigil legend: {log}"
         );
 
@@ -121,7 +127,7 @@ mod tests {
             );
         }
         assert!(
-            !info.contains("stale") && !info.contains("orphan"),
+            !info.contains("orphan"),
             "info legend omits the list-only sigil legend: {info}"
         );
 
@@ -153,7 +159,7 @@ mod tests {
     fn help_key_cells_have_no_spaced_slash() {
         // Every pressable key row wraps its key in `[…]`, and multi-key joins
         // inside the brackets stay tight (`[g/G]`, `[l/esc]`, `[i/esc]`) — a spaced ` / `
-        // there would be wrong. The `*`/`!` sigil rows are not keys, so they stay bare. A
+        // there would be wrong. The `!` sigil row is not a key, so it stays bare. A
         // spaced ` / ` inside an *action label* (`first / last`, `top / bottom`, …) is
         // wording and must survive — so the check is scoped to the bracketed key cell (up
         // to and including the first `]`), not the whole line.
@@ -180,7 +186,7 @@ mod tests {
                             "key cell is bracketed: {line:?}"
                         );
                     }
-                    // A sigil row (`*`/`!`): not a pressable key, so it stays bare.
+                    // The `!` orphan sigil row: not a pressable key, so it stays bare.
                     _ => assert!(!line.contains('['), "sigil row stays bare: {line:?}"),
                 }
             }

@@ -445,9 +445,51 @@ impl SocketHost {
     pub fn broadcast_reload(&self, message: String) {
         let line = format!(
             "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Reloaded { message }))
+            proto::to_line(&Frame::Meta(Meta::reloaded(message)))
         );
         lock(&self.shared)
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+
+    /// Broadcast an **applied** reload's outcome plus its per-service reconcile
+    /// verdicts (ADR-0028 across the ADR-0060 split): a [`Meta::Reloaded`] carrying
+    /// the `added` services with their full seed metadata, the `orphaned` names (the
+    /// client lights `!`), and the `adopted` names (the client clears `!`). Unlike the
+    /// message-only [`broadcast_reload`](Self::broadcast_reload), an added service also
+    /// **upserts** into the seed registry under the one lock, so a *late-attaching*
+    /// client's `Snapshot` carries the real trigger label/detail + sandbox flag rather
+    /// than the blank husk `BroadcastReporter::emit` would otherwise append for a name
+    /// the boot seed never saw. `orphaned`/`adopted` touch no snapshot state (orphan is
+    /// a client-model flag with no `ServiceState` field). Best-effort fan-out, pruning a
+    /// full or gone client on a failed `try_send`.
+    pub fn broadcast_reload_result(
+        &self,
+        message: String,
+        added: Vec<ServiceState>,
+        orphaned: Vec<String>,
+        adopted: Vec<String>,
+    ) {
+        let line = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::Reloaded {
+                message,
+                added: added.clone(),
+                orphaned,
+                adopted,
+            }))
+        );
+        let mut inner = lock(&self.shared);
+        // Upsert each added service's full metadata so a late attach snapshots it
+        // correctly: overwrite a pre-existing (husk) entry's fields on a name match,
+        // else push the full entry.
+        for svc in added {
+            match inner.services.iter_mut().find(|s| s.name == svc.name) {
+                Some(entry) => *entry = svc,
+                None => inner.services.push(svc),
+            }
+        }
+        inner
             .clients
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
@@ -1427,11 +1469,104 @@ mod tests {
         for client in [&mut a, &mut b] {
             assert_eq!(
                 client.read::<Frame>(),
-                Frame::Meta(Meta::Reloaded {
-                    message: "config reloaded - no changes".into(),
-                })
+                Frame::Meta(Meta::reloaded("config reloaded - no changes".into()))
             );
         }
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_fans_out_its_verdicts_and_upserts_the_added_metadata() {
+        // An applied reload broadcasts a `Meta::Reloaded` carrying the per-service
+        // verdicts, and upserts each added service's full metadata over the husk the
+        // seed left, so a client that attaches *after* the reload snapshots the real
+        // trigger label/detail + sandbox flag (ADR-0028 across the ADR-0060 split).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut a = TestClient::connect(&path);
+        a.attach();
+
+        let added = ServiceState {
+            name: "worker".into(),
+            state: "starting".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            confined: true,
+            busy_ms: 0,
+        };
+        host.broadcast_reload_result(
+            "config reloaded (2 change(s) applied)".to_string(),
+            vec![added.clone()],
+            vec!["gone".into()],
+            vec!["back".into()],
+        );
+        assert_eq!(
+            a.read::<Frame>(),
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded (2 change(s) applied)".into(),
+                added: vec![added.clone()],
+                orphaned: vec!["gone".into()],
+                adopted: vec!["back".into()],
+            })
+        );
+
+        // A late attacher's snapshot carries the added service with full metadata.
+        let mut b = TestClient::connect(&path);
+        b.hello(PROTO_VERSION);
+        let _welcome: Handshake = b.read();
+        match b.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services }) => {
+                let worker = services
+                    .iter()
+                    .find(|s| s.name == "worker")
+                    .expect("the added service is in the snapshot");
+                assert_eq!(worker, &added, "the added metadata is not a blank husk");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_upserts_over_a_pre_existing_husk_entry() {
+        // A reload-added service may already have a husk entry in the registry (a live
+        // event surfaced its name before the reload result arrived); the upsert overwrites
+        // the husk's blank fields with the full metadata rather than duplicating the entry.
+        let (host, _path, _rx, _dir) = started(&["web"]);
+        // Simulate the husk `BroadcastReporter::emit` would append for an unseen name.
+        {
+            let mut inner = lock(&host.shared);
+            inner.services.push(ServiceState {
+                name: "worker".into(),
+                state: "busy".into(),
+                trigger_label: String::new(),
+                trigger_detail: String::new(),
+                confined: false,
+                busy_ms: 0,
+            });
+        }
+        let full = ServiceState {
+            name: "worker".into(),
+            state: "starting".into(),
+            trigger_label: "watch".into(),
+            trigger_detail: "watch · paths src".into(),
+            confined: true,
+            busy_ms: 0,
+        };
+        host.broadcast_reload_result(
+            "config reloaded (1 change(s) applied)".to_string(),
+            vec![full.clone()],
+            Vec::new(),
+            Vec::new(),
+        );
+        let inner = lock(&host.shared);
+        let workers: Vec<&ServiceState> = inner
+            .services
+            .iter()
+            .filter(|s| s.name == "worker")
+            .collect();
+        assert_eq!(workers.len(), 1, "the husk is overwritten, not duplicated");
+        assert_eq!(workers[0], &full, "the full metadata replaces the husk");
+        drop(inner);
         drop(host);
     }
 
