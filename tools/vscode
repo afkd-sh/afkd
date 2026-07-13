@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -eu
+# Install (or update) the afkd VS Code syntax-highlighting extension. The vsix is
+# a build artifact (gitignored), so it is packaged from source with vsce (needs
+# node/npx) when missing or when --build forces a rebuild.
+# Override the editor CLI with $CODE (e.g. CODE=codium ./tools/vscode).
+
+dir="$(cd "$(dirname "$0")/vscode-afkd" && pwd)"
+vsix="$dir/afkd-0.0.1.vsix"
+code_cli="${CODE:-code}"
+
+command -v "$code_cli" >/dev/null || { echo "no '$code_cli' on PATH; set \$CODE to your editor CLI" >&2; exit 1; }
+
+if [ "${1:-}" = "--build" ] || [ ! -f "$vsix" ]; then
+  ( cd "$dir" && npx --yes @vscode/vsce package )
+fi
+
+"$code_cli" --install-extension "$vsix" --force
+echo "Installed. Reload the editor window (Command Palette -> Developer: Reload Window)."

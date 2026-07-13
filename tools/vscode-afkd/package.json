@@ -1,0 +1,29 @@
+{
+  "name": "afkd",
+  "displayName": "afkd config",
+  "description": "Syntax highlighting for the afkd configuration DSL.",
+  "version": "0.0.1",
+  "publisher": "afkd",
+  "engines": { "vscode": "^1.75.0" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/afkd-sh/afkd.git" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "afkd",
+        "aliases": ["afkd", "afkd config"],
+        "filenames": ["afkd.conf", "agents.conf"],
+        "filenamePatterns": ["*.afkd.conf", "*.afkd"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "afkd",
+        "scopeName": "source.afkd",
+        "path": "./afkd.tmLanguage.json"
+      }
+    ]
+  }
+}

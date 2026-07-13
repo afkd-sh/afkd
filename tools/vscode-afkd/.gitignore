@@ -1,0 +1,3 @@
+# Build artifacts — rebuilt via `./tools/vscode` (or `--build`).
+*.vsix
+node_modules/

@@ -1,0 +1,121 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "afkd",
+  "scopeName": "source.afkd",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#definition" },
+    { "include": "#directive" },
+    { "include": "#trigger" },
+    { "include": "#worker" },
+    { "include": "#control" },
+    { "include": "#step" },
+    { "include": "#property" },
+    { "include": "#triple-string" },
+    { "include": "#string" },
+    { "include": "#duration" },
+    { "include": "#number" },
+    { "include": "#constant" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.afkd"
+    },
+
+    "definition": {
+      "match": "\\b(workflow|service|agent|sandbox|map)\\s+([A-Za-z_][\\w-]*)",
+      "captures": {
+        "1": { "name": "storage.type.afkd" },
+        "2": { "name": "entity.name.type.afkd" }
+      }
+    },
+
+    "directive": {
+      "match": "^\\s*(include|const|runs_dir|sparkline_style|foreach|bind|top)\\b",
+      "captures": {
+        "1": { "name": "keyword.other.directive.afkd" }
+      }
+    },
+
+    "trigger": {
+      "match": "^\\s*(trigger)\\s+(trello|interval|daily|hourly|watch)\\b",
+      "captures": {
+        "1": { "name": "keyword.other.afkd" },
+        "2": { "name": "support.class.trigger.afkd" }
+      }
+    },
+
+    "worker": {
+      "match": "^\\s*(worker)(?:\\s+([A-Za-z_][\\w-]*))?\\b",
+      "captures": {
+        "1": { "name": "keyword.other.afkd" },
+        "2": { "name": "support.class.worker.afkd" }
+      }
+    },
+
+    "control": {
+      "match": "\\b(if|not|times|foreach|in|break|fail|sleep|in_worktree|in_sandbox|in_parallel|in_env)\\b",
+      "name": "keyword.control.afkd"
+    },
+
+    "step": {
+      "match": "\\b(run_agent|run_workflow|run_cmd|path_exists|is_file|is_dir|delete_file|delete_dir|create_dir|afkd_quit|afkd_start|afkd_stop|afkd_restart|afkd_trigger)\\b",
+      "name": "support.function.afkd"
+    },
+
+    "property": {
+      "match": "^\\s*(work_dir|trigger|run|init|cleanup|env|autostart|sandbox|instances|prompt|prompt_file|timeout|worker|model|effort|permission_mode|skills|tools|allowed_tools|disallowed_tools|network|read_only|read_write|detached|force|recurse|create_parents|wait|comment|board|api_key|token|pick_from|max_attempts|poll_interval|on_claim|on_done|on_fail|move_to|mark_complete|archive|at|every|days|timezone|between|paths|events|glob|ignore|debounce)\\b",
+      "captures": {
+        "1": { "name": "variable.other.property.afkd" }
+      }
+    },
+
+    "triple-string": {
+      "name": "string.quoted.triple.afkd",
+      "begin": "\"\"\"",
+      "end": "\"\"\"",
+      "patterns": [{ "include": "#interpolation" }]
+    },
+
+    "string": {
+      "name": "string.quoted.double.afkd",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape.afkd" },
+        { "include": "#interpolation" }
+      ]
+    },
+
+    "interpolation": {
+      "name": "meta.interpolation.afkd",
+      "begin": "@\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.afkd" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.afkd" } },
+      "patterns": [
+        {
+          "match": "\\b(env|run)\\s*:",
+          "captures": { "1": { "name": "support.type.namespace.afkd" } }
+        },
+        { "match": "[A-Za-z_][\\w-]*", "name": "variable.other.interpolation.afkd" }
+      ]
+    },
+
+    "duration": {
+      "match": "\\b[0-9]+(ms|s|m|h|d)\\b",
+      "name": "constant.numeric.duration.afkd"
+    },
+
+    "number": {
+      "match": "\\b[0-9]+\\b",
+      "name": "constant.numeric.afkd"
+    },
+
+    "constant": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.afkd"
+    }
+  }
+}
