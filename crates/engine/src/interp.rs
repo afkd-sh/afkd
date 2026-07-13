@@ -31,6 +31,7 @@ use crate::process::ProcessGroups;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::{prepare_skills, SkillPrep};
+use crate::step::RunFacts;
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::Worktrees;
 
@@ -110,30 +111,75 @@ pub struct Interpreter<'a> {
 }
 
 /// The result of running a step or a sequence: the control-flow [`Signal`] plus the
-/// **aggregate agent cost** observed in that step's dynamic extent (the service-log
-/// overhaul's `run_workflow: finished (<dur>, $<cost>)` line).
+/// **aggregate agent usage** observed in that step's dynamic extent — the cost that
+/// feeds the `run_workflow: finished (<dur>, $<cost>)` line, and the turns/tokens
+/// folded the same way so [`Interpreter::run_collecting`] can surface them as
+/// [`RunFacts`].
 ///
-/// Cost is summed purely functionally up the tree — each container adds its body's
-/// cost — so no shared mutable accumulator or extra context field is needed. Only
-/// `run_agent` contributes a non-zero cost (its `Finished` envelope cost, else `0`);
-/// every other leaf passes `0.0` through.
+/// Every field is summed purely functionally up the tree — each container adds its
+/// body's contribution — so no shared mutable accumulator or extra context field is
+/// needed. Only `run_agent` contributes a non-zero value (its `Finished` envelope
+/// cost/turns/tokens, else the neutral zero/`None`); every other leaf passes them
+/// through unchanged. Turns/tokens use the `Option`-aware present-only merge
+/// ([`add_opt`]) the dashboard already applies — this is arithmetic on the values
+/// the envelope produced, not a new measurement.
 struct Flow {
     signal: Signal,
     cost: f64,
+    turns: Option<u32>,
+    tokens: Option<u64>,
 }
 
 impl Flow {
-    /// A `Proceed` carrying no cost — the common leaf result.
+    /// A `Proceed` carrying no usage — the common leaf result.
     fn proceed() -> Self {
         Flow {
             signal: Signal::Proceed,
             cost: 0.0,
+            turns: None,
+            tokens: None,
         }
     }
 
-    /// A bare `signal` carrying no cost (a leaf fault/break).
+    /// A bare `signal` carrying no usage (a leaf fault/break).
     fn of(signal: Signal) -> Self {
-        Flow { signal, cost: 0.0 }
+        Flow {
+            signal,
+            cost: 0.0,
+            turns: None,
+            tokens: None,
+        }
+    }
+}
+
+/// A saturating add, so folding turns/tokens can never overflow on a runaway
+/// count. Implemented for just the two envelope integer widths — a tiny local
+/// trait keeps [`add_opt`] generic without pulling in `num-traits`.
+trait SatAdd: Copy {
+    fn sat_add(self, other: Self) -> Self;
+}
+
+impl SatAdd for u32 {
+    fn sat_add(self, other: Self) -> Self {
+        self.saturating_add(other)
+    }
+}
+
+impl SatAdd for u64 {
+    fn sat_add(self, other: Self) -> Self {
+        self.saturating_add(other)
+    }
+}
+
+/// The `Option`-aware present-only sum used to fold agent turns/tokens up the tree:
+/// two present values add (saturating); a present and an absent yields the present
+/// one; two absent stay absent. This mirrors the dashboard's "add only the
+/// confirmed values" rule (the envelope-verification contract) exactly — so a run's
+/// aggregate is `Some` only when at least one contributing agent confirmed the field.
+fn add_opt<T: SatAdd>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.sat_add(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -322,20 +368,44 @@ impl<'a> Interpreter<'a> {
         self.run_seq(steps, ctx).signal
     }
 
+    /// The fact-collecting sibling of [`Self::run`]: run `steps` in order and
+    /// return the [`RunFacts`] the run produced — its terminal [`Signal`] plus the
+    /// already-summed agent cost/turns/tokens (the same aggregate the
+    /// `run_workflow: finished` line reports). The `duration` is left
+    /// [`Duration::ZERO`]: the authoritative fire span is stamped later by the
+    /// `ReportingRunner` bracket (ADR-0024), not measured a second time here.
+    /// [`Self::run`] (the `run_body` path) is unchanged.
+    pub fn run_collecting(&self, steps: &[Step], ctx: &RunContext) -> RunFacts {
+        let flow = self.run_seq(steps, ctx);
+        RunFacts {
+            outcome: flow.signal,
+            duration: Duration::ZERO,
+            cost: flow.cost,
+            turns: flow.turns,
+            tokens: flow.tokens,
+        }
+    }
+
     /// The cost-summing sibling of [`Self::run`]: run `steps` in order, returning the
     /// terminating [`Signal`] **and** the summed agent cost of the steps that ran (the
     /// faulting step's own cost included). The first `Break`/`Fault` ends the sequence.
     fn run_seq(&self, steps: &[Step], ctx: &RunContext) -> Flow {
         let mut cost = 0.0;
+        let mut turns = None;
+        let mut tokens = None;
         for step in steps {
             let flow = self.step_flow(step, ctx);
             cost += flow.cost;
+            turns = add_opt(turns, flow.turns);
+            tokens = add_opt(tokens, flow.tokens);
             match flow.signal {
                 Signal::Proceed => continue,
                 ended => {
                     return Flow {
                         signal: ended,
                         cost,
+                        turns,
+                        tokens,
                     }
                 }
             }
@@ -343,6 +413,8 @@ impl<'a> Interpreter<'a> {
         Flow {
             signal: Signal::Proceed,
             cost,
+            turns,
+            tokens,
         }
     }
 
@@ -499,6 +571,11 @@ impl<'a> Interpreter<'a> {
                         Flow {
                             signal: Signal::Proceed,
                             cost: cost.unwrap_or(0.0),
+                            // Carry the same envelope-confirmed turns/tokens the
+                            // observer just received; they fold up the tree beside
+                            // cost — no second read, no new measurement.
+                            turns,
+                            tokens,
                         }
                     }
                     Ok(RunOutcome::Unfinished) => {
@@ -568,11 +645,15 @@ impl<'a> Interpreter<'a> {
                 self.narrate(ctx, "wf", &format!("run_workflow {name}: start"));
                 let start = self.clock.now();
                 let mut cost = 0.0;
+                let mut turns = None;
+                let mut tokens = None;
                 let mut signal = Signal::Proceed;
                 let mut faulted_at: Option<&'static str> = None;
                 for step in &workflow.steps {
                     let flow = self.step_flow(step, ctx);
                     cost += flow.cost;
+                    turns = add_opt(turns, flow.turns);
+                    tokens = add_opt(tokens, flow.tokens);
                     match flow.signal {
                         Signal::Proceed => continue,
                         ended => {
@@ -599,7 +680,12 @@ impl<'a> Interpreter<'a> {
                     line.push(')');
                     self.narrate(ctx, "wf", &line);
                 }
-                Flow { signal, cost }
+                Flow {
+                    signal,
+                    cost,
+                    turns,
+                    tokens,
+                }
             }
             Step::RunCmd {
                 cmd,
@@ -969,11 +1055,15 @@ impl<'a> Interpreter<'a> {
             }
             Step::Repeat { times, body } => {
                 // No dedicated line — loop repetition is visible as repeated body
-                // lines — but the body's agent cost still sums across passes.
+                // lines — but the body's agent usage still sums across passes.
                 let mut cost = 0.0;
+                let mut turns = None;
+                let mut tokens = None;
                 for _ in 0..*times {
                     let flow = self.run_seq(body, ctx);
                     cost += flow.cost;
+                    turns = add_opt(turns, flow.turns);
+                    tokens = add_opt(tokens, flow.tokens);
                     match flow.signal {
                         Signal::Proceed => {}
                         Signal::Break => break,
@@ -981,6 +1071,8 @@ impl<'a> Interpreter<'a> {
                             return Flow {
                                 signal: fault,
                                 cost,
+                                turns,
+                                tokens,
                             }
                         }
                     }
@@ -988,6 +1080,8 @@ impl<'a> Interpreter<'a> {
                 Flow {
                     signal: Signal::Proceed,
                     cost,
+                    turns,
+                    tokens,
                 }
             }
             Step::Sleep { dur } => {
@@ -1111,10 +1205,14 @@ impl<'a> Interpreter<'a> {
             // branch's cost is summed regardless of which signal it carried.
             let mut first_fault: Option<Signal> = None;
             let mut cost = 0.0;
+            let mut turns = None;
+            let mut tokens = None;
             for _ in 0..body.len() {
                 match rx.recv() {
                     Ok(flow) => {
                         cost += flow.cost;
+                        turns = add_opt(turns, flow.turns);
+                        tokens = add_opt(tokens, flow.tokens);
                         if let Signal::Fault(reason) = flow.signal {
                             if first_fault.is_none() {
                                 first_fault = Some(Signal::Fault(reason));
@@ -1131,6 +1229,8 @@ impl<'a> Interpreter<'a> {
             Flow {
                 signal: first_fault.unwrap_or(Signal::Proceed),
                 cost,
+                turns,
+                tokens,
             }
         })
     }
@@ -4120,6 +4220,103 @@ mod tests {
             Some("[svc] [wf] run_workflow build: finished (0ms, $0.15)"),
             "{lines:?}"
         );
+    }
+
+    // ---- run_collecting: the RunFacts aggregate (the vendor-lifecycle seam) ----
+
+    /// A two-`run_agent` body folds cost/turns/tokens up through `run_collecting`:
+    /// each is the sum of the confirmed envelope values, and the outcome is the
+    /// terminal `Proceed`. The duration is left `ZERO` here — the `ReportingRunner`
+    /// stamps the authoritative fire span, not the interpreter.
+    #[test]
+    fn run_collecting_sums_confirmed_cost_turns_and_tokens() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(2),
+            cost: Some(0.05),
+            tokens: Some(100),
+        });
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(3),
+            cost: Some(0.10),
+            tokens: Some(250),
+        });
+        let facts = p.interp().run_collecting(
+            &[
+                run_agent("coder", Prompt::Empty),
+                run_agent("coder", Prompt::Empty),
+            ],
+            &ctx(),
+        );
+        assert_eq!(facts.outcome, Signal::Proceed);
+        assert!((facts.cost - 0.15).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(5));
+        assert_eq!(facts.tokens, Some(350));
+        assert_eq!(facts.duration, Duration::ZERO);
+    }
+
+    /// The `Option`-aware present-only merge: a confirmed agent beside one whose
+    /// envelope omitted turns/tokens yields the confirmed value alone (never `None`,
+    /// never zero-filled), while cost — always a scalar — still sums.
+    #[test]
+    fn run_collecting_merges_present_only_turns_and_tokens() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(4),
+            cost: Some(0.20),
+            tokens: Some(500),
+        });
+        p.worker.push(RunOutcome::Finished {
+            turns: None,
+            cost: None,
+            tokens: None,
+        });
+        let facts = p.interp().run_collecting(
+            &[
+                run_agent("coder", Prompt::Empty),
+                run_agent("coder", Prompt::Empty),
+            ],
+            &ctx(),
+        );
+        assert_eq!(facts.outcome, Signal::Proceed);
+        assert!((facts.cost - 0.20).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(4));
+        assert_eq!(facts.tokens, Some(500));
+    }
+
+    /// A faulting body stops the fold at the fault: the outcome is the `Fault`
+    /// signal and the aggregate carries the cost/turns of the agents that ran up to
+    /// it (here the first, confirmed agent), not the whole scripted body.
+    #[test]
+    fn run_collecting_faults_and_keeps_partial_cost() {
+        let mut p = Parts::new();
+        p.agents.push(agent("coder"));
+        p.worker.push(RunOutcome::Finished {
+            turns: Some(1),
+            cost: Some(0.07),
+            tokens: Some(42),
+        });
+        // The second agent does not finish ⇒ the body faults before a third runs.
+        p.worker.push(RunOutcome::Unfinished);
+        let facts = p.interp().run_collecting(
+            &[
+                run_agent("coder", Prompt::Empty),
+                run_agent("coder", Prompt::Empty),
+                run_agent("coder", Prompt::Empty),
+            ],
+            &ctx(),
+        );
+        assert!(
+            matches!(facts.outcome, Signal::Fault(_)),
+            "{:?}",
+            facts.outcome
+        );
+        assert!(!facts.succeeded());
+        assert!((facts.cost - 0.07).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(1));
+        assert_eq!(facts.tokens, Some(42));
     }
 
     /// With no agent cost in the body, the `finished` line omits the

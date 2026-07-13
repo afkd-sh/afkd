@@ -29,7 +29,7 @@ use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
-use afkd_engine::step::StepsRunner;
+use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
@@ -315,10 +315,12 @@ impl GiteaIssueTrigger {
                             issue.number,
                             &[LifecycleAction::LabelRemove(AWAITING_LABEL.to_string())],
                             me,
+                            &RunFacts::none(),
                         );
                     }
-                    // First claim of this issue: on_claim runs now.
-                    self.apply(&repo, issue.number, &self.on_claim, me);
+                    // First claim of this issue: on_claim runs now (no run yet, so
+                    // neutral facts).
+                    self.apply(&repo, issue.number, &self.on_claim, me, &RunFacts::none());
                     // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
                     // mid-fire leaves a journal entry the next start releases + retries.
                     if let Some(tracker) = &self.claim_journal {
@@ -385,9 +387,17 @@ impl GiteaIssueTrigger {
 
     /// Apply a lifecycle moment's actions, logging the first failure (the moment
     /// "did not fully apply"). The single place the terminal moments and the claim
-    /// funnel through.
-    fn apply(&self, repo: &Repo, index: u64, actions: &[LifecycleAction], me: &str) {
-        if let Err(e) = apply_actions(&*self.client, repo, index, actions, me) {
+    /// funnel through. `facts` carry what the run produced for the terminal moments;
+    /// the pre-run claim/park moments pass [`RunFacts::none`].
+    fn apply(
+        &self,
+        repo: &Repo,
+        index: u64,
+        actions: &[LifecycleAction],
+        me: &str,
+        facts: &RunFacts,
+    ) {
+        if let Err(e) = apply_actions(&*self.client, repo, index, actions, me, facts) {
             self.log_err(&e);
         }
     }
@@ -405,15 +415,16 @@ impl GiteaIssueTrigger {
         unit: &Unit,
         me: &str,
     ) -> bool {
-        let outcome = self.run_attempts(runner, stop, unit);
+        let (outcome, facts) = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — the `on_done`/`on_fail`/park actions and their round-trips — as
         // non-fire service-thread work so it feeds the activity sparkline. Around, never
-        // over, the fire — no double-count.
+        // over, the fire — no double-count. The last attempt's `facts` (what the run
+        // actually did) ride into the terminal dispatch.
         let started = std::time::Instant::now();
         match outcome {
-            Outcome::Clean => self.apply(&unit.repo, unit.number, &self.on_done, me),
-            Outcome::Failed => self.apply(&unit.repo, unit.number, &self.on_fail, me),
+            Outcome::Clean => self.apply(&unit.repo, unit.number, &self.on_done, me, &facts),
+            Outcome::Failed => self.apply(&unit.repo, unit.number, &self.on_fail, me, &facts),
             Outcome::NeedsInput => {
                 // Park the issue (awaiting-reply label, claim dropped, unassigned),
                 // then run any user-configured extras. The trigger owns the awaiting
@@ -421,7 +432,7 @@ impl GiteaIssueTrigger {
                 if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number) {
                     self.log_err(&e);
                 }
-                self.apply(&unit.repo, unit.number, &self.on_needs_input, me);
+                self.apply(&unit.repo, unit.number, &self.on_needs_input, me, &facts);
             }
         }
         self.report.service_busy(started.elapsed());
@@ -437,15 +448,19 @@ impl GiteaIssueTrigger {
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> Outcome {
+    ) -> (Outcome, RunFacts) {
+        // Keep the last attempt's facts beside its outcome: the clean/park attempt's
+        // (on a terminal return) or the final failed attempt's (on exhaustion).
+        let mut last = RunFacts::none();
         for n in 1..=self.max_attempts {
-            match self.run_one_attempt(runner, stop, unit, n) {
-                Outcome::Clean => return Outcome::Clean,
-                Outcome::NeedsInput => return Outcome::NeedsInput,
-                Outcome::Failed => {}
+            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n);
+            match outcome {
+                Outcome::Clean => return (Outcome::Clean, facts),
+                Outcome::NeedsInput => return (Outcome::NeedsInput, facts),
+                Outcome::Failed => last = facts,
             }
         }
-        Outcome::Failed
+        (Outcome::Failed, last)
     }
 
     /// Prepare a fresh per-unit-attempt scratch directory (task brief + issue
@@ -459,7 +474,7 @@ impl GiteaIssueTrigger {
         stop: &StopToken,
         unit: &Unit,
         n: u32,
-    ) -> Outcome {
+    ) -> (Outcome, RunFacts) {
         // Mint the §5 run name (`…-issue-<number>-<attempt>`) once, shared by the dir
         // and the run token; `unit_key` stays the claim identity, untouched (§6a).
         let name = unit_run_name(
@@ -481,7 +496,7 @@ impl GiteaIssueTrigger {
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
-        let signal = runner.run_once(&ctx);
+        let facts = runner.run_once_facts(&ctx);
         // The marker is authoritative: when the agent asked for input (the `gitea`
         // skill's ask action wrote `needs-input` into the scratch dir and the workflow
         // gate then `fail`ed to stop the run), reclassify that fault as a PARK, not a
@@ -489,12 +504,13 @@ impl GiteaIssueTrigger {
         // an `in_worktree` teardown, and it belongs to this attempt alone, so no
         // earlier park can speak for this one.
         if scratch.join(NEEDS_INPUT_FILE).is_file() {
-            return Outcome::NeedsInput;
+            return (Outcome::NeedsInput, facts);
         }
-        match signal {
+        let outcome = match facts.outcome {
             Signal::Proceed | Signal::Break => Outcome::Clean,
             Signal::Fault(_) => Outcome::Failed,
-        }
+        };
+        (outcome, facts)
     }
 
     /// Create the scratch directory and write the task brief + issue number into
@@ -687,6 +703,22 @@ mod tests {
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
+        }
+    }
+
+    /// A runner that returns crafted [`RunFacts`] from `run_once_facts` — the value the
+    /// drive loop threads to the terminal lifecycle dispatch. Used to prove a run's
+    /// facts reach that seam.
+    struct FactsRunner(RunFacts);
+    impl StepsRunner for FactsRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            self.0.clone()
         }
     }
 
@@ -1350,7 +1382,7 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let outcome = h
+        let (outcome, _facts) = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
         assert_eq!(outcome, Outcome::Clean);
@@ -1383,6 +1415,27 @@ mod tests {
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
+    }
+
+    #[test]
+    fn an_attempts_run_facts_reach_the_terminal_dispatch() {
+        // The run's already-computed facts (cost/turns/tokens/outcome) ride out of the
+        // attempt into `run_attempts`, which hands them to the `on_done`/`on_fail`
+        // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
+        // receives them; this asserts they arrive unmangled at that boundary.
+        let h = Harness::new(cfg("acme/widgets", 2, vec![], vec![], vec![]), "me");
+        let runner = FactsRunner(RunFacts {
+            outcome: Signal::Proceed,
+            duration: Duration::from_millis(0),
+            cost: 0.42,
+            turns: Some(3),
+            tokens: Some(120),
+        });
+        let (outcome, facts) = h.trigger.run_attempts(&runner, &StopToken::new(), &unit(4));
+        assert_eq!(outcome, Outcome::Clean);
+        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(3));
+        assert_eq!(facts.tokens, Some(120));
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

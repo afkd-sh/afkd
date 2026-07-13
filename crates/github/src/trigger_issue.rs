@@ -29,7 +29,7 @@ use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
-use afkd_engine::step::StepsRunner;
+use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
@@ -237,10 +237,16 @@ impl GithubIssueTrigger {
                     continue;
                 }
                 if claim_issue(&*self.client, &repo, issue.number, me)? {
-                    // First claim of this issue: on_claim runs now.
-                    if let Err(e) =
-                        apply_actions(&*self.client, &repo, issue.number, &self.on_claim, me)
-                    {
+                    // First claim of this issue: on_claim runs now (no run yet, so
+                    // neutral facts).
+                    if let Err(e) = apply_actions(
+                        &*self.client,
+                        &repo,
+                        issue.number,
+                        &self.on_claim,
+                        me,
+                        &RunFacts::none(),
+                    ) {
                         self.log_err(&e);
                     }
                     // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
@@ -317,14 +323,15 @@ impl GithubIssueTrigger {
         unit: &Unit,
         me: &str,
     ) -> bool {
-        let clean = self.run_attempts(runner, stop, unit);
+        let facts = self.run_attempts(runner, stop, unit);
+        let clean = facts.succeeded();
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
         // service-thread work so it feeds the activity sparkline. Around, never over, the
-        // fire — no double-count.
+        // fire — no double-count. The last attempt's `facts` ride into the dispatch.
         let started = std::time::Instant::now();
         let actions = if clean { &self.on_done } else { &self.on_fail };
-        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
+        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me, &facts) {
             self.log_err(&e);
         }
         self.report.service_busy(started.elapsed());
@@ -332,20 +339,24 @@ impl GithubIssueTrigger {
         clean
     }
 
-    /// Run up to `max_attempts` attempts, stopping on the first clean run.
+    /// Run up to `max_attempts` attempts, returning the [`RunFacts`] of the first
+    /// clean run, or of the final failed attempt on exhaustion. `facts.succeeded()`
+    /// is the clean/fail discriminator the terminal dispatch reads.
     fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> bool {
+    ) -> RunFacts {
+        let mut last = RunFacts::none();
         for n in 1..=self.max_attempts {
-            match self.run_one_attempt(runner, stop, unit, n) {
-                Signal::Proceed | Signal::Break => return true,
-                Signal::Fault(_) => {}
+            let facts = self.run_one_attempt(runner, stop, unit, n);
+            match facts.outcome {
+                Signal::Proceed | Signal::Break => return facts,
+                Signal::Fault(_) => last = facts,
             }
         }
-        false
+        last
     }
 
     /// Prepare a fresh per-unit-attempt scratch directory (task brief + issue
@@ -356,7 +367,7 @@ impl GithubIssueTrigger {
         stop: &StopToken,
         unit: &Unit,
         n: u32,
-    ) -> Signal {
+    ) -> RunFacts {
         // Mint the §5 run name (`…-issue-<number>-<attempt>`) once, so the dir and the
         // run token share it; `unit_key` stays the claim identity and is untouched (§6a).
         let name = unit_run_name(
@@ -381,7 +392,7 @@ impl GithubIssueTrigger {
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
-        runner.run_once(&ctx)
+        runner.run_once_facts(&ctx)
     }
 
     /// Create the scratch directory (named by the §5 grammar) and write the task brief
@@ -544,6 +555,21 @@ mod tests {
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
+        }
+    }
+
+    /// A runner that returns crafted [`RunFacts`] from `run_once_facts` — the value the
+    /// drive loop threads to the terminal lifecycle dispatch.
+    struct FactsRunner(RunFacts);
+    impl StepsRunner for FactsRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            self.0.clone()
         }
     }
 
@@ -900,10 +926,10 @@ mod tests {
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let signal = h
+        let facts = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
-        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
         // task.md + the issue number sub-location.
@@ -933,6 +959,27 @@ mod tests {
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
+    }
+
+    #[test]
+    fn an_attempts_run_facts_reach_the_terminal_dispatch() {
+        // The run's already-computed facts (cost/turns/tokens/outcome) ride out of the
+        // attempt into `run_attempts`, which hands them to the `on_done`/`on_fail`
+        // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
+        // receives them; this asserts they arrive unmangled at that boundary.
+        let h = Harness::new(cfg("acme/widgets", 2, vec![], vec![], vec![]), "me");
+        let runner = FactsRunner(RunFacts {
+            outcome: Signal::Proceed,
+            duration: Duration::from_millis(0),
+            cost: 0.42,
+            turns: Some(3),
+            tokens: Some(120),
+        });
+        let facts = h.trigger.run_attempts(&runner, &StopToken::new(), &unit(4));
+        assert!(facts.succeeded());
+        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(3));
+        assert_eq!(facts.tokens, Some(120));
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

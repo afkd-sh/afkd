@@ -30,7 +30,7 @@ use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
-use afkd_engine::step::StepsRunner;
+use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
@@ -221,9 +221,15 @@ impl GithubPrReviewTrigger {
                     continue;
                 }
                 if claim_issue(&*self.client, &repo, pr.number, me)? {
-                    if let Err(e) =
-                        apply_actions(&*self.client, &repo, pr.number, &self.on_claim, me)
-                    {
+                    // on_claim runs before any fire, so neutral facts.
+                    if let Err(e) = apply_actions(
+                        &*self.client,
+                        &repo,
+                        pr.number,
+                        &self.on_claim,
+                        me,
+                        &RunFacts::none(),
+                    ) {
                         self.log_err(&e);
                     }
                     // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
@@ -289,14 +295,15 @@ impl GithubPrReviewTrigger {
         unit: &Unit,
         me: &str,
     ) -> bool {
-        let clean = self.run_attempts(runner, stop, unit);
+        let facts = self.run_attempts(runner, stop, unit);
+        let clean = facts.succeeded();
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
         // service-thread work so it feeds the activity sparkline. Around, never over, the
-        // fire — no double-count.
+        // fire — no double-count. The last attempt's `facts` ride into the dispatch.
         let started = std::time::Instant::now();
         let actions = if clean { &self.on_done } else { &self.on_fail };
-        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me) {
+        if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me, &facts) {
             self.log_err(&e);
         }
         self.report.service_busy(started.elapsed());
@@ -304,19 +311,23 @@ impl GithubPrReviewTrigger {
         clean
     }
 
+    /// Run up to `max_attempts` attempts, returning the [`RunFacts`] of the first
+    /// clean run, or of the final failed attempt on exhaustion.
     fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> bool {
+    ) -> RunFacts {
+        let mut last = RunFacts::none();
         for n in 1..=self.max_attempts {
-            match self.run_one_attempt(runner, stop, unit, n) {
-                Signal::Proceed | Signal::Break => return true,
-                Signal::Fault(_) => {}
+            let facts = self.run_one_attempt(runner, stop, unit, n);
+            match facts.outcome {
+                Signal::Proceed | Signal::Break => return facts,
+                Signal::Fault(_) => last = facts,
             }
         }
-        false
+        last
     }
 
     /// Prepare a fresh per-unit-attempt scratch directory (feedback brief + PR
@@ -329,7 +340,7 @@ impl GithubPrReviewTrigger {
         stop: &StopToken,
         unit: &Unit,
         n: u32,
-    ) -> Signal {
+    ) -> RunFacts {
         // Mint the §5 run name (`…-pr-<number>-<attempt>`) once, shared by the dir and
         // the run token; `unit_key` stays the claim identity, untouched (§6a).
         let name = unit_run_name(
@@ -353,7 +364,7 @@ impl GithubPrReviewTrigger {
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
-        runner.run_once(&ctx)
+        runner.run_once_facts(&ctx)
     }
 
     fn prepare_scratch(&self, unit: &Unit, name: &str) -> PathBuf {

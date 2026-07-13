@@ -18,10 +18,81 @@
 //! context is unsandboxed (ADR-0015 §3): a policy is applied only by an
 //! `in_sandbox` scope inside a body, never by a per-service seed.
 
+use std::time::Duration;
+
 use afkd_config::Step;
 
 use crate::context::RunContext;
 use crate::signal::Signal;
+
+/// The already-computed facts a single fire produced, surfaced to a vendor's
+/// terminal lifecycle dispatch (`on_done`/`on_fail`) so a post-run action can be
+/// handed what the run actually did (the prerequisite for the `@{run:…}` seam).
+///
+/// Every field is a value the engine **already** computes and today drops on the
+/// floor: the run's terminal control-flow [`Signal`], the fire's wall-clock span
+/// (the one authoritative duration the [`crate::supervisor::ReportingRunner`]
+/// brackets and hands `fire_ok`/`fire_failed`, ADR-0024), and the run's summed
+/// agent usage — cost/turns/tokens, the same aggregation the interpreter's
+/// `run_workflow …: finished (<dur>, $<cost>)` line reports. No new measurement is
+/// taken here.
+///
+/// It names no vendor concept — only [`Signal`], [`Duration`], and scalars — so
+/// the seam stays vendor-blind (ADR-0006): the engine hands it *out* and learns
+/// nothing back about the comment/issue/card the vendor is grooming.
+#[derive(Debug, Clone)]
+pub struct RunFacts {
+    /// The run's terminal control-flow signal — both the outcome and the
+    /// clean/fail discriminator (via [`succeeded`](RunFacts::succeeded)).
+    pub outcome: Signal,
+    /// The fire's wall-clock duration, stamped at the `ReportingRunner` bracket
+    /// (the one authoritative span, ADR-0024); [`Duration::ZERO`] until stamped.
+    pub duration: Duration,
+    /// The summed agent cost in USD across the run's `run_agent` steps.
+    pub cost: f64,
+    /// The summed turn count across the run's agents — `Some` only when every
+    /// contributing envelope confirmed it (the present-only merge rule).
+    pub turns: Option<u32>,
+    /// The summed token count across the run's agents, merged the same way.
+    pub tokens: Option<u64>,
+}
+
+impl RunFacts {
+    /// Facts carrying only a terminal `outcome`: no duration ([`Duration::ZERO`]),
+    /// zero cost, no confirmed turns/tokens. The interpreter builds this (folding
+    /// its aggregated cost/turns/tokens on top) and the `ReportingRunner` stamps
+    /// the duration later; the trait default wraps a bare `run_once` signal with it.
+    pub fn of(outcome: Signal) -> Self {
+        RunFacts {
+            outcome,
+            duration: Duration::ZERO,
+            cost: 0.0,
+            turns: None,
+            tokens: None,
+        }
+    }
+
+    /// The neutral "no run happened" value: a [`Signal::Proceed`] outcome with
+    /// zeroed facts. Passed to the pre-run `on_claim` dispatch (no fire has run at
+    /// claim time) and by unit-test callers that dispatch actions directly.
+    pub fn none() -> Self {
+        RunFacts::of(Signal::Proceed)
+    }
+
+    /// Whether the run's outcome is a success ([`Signal::Proceed`]/[`Signal::Break`])
+    /// rather than a fault — the exact clean/fail discriminator every vendor drive
+    /// loop already derives from the terminal signal.
+    pub fn succeeded(&self) -> bool {
+        !matches!(self.outcome, Signal::Fault(_))
+    }
+
+    /// Stamp the fire's measured wall-clock span onto these facts (the
+    /// `ReportingRunner` bracket, ADR-0024).
+    pub fn with_duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+}
 
 /// The interpreter entry a [`crate::trigger::Trigger`] fires once per cycle (the
 /// service's `on_trigger` body), plus the [`run_body`](StepsRunner::run_body)
@@ -37,6 +108,22 @@ pub trait StepsRunner {
     /// Run the service's `on_trigger` body once against a context derived from
     /// `base`. This is the per-fire entry a trigger calls each cycle.
     fn run_once(&self, base: &RunContext) -> Signal;
+
+    /// Run the service's `on_trigger` body once as [`run_once`](StepsRunner::run_once)
+    /// does, returning the [`RunFacts`] the run produced — its terminal outcome
+    /// plus the already-computed aggregate (cost/turns/tokens, and, at the
+    /// `ReportingRunner`, the stamped fire duration) — rather than the bare
+    /// [`Signal`]. The vendor drive loops call this so a run's facts reach the
+    /// terminal lifecycle dispatch.
+    ///
+    /// The two production runners override it (the interpreter folds the aggregate;
+    /// the `ReportingRunner` stamps the authoritative fire span). The default wraps
+    /// [`run_once`](StepsRunner::run_once)'s signal with zeroed facts
+    /// ([`RunFacts::of`]), so a test double that only scripts a `Signal` — and
+    /// every interval/webhook caller that only wants the signal — needs no change.
+    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+        RunFacts::of(self.run_once(base))
+    }
 
     /// Run an arbitrary step `body` (an `init` or `cleanup` block, ADR-0012 §4)
     /// once against a context derived from `base` exactly as

@@ -34,7 +34,7 @@ use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
-use afkd_engine::step::StepsRunner;
+use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
 
 use crate::clock::SystemClock;
@@ -440,10 +440,34 @@ fn resolve_env(bindings: &[EnvBinding]) -> BTreeMap<String, String> {
 
 impl StepsRunner for ServiceRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
-        // The per-fire entry is just the arbitrary-body entry over the service's
-        // stored `on_trigger` body (ADR-0012 §4): one interpreter, one context
-        // construction, used identically for `init`/`on_trigger`/`cleanup`.
-        self.run_body(base, &self.on_trigger)
+        // The per-fire entry is the fact-collecting entry with the aggregate
+        // dropped: one interpreter, one context construction, the same
+        // `on_trigger` body — behaviour-identical to running `run_body` over it.
+        self.run_once_facts(base).outcome
+    }
+
+    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+        // Build the per-fire context exactly as `run_body` does (same scratch
+        // policy, run-token minting, `in_sandbox` registry, and `run.log` tee),
+        // then interpret the service's `on_trigger` body through `run_collecting`
+        // so the run's already-computed cost/turns/tokens ride out beside the
+        // terminal signal. `duration` stays ZERO here — the ReportingRunner
+        // wrapping this runner stamps the authoritative fire span (ADR-0024).
+        let ctx = self.context_for(base);
+        let _run_log = self.install_run_log(&ctx);
+        Interpreter::new(
+            &*self.worker,
+            &self.commands,
+            &self.fs,
+            &self.worktrees,
+            &self.workflows,
+            &self.agents,
+            self.process_groups.as_ref(),
+            &self.clock,
+            &self.sandboxes,
+            &self.skill_prep,
+        )
+        .run_collecting(&self.on_trigger, &ctx)
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
@@ -578,6 +602,52 @@ mod tests {
             LinePrefix::plain("svc"),
         );
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+    }
+
+    #[test]
+    fn run_once_facts_folds_the_agents_confirmed_usage() {
+        // The real inner runner (`ServiceRunner`, not a test double) surfaces the run's
+        // already-computed aggregate through `run_once_facts`: an `on_trigger` body of
+        // two agents whose envelopes confirm turns/cost/tokens folds to their sums, and
+        // the outcome is `Proceed`. `duration` stays ZERO here — only the wrapping
+        // `ReportingRunner` stamps the fire span.
+        let dir = TempDir::new().unwrap();
+        let mock = MockWorker::new();
+        mock.push(RunOutcome::Finished {
+            turns: Some(2),
+            cost: Some(0.05),
+            tokens: Some(100),
+        });
+        mock.push(RunOutcome::Finished {
+            turns: Some(3),
+            cost: Some(0.10),
+            tokens: Some(250),
+        });
+        let agent_step = |prompt: &str| Step::RunAgent {
+            name: "planner".into(),
+            over: afkd_config::AgentOverride {
+                prompt: afkd_config::Prompt::Inline(prompt.into()),
+                ..Default::default()
+            },
+        };
+        let runner = ServiceRunner::new(
+            Arc::new(mock),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![agent_step("first"), agent_step("second")],
+                workflows: Vec::new(),
+                agents: vec![agent("planner")],
+                env: Vec::new(),
+            },
+            LinePrefix::plain("svc"),
+        );
+        let facts = runner.run_once_facts(&base_in(&dir));
+        assert_eq!(facts.outcome, Signal::Proceed);
+        assert!((facts.cost - 0.15).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(5));
+        assert_eq!(facts.tokens, Some(350));
+        assert_eq!(facts.duration, std::time::Duration::ZERO);
     }
 
     #[test]

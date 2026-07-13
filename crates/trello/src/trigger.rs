@@ -39,7 +39,7 @@ use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
-use afkd_engine::step::StepsRunner;
+use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
@@ -397,7 +397,8 @@ impl TrelloTrigger {
             // First claim of this card: narrate the win, then the on_claim
             // lifecycle runs now (its own success lines follow this one).
             self.narrate(&claimed_line(&card));
-            self.apply_actions(&self.on_claim, &card);
+            // on_claim runs before any fire, so neutral facts.
+            self.apply_actions(&self.on_claim, &card, &RunFacts::none());
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
             // just-posted claim is present but dropped by `is_afkd`; this
@@ -531,17 +532,18 @@ impl TrelloTrigger {
         stop: &StopToken,
         unit: &Unit,
     ) -> bool {
-        let outcome = self.run_attempts(runner, stop, unit);
+        let (outcome, facts) = self.run_attempts(runner, stop, unit);
         // The fire is over (timed by the runner's own span); bracket the terminal
         // lifecycle — `on_done`/`on_fail` actions, the lease release, and the
         // watermark/backstop posts — as non-fire service-thread work so it feeds the
-        // activity sparkline. Around, never over, the fire — no double-count.
+        // activity sparkline. Around, never over, the fire — no double-count. The last
+        // attempt's `facts` ride into the terminal dispatch.
         let started = std::time::Instant::now();
         // Terminal lifecycle: run the moment's actions; release the lease only
         // if they all succeeded (else leave the claim to age out).
         let clean = matches!(outcome, RunOutcome::Clean);
         let actions = if clean { &self.on_done } else { &self.on_fail };
-        if self.apply_actions(actions, &unit.card) {
+        if self.apply_actions(actions, &unit.card, &facts) {
             // Release the lease; narrate it only when the delete actually
             // succeeds (mirroring the success-only contract of the action lines).
             match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
@@ -596,27 +598,33 @@ impl TrelloTrigger {
 
     /// Run up to `max_attempts` attempts, stopping on the first clean run. A
     /// faulting attempt posts a marked comment. Returns [`RunOutcome::Clean`] on the
-    /// first clean run, else [`RunOutcome::Exhausted`] carrying the last fault reason.
+    /// first clean run, else [`RunOutcome::Exhausted`] carrying the last fault reason,
+    /// paired with the [`RunFacts`] of the attempt that decided the outcome (the clean
+    /// run's, or the last failed attempt's) so the terminal dispatch sees what the run
+    /// did.
     fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
         stop: &StopToken,
         unit: &Unit,
-    ) -> RunOutcome {
+    ) -> (RunOutcome, RunFacts) {
         let mut last_reason = String::new();
+        let mut last = RunFacts::none();
         for n in 1..=self.max_attempts {
-            match self.run_one_attempt(runner, stop, &unit.card, &unit.comments, n) {
-                Signal::Proceed | Signal::Break => return RunOutcome::Clean,
+            let facts = self.run_one_attempt(runner, stop, &unit.card, &unit.comments, n);
+            match &facts.outcome {
+                Signal::Proceed | Signal::Break => return (RunOutcome::Clean, facts),
                 Signal::Fault(reason) => {
-                    let text = attempt_text(n, self.max_attempts, &reason);
+                    let text = attempt_text(n, self.max_attempts, reason);
                     if let Err(e) = self.board.post_comment(&unit.card.id, &text) {
                         self.log_board(&e);
                     }
-                    last_reason = reason;
+                    last_reason = reason.clone();
+                    last = facts;
                 }
             }
         }
-        RunOutcome::Exhausted(last_reason)
+        (RunOutcome::Exhausted(last_reason), last)
     }
 
     /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
@@ -660,7 +668,7 @@ impl TrelloTrigger {
         card: &Card,
         comments: &[Comment],
         n: u32,
-    ) -> Signal {
+    ) -> RunFacts {
         // Mint the §5 run name (`…-card-<id>-<attempt>`) once, shared by the dir and the
         // run token; the card's short link — the id in its URL, not the internal one — is
         // slugified for a filesystem-safe path component.
@@ -686,7 +694,7 @@ impl TrelloTrigger {
         // the interpreter can observe a graceful-shutdown flip — the same token
         // `drive` waits on. Slice-A plumbing: no current step reads it.
         ctx = ctx.with_stop(stop.clone());
-        runner.run_once(&ctx)
+        runner.run_once_facts(&ctx)
     }
 
     /// Create the scratch directory and write the task text into it. The card id
@@ -708,7 +716,15 @@ impl TrelloTrigger {
 
     /// Run a lifecycle moment's actions in order, surfacing and stopping on the
     /// first failure. Returns whether every action succeeded.
-    fn apply_actions(&self, actions: &[LifecycleAction], card: &Card) -> bool {
+    ///
+    /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
+    /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch
+    /// hands them in so an action can read what the run actually did. The pre-run
+    /// `on_claim` dispatch (no run yet) passes [`RunFacts::none`]. The value is
+    /// unread here — this is the plumbing seam for the `@{run:…}` card, which
+    /// consumes it in `do_action`.
+    fn apply_actions(&self, actions: &[LifecycleAction], card: &Card, facts: &RunFacts) -> bool {
+        let _ = facts;
         for action in actions {
             if let Err(e) = self.do_action(action, card) {
                 self.log_board(&e);
@@ -1308,6 +1324,21 @@ mod tests {
         }
         fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
             self.run_once(base)
+        }
+    }
+
+    /// A runner that returns crafted [`RunFacts`] from `run_once_facts` — the value the
+    /// drive loop threads to the terminal lifecycle dispatch.
+    struct FactsRunner(RunFacts);
+    impl StepsRunner for FactsRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            self.0.clone()
         }
     }
 
@@ -3251,10 +3282,10 @@ mod tests {
             members: Vec::new(),
             labels: Vec::new(),
         };
-        let signal = h
+        let facts = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
-        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
         // Scratch dir holds the task text; the card id now travels only via env.
@@ -3286,6 +3317,30 @@ mod tests {
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
         assert_eq!(base.working_dir, h._tmp.path().join("work"));
+    }
+
+    #[test]
+    fn an_attempts_run_facts_reach_the_terminal_dispatch() {
+        // The run's already-computed facts (cost/turns/tokens/outcome) ride out of the
+        // attempt into `run_attempts`, beside the `RunOutcome`, so the `on_done`/`on_fail`
+        // dispatch is handed what the run did — the `@{run:…}` seam's endpoint.
+        // Compilation proves `apply_actions` receives them; this asserts they arrive
+        // unmangled at that boundary.
+        let h = Harness::new(cfg(2, vec![], vec![], vec![]), "me");
+        let runner = FactsRunner(RunFacts {
+            outcome: Signal::Proceed,
+            duration: std::time::Duration::from_millis(0),
+            cost: 0.42,
+            turns: Some(3),
+            tokens: Some(120),
+        });
+        let (outcome, facts) =
+            h.trigger
+                .run_attempts(&runner, &StopToken::new(), &claimed_unit("card1"));
+        assert!(matches!(outcome, RunOutcome::Clean));
+        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(3));
+        assert_eq!(facts.tokens, Some(120));
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
@@ -3590,6 +3645,7 @@ mod tests {
                 move_to_at("Review", ListPosition::Bottom),
             ],
             &card,
+            &RunFacts::none(),
         ));
 
         let outs = stdout_lines(&h);
@@ -3619,9 +3675,11 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h
-            .trigger
-            .apply_actions(&[LifecycleAction::MarkComplete], &card));
+        assert!(h.trigger.apply_actions(
+            &[LifecycleAction::MarkComplete],
+            &card,
+            &RunFacts::none()
+        ));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3644,7 +3702,9 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h.trigger.apply_actions(&[LifecycleAction::Archive], &card));
+        assert!(h
+            .trigger
+            .apply_actions(&[LifecycleAction::Archive], &card, &RunFacts::none()));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3669,7 +3729,9 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h.trigger.apply_actions(&[add_label("Problem")], &card));
+        assert!(h
+            .trigger
+            .apply_actions(&[add_label("Problem")], &card, &RunFacts::none()));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3695,7 +3757,9 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h.trigger.apply_actions(&[remove_label("Problem")], &card));
+        assert!(h
+            .trigger
+            .apply_actions(&[remove_label("Problem")], &card, &RunFacts::none()));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3723,7 +3787,7 @@ mod tests {
 
         assert!(h
             .trigger
-            .apply_actions(&[add_member_named("marisa")], &card));
+            .apply_actions(&[add_member_named("marisa")], &card, &RunFacts::none()));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3748,9 +3812,11 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h
-            .trigger
-            .apply_actions(&[LifecycleAction::AddMember(MemberRef::SelfMember)], &card));
+        assert!(h.trigger.apply_actions(
+            &[LifecycleAction::AddMember(MemberRef::SelfMember)],
+            &card,
+            &RunFacts::none()
+        ));
 
         let outs = stdout_lines(&h);
         assert_eq!(
@@ -3780,9 +3846,11 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(h
-            .trigger
-            .apply_actions(&[remove_member_named("marisa")], &card));
+        assert!(h.trigger.apply_actions(
+            &[remove_member_named("marisa")],
+            &card,
+            &RunFacts::none()
+        ));
 
         let outs = stdout_lines(&h);
         assert_eq!(outs.len(), 1);
@@ -3815,9 +3883,11 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(!h
-            .trigger
-            .apply_actions(&[add_member_named("marisa"), move_to("In Progress")], &card));
+        assert!(!h.trigger.apply_actions(
+            &[add_member_named("marisa"), move_to("In Progress")],
+            &card,
+            &RunFacts::none()
+        ));
 
         assert!(stdout_lines(&h).is_empty());
         let errs = stderr_lines(&h);
@@ -3852,7 +3922,9 @@ mod tests {
             labels: Vec::new(),
         };
 
-        assert!(!h.trigger.apply_actions(&[move_to("In Progress")], &card));
+        assert!(!h
+            .trigger
+            .apply_actions(&[move_to("In Progress")], &card, &RunFacts::none()));
 
         // No success narration on Stdout.
         assert!(stdout_lines(&h).is_empty());

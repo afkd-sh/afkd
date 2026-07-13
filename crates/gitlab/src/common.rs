@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use afkd_engine::log::RunFileTee;
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
+use afkd_engine::step::RunFacts;
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Project, User};
 use crate::settings::{GitlabConfig, LifecycleAction};
@@ -143,6 +144,12 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// Run a lifecycle moment's actions in order, stopping at the first failure.
 /// Returns the first error so the caller can log it (the caller treats any error
 /// as "this moment did not fully apply").
+///
+/// `facts` are the [`RunFacts`] the run that just finished produced (duration,
+/// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch hands
+/// them in so an action can read what the run actually did. The pre-run `on_claim`
+/// dispatch (no run yet) passes [`RunFacts::none`]. The value is unread here — this
+/// is the plumbing seam for the `@{run:…}` card, which consumes it in `do_action`.
 pub fn apply_actions(
     client: &dyn GitlabClient,
     project: &Project,
@@ -150,7 +157,9 @@ pub fn apply_actions(
     iid: u64,
     actions: &[LifecycleAction],
     me: &User,
+    facts: &RunFacts,
 ) -> Result<(), GitlabError> {
+    let _ = facts;
     for action in actions {
         do_action(client, project, kind, iid, action, me)?;
     }

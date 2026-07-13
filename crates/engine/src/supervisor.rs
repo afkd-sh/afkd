@@ -34,7 +34,7 @@ use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
-use crate::step::StepsRunner;
+use crate::step::{RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::trigger::Trigger;
 
@@ -185,8 +185,17 @@ impl ReportingRunner {
 
 impl StepsRunner for ReportingRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
+        // The bare-signal entry (interval/webhook triggers) funnels through the one
+        // fire bracket in `run_once_facts` and drops the aggregate it does not want.
+        self.run_once_facts(base).outcome
+    }
+
+    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         // A fire boundary: stamp the service's seams, announce the fire, delegate, then
-        // map the resulting Signal to fire_ok/fire_failed — returning it untouched.
+        // map the resulting outcome to fire_ok/fire_failed — returning the facts with
+        // the authoritative span stamped in. Every fire — vendor (via this method) or
+        // interval/webhook (via `run_once`) — funnels through this one bracket, so the
+        // completion event is emitted exactly once.
         let base = self.stamp(base);
         self.handle.fire_started();
         // Bracket the fire body with a plain wall-clock span: this is the
@@ -195,13 +204,15 @@ impl StepsRunner for ReportingRunner {
         // the runner holds no `Clock`, the measurement is engine-internal, and the
         // value never crosses into the deterministic model fold.
         let started = std::time::Instant::now();
-        let sig = self.inner.run_once(&base);
+        let facts = self.inner.run_once_facts(&base);
         let elapsed = started.elapsed();
-        match &sig {
+        match &facts.outcome {
             Signal::Fault(reason) => self.handle.fire_failed(reason, elapsed),
             Signal::Proceed | Signal::Break => self.handle.fire_ok(elapsed),
         }
-        sig
+        // Stamp the one authoritative fire span onto the inner runner's
+        // cost/turns/tokens aggregate (the inner leaves `duration` at ZERO).
+        facts.with_duration(elapsed)
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
@@ -2513,6 +2524,139 @@ mod tests {
         assert!(
             recorder.0.lock().unwrap().is_empty(),
             "an empty body emits no service_busy",
+        );
+    }
+
+    /// Records the `elapsed` span the fire-completion events carried, so a test can
+    /// assert the duration `run_once_facts` stamps *is* the one handed to
+    /// `fire_ok`/`fire_failed` — a private recorder for this one assertion (per the
+    /// single-exact-match-vector rule, not the shared `RecordingReporter`).
+    #[derive(Default)]
+    struct FireSpanRecorder {
+        ok: Mutex<Option<Duration>>,
+        failed: Mutex<Option<Duration>>,
+    }
+
+    impl Reporter for FireSpanRecorder {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {}
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, elapsed: Duration) {
+            *self.ok.lock().unwrap() = Some(elapsed);
+        }
+        fn fire_failed(&self, _service: &str, _reason: &str, elapsed: Duration) {
+            *self.failed.lock().unwrap() = Some(elapsed);
+        }
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+        fn service_busy(&self, _service: &str, _elapsed: Duration) {}
+    }
+
+    /// An inner runner that returns crafted [`RunFacts`] (as the real `ServiceRunner`
+    /// would — with `duration` left `ZERO` for the `ReportingRunner` to stamp) after a
+    /// brief pause, so the bracketed span is provably non-zero.
+    struct CraftedFactsRunner(RunFacts);
+
+    impl StepsRunner for CraftedFactsRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            std::thread::sleep(Duration::from_millis(2));
+            self.0.clone()
+        }
+        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
+            Signal::Proceed
+        }
+    }
+
+    fn reporting_runner_over(
+        inner: Arc<dyn StepsRunner + Send + Sync>,
+        reporter: Arc<FireSpanRecorder>,
+    ) -> ReportingRunner {
+        let (control, _rx) = control_channel();
+        ReportingRunner::new(
+            inner,
+            ReportHandle::new(reporter, "svc"),
+            stdio_sink(),
+            ControlHandle::new(control),
+            "svc".to_string(),
+        )
+    }
+
+    #[test]
+    fn run_once_facts_stamps_the_authoritative_fire_span_on_a_clean_run() {
+        // The one fire bracket measures the span, hands it to `fire_ok`, AND stamps it
+        // onto the facts it returns — the returned duration *is* the reported one. The
+        // inner runner's cost/turns/tokens aggregate rides through untouched.
+        let recorder = Arc::new(FireSpanRecorder::default());
+        let inner = Arc::new(CraftedFactsRunner(RunFacts {
+            outcome: Signal::Proceed,
+            duration: Duration::ZERO,
+            cost: 1.25,
+            turns: Some(4),
+            tokens: Some(90),
+        }));
+        let runner = reporting_runner_over(inner, Arc::clone(&recorder));
+        let facts = runner.run_once_facts(&base());
+
+        assert_eq!(facts.outcome, Signal::Proceed);
+        assert!(facts.duration > Duration::ZERO, "the fire span is measured");
+        let reported = recorder.ok.lock().unwrap().expect("fire_ok carried a span");
+        assert_eq!(
+            facts.duration, reported,
+            "returned span == the one reported"
+        );
+        assert!(recorder.failed.lock().unwrap().is_none(), "no fire_failed");
+        // The inner aggregate is preserved — only `duration` was stamped.
+        assert!((facts.cost - 1.25).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(4));
+        assert_eq!(facts.tokens, Some(90));
+    }
+
+    #[test]
+    fn run_once_facts_stamps_the_span_and_reports_fire_failed_on_a_fault() {
+        // A faulting run routes the same measured span to `fire_failed` and returns it
+        // stamped, with the `Fault` outcome intact.
+        let recorder = Arc::new(FireSpanRecorder::default());
+        let inner = Arc::new(CraftedFactsRunner(RunFacts {
+            outcome: Signal::Fault("boom".into()),
+            duration: Duration::ZERO,
+            cost: 0.0,
+            turns: None,
+            tokens: None,
+        }));
+        let runner = reporting_runner_over(inner, Arc::clone(&recorder));
+        let facts = runner.run_once_facts(&base());
+
+        assert!(
+            matches!(facts.outcome, Signal::Fault(_)),
+            "{:?}",
+            facts.outcome
+        );
+        assert!(facts.duration > Duration::ZERO, "the fire span is measured");
+        let reported = recorder
+            .failed
+            .lock()
+            .unwrap()
+            .expect("fire_failed carried a span");
+        assert_eq!(
+            facts.duration, reported,
+            "returned span == the one reported"
+        );
+        assert!(
+            recorder.ok.lock().unwrap().is_none(),
+            "no fire_ok on a fault"
         );
     }
 
