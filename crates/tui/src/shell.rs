@@ -293,7 +293,7 @@ const FAILS_COL_WIDTH: u16 = 6;
 /// arithmetic in [`activity_col_width`] share one source — the resolved Activity width can
 /// never drift from what the table actually lays out. The `Service` column is content-sized
 /// ([`service_col_width`]) and Activity is the lone flex sink ([`ACTIVITY_COL_MIN`]).
-const INDEX_COL_WIDTH: u16 = 3;
+///
 /// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
 const STATE_COL_WIDTH: u16 = 11;
 /// The `Trigger` column width.
@@ -316,10 +316,10 @@ const COLUMN_SPACING: u16 = 1;
 /// The widest terminal that renders the **narrow** list layout: at or below this, `Runs`
 /// and `Errors` are hidden. Inclusive — 86 hides them, 87 shows them.
 ///
-/// The full eight-column layout reserves `SELECTION_MARKER_WIDTH + 7 gaps + 50 fixed +
-/// service_w`, so it needs **79** columns at [`SERVICE_COL_MIN`] and **95** at
+/// The full seven-column layout reserves `SELECTION_MARKER_WIDTH + 6 gaps + 47 fixed +
+/// service_w`, so it needs **~75** columns at [`SERVICE_COL_MIN`] and **~91** at
 /// [`SERVICE_COL_MAX`] before `Activity` clears [`ACTIVITY_COL_MIN`]. Anywhere in that
-/// 79–95 band a realistic service name starves the flex sink below its floor and ratatui
+/// ~75–91 band a realistic service name starves the flex sink below its floor and ratatui
 /// squeezes the sparkline into uselessness. 86 sits **inside** that band on purpose (a
 /// ~15-char name already starves `Activity` there): dropping the two columns returns 14
 /// cells — 12 from their `Length`s plus the 2 gaps that vanish with them — which clears
@@ -352,7 +352,6 @@ fn column_count(term_w: u16) -> u16 {
 /// [`activity_col_width`]'s budget read the same numbers. **Pure**.
 fn column_width(col: Column, service_w: u16) -> Option<u16> {
     match col {
-        Column::Index => Some(INDEX_COL_WIDTH),
         Column::State => Some(STATE_COL_WIDTH),
         Column::Service => Some(service_w),
         Column::Trigger => Some(TRIGGER_COL_WIDTH),
@@ -859,9 +858,10 @@ fn render_list(
     // mistaken for the busy state glyph `▶`, so the selection and a service's state never
     // read as the same role (see the const's doc for the ASCII-override rationale).
     // `HighlightSpacing::Always` reserves the marker gutter on every frame, even when the
-    // model resolves no selection (an empty filter match set) — so the `#` column never
-    // shifts left as the filter changes, honoring the invariant `SELECTION_MARKER_WIDTH`
-    // promises. Without it ratatui's default (`WhenSelected`) drops the gutter when
+    // model resolves no selection (an empty filter match set) — so the leading `Service`
+    // column never shifts left as the filter changes, honoring the invariant
+    // `SELECTION_MARKER_WIDTH` promises. Without it ratatui's default (`WhenSelected`) drops
+    // the gutter when
     // `selected()` is `None`.
     let table = Table::new(body, widths)
         .header(header)
@@ -1131,7 +1131,6 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// own line style. Cells borrow their strings from `row` (no per-frame clones).
 fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
     match col {
-        Column::Index => Cell::from(row.index.as_str()),
         // A service row's state cell is its badge glyph + label. A group header surfaces
         // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
         // one state that must survive a collapse — and nothing in the resting/healthy case
@@ -1207,9 +1206,11 @@ fn service_col_width(model: &DashboardModel) -> u16 {
         .into_iter()
         .map(|row| match row {
             VisibleRow::Group { name, .. } => {
-                // 📁/📦 are two cells (measured with `unicode-width`, not hardcoded, so a
-                // future per-group custom icon has a safe path), then a space, then the name.
-                UnicodeWidthStr::width(group_icon(name)) as u16
+                // A group cell leads with the collapse chevron (`▾`/`▸`, both BMP width-1)
+                // plus its space — `+ 2` — then 📁/📦 (two cells, measured with
+                // `unicode-width`, not hardcoded, so a future per-group custom icon has a
+                // safe path), a space, and the name.
+                2 + UnicodeWidthStr::width(group_icon(name)) as u16
                     + 1
                     + group_display_name(name).chars().count() as u16
             }
@@ -1554,9 +1555,8 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// (`s`/`x`, ADR-0026), fire the selected idle service (`t`), restart the selected
 /// service (`r`) / reload the config
 /// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
-/// number-jump (`1`–`9`, 1-based over the visible **service** rows), `Enter`/`Space` to
-/// toggle the selected group's collapse and `h`/`←`/`l`/`→` to collapse/expand it
-/// directionally (ADR-0066), `/` to begin filtering, Esc to
+/// `Enter`/`Space` to toggle the selected group's collapse and `h`/`←`/`l`/`→` to
+/// collapse/expand it directionally (ADR-0066), `/` to begin filtering, Esc to
 /// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
 /// unconditionally here (the app gates/resolves them by the selected service's state);
 /// `o` opens the selected service's log view (ADR-0027, moved off `l`) and `i` opens its
@@ -1590,12 +1590,6 @@ fn translate_list_key(key: KeyEvent) -> Control {
         // g/G jump to the first/last visible row.
         KeyCode::Char('g') => Control::Intent(UiIntent::SelectFirst),
         KeyCode::Char('G') => Control::Intent(UiIntent::SelectLast),
-        KeyCode::Char(c @ '1'..='9') => {
-            // The `'1'..='9'` guard makes `to_digit(10)` infallible.
-            #[allow(clippy::unwrap_used)]
-            let n = c.to_digit(10).unwrap() as usize;
-            Control::Intent(UiIntent::SelectIndex(n))
-        }
         // Enter/Space toggle the selected group's collapse state (ADR-0066); a no-op on a
         // service row (`selected_card()` is `Some` there, so the model ignores it).
         KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::ToggleCollapse),
@@ -1888,10 +1882,11 @@ mod tests {
     }
 
     #[test]
-    fn number_keys_map_to_one_based_jumps() {
-        assert_eq!(list(key('1')), Control::Intent(UiIntent::SelectIndex(1)));
-        assert_eq!(list(key('9')), Control::Intent(UiIntent::SelectIndex(9)));
-        // '0' is not a jump (1-based) — it falls through to Continue.
+    fn digit_keys_are_no_ops() {
+        // The number-jump is gone (the `#` column it mirrored was removed): every digit
+        // falls through to `Continue`, doing nothing — not even a silent partial jump.
+        assert_eq!(list(key('1')), Control::Continue);
+        assert_eq!(list(key('9')), Control::Continue);
         assert_eq!(list(key('0')), Control::Continue);
     }
 
@@ -1990,7 +1985,7 @@ mod tests {
 
     #[test]
     fn list_keys_map_to_the_new_control_table() {
-        // The full list-mode key table after the overhaul: movement, first/last, jumps,
+        // The full list-mode key table after the overhaul: movement, first/last,
         // start/stop/restart, reload, log/info, find, help, quit.
         assert_eq!(list(key('q')), Control::Quit);
         assert_eq!(list(ctrl('c')), Control::Quit);
@@ -2011,7 +2006,6 @@ mod tests {
         assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
         assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
         assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
-        assert_eq!(list(key('1')), Control::Intent(UiIntent::SelectIndex(1)));
         assert_eq!(
             list(code(KeyCode::Enter)),
             Control::Intent(UiIntent::ToggleCollapse)
@@ -2616,6 +2610,12 @@ mod tests {
         assert!(
             whole.contains("📁"),
             "the folder icon is painted: {whole:?}"
+        );
+        // The collapse chevron now leads the Service cell, in front of the folder icon (the
+        // `#` column that used to hold it is gone) — `▾ 📁`.
+        assert!(
+            whole.contains("▾ 📁"),
+            "the chevron leads the folder icon: {whole:?}"
         );
         assert!(
             whole.contains("web.conf"),
@@ -3250,8 +3250,9 @@ mod tests {
         assert_eq!(service_col_width(&long), SERVICE_COL_MAX);
 
         // A long GROUP header is measured too — with short service cells, the header
-        // sets the width. `📦` (2) + space + a 15-char group = 18 cells → 18 + PAD, still
-        // under the ceiling, so the header is neither clipped nor clamped here.
+        // sets the width. Chevron + space (2) + `📦` (2) + space + a 15-char group = 20
+        // cells → 20 + PAD, still under the ceiling, so the header is neither clipped nor
+        // clamped here.
         let mut group_dominant = width_model(&[("svc", false)]);
         let long_group = "g".repeat(15);
         for card in &mut group_dominant.cards {
@@ -3259,7 +3260,7 @@ mod tests {
         }
         assert_eq!(
             service_col_width(&group_dominant),
-            UnicodeWidthStr::width("📦") as u16 + 1 + 15 + SERVICE_COL_PAD
+            2 + UnicodeWidthStr::width("📦") as u16 + 1 + 15 + SERVICE_COL_PAD
         );
     }
 
@@ -3292,8 +3293,7 @@ mod tests {
         // column (no outer frame — the table is edge-to-edge). A wider terminal yields a
         // wider Activity sink, and a tiny terminal saturates to 0 (no underflow).
         let service_w = SERVICE_COL_MIN;
-        let fixed = INDEX_COL_WIDTH
-            + STATE_COL_WIDTH
+        let fixed = STATE_COL_WIDTH
             + TRIGGER_COL_WIDTH
             + RUNS_COL_WIDTH
             + FAILS_COL_WIDTH
@@ -3319,28 +3319,27 @@ mod tests {
     #[test]
     fn wide_terminal_keeps_every_column() {
         // Above the boundary nothing moves. The `Activity` budget is checked against the
-        // eight-column formula spelled out longhand — the literal the folded
+        // seven-column formula spelled out longhand — the literal the folded
         // `visible_columns` arithmetic replaced — so the two can be compared, not assumed
         // equal. The 100/140/300-column render tests are the regression net for the bytes.
         assert!(
             visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER),
             "one cell above the boundary every column is visible"
         );
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 8);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
 
-        let fixed = INDEX_COL_WIDTH
-            + STATE_COL_WIDTH
+        let fixed = STATE_COL_WIDTH
             + TRIGGER_COL_WIDTH
             + RUNS_COL_WIDTH
             + FAILS_COL_WIDTH
             + ELAPSED_COL_WIDTH;
         for term_w in [87u16, 100, 140, 300] {
             for service_w in [SERVICE_COL_MIN, 16, SERVICE_COL_MAX] {
-                let reserved = SELECTION_MARKER_WIDTH + COLUMN_SPACING * 7 + fixed + service_w;
+                let reserved = SELECTION_MARKER_WIDTH + COLUMN_SPACING * 6 + fixed + service_w;
                 assert_eq!(
                     activity_col_width(term_w, service_w),
                     term_w.saturating_sub(reserved) as usize,
-                    "the wide budget at {term_w}×{service_w} is today's eight-column formula"
+                    "the wide budget at {term_w}×{service_w} is today's seven-column formula"
                 );
             }
         }
@@ -3350,7 +3349,7 @@ mod tests {
     fn narrow_activity_clears_its_floor_at_every_service_width() {
         // The assertion that would have caught the starvation bug: at the boundary the
         // narrow layout leaves the flex sink above its floor for *every* name length — the
-        // worst case (`SERVICE_COL_MAX`) still resolves 17 cells.
+        // worst case (`SERVICE_COL_MAX`) still resolves 21 cells.
         for service_w in SERVICE_COL_MIN..=SERVICE_COL_MAX {
             let cells = activity_col_width(NARROW_MAX_WIDTH, service_w);
             assert!(
@@ -3359,12 +3358,13 @@ mod tests {
                  Activity {cells} cells, below ACTIVITY_COL_MIN ({ACTIVITY_COL_MIN})"
             );
         }
-        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 17);
+        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 21);
 
         // And the counter-assertion that pins *why* the threshold is 86 rather than, say,
-        // 78: one cell wider the eight-column layout genuinely starves inside the 79–95
-        // band (4 cells, squeezed by ratatui). Widening the band is a second breakpoint —
-        // deliberately out of scope; this locks the boundary as a choice, not a guess.
+        // 74: one cell wider the seven-column layout (47 fixed cells) genuinely starves
+        // inside the ~75–91 band (4 cells, squeezed by ratatui) — 86 still sits inside it.
+        // Widening the band is a second breakpoint — deliberately out of scope; this locks
+        // the boundary as a choice, not a guess.
         assert!(
             activity_col_width(NARROW_MAX_WIDTH + 1, SERVICE_COL_MAX) < ACTIVITY_COL_MIN as usize,
             "86 is inside the starvation band on purpose"
@@ -3965,24 +3965,23 @@ mod tests {
         // the inclusive boundary lives: 86 hides, 87 shows.
         assert!(
             visible_columns(NARROW_MAX_WIDTH).eq([
-                Column::Index,
                 Column::Service,
                 Column::State,
                 Column::Trigger,
                 Column::Activity,
                 Column::Elapsed,
             ]),
-            "at the boundary the list is `# Service State Trigger Activity Elapsed`"
+            "at the boundary the list is `Service State Trigger Activity Elapsed`"
         );
         assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
-        assert_eq!(column_count(NARROW_MAX_WIDTH), 6);
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 8);
+        assert_eq!(column_count(NARROW_MAX_WIDTH), 5);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
 
         // Then the header the table actually draws. The service is `svc`, so no body text
         // can spell `Runs` or `Errors` and pass the check by accident.
         let m = one_service_model();
         let narrow = header_row(&m, NARROW_MAX_WIDTH);
-        for label in ["#", "Service", "State", "Trigger", "Activity", "Elapsed"] {
+        for label in ["Service", "State", "Trigger", "Activity", "Elapsed"] {
             assert!(
                 narrow.contains(label),
                 "{label:?} renders at 86: {narrow:?}"
@@ -4049,7 +4048,7 @@ mod tests {
             vec![CardModel::seed(LONG, "manual", false)],
         );
         assert_eq!(service_col_width(&m), SERVICE_COL_MAX);
-        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 17);
+        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 21);
 
         let terminal = render_list_buf(&m, NARROW_MAX_WIDTH, 24, false);
         let buf = terminal.backend().buffer();
@@ -4523,24 +4522,24 @@ mod tests {
     }
 
     #[test]
-    fn gutter_and_index_column_hold_x_position_across_filter_states() {
+    fn gutter_holds_x_position_across_filter_states() {
         // Regression lock for the left-gutter collapse: filtering to a needle that matches
         // nothing drops the model's resolved selection to `None`, and ratatui's default
         // `HighlightSpacing::WhenSelected` would then reclaim the marker gutter and slide the
-        // `#` column left. `HighlightSpacing::Always` keeps the gutter reserved on every
-        // frame, so the `#` x-position is invariant across all filter states.
+        // leading `Service` column left. `HighlightSpacing::Always` keeps the gutter reserved
+        // on every frame, so the `Service` x-position is invariant across all filter states.
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
 
         // The table header renders on row 1 (row 0 is the pinned title). Find the column of
-        // the first `#` glyph there — the index-column header, which sits just right of the
-        // reserved gutter.
+        // its first non-blank glyph — the start of the leading `Service` header, which sits
+        // just right of the reserved gutter.
         let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
             let terminal = render_list_buf(m, w, h, false);
             let buf = terminal.backend().buffer();
             (0..w)
-                .find(|&x| glyph(buf, x, 1) == "#")
-                .expect("the table header always renders the `#` index column")
+                .find(|&x| glyph(buf, x, 1) != " ")
+                .expect("the table header always renders the `Service` column")
         };
 
         // (a) no filter — the seeded model, `selected == Some(0)`.
@@ -4564,14 +4563,14 @@ mod tests {
         }
 
         let (ax, bx, cx) = (hdr_x(&a), hdr_x(&b), hdr_x(&c));
-        assert_eq!(ax, bx, "a matching-selection filter never shifts `#`");
-        assert_eq!(ax, cx, "an empty-match filter never shifts `#`");
+        assert_eq!(ax, bx, "a matching-selection filter never shifts `Service`");
+        assert_eq!(ax, cx, "an empty-match filter never shifts `Service`");
         // Pin the absolute reserved width, not merely mutual equality: the gutter is genuinely
         // present (2 cells), not consistently absent. Holds even in state (c) where the model
         // resolves no selection.
         assert_eq!(
             ax, SELECTION_MARKER_WIDTH,
-            "the `#` column sits right of the 2-cell reserved gutter"
+            "the `Service` column sits right of the 2-cell reserved gutter"
         );
     }
 
@@ -4585,19 +4584,14 @@ mod tests {
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
 
-        // First open: `/` with no prior interaction. Every service name and its 1-based row
-        // index must appear — the first-open list shows the full set, never an empty one.
+        // First open: `/` with no prior interaction. Every service name must appear — the
+        // first-open list shows the full set, never an empty one.
         let mut first = multi_service_model();
         first.apply_intent(UiIntent::FilterBegin);
         let first_buf = render_list_buf(&first, w, h, false);
         let text = whole_buf(first_buf.backend().buffer(), w, h);
-        for (i, name) in ["alpha", "bravo", "charlie"].iter().enumerate() {
+        for name in ["alpha", "bravo", "charlie"] {
             assert!(text.contains(name), "first open shows `{name}`: {text:?}");
-            assert!(
-                text.contains(&(i + 1).to_string()),
-                "first open shows row index {}: {text:?}",
-                i + 1
-            );
         }
 
         // Esc-then-reopen from a fresh identical seed: begin → clear → begin. The buffer

@@ -22,7 +22,6 @@ pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
         ViewMode::List => vec![
             "[↑/k  ↓/j]  move selection",
             "[g/G]       first / last",
-            "[1–9]       jump to row",
             "[enter/spc] collapse/expand group",
             "[h/←]       collapse group",
             "[l/→]       expand group",

@@ -413,9 +413,6 @@ pub enum UiIntent {
     SelectUp,
     /// Move the selection one visible row down (clamped at the bottom; no wrap).
     SelectDown,
-    /// Jump to the 1-based visible row `n`; ignored if `0` or greater than the
-    /// visible count.
-    SelectIndex(usize),
     /// Jump the selection to the first visible row (`g`).
     SelectFirst,
     /// Jump the selection to the last visible row (`G`).
@@ -935,10 +932,10 @@ impl UiState {
         self.selected = visible.saturating_sub(1);
     }
 
-    /// Set the selection to an already-resolved visible-row index. Used by the number-jump
-    /// (`1`–`9`), which maps a 1-based **service** number to a flattened row index through
-    /// [`DashboardModel::service_row_index`] before setting it here; the caller has already
-    /// bounded `idx`, so this is a plain store (mirroring [`select_first`](Self::select_first)).
+    /// Set the selection to an already-resolved visible-row index (used by the group
+    /// collapse/expand navigation, which resolves a group header's row before setting it
+    /// here); the caller has already bounded `idx`, so this is a plain store (mirroring
+    /// [`select_first`](Self::select_first)).
     fn select_to(&mut self, idx: usize) {
         self.selected = idx;
     }
@@ -1451,22 +1448,6 @@ impl DashboardModel {
         }
     }
 
-    /// The flattened-row index of the 1-based **service** number `n` (the `#` column), or
-    /// `None` if out of range — the number-jump (`1`–`9`) target, which mirrors the `#`
-    /// column and so skips group rows. Filters [`visible_rows`](Self::visible_rows) to its
-    /// service rows and takes the `n`-th.
-    fn service_row_index(&self, n: usize) -> Option<usize> {
-        if n == 0 {
-            return None;
-        }
-        self.visible_rows()
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| matches!(row, VisibleRow::Service { .. }))
-            .nth(n - 1)
-            .map(|(idx, _)| idx)
-    }
-
     /// Stamp the log view's viewport height (visible log rows), called by the shell
     /// each frame so the pure scroll math (in [`apply_intent`](Self::apply_intent))
     /// clamps against the real height (ADR-0027). The model holds no terminal; this is
@@ -1558,13 +1539,6 @@ impl DashboardModel {
         match intent {
             UiIntent::SelectUp => self.ui.select_up(visible),
             UiIntent::SelectDown => self.ui.select_down(visible),
-            UiIntent::SelectIndex(n) => {
-                // Map the 1-based service number to its flattened row index (skipping group
-                // rows), so `4` lands on service 4 regardless of the group headers above it.
-                if let Some(idx) = self.service_row_index(n) {
-                    self.ui.select_to(idx);
-                }
-            }
             UiIntent::SelectFirst => self.ui.select_first(),
             UiIntent::SelectLast => self.ui.select_last(visible),
             UiIntent::FilterBegin => self.ui.filter.begin(),
@@ -3711,23 +3685,15 @@ mod tests {
     }
 
     #[test]
-    fn selection_walks_group_rows_and_number_jump_skips_them() {
+    fn selection_walks_group_rows() {
         // SelectDown steps across the whole flattened set (group→service→…); a group
-        // row yields `selected_card() == None`; SelectIndex jumps to the Nth SERVICE,
-        // regardless of the group headers above it.
+        // row yields `selected_card() == None`.
         let mut m = grouped(); // [G web, s1, s2, G workers, s3]
         m.apply_intent(UiIntent::SelectFirst);
         assert_eq!(m.selected_index(), 0);
         assert!(m.selected_card().is_none(), "row 0 is the web.conf header");
         m.apply_intent(UiIntent::SelectDown);
         assert_eq!(m.selected_card().unwrap().name, "s1");
-        // Service 3 is `s3`, sitting at flattened row 4 (below two group headers).
-        m.apply_intent(UiIntent::SelectIndex(3));
-        assert_eq!(m.selected_index(), 4);
-        assert_eq!(m.selected_card().unwrap().name, "s3");
-        // Out-of-range service numbers are ignored.
-        m.apply_intent(UiIntent::SelectIndex(4));
-        assert_eq!(m.selected_card().unwrap().name, "s3");
     }
 
     #[test]
@@ -3966,31 +3932,9 @@ mod tests {
     }
 
     #[test]
-    fn number_jump_selects_the_one_based_visible_row() {
-        let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(3));
-        assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
-        m.apply_intent(UiIntent::SelectIndex(1));
-        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
-    }
-
-    #[test]
-    fn number_jump_out_of_range_is_ignored() {
-        let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(2));
-        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
-        // 9 exceeds the 5 visible rows → ignored, selection unchanged.
-        m.apply_intent(UiIntent::SelectIndex(9));
-        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
-        // 0 is never a valid 1-based row → ignored.
-        m.apply_intent(UiIntent::SelectIndex(0));
-        assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
-    }
-
-    #[test]
     fn selection_clamps_when_the_set_shrinks_and_survives_growth() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(5)); // service 5, the last row
+        m.apply_intent(UiIntent::SelectLast); // rebuild_docs, the last row
         assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
         // Shrink: drop to two cards → three rows (header + two services); selection clamps
         // to the last visible row (idx 2).
@@ -4006,7 +3950,8 @@ mod tests {
     #[test]
     fn selection_survives_an_event_fold() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(4));
+        m.apply_intent(UiIntent::SelectLast); // rebuild_docs (row 5)
+        m.apply_intent(UiIntent::SelectUp); // standup_prep (row 4)
         m.apply(
             ServiceEvent::Armed {
                 service: "deploy_stage".into(),
@@ -4031,7 +3976,7 @@ mod tests {
     #[test]
     fn filter_renumbers_and_clamps_the_selection() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(5)); // rebuild_docs in the full list
+        m.apply_intent(UiIntent::SelectLast); // rebuild_docs in the full list
         m.apply_intent(UiIntent::FilterBegin);
         for c in "poll".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
@@ -4041,8 +3986,7 @@ mod tests {
         let names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
         assert_eq!(names, vec!["poll_inbox"]);
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
-        // The one visible service sits at row 1, under the `(ungrouped)` header; its `#`
-        // cell still renumbers to 1.
+        // The one visible service sits at row 1, under the `(ungrouped)` header.
         assert_eq!(m.selected_index(), 1);
     }
 
@@ -4404,7 +4348,7 @@ mod tests {
     #[test]
     fn selected_index_clamps_to_the_visible_set() {
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(5)); // service 5 → row 5 (row 0 is the header)
+        m.apply_intent(UiIntent::SelectLast); // rebuild_docs → row 5 (row 0 is the header)
         assert_eq!(m.selected_index(), 5);
         // Filter to a single match → two rows (header + poll_inbox); the clamp pins
         // selected_index onto the service row.
@@ -4761,7 +4705,10 @@ mod tests {
     fn select_first_last_move_the_selection() {
         // `g`/`G` jump the selection to the first/last visible row.
         let mut m = five();
-        m.apply_intent(UiIntent::SelectIndex(3));
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown); // poll_inbox (row 3)
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
         m.apply_intent(UiIntent::SelectLast);
         assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");

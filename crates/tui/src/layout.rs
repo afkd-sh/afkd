@@ -26,8 +26,6 @@ use crate::sparkline::DEFAULT_SPARK_STYLE;
 /// are visible at a given terminal width (`visible_columns`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
-    /// The 1-based row index (the `#` cell).
-    Index,
     /// The service name (plus its reconcile sigil), content-sized.
     Service,
     /// The service's [`Badge`] glyph + state word.
@@ -47,8 +45,7 @@ pub enum Column {
 
 /// The list columns in render order — the one source the header, the widths, the row
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
-pub(crate) const COLUMN_ORDER: [Column; 8] = [
-    Column::Index,
+pub(crate) const COLUMN_ORDER: [Column; 7] = [
     Column::Service,
     Column::State,
     Column::Trigger,
@@ -70,15 +67,14 @@ impl Column {
     /// The header label for this column. The shell aligns the body cells under these.
     ///
     /// **Casing rule (ADR-0032).** Column headers are *labels*, so they are **Title
-    /// Case** (`State`/`Service`/…) — the k9s/lazygit convention. The `#` index keeps its
-    /// symbol. Status *state words* (see [`Badge::label`](crate::model::Badge::label)) and
+    /// Case** (`State`/`Service`/…) — the k9s/lazygit convention. Status *state words*
+    /// (see [`Badge::label`](crate::model::Badge::label)) and
     /// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
     /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
     /// `afkd`, and the spelled `orphan` config-state word (footer/help/info) stay
     /// lowercase.
     pub fn label(self) -> &'static str {
         match self {
-            Column::Index => "#",
             Column::State => "State",
             Column::Service => "Service",
             Column::Trigger => "Trigger",
@@ -96,9 +92,7 @@ impl Column {
 /// it, with no duplicated strings to drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// The 1-based row index (the `#` cell).
-    pub index: String,
-    /// The service name.
+    /// The service name (a group header leads it with the collapse chevron + icon).
     pub service: String,
     /// The trigger·cadence label.
     pub trigger: String,
@@ -127,9 +121,8 @@ pub struct Row {
     pub elapsed: String,
     /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
     /// flag for the shell's styling; a group header carries only its collapse state. A
-    /// group row leaves every string cell above empty except [`index`](Self::index) (the
-    /// chevron), [`service`](Self::service) (icon + name), and [`trigger`](Self::trigger)
-    /// (the member count).
+    /// group row leaves every string cell above empty except [`service`](Self::service)
+    /// (chevron + icon + name) and [`trigger`](Self::trigger) (the member count).
     pub kind: RowKind,
 }
 
@@ -254,10 +247,9 @@ pub fn list_view(
     };
 
     // Rows reflect the VISIBLE (filtered) tree (ADR-0066): one header per group, then its
-    // member services indented beneath (unless collapsed). The `#` cell numbers **services**
-    // globally 1..N (group rows have no number — a chevron sits there instead). Selection
+    // member services indented beneath (unless collapsed). A group header leads its Service
+    // cell with the collapse chevron; a service is indented by its tree connector. Selection
     // indexes over this same flattened sequence.
-    let mut service_no = 0usize;
     let rows: Vec<Row> = model
         .visible_rows()
         .into_iter()
@@ -277,8 +269,13 @@ pub fn list_view(
                 let chevron = if collapsed { "▸" } else { "▾" };
                 let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
-                    index: chevron.to_string(),
-                    service: format!("{} {}", group_icon(name), group_display_name(name)),
+                    // The chevron leads the Service cell, in front of the folder icon (the
+                    // `#` column that used to hold it is gone) — `▾ 📁 web.conf`.
+                    service: format!(
+                        "{chevron} {} {}",
+                        group_icon(name),
+                        group_display_name(name)
+                    ),
                     trigger: format!("{members} {svc_word}"),
                     // The Runs/Errors totals ride the same Runs/Errors columns a service row
                     // uses, so on a narrow terminal (≤ NARROW_MAX_WIDTH) they vanish **with**
@@ -303,7 +300,6 @@ pub fn list_view(
                 }
             }
             VisibleRow::Service { card, last } => {
-                service_no += 1;
                 let runs = card.fires.to_string();
                 // The Errors cell is the bare failure count: a healthy service reads a calm
                 // `0`, never a scary secondary number. afkd's own swallowed trigger
@@ -341,7 +337,6 @@ pub fn list_view(
                     TREE_CONNECTOR_MID
                 };
                 Row {
-                    index: (service_no).to_string(),
                     service: format!("{connector}{}", card.name),
                     trigger: card.trigger_label.clone(),
                     runs,
@@ -464,7 +459,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///    and the live filter-typing prompt. A timed flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
 /// 4. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
-///    selected service (`▸ N name · state` plus the keybinding hints). An `Active`
+///    selected service (`▸ name · state` plus the keybinding hints). An `Active`
 ///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
 ///    or a filter matching nothing) yields just the hints + that affordance.
@@ -529,9 +524,9 @@ fn footer(
         // A group header is selected: no operator/log/info keys apply (they are inert on a
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
-        // globals. The `service`/`trigger` cells are reused (icon+name, member count); the
-        // 3-space gap before the hints mirrors the drain footer so the legend scanner keeps
-        // the prose dim (ADR-0066).
+        // globals. The `service`/`trigger` cells are reused (chevron+icon+name, member
+        // count); the 3-space gap before the hints mirrors the drain footer so the legend
+        // scanner keeps the prose dim (ADR-0066).
         Some(
             row @ Row {
                 kind: RowKind::Group { collapsed, .. },
@@ -554,8 +549,7 @@ fn footer(
             let mut hints = group_control_hints(&model.selected_targets());
             hints.extend([hint, "[ctrl-r] reload", "[/] find", "[?] help", "[q] quit"]);
             let footer = format!(
-                "{} {} · {}   {}{affordance}",
-                row.index,
+                "{} · {}   {}{affordance}",
                 row.service,
                 row.trigger,
                 hints.join("  "),
@@ -608,8 +602,7 @@ fn footer(
                 bare.to_string()
             };
             let footer = format!(
-                "▸ #{} {} · {} · {}{affordance}",
-                row.index,
+                "▸ {} · {} · {}{affordance}",
                 name,
                 badge.label(),
                 hints.join("  "),
@@ -736,7 +729,7 @@ mod tests {
     /// always leads with (ADR-0066). Bare empty-group seeds all bucket into one leading
     /// `(ungrouped)` header, so content assertions read `service_rows(&v)[i]` rather than
     /// `v.rows[i]` (which would land on the header). Absolute-position assertions that pin
-    /// the `#` cell or the header itself stay on `v.rows`.
+    /// a specific row offset or the header itself stay on `v.rows`.
     fn service_rows(v: &ListView) -> Vec<&Row> {
         v.rows
             .iter()
@@ -868,17 +861,15 @@ mod tests {
     }
 
     #[test]
-    fn one_row_per_service_with_each_field_and_one_based_index() {
+    fn one_row_per_service_with_each_field() {
         let m = model();
         let v = view(&m, m.started);
         // Two empty-group services bucket under one leading `(ungrouped)` header, so three
-        // rows: the header then the two `#`-numbered, connector-indented services.
+        // rows: the header then the two connector-indented services.
         assert_eq!(v.rows.len(), 3);
         let sr = service_rows(&v);
-        assert_eq!(sr[0].index, "1");
         assert_eq!(sr[0].service, "├─ deploy_stage");
         assert_eq!(sr[0].trigger, "manual");
-        assert_eq!(sr[1].index, "2");
         assert_eq!(sr[1].service, "└─ nightly_docs");
         assert_eq!(sr[1].trigger, "interval·1h");
     }
@@ -903,16 +894,15 @@ mod tests {
 
     #[test]
     fn group_rows_carry_chevron_icon_name_and_member_count() {
-        // Two file-derived groups in first-member order, each with a chevron in the `#`
-        // cell, `icon name` in the Service cell, and a pluralized member count in Trigger;
-        // the members render `├─`/`└─` connectors and keep the global `#` numbering.
+        // Two file-derived groups in first-member order, each leading its Service cell
+        // with the chevron in front of the `icon name`, and a pluralized member count in
+        // Trigger; the members render `├─`/`└─` connectors.
         let m = grouped();
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 5);
 
         // web.conf header + its two members.
-        assert_eq!(v.rows[0].index, "▾");
-        assert_eq!(v.rows[0].service, "📁 web.conf");
+        assert_eq!(v.rows[0].service, "▾ 📁 web.conf");
         assert_eq!(v.rows[0].trigger, "2 services");
         assert!(matches!(
             v.rows[0].kind,
@@ -921,16 +911,12 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].index, "1");
         assert_eq!(v.rows[1].service, "├─ s1");
-        assert_eq!(v.rows[2].index, "2");
         assert_eq!(v.rows[2].service, "└─ s2");
 
         // workers.conf header + its lone member (singular "service").
-        assert_eq!(v.rows[3].index, "▾");
-        assert_eq!(v.rows[3].service, "📁 workers.conf");
+        assert_eq!(v.rows[3].service, "▾ 📁 workers.conf");
         assert_eq!(v.rows[3].trigger, "1 service");
-        assert_eq!(v.rows[4].index, "3");
         assert_eq!(v.rows[4].service, "└─ s3");
     }
 
@@ -948,7 +934,10 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Group { .. }))
             .map(|r| r.service.as_str())
             .collect();
-        assert_eq!(group_cells, ["📁 web.conf", "📦 selfdev", "📦 (ungrouped)"]);
+        assert_eq!(
+            group_cells,
+            ["▾ 📁 web.conf", "▾ 📦 selfdev", "▾ 📦 (ungrouped)"]
+        );
     }
 
     #[test]
@@ -958,7 +947,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
-        assert_eq!(v.rows[0].index, "▸");
+        assert!(v.rows[0].service.starts_with("▸"));
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -975,8 +964,8 @@ mod tests {
     #[test]
     fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
         // ADR-0064: a needle matching a member inside a collapsed group renders the group
-        // expanded (chevron `▾`, member shown, renumbered `1`) for display only; the other
-        // group is gone. Observes the tree the shell actually paints, not just the model.
+        // expanded (chevron `▾`, member shown) for display only; the other group is gone.
+        // Observes the tree the shell actually paints, not just the model.
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapse web.conf
@@ -986,8 +975,8 @@ mod tests {
         }
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
-        assert_eq!(v.rows[0].index, "▾", "force-expanded chevron");
-        assert_eq!(v.rows[0].service, "📁 web.conf");
+        assert!(v.rows[0].service.starts_with("▾"), "force-expanded chevron");
+        assert_eq!(v.rows[0].service, "▾ 📁 web.conf");
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -995,7 +984,6 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].index, "1", "the lone match renumbers to 1");
         assert_eq!(v.rows[1].service, "└─ s1");
     }
 
@@ -1165,11 +1153,11 @@ mod tests {
 
     #[test]
     fn columns_are_the_adr_target_order() {
-        // Labels are Title Case (the `#` index keeps its symbol); `Activity` replaced
-        // the old `history` column (it now samples in-flight activity on a cadence).
+        // Labels are Title Case; `Activity` replaced the old `history` column (it now
+        // samples in-flight activity on a cadence).
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["#", "Service", "State", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
+            ["Service", "State", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
         );
     }
 
@@ -1188,13 +1176,10 @@ mod tests {
             .collect();
         let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         let v = view(&m, m.started);
-        // 40 services all bucket into one leading `(ungrouped)` header, so 41 rows total and
-        // the 40th service (`#40`) is the last row.
+        // 40 services all bucket into one leading `(ungrouped)` header, so 41 rows total.
         assert_eq!(v.rows.len(), 41);
-        assert_eq!(v.rows[40].index, "40");
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 40);
-        assert_eq!(sr[39].index, "40");
     }
 
     #[test]
@@ -1455,20 +1440,18 @@ mod tests {
     }
 
     #[test]
-    fn rows_reflect_only_visible_services_renumbered_under_a_filter() {
+    fn rows_reflect_only_visible_services_under_a_filter() {
         let mut m = model();
-        // Filter to the docs service; the one match renumbers to 1.
+        // Filter to the docs service.
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "doc".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         let v = view(&m, m.started);
-        // The one match sits under the `(ungrouped)` header: header + one service row, the
-        // service renumbered `#1`.
+        // The one match sits under the `(ungrouped)` header: header + one service row.
         assert_eq!(v.rows.len(), 2);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 1);
-        assert_eq!(sr[0].index, "1");
         assert_eq!(sr[0].service, "└─ nightly_docs");
         // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
         // remaining service row (row 1, under the header).
@@ -1496,7 +1479,7 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer.starts_with("▸ #1 deploy_stage · Busy"),
+            v.footer.starts_with("▸ deploy_stage · Busy"),
             "got {:?}",
             v.footer
         );
@@ -1765,12 +1748,8 @@ mod tests {
         let v = view(&m, m.started);
         // Not the typing prompt.
         assert!(!v.footer.starts_with("/ filter:"), "got {:?}", v.footer);
-        // The contextual footer for the surviving match (deploy_stage renumbered to 1).
-        assert!(
-            v.footer.starts_with("▸ #1 deploy_stage"),
-            "got {:?}",
-            v.footer
-        );
+        // The contextual footer for the surviving match (deploy_stage).
+        assert!(v.footer.starts_with("▸ deploy_stage"), "got {:?}", v.footer);
         assert!(v.footer.contains("[q] quit"));
         // The active-filter affordance (compact: needle + esc-clear hint) is present.
         assert!(v.footer.contains("/dep"), "got {:?}", v.footer);
