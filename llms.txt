@@ -213,7 +213,7 @@ the include tree, is an error.
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
 | `group`      | string (interpolable) | no     | defining `.conf` basename     |
-| `icon`       | string (interpolable) | no     | 🧩                            |
+| `icon`       | string (interpolable) | no     | 🔹                            |
 
 A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
 one service is a duplicate fault.
@@ -242,7 +242,7 @@ bucket — no error, no warning.
 
 `icon STRING` sets the service's `afkd top` icon, rendered as `<icon> <name>` in
 the service cell (a 2-cell icon is what pushes member names past their group's
-name, so the tree indents). Omitting it defaults to 🧩. The value is any string,
+name, so the tree indents). Omitting it defaults to 🔹. The value is any string,
 not just an emoji, and is interpolable like `group`. It is measured with
 `unicode-width`: a value with a control char, one measuring zero cells, or one
 wider than 8 display cells is a load error. Unlike `group`, an icon is cosmetic —

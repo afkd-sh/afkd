@@ -31,11 +31,11 @@ use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs,
 /// [`crate::error::ConfigError::InvalidInstances`]'s message/hint too.
 pub(crate) const MAX_INSTANCES: usize = 10;
 
-/// The default service icon when no `icon STRING` is written — 🧩 (U+1F9E9), a
+/// The default service icon when no `icon STRING` is written — 🔹 (U+1F539), a
 /// single codepoint that is inherently emoji (no VS16) and unambiguously 2 cells.
 /// Mirrored as `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one
 /// worth a dependency; the group 📜/📦 glyphs are likewise duplicated as literals).
-pub(crate) const DEFAULT_ICON: &str = "🧩";
+pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// The inclusive upper bound on an explicit icon's measured display width. A value
 /// wider than this is a hard `InvalidIcon` fault: `service_col_width` clamps the
@@ -574,7 +574,7 @@ fn lower_services(
         // `.conf` file. Read `svc.file` immutably here, before it is moved into the
         // `Located` wrapper below; an explicit `group NAME` wins verbatim.
         let group = svc.group.unwrap_or_else(|| basename_of(&svc.file));
-        // Default the icon to 🧩 when the service names none; an explicit `icon STRING`
+        // Default the icon to 🔹 when the service names none; an explicit `icon STRING`
         // wins verbatim but is checked for the layout-hostile shapes (control chars,
         // zero-width, wider than the cap) with the fault located at the service's origin
         // file. Read `svc.file` immutably before it is moved into the `Located` wrapper.
@@ -636,7 +636,7 @@ fn basename_of(p: &Path) -> String {
 /// (empty or zero-width-only); then one wider than [`MAX_ICON_WIDTH`]. Width is measured
 /// with the pinned `unicode-width`, the same crate the layout budgets the Service column
 /// with, so `⚙️` (U+2699 w1 + U+FE0F w0) and ZWJ families pass while a lone U+FE0F is a
-/// `ZeroWidth`. The default 🧩 never reaches here.
+/// `ZeroWidth`. The default 🔹 never reaches here.
 fn icon_fault(value: &str) -> Option<crate::error::IconFault> {
     use crate::error::IconFault;
     use unicode_width::UnicodeWidthStr;

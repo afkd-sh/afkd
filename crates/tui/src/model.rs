@@ -239,7 +239,7 @@ pub struct CardModel {
     pub group: String,
     /// The service's icon (ADR none — the service `icon` key), rendered `<icon> <name>`
     /// in the service cell. Empty until stamped by `seed_from_snapshot` or a `Changed`;
-    /// the layout falls back to 🧩 at the render point for an empty value.
+    /// the layout falls back to 🔹 at the render point for an empty value.
     pub icon: String,
     /// The current state badge.
     pub badge: Badge,
@@ -368,7 +368,7 @@ impl CardModel {
             // Seeded empty; `seed_from_snapshot` stamps the real group post-seed
             // (like `trigger_detail`), keeping this constructor 3-arg.
             group: String::new(),
-            // Seeded empty; the render fallback covers it (🧩) until stamped.
+            // Seeded empty; the render fallback covers it (🔹) until stamped.
             icon: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),

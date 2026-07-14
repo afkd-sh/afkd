@@ -1081,7 +1081,7 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: "afkd.conf".into(),
-            icon: "🧩".into(),
+            icon: "🔹".into(),
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),

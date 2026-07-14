@@ -539,7 +539,7 @@ pub(crate) struct RawService {
     /// as `sandbox`.
     pub group: Option<String>,
     /// The service's `afkd top` icon (`icon STRING`), or `None` when the service names
-    /// none — lowering then defaults it to 🧩. A free interpolable scalar; unlike
+    /// none — lowering then defaults it to 🔹. A free interpolable scalar; unlike
     /// `group` it is cosmetic, not identity. `validate` rejects control chars, an
     /// empty/zero-width value, and one wider than 8 display cells.
     pub icon: Option<String>,
@@ -1066,7 +1066,7 @@ impl<'t> Productions<'t> {
         let mut group: Option<String> = None;
         let mut saw_group: Option<usize> = None;
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
-        // which lowering defaults to 🧩. A second `icon` line is a duplicate service
+        // which lowering defaults to 🔹. A second `icon` line is a duplicate service
         // key, recorded like a repeated `group`.
         let mut icon: Option<String> = None;
         let mut saw_icon: Option<usize> = None;
@@ -6793,7 +6793,7 @@ workflow w { in_sandbox s { break } }"#,
     }
 
     /// The service-level `icon STRING` property mirrors `group`'s scalar idiom — a known
-    /// key that lowers a bare or quoted value, `None` when absent (then defaulted to 🧩 by
+    /// key that lowers a bare or quoted value, `None` when absent (then defaulted to 🔹 by
     /// `validate`), a missing value is a malformed scalar prop, and a second `icon` line is
     /// a `DuplicateBlock`. The value is any string, not just an emoji.
     #[test]
@@ -6810,9 +6810,9 @@ workflow w { in_sandbox s { break } }"#,
         let cfg = load("service s { trigger interval { } icon \"🧩🧩🧩\" }").unwrap();
         assert_eq!(cfg.services[0].icon, "🧩🧩🧩");
 
-        // Absent ⇒ the default 🧩.
+        // Absent ⇒ the default 🔹.
         let cfg = load("service s { trigger interval { } }").unwrap();
-        assert_eq!(cfg.services[0].icon, "🧩");
+        assert_eq!(cfg.services[0].icon, "🔹");
 
         // A second `icon` line is a duplicate service key (like a repeated `group`).
         assert!(matches!(
@@ -6829,7 +6829,7 @@ workflow w { in_sandbox s { break } }"#,
 
     /// `validate` rejects the layout-hostile icon shapes with an `InvalidIcon` carrying the
     /// specific [`IconFault`] and the service's line — an empty/zero-width value, a control
-    /// char, and one wider than the cap. The default 🧩 is always accepted.
+    /// char, and one wider than the cap. The default 🔹 is always accepted.
     #[test]
     fn service_icon_rejects_broken_values() {
         use crate::error::IconFault;

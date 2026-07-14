@@ -680,7 +680,7 @@ pub struct Service {
     /// stale on reload (see [`crate::semantic::StripSpans`]).
     pub group: String,
     /// The service's `afkd top` icon, rendered as `<icon> <name>` in the service cell.
-    /// Defaults to 🧩 (U+1F9E9) when the service names none. Unlike [`Self::group`] this
+    /// Defaults to 🔹 (U+1F539) when the service names none. Unlike [`Self::group`] this
     /// is **cosmetic, not identity** — a recoloured running service is the same
     /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it (a
     /// changed icon rides a `Changed` metadata drift, never an orphan+re-add).

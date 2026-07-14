@@ -408,13 +408,13 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     }
 }
 
-/// The default service icon when a card carries none — 🧩 (U+1F9E9). Mirrors the config
+/// The default service icon when a card carries none — 🔹 (U+1F539). Mirrors the config
 /// layer's `DEFAULT_ICON` in `afkd-config`'s `validate` (no shared low-level crate makes
 /// one worth a dependency; the 📜/📦 group glyphs above are likewise duplicated as
 /// literals). An empty `card.icon` funnels through here at the single measure/render
 /// point, so an older daemon's blank wire value (`#[serde(default)]` ⇒ `""`) and a bare
 /// seed both still show an icon.
-pub(crate) const DEFAULT_ICON: &str = "🧩";
+pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
 /// place the default is applied, shared by the service-cell construction and
@@ -904,9 +904,9 @@ mod tests {
         // rows: the header then the two connector-indented services.
         assert_eq!(v.rows.len(), 3);
         let sr = service_rows(&v);
-        assert_eq!(sr[0].service, "├─ 🧩 deploy_stage");
+        assert_eq!(sr[0].service, "├─ 🔹 deploy_stage");
         assert_eq!(sr[0].trigger, "manual");
-        assert_eq!(sr[1].service, "└─ 🧩 nightly_docs");
+        assert_eq!(sr[1].service, "└─ 🔹 nightly_docs");
         assert_eq!(sr[1].trigger, "interval·1h");
     }
 
@@ -947,13 +947,13 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].service, "├─ 🧩 s1");
-        assert_eq!(v.rows[2].service, "└─ 🧩 s2");
+        assert_eq!(v.rows[1].service, "├─ 🔹 s1");
+        assert_eq!(v.rows[2].service, "└─ 🔹 s2");
 
         // workers.conf header + its lone member (singular "service").
         assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf");
         assert_eq!(v.rows[3].trigger, "1 service");
-        assert_eq!(v.rows[4].service, "└─ 🧩 s3");
+        assert_eq!(v.rows[4].service, "└─ 🔹 s3");
     }
 
     #[test]
@@ -962,7 +962,7 @@ mod tests {
         // exactly cancelled by the group's icon, so member and group names share a column and
         // the tree reads flat. The service icon pushes the member name past the group name.
         // Group cell `⊟ 📜 web.conf`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
-        // Member cell `└─ 🧩 s1`: connector `└─ ` (3) + 🧩 (2) + space (1) ⇒ name at col 6.
+        // Member cell `└─ 🔹 s1`: connector `└─ ` (3) + 🔹 (2) + space (1) ⇒ name at col 6.
         use unicode_width::UnicodeWidthStr;
         let m = grouped();
         let v = view(&m, m.started);
@@ -1050,7 +1050,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].service, "└─ 🧩 s1");
+        assert_eq!(v.rows[1].service, "└─ 🔹 s1");
     }
 
     #[test]
@@ -1512,7 +1512,7 @@ mod tests {
         assert_eq!(v.rows.len(), 2);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 1);
-        assert_eq!(sr[0].service, "└─ 🧩 nightly_docs");
+        assert_eq!(sr[0].service, "└─ 🔹 nightly_docs");
         // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
         // remaining service row (row 1, under the header).
         assert_eq!(v.selected, Some(1));

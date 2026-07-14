@@ -2637,11 +2637,11 @@ mod tests {
         // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
         // after it — assert the connector + default icon prefix, not the name adjacency.
         assert!(
-            whole.contains("├─ 🧩"),
+            whole.contains("├─ 🔹"),
             "the first member's connector + default icon is painted: {whole:?}",
         );
         assert!(
-            whole.contains("└─ 🧩"),
+            whole.contains("└─ 🔹"),
             "the last member's connector + default icon is painted: {whole:?}",
         );
     }
@@ -2789,7 +2789,7 @@ mod tests {
             "the group name still renders at 80: {narrow_buf:?}",
         );
         assert!(
-            narrow_buf.contains("├─ 🧩") || narrow_buf.contains("└─ 🧩"),
+            narrow_buf.contains("├─ 🔹") || narrow_buf.contains("└─ 🔹"),
             "a member connector still renders at 80: {narrow_buf:?}",
         );
     }
@@ -3235,7 +3235,7 @@ mod tests {
         // The Service column is a pure function of the VISIBLE cards: it tracks the widest
         // rendered cell, padded, clamped to [SERVICE_COL_MIN, SERVICE_COL_MAX].
 
-        // The default icon 🧩 measures two cells; the rendered service cell is the 3-cell
+        // The default icon 🔹 measures two cells; the rendered service cell is the 3-cell
         // tree indent + the icon + a space + the name, so `service_col_width` reserves all of
         // it (the same measurement `list_view` renders).
         let icon_w = UnicodeWidthStr::width(DEFAULT_ICON) as u16;

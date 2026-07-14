@@ -414,7 +414,7 @@ pub struct ServiceState {
     pub group: String,
     /// The service's `afkd top` icon, rendered as `<icon> <name>`. `#[serde(default)]`
     /// so an older daemon's snapshot (no field) still decodes to `""` (§3 forward-compat);
-    /// the tui falls back to 🧩 at the render point for an empty value. Additive, so no
+    /// the tui falls back to 🔹 at the render point for an empty value. Additive, so no
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub icon: String,
@@ -805,12 +805,12 @@ mod tests {
                 confined: true,
                 busy_ms: 4200,
                 group: "web.conf".into(),
-                icon: "🧩".into(),
+                icon: "🔹".into(),
             }],
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🧩"}]}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹"}]}"#
         );
     }
 
