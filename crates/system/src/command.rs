@@ -767,24 +767,21 @@ mod tests {
 
         let mut ctx = ctx_in(&dir);
         ctx.sandbox = sandboxed_stack();
-        // The runner swallows the spawn's `ETXTBSY` into a code-127 failure, so the
-        // race here surfaces as a non-success run with no marker. `exit 0` is
-        // otherwise deterministic, so retry briefly until it launches; each attempt
-        // re-runs the chokepoint, so `confine` records the composed policy once per
-        // attempt (the assertions below tolerate that).
-        let launched = (0..50).any(|attempt| {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            runner.run("exit 0", &ctx).status.succeeded()
-        });
-        assert!(launched, "run_cmd never launched (ETXTBSY race?)");
+        // This test execs a freshly-written launcher *script*, so under heavy
+        // parallel load a concurrent fork can momentarily hold a write fd to it and
+        // `execve` races with `ETXTBSY`. The spawn chokepoint now absorbs that
+        // internally (see `subprocess::SPAWN_ETXTBSY_RETRIES`), so a single `exit 0`
+        // run launches deterministically — no test-level retry.
+        assert!(
+            runner.run("exit 0", &ctx).status.succeeded(),
+            "run_cmd never launched (ETXTBSY race?)"
+        );
 
         // The launcher prefix was applied to the shell spawn on the run_cmd path.
         assert!(marker.exists(), "the launcher ran ahead of /bin/sh");
-        // ...and the port saw the composed policy (`network none`). A retry can
-        // consult the port more than once, but every attempt composes the SAME
-        // policy, so assert each recorded policy rather than fixing the count.
+        // ...and the port saw the composed policy (`network none`). `compose`/
+        // `confine` run once per call, so the port is consulted exactly once;
+        // assert on every recorded policy regardless of count.
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert!(!recorded.is_empty(), "the port saw the composed policy");
         assert!(

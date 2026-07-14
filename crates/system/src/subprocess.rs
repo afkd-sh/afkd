@@ -25,6 +25,16 @@ use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 
+/// Bound + backoff for the `ETXTBSY` exec retry at the spawn chokepoint. `execve`
+/// returns `ETXTBSY` ("text file busy") whenever *some* process holds a writable
+/// fd to the target executable, and a concurrent `fork()` transiently inherits any
+/// write fd we (or another thread) hold to a just-written binary until the forked
+/// child reaches its own `exec` — the classic write-then-exec TOCTOU. A brief
+/// bounded retry absorbs that window; the ~500 ms ceiling matches what cargo,
+/// rustup, and uv use for this same kernel race.
+const SPAWN_ETXTBSY_RETRIES: u32 = 50;
+const SPAWN_ETXTBSY_BACKOFF: Duration = Duration::from_millis(10);
+
 /// How a [`SpawnSpec`]'s child wires its standard streams. The chokepoint is the
 /// **one place a `Command` is born** (ADR-0008 §7, mechanism (b)): callers hand
 /// it the program+args+cwd+env+this intent, and it builds + configures the
@@ -367,6 +377,11 @@ impl ChildProcessGroups {
     /// then kills it. This closes the spawn→register window cleanly rather than
     /// leaving an orphan-on-forced-quit hole.
     ///
+    /// The lock is dropped only across an `ETXTBSY` backoff (see
+    /// [`SPAWN_ETXTBSY_RETRIES`]), and only when **no** child is in flight — the
+    /// failed `execve` produced nothing to kill — so the successful spawn and its
+    /// record still happen under one hold and the guarantee is intact.
+    ///
     /// # The confinement application point (ADR-0011 §6/§7)
     ///
     /// Because this is the sole chokepoint, it is the one place confinement is
@@ -425,14 +440,36 @@ impl ChildProcessGroups {
         };
         let mut command = spec.build(&plan);
         command.process_group(0);
-        let mut groups = lock(&self.groups);
-        let child = command.spawn()?;
-        let pgid = Pid::from_raw(child.id() as i32);
-        groups.push(Group {
-            token: token.to_string(),
-            pgid,
-        });
-        Ok((child, pgid))
+        // Spawn under the groups lock so the child is registered atomically with its
+        // birth (see `# Spawn→register atomicity`). `execve` can transiently return
+        // `ETXTBSY` when a concurrent fork holds a writable fd to the target binary
+        // (the write-then-exec TOCTOU — see `SPAWN_ETXTBSY_RETRIES`); retry the exec
+        // a bounded number of times, dropping the lock across each backoff so a
+        // concurrent `kill_all` is never stalled by the wait. A failed exec produces
+        // no child, so nothing escapes tracking while the lock is briefly released.
+        let mut attempts = 0;
+        loop {
+            let mut groups = lock(&self.groups);
+            match command.spawn() {
+                Ok(child) => {
+                    let pgid = Pid::from_raw(child.id() as i32);
+                    groups.push(Group {
+                        token: token.to_string(),
+                        pgid,
+                    });
+                    return Ok((child, pgid));
+                }
+                Err(e)
+                    if e.raw_os_error() == Some(Errno::ETXTBSY as i32)
+                        && attempts < SPAWN_ETXTBSY_RETRIES =>
+                {
+                    drop(groups);
+                    attempts += 1;
+                    std::thread::sleep(SPAWN_ETXTBSY_BACKOFF);
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Build `spec`'s child in its own process group, register it under `token`,
@@ -640,8 +677,8 @@ mod tests {
     ///
     /// The write handle is fsync'd and dropped *before* `chmod`, shrinking the
     /// window in which a concurrent fork could inherit a still-open write fd to
-    /// the script (the `ETXTBSY` race); the retry at the exec site closes the
-    /// rest of that window.
+    /// the script (the `ETXTBSY` race); the bounded retry in
+    /// [`ChildProcessGroups::spawn_in_group`] closes the rest of that window.
     fn write_launcher(dir: &std::path::Path, marker: &std::path::Path) -> std::path::PathBuf {
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
@@ -683,24 +720,12 @@ mod tests {
             .stdio(SpawnStdio::PipedCapture);
         // This test exec's a freshly-written launcher *script*, so under heavy
         // parallel test load a concurrent fork can momentarily hold a write fd to
-        // it and the exec fails with `ETXTBSY` ("text file busy"). That is a
-        // transient property of writing-then-exec'ing a script (production execs
-        // system binaries, never this), so the ETXTBSY race is handled here by
-        // retrying the spawn briefly rather than letting an unrelated race flake
-        // the suite — the behavior under test is unchanged. Note each attempt
-        // re-runs the chokepoint, so `confine` records the composed policy once
-        // per attempt; the assertions below are written to tolerate that.
-        let mut attempts = 0;
-        loop {
-            match process_groups.run_tracked("run-c", &spec, &stack) {
-                Ok(_) => break,
-                Err(e) if e.raw_os_error() == Some(Errno::ETXTBSY as i32) && attempts < 50 => {
-                    attempts += 1;
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("ran under launcher: {e}"),
-            }
-        }
+        // it and `execve` fails with `ETXTBSY` ("text file busy"). The chokepoint
+        // now absorbs that transient race internally (see `SPAWN_ETXTBSY_RETRIES`),
+        // so a single call launches deterministically — no test-level retry.
+        process_groups
+            .run_tracked("run-c", &spec, &stack)
+            .expect("ran under launcher");
 
         assert!(marker.exists(), "the launcher prefix was applied and ran");
         assert!(
@@ -709,10 +734,9 @@ mod tests {
         );
         // The port saw the composed policy: `network none` with no fs grant (no
         // structural dirs on this spec) — proof `compose` ran before `confine`.
-        // A successful run consults the port at least once; an ETXTBSY retry can
-        // consult it more than once, but every attempt composes the SAME policy,
-        // so assert each recorded policy is `network none` rather than fixing the
-        // count (which would re-introduce the retry flake).
+        // `compose`/`confine` run once per call (the ETXTBSY retry re-execs only,
+        // not the compose), so the port is consulted exactly once here; assert on
+        // every recorded policy regardless of count.
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert!(!recorded.is_empty(), "the port saw the composed policy");
         assert!(
@@ -1070,5 +1094,78 @@ mod tests {
     fn kill_all_is_harmless_when_empty() {
         let process_groups = ChildProcessGroups::new();
         process_groups.kill_all(); // no groups: must not panic.
+    }
+
+    /// Plant an `+x` `exit 0` script and return it alongside a **writable** handle
+    /// held open on it. Linux `execve` returns `ETXTBSY` while any process holds a
+    /// write fd to the target, so this deterministically reproduces the
+    /// write-then-exec race the chokepoint's retry absorbs — no timing dependence.
+    fn busy_script(dir: &std::path::Path) -> (std::path::PathBuf, std::fs::File) {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("busy-exec");
+        let mut file = std::fs::File::create(&script).unwrap();
+        write!(file, "#!/bin/sh\nexit 0\n").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Re-open for writing and keep the handle: `execve` sees the file busy.
+        let busy = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
+        (script, busy)
+    }
+
+    /// The chokepoint retries past a **transient** `ETXTBSY`: hold a write fd open,
+    /// release it ~50 ms in (well inside the ~500 ms retry ceiling), and the spawn
+    /// still succeeds — proving it re-execs through the busy window rather than
+    /// failing on the first attempt.
+    #[test]
+    fn spawn_in_group_retries_past_a_transient_etxtbsy() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (script, busy) = busy_script(dir.path());
+        // Release the write fd after ~50 ms, unblocking `execve`.
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(busy);
+        });
+
+        let process_groups = ChildProcessGroups::new();
+        let spec = SpawnSpec::new(script.as_os_str()).stdio(SpawnStdio::PipedCapture);
+        let status = process_groups
+            .run_tracked("run-busy", &spec, &SandboxStack::default())
+            .expect("spawn retries through the transient ETXTBSY window");
+        assert!(status.success(), "the released script runs to `exit 0`");
+
+        releaser.join().unwrap();
+        assert!(
+            lock(&process_groups.groups).is_empty(),
+            "child deregistered"
+        );
+    }
+
+    /// The retry is **bounded**: a `ETXTBSY` that never clears (the write fd is held
+    /// for the whole call) surfaces the error after the bound is exhausted rather
+    /// than looping forever.
+    #[test]
+    fn spawn_in_group_surfaces_a_persistent_etxtbsy() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (script, _busy) = busy_script(dir.path()); // `_busy` held for the call.
+
+        let process_groups = ChildProcessGroups::new();
+        let spec = SpawnSpec::new(script.as_os_str()).stdio(SpawnStdio::PipedCapture);
+        let err = process_groups
+            .spawn_in_group("run-busy", &spec, &SandboxStack::default())
+            .expect_err("a persistent ETXTBSY is surfaced once the bound is spent");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(Errno::ETXTBSY as i32),
+            "the exhausted retry returns the ETXTBSY error unchanged"
+        );
+        assert!(
+            lock(&process_groups.groups).is_empty(),
+            "a failed exec registers no group",
+        );
     }
 }
