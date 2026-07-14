@@ -15,17 +15,26 @@
 //! as-is** (which is why `run.log` keeps ignoring the flag — it is verbatim agent/command
 //! stdout, not a record stream).
 //!
-//! Best-effort throughout, matching the status-file / control-socket posture: a home or
-//! file fault degrades to a no-op log ([`sink`](DaemonLog::sink) is `None`), never faulting
-//! the run — the daemon supervises even if `~/.afkd` is unwritable. A single writer (the
-//! run holds the per-home lock), so no cross-process contention.
+//! Each formatted record is **teed** to two byte destinations (ADR-0065): `daemon.log`
+//! **and** real stdout, so the daemon's story also reaches the journal — where systemd's
+//! retention and rotation outlive `daemon.log`'s own two-life rotation (the current life
+//! and one `.old`, discarded on the next start). The tee sits *below* the formatter, so a
+//! journal line and a file line are byte-identical after `--log-format` framing.
+//!
+//! Best-effort throughout, matching the status-file / control-socket posture, and the tee
+//! only *improves* it: an unwritable `~/.afkd` degrades the **file** branch to absent, but
+//! the record still reaches stdout, so the daemon's story is no longer lost — never
+//! faulting the run. Only a wholly unresolvable home (no `$AFKD_HOME`/`$HOME`, so there is
+//! nowhere even to anchor stdout's meaning) leaves a permanent no-op log
+//! ([`disabled`](DaemonLog::disabled)). A single writer (the run holds the per-home lock),
+//! so no cross-process contention.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use afkd_engine::log::{JsonSink, LogSink, LogStream, StampingSink};
+use afkd_engine::log::{stdio_sink, JsonSink, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
 
 use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
@@ -50,28 +59,74 @@ impl LogSink for FileSink {
     }
 }
 
-/// The daemon log (ADR-0065): a format-appropriate sink over the rotated `daemon.log`, or
-/// `None` when the home/file could not be opened (then every method is a silent no-op).
+/// The daemon log's fan-out (ADR-0065): each already-formatted record goes to the journal
+/// (real stdout) **and** to `daemon.log`, byte-for-byte the same bytes on both branches.
+/// It sits *below* the [`StampingSink`]/[`JsonSink`] formatter, so the framing is applied
+/// once and the two branches never drift.
+///
+/// Unlike engine's [`RunFileTee`](afkd_engine::log::RunFileTee) — which tees *different*
+/// framing (its file half owns an inner `StampingSink`) and re-points its file per run —
+/// both branches here carry the identical `line` and the file handle is fixed for the
+/// process's life. Best-effort: the inner sinks never block or panic, and the file branch
+/// is simply absent when `~/.afkd` could not be opened (then the record still reaches
+/// stdout).
+struct DaemonTee {
+    /// The journal branch: real stdout (`stdio_sink`), where systemd captures the record.
+    journal: Arc<dyn LogSink>,
+    /// The file branch: the rotated `daemon.log`, or `None` on a best-effort file degrade.
+    file: Option<Arc<dyn LogSink>>,
+}
+
+impl LogSink for DaemonTee {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // The journal first — the durable branch (systemd retention), mirroring
+        // `RunFileTee`'s primary-first order — then the file copy if one is open.
+        self.journal.write_line(stream, line);
+        if let Some(file) = &self.file {
+            file.write_line(stream, line);
+        }
+    }
+}
+
+/// The daemon log (ADR-0065): a format-appropriate sink teeing every record to the journal
+/// (stdout) and, when open, `daemon.log`; or `None` when the home is wholly unresolvable
+/// (then every method is a silent no-op).
 pub(crate) struct DaemonLog {
-    /// The sink each event is written through, or `None` on a best-effort degrade.
+    /// The sink each event is written through, or `None` on a best-effort degrade (only an
+    /// unresolvable home; a mere file fault still tees to stdout).
     sink: Option<Arc<dyn LogSink>>,
 }
 
 impl DaemonLog {
     /// Rotate `<home>/daemon.log` to `daemon.log.old`, open a fresh one, and build the
-    /// `--log-format`-appropriate sink over it. Any filesystem fault degrades to a no-op
-    /// log (`sink: None`) rather than faulting the run.
+    /// `--log-format`-appropriate sink teeing every record to the journal (stdout) **and**
+    /// that file. A filesystem fault degrades the *file* branch to absent (stdout-only),
+    /// not the whole log, so the daemon's story still reaches the journal.
     pub(crate) fn start(home: &Path, format: LogFormat, clock: Arc<dyn LogClock>) -> Self {
-        let sink = Self::open(home).map(|file| {
-            let file: Arc<dyn LogSink> = Arc::new(FileSink(Mutex::new(file)));
-            match format {
-                LogFormat::Console => Arc::new(StampingSink::new(clock, file)) as Arc<dyn LogSink>,
-                LogFormat::Json => {
-                    Arc::new(JsonSink::with_sink("afkd", clock, file)) as Arc<dyn LogSink>
-                }
+        let file =
+            Self::open(home).map(|file| Arc::new(FileSink(Mutex::new(file))) as Arc<dyn LogSink>);
+        Self::over(file, stdio_sink(), format, clock)
+    }
+
+    /// Build a live log over an explicit `(file, journal)` destination pair: wrap them in
+    /// the [`DaemonTee`], then the `--log-format`-appropriate formatter above the fan-out,
+    /// so both branches receive the identical formatted line. The seam that lets tests
+    /// inject fake byte destinations and assert the fan-out without capturing process
+    /// stdout.
+    fn over(
+        file: Option<Arc<dyn LogSink>>,
+        journal: Arc<dyn LogSink>,
+        format: LogFormat,
+        clock: Arc<dyn LogClock>,
+    ) -> Self {
+        let dest: Arc<dyn LogSink> = Arc::new(DaemonTee { journal, file });
+        let sink = match format {
+            LogFormat::Console => Arc::new(StampingSink::new(clock, dest)) as Arc<dyn LogSink>,
+            LogFormat::Json => {
+                Arc::new(JsonSink::with_sink("afkd", clock, dest)) as Arc<dyn LogSink>
             }
-        });
-        Self { sink }
+        };
+        Self { sink: Some(sink) }
     }
 
     /// A permanently no-op daemon log — the degrade when the home cannot be resolved at
@@ -222,6 +277,23 @@ mod tests {
         }))
     }
 
+    /// A fake byte destination that captures every formatted line it is handed, so a test
+    /// can assert what reached a tee branch without touching real stdout or the filesystem.
+    #[derive(Default)]
+    struct RecordingSink(Mutex<Vec<u8>>);
+
+    impl LogSink for RecordingSink {
+        fn write_line(&self, _stream: LogStream, line: &[u8]) {
+            self.0.lock().unwrap().extend_from_slice(line);
+        }
+    }
+
+    impl RecordingSink {
+        fn captured(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
     /// The current `daemon.log`'s single line (panics if the file is missing/blank).
     fn read_log(home: &Path) -> String {
         fs::read_to_string(home.join(DAEMON_LOG_FILENAME)).expect("the log exists")
@@ -330,16 +402,78 @@ mod tests {
     }
 
     #[test]
-    fn an_unopenable_home_is_a_silent_noop() {
-        // A home that cannot be opened (a *file* where the dir should be) degrades to a
-        // no-op log: `event`/`exit` write nothing and never panic.
+    fn tee_writes_identical_bytes_to_both_branches() {
+        // The formatter sits above the fan-out, so `daemon.log` and the journal
+        // receive the byte-identical formatted line.
+        let file = Arc::new(RecordingSink::default());
+        let journal = Arc::new(RecordingSink::default());
+        let log = DaemonLog::over(
+            Some(Arc::clone(&file) as Arc<dyn LogSink>),
+            Arc::clone(&journal) as Arc<dyn LogSink>,
+            LogFormat::Console,
+            fixed(),
+        );
+        log.event("hi");
+        assert_eq!(file.captured(), "260626 17:42:09.123 hi\n");
+        assert_eq!(journal.captured(), file.captured());
+    }
+
+    #[test]
+    fn both_branches_match_under_console_and_json() {
+        // Whichever `--log-format` is installed, the framing is applied once and both
+        // branches carry the same line — the console stamp and the `service:"afkd"` record.
+        for (format, expected) in [
+            (LogFormat::Console, "260626 17:42:09.123 hi\n".to_string()),
+            (
+                LogFormat::Json,
+                "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
+                 \"stream\":\"stdout\",\"message\":\"hi\"}\n"
+                    .to_string(),
+            ),
+        ] {
+            let file = Arc::new(RecordingSink::default());
+            let journal = Arc::new(RecordingSink::default());
+            let log = DaemonLog::over(
+                Some(Arc::clone(&file) as Arc<dyn LogSink>),
+                Arc::clone(&journal) as Arc<dyn LogSink>,
+                format,
+                fixed(),
+            );
+            log.event("hi");
+            assert_eq!(file.captured(), expected);
+            assert_eq!(journal.captured(), expected);
+        }
+    }
+
+    #[test]
+    fn an_unwritable_home_degrades_to_stdout_only() {
+        // With no file branch (an unwritable `~/.afkd`), the record still reaches the
+        // journal and nothing panics — the tee *improves* the best-effort posture.
+        let journal = Arc::new(RecordingSink::default());
+        let log = DaemonLog::over(
+            None,
+            Arc::clone(&journal) as Arc<dyn LogSink>,
+            LogFormat::Console,
+            fixed(),
+        );
+        log.event("kept");
+        log.exit("graceful", 0);
+        assert!(journal.captured().contains("kept"));
+        assert!(journal
+            .captured()
+            .contains("exited: reason=graceful code=0"));
+    }
+
+    #[test]
+    fn a_file_home_leaves_the_file_branch_absent() {
         let base = tempfile::tempdir().unwrap();
         let not_a_dir = base.path().join("home-is-a-file");
         fs::write(&not_a_dir, b"x").unwrap();
+        assert!(DaemonLog::open(&not_a_dir).is_none());
         let log = DaemonLog::start(&not_a_dir, LogFormat::Console, fixed());
-        log.event("dropped");
+        log.event("kept");
         log.exit("graceful", 0);
-        // Nothing was created under the bogus home path (it is a plain file).
+        // Nothing was created under the bogus home path (it is still a plain file).
         assert!(not_a_dir.is_file());
     }
 }

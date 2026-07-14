@@ -518,6 +518,60 @@ fn daemon_log_records_start_and_exit() {
         log.contains("exited: reason=graceful code=0"),
         "the exit is recorded with a reason and code: {log}"
     );
+
+    // ADR-0065 (amended): the same records are teed to stdout, where systemd captures them
+    // into the journal — today this returned zero. Both the startup records and, above all,
+    // the exit reach stdout byte-identically to the file.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("started: version="),
+        "the daemon's start record reaches stdout (→ journal): {stdout}"
+    );
+    assert!(
+        stdout.contains("service a: armed"),
+        "the daemon's arming record reaches stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("exited: reason=graceful code=0"),
+        "the exit reason reaches stdout — the criterion this change exists for: {stdout}"
+    );
+}
+
+#[test]
+fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
+    // ADR-0065 (amended): daemon *records* tee to stdout (→ journal), operator *diagnostics*
+    // stay `eprintln!` on stderr. Neither stream carries the other's text, so no diagnostic
+    // is doubled onto the journal via the record tee.
+    let dir = dir_with_config(&guarded_service("a"));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "service `a` must fire before we drain"
+    );
+    signal_child(&child, libc::SIGTERM);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The record rides stdout, not stderr.
+    assert!(
+        stdout.contains("started: version="),
+        "the start record is on stdout: {stdout}"
+    );
+    assert!(
+        !stderr.contains("started: version="),
+        "the record is not also on stderr: {stderr}"
+    );
+    // The operator diagnostic rides stderr, not stdout — so it is not doubled onto the journal.
+    assert!(
+        stderr.contains("afkd: supervising"),
+        "the operator diagnostic is on stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("afkd: supervising"),
+        "the operator diagnostic is not doubled onto stdout/journal: {stdout}"
+    );
 }
 
 #[test]
@@ -595,6 +649,15 @@ fn daemon_log_honors_json_format() {
             .iter()
             .any(|l| l.contains(r#""message":"exited: reason=graceful code=0""#)),
         "the exit is recorded as a JSON record: {log}"
+    );
+
+    // ADR-0065 (amended): the same JSON records are teed to stdout, where a Loki shipper /
+    // the journal reads them — the exit record included, matching the file's json form.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(r#""service":"afkd""#)
+            && stdout.contains(r#""message":"exited: reason=graceful code=0""#),
+        "the json exit record reaches stdout (→ journal): {stdout}"
     );
 }
 
