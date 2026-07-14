@@ -34,7 +34,7 @@ pub(crate) const MAX_INSTANCES: usize = 10;
 /// The default service icon when no `icon STRING` is written — 🧩 (U+1F9E9), a
 /// single codepoint that is inherently emoji (no VS16) and unambiguously 2 cells.
 /// Mirrored as `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one
-/// worth a dependency; the group 📁/📦 glyphs are likewise duplicated as literals).
+/// worth a dependency; the group 📜/📦 glyphs are likewise duplicated as literals).
 pub(crate) const DEFAULT_ICON: &str = "🧩";
 
 /// The inclusive upper bound on an explicit icon's measured display width. A value

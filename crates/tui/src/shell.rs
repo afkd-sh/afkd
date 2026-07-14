@@ -1209,7 +1209,7 @@ fn service_col_width(model: &DashboardModel) -> u16 {
         .map(|row| match row {
             VisibleRow::Group { name, .. } => {
                 // A group cell leads with the collapse chevron (`⊟`/`⊞`, both BMP width-1)
-                // plus its space — `+ 2` — then 📁/📦 (two cells, measured with
+                // plus its space — `+ 2` — then 📜/📦 (two cells, measured with
                 // `unicode-width`, not hardcoded, so a future per-group custom icon has a
                 // safe path), a space, and the name.
                 2 + UnicodeWidthStr::width(group_icon(name)) as u16
@@ -2595,7 +2595,7 @@ mod tests {
 
     #[test]
     fn the_tree_paints_a_group_header_and_indented_members() {
-        // Observed on a real `TestBackend`: a file-derived group header (📁 + name + member
+        // Observed on a real `TestBackend`: a file-derived group header (📜 + name + member
         // count) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
         // (ADR-0066). The whole-buffer scan proves the tree actually renders, not just that
         // the neutral `Row`s carry the right strings.
@@ -2614,17 +2614,17 @@ mod tests {
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
-        // The `📁` occupies two cells; `TestBackend` paints its continuation cell as a space,
+        // The `📜` occupies two cells; `TestBackend` paints its continuation cell as a space,
         // so scan the icon and name separately rather than pinning the exact gap.
         assert!(
-            whole.contains("📁"),
-            "the folder icon is painted: {whole:?}"
+            whole.contains("📜"),
+            "the scroll icon is painted: {whole:?}"
         );
-        // The collapse chevron now leads the Service cell, in front of the folder icon (the
-        // `#` column that used to hold it is gone) — `⊟ 📁`.
+        // The collapse chevron now leads the Service cell, in front of the scroll icon (the
+        // `#` column that used to hold it is gone) — `⊟ 📜`.
         assert!(
-            whole.contains("⊟ 📁"),
-            "the chevron leads the folder icon: {whole:?}"
+            whole.contains("⊟ 📜"),
+            "the chevron leads the scroll icon: {whole:?}"
         );
         assert!(
             whole.contains("web.conf"),
@@ -2781,7 +2781,7 @@ mod tests {
         );
         // The group row still aligns: the icon, name, and a member connector all render.
         assert!(
-            narrow_buf.contains("📁"),
+            narrow_buf.contains("📜"),
             "the group icon still renders at 80: {narrow_buf:?}",
         );
         assert!(

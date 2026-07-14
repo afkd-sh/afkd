@@ -285,7 +285,7 @@ pub fn list_view(
                 let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
-                    // `#` column that used to hold it is gone) — `⊟ 📁 web.conf`.
+                    // `#` column that used to hold it is gone) — `⊟ 📜 web.conf`.
                     service: format!(
                         "{chevron} {} {}",
                         group_icon(name),
@@ -410,7 +410,7 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
 
 /// The default service icon when a card carries none — 🧩 (U+1F9E9). Mirrors the config
 /// layer's `DEFAULT_ICON` in `afkd-config`'s `validate` (no shared low-level crate makes
-/// one worth a dependency; the 📁/📦 group glyphs above are likewise duplicated as
+/// one worth a dependency; the 📜/📦 group glyphs above are likewise duplicated as
 /// literals). An empty `card.icon` funnels through here at the single measure/render
 /// point, so an older daemon's blank wire value (`#[serde(default)]` ⇒ `""`) and a bare
 /// seed both still show an icon.
@@ -427,18 +427,21 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     }
 }
 
-/// The icon for a group header (ADR-0066): 📁 for a **file-derived** group, 📦 for a
-/// **custom** one. The client cannot see the config layer's resolution, so it infers:
-/// the config layer defaults an otherwise-ungrouped service's `group` to the basename of
-/// its defining file, so a name ending in `.conf` is file-derived — this is the sole
-/// reason the `.conf` suffix is kept on the default group name, rather than stripped. The
-/// synthetic `(ungrouped)` bucket (the empty key) reads 📦. Both emoji have
+/// The icon for a group header (ADR-0066): 📜 for a **file-derived** group, 📦 for a
+/// **custom** one. A file-derived group's name is a `.conf` file, and that file *is* a
+/// declaration — a script, not a directory — so 📜 ("the document that declared them")
+/// fits better than 📁 ("a folder of things"). The client cannot see the config layer's
+/// resolution, so it infers: the config layer defaults an otherwise-ungrouped service's
+/// `group` to the basename of its defining file, so a name ending in `.conf` is
+/// file-derived — this is the sole reason the `.conf` suffix is kept on the default group
+/// name, rather than stripped. The synthetic `(ungrouped)` bucket (the empty key) reads
+/// 📦. Both emoji have
 /// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so
 /// `service_col_width` measures the icon with `unicode-width` and gets a stable width.
 /// Shared with the shell so the inference lives in one place.
 pub(crate) fn group_icon(name: &str) -> &'static str {
     if name.ends_with(".conf") {
-        "📁"
+        "📜"
     } else {
         "📦"
     }
@@ -935,7 +938,7 @@ mod tests {
         assert_eq!(v.rows.len(), 5);
 
         // web.conf header + its two members.
-        assert_eq!(v.rows[0].service, "⊟ 📁 web.conf");
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
         assert_eq!(v.rows[0].trigger, "2 services");
         assert!(matches!(
             v.rows[0].kind,
@@ -948,7 +951,7 @@ mod tests {
         assert_eq!(v.rows[2].service, "└─ 🧩 s2");
 
         // workers.conf header + its lone member (singular "service").
-        assert_eq!(v.rows[3].service, "⊟ 📁 workers.conf");
+        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf");
         assert_eq!(v.rows[3].trigger, "1 service");
         assert_eq!(v.rows[4].service, "└─ 🧩 s3");
     }
@@ -958,7 +961,7 @@ mod tests {
         // The bug this whole card fixes: without a service icon the connector's indent is
         // exactly cancelled by the group's icon, so member and group names share a column and
         // the tree reads flat. The service icon pushes the member name past the group name.
-        // Group cell `⊟ 📁 web.conf`: chevron+space (2) + 📁 (2) + space (1) ⇒ name at col 5.
+        // Group cell `⊟ 📜 web.conf`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
         // Member cell `└─ 🧩 s1`: connector `└─ ` (3) + 🧩 (2) + space (1) ⇒ name at col 6.
         use unicode_width::UnicodeWidthStr;
         let m = grouped();
@@ -979,8 +982,8 @@ mod tests {
     }
 
     #[test]
-    fn group_icon_is_folder_for_conf_and_package_otherwise() {
-        // A file-derived group (`.conf` suffix) renders 📁; a custom group renders 📦;
+    fn group_icon_is_scroll_for_conf_and_package_otherwise() {
+        // A file-derived group (`.conf` suffix) renders 📜; a custom group renders 📦;
         // the synthetic empty bucket renders `📦 (ungrouped)`.
         let mut m = grouped();
         m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
@@ -994,7 +997,7 @@ mod tests {
             .collect();
         assert_eq!(
             group_cells,
-            ["⊟ 📁 web.conf", "⊟ 📦 selfdev", "⊟ 📦 (ungrouped)"]
+            ["⊟ 📜 web.conf", "⊟ 📦 selfdev", "⊟ 📦 (ungrouped)"]
         );
     }
 
@@ -1039,7 +1042,7 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
         assert!(v.rows[0].service.starts_with("⊟"), "force-expanded chevron");
-        assert_eq!(v.rows[0].service, "⊟ 📁 web.conf");
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -1157,7 +1160,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
         assert!(v.footer_is_legend);
-        assert!(v.footer.contains("📁 web.conf"), "got {:?}", v.footer);
+        assert!(v.footer.contains("📜 web.conf"), "got {:?}", v.footer);
         assert!(v.footer.contains("2 services"), "got {:?}", v.footer);
         assert!(
             v.footer.contains("[enter/h] collapse"),
