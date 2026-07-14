@@ -41,6 +41,11 @@ use std::time::{Duration, Instant};
 
 use afkd_config::Config;
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
+use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::{
+    NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
+    TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode,
+};
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::{
@@ -48,7 +53,8 @@ use afkd_tui::{
 };
 
 use crate::proto::{
-    self, Command, Event, Frame, Handshake, LogStream, Meta, ServiceState, PROTO_VERSION,
+    self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
+    ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
 };
 use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
 
@@ -517,7 +523,13 @@ fn run_session(
                 Reconnect::Quit => return Session::Detached,
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
-                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop.
+                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop. The
+                    // per-card run tree (ADR-0068) does NOT survive this reseed — it is per-card
+                    // data like the log ring, so it is rebuilt empty and refills forward (the
+                    // ADR's live-only attach). Surviving it would risk an id collision if the
+                    // *daemon* restarted and reset its per-service node ids, so fresh-on-attach
+                    // is both the smaller and the sounder choice (proved by
+                    // `seed_from_snapshot_cards_start_with_an_empty_tree`).
                     *model = seed_from_snapshot(
                         &attached.services,
                         &attached.daemon,
@@ -693,6 +705,8 @@ where
 /// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
 /// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
+/// `Trace` folds into its service's run tree (ADR-0068, the structural sibling of the
+/// log fold; unknown services ignored the same way), a
 /// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash — and a
 /// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
 /// ADR-0060 split): each `added` service becomes a card with its full trigger label +
@@ -717,6 +731,14 @@ fn apply_frame<F>(
                 .entry(log.service.clone())
                 .or_insert_with(|| log_sink_for(&log.service));
             sink.write_line(engine_stream(log.stream), log.line.as_bytes());
+        }
+        // A trace event (ADR-0068) folds into its service's run tree — the structural
+        // sibling of the `Log` fold. The proto→engine conversion is the inverse of the
+        // host's engine→proto map; an unknown service (a card we lack) is ignored by
+        // `apply_trace`, exactly as the log fold ignores one.
+        Frame::Trace(t) => {
+            let (service, event) = trace_to_engine(t);
+            model.apply_trace(&service, event);
         }
         Frame::Meta(Meta::Error { message }) => model.flash(message, Instant::now()),
         Frame::Meta(Meta::Reloaded {
@@ -1107,6 +1129,128 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
     }
 }
 
+/// Convert a wire [`Trace`] frame into the service name it belongs to plus the engine
+/// [`TraceEvent`](afkd_engine::trace::TraceEvent) the client folds — the inverse of
+/// `host::trace_event_to_wire`. `pub` so the `cli` e2e can fold a captured wire frame into a
+/// real [`TraceTree`](afkd_tui::tracetree::TraceTree) "via the model" (the only reading
+/// possible before the renderer card).
+pub fn trace_to_engine(t: Trace) -> (String, EngineTraceEvent) {
+    (t.service, trace_event_to_engine(t.event))
+}
+
+/// The proto→engine `TraceEvent` map. An [`Unknown`](TraceEvent::Unknown) op degrades to a
+/// no-op close of a sentinel id (a fold ignores a `Closed` for an id it never opened, and
+/// the per-service id allocator starts at 1), so a newer daemon's event never faults the
+/// client — the same "ignore what you don't understand" posture the rest of the fold takes.
+fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
+    match event {
+        TraceEvent::Opened { node, at } => EngineTraceEvent::Opened {
+            node: trace_node_to_engine(node),
+            at: stamp_to_engine(at),
+        },
+        TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out,
+            cost,
+            turns,
+            tokens,
+        } => EngineTraceEvent::Closed {
+            id,
+            status: status_to_engine(status),
+            elapsed_ms,
+            out: out.and_then(outsize_to_engine),
+            cost,
+            turns,
+            tokens,
+        },
+        // An unknown op is dropped: a `Closed` for id 0 is a no-op (the fold ignores a close
+        // of an id it never opened — the per-service id allocator starts at 1).
+        TraceEvent::Unknown => EngineTraceEvent::Closed {
+            id: 0,
+            status: EngineNodeStatus::Ok,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        },
+    }
+}
+
+/// Map a wire [`TraceNode`] to the engine's node. An unknown [`NodeKind::Unknown`] (a newer
+/// daemon's kind) degrades to [`Cmd`](EngineNodeKind::Cmd) — a neutral leaf that folds
+/// without faulting, since the tree structure is carried by the ids, not the kind.
+fn trace_node_to_engine(node: TraceNode) -> EngineTraceNode {
+    EngineTraceNode {
+        id: node.id,
+        parent: node.parent,
+        kind: kind_to_engine(node.kind),
+        label: node.label,
+        detail: node.detail,
+    }
+}
+
+/// Map a wire [`NodeKind`] to the engine's. The client-only [`Unknown`](NodeKind::Unknown)
+/// (an unrecognised kind from a newer daemon) degrades to `Cmd`.
+fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
+    match kind {
+        NodeKind::Workflow => EngineNodeKind::Workflow,
+        NodeKind::Agent => EngineNodeKind::Agent,
+        NodeKind::Cmd => EngineNodeKind::Cmd,
+        NodeKind::Tool => EngineNodeKind::Tool,
+        NodeKind::Sandbox => EngineNodeKind::Sandbox,
+        NodeKind::Worktree => EngineNodeKind::Worktree,
+        NodeKind::Guard => EngineNodeKind::Guard,
+        NodeKind::Parallel => EngineNodeKind::Parallel,
+        NodeKind::Repeat => EngineNodeKind::Repeat,
+        NodeKind::Sleep => EngineNodeKind::Sleep,
+        NodeKind::Fs => EngineNodeKind::Fs,
+        NodeKind::Lifecycle => EngineNodeKind::Lifecycle,
+        NodeKind::Unknown => EngineNodeKind::Cmd,
+    }
+}
+
+/// Map a wire [`NodeStatus`] to the engine's terminal status. The engine has no `Unknown`
+/// variant (it is the client's own reconciliation status the fold assigns, never a status
+/// the daemon *sends*), so a wire [`Unknown`](NodeStatus::Unknown) — only reachable from a
+/// newer daemon — degrades to [`Failed`](EngineNodeStatus::Failed) (a terminal close).
+fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
+    match status {
+        NodeStatus::Ok => EngineNodeStatus::Ok,
+        NodeStatus::Failed => EngineNodeStatus::Failed,
+        NodeStatus::Skipped => EngineNodeStatus::Skipped,
+        NodeStatus::Killed => EngineNodeStatus::Killed,
+        NodeStatus::Running => EngineNodeStatus::Running,
+        NodeStatus::Unknown => EngineNodeStatus::Failed,
+    }
+}
+
+/// Map a wire [`OutSize`] to the engine's. An unknown [`Unknown`](OutSize::Unknown) (a newer
+/// daemon's output kind) yields `None` — the node simply shows no output size.
+fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
+    Some(match out {
+        OutSize::Lines { n } => EngineOutSize::Lines(n),
+        OutSize::Bytes { n } => EngineOutSize::Bytes(n),
+        OutSize::Diff { added, removed } => EngineOutSize::Diff { added, removed },
+        OutSize::Unknown => return None,
+    })
+}
+
+/// Map a wire [`TraceStamp`] to the engine's [`StampTime`](afkd_engine::logclock::StampTime).
+fn stamp_to_engine(at: TraceStamp) -> StampTime {
+    StampTime {
+        year: at.year,
+        month: at.month,
+        day: at.day,
+        hour: at.hour,
+        minute: at.minute,
+        second: at.second,
+        millis: at.millis,
+    }
+}
+
 /// Frame `msg` as a JSONL line and write it (`to_line` + `\n` + flush) — the framing
 /// the codec leaves to the I/O layer.
 fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
@@ -1460,6 +1604,127 @@ mod tests {
             &mut sinks,
         );
         assert_eq!(model.flash_message(Instant::now()), None);
+    }
+
+    /// A wire civil stamp for the trace tests.
+    fn trace_stamp() -> TraceStamp {
+        TraceStamp {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    #[test]
+    fn trace_to_engine_maps_the_wire_event() {
+        // The proto→engine map (the inverse of `host::trace_event_to_wire`): the service is
+        // peeled off, the event's fields carry across, and `OutSize`'s struct variant becomes
+        // the engine newtype.
+        let (service, event) = trace_to_engine(Trace {
+            service: "web".into(),
+            event: TraceEvent::Closed {
+                id: 2,
+                status: NodeStatus::Failed,
+                elapsed_ms: 9,
+                out: Some(OutSize::Lines { n: 3 }),
+                cost: Some(0.1),
+                turns: Some(1),
+                tokens: Some(50),
+            },
+        });
+        assert_eq!(service, "web");
+        assert_eq!(
+            event,
+            EngineTraceEvent::Closed {
+                id: 2,
+                status: EngineNodeStatus::Failed,
+                elapsed_ms: 9,
+                out: Some(EngineOutSize::Lines(3)),
+                cost: Some(0.1),
+                turns: Some(1),
+                tokens: Some(50),
+            }
+        );
+        // An unknown op (a newer daemon) degrades to a no-op close of id 0, which the fold
+        // ignores (its ids start at 1) — never a fault.
+        let (_, unknown) = trace_to_engine(Trace {
+            service: "web".into(),
+            event: TraceEvent::Unknown,
+        });
+        assert!(matches!(unknown, EngineTraceEvent::Closed { id: 0, .. }));
+    }
+
+    #[test]
+    fn apply_frame_folds_a_trace_into_the_service_tree() {
+        // A `Frame::Trace` routes into `apply_trace`, growing the named service's run tree;
+        // an unknown service is ignored (no panic, no card), mirroring the log fold.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for =
+            |_: &str| -> Arc<dyn LogSink> { unreachable!("a trace frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let open_root = |service: &str| {
+            Frame::Trace(Trace {
+                service: service.into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "wf".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp(),
+                },
+            })
+        };
+        apply_frame(open_root("web"), &mut model, &sink_for, &mut sinks);
+        let web = model
+            .cards
+            .iter()
+            .find(|c| c.name == "web")
+            .expect("web card");
+        assert_eq!(web.trace.roots(), &[1]);
+        assert_eq!(web.trace.len(), 1);
+        // A trace for a service we were not seeded with is dropped silently.
+        apply_frame(open_root("ghost"), &mut model, &sink_for, &mut sinks);
+        assert_eq!(
+            model.cards.len(),
+            1,
+            "an unknown-service trace mints no card"
+        );
+    }
+
+    #[test]
+    fn seed_from_snapshot_cards_start_with_an_empty_tree() {
+        // The reconnect decision (ADR-0068 live-only attach): the run tree does NOT survive a
+        // reconnect. `run_session` reseeds the model from the fresh snapshot on re-attach, and
+        // `seed_from_snapshot` builds each card with an EMPTY `TraceTree` — so a reconnect
+        // starts the tree fresh and fills forward, like the per-card log ring (never
+        // transplanted). This pins the "does not survive / fills forward" choice.
+        let services = vec![ServiceState {
+            name: "web".into(),
+            state: "busy".into(),
+            trigger_label: "interval 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+        }];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/x.sock".into()),
+            false,
+        );
+        assert!(
+            model.cards[0].trace.is_empty(),
+            "a seeded card starts with an empty run tree (no cross-reconnect transplant)"
+        );
     }
 
     #[test]

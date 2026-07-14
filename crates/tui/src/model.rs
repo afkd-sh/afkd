@@ -13,6 +13,7 @@ use crate::history::FireRing;
 use crate::logring::{LogEntry, LogRing};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
+use crate::tracetree::TraceTree;
 
 /// The **minimum** sparkline window — what a very narrow terminal keeps (ADR-0036). The
 /// per-card ring is now sized to the Activity column (deep enough that a full ring fills
@@ -306,6 +307,11 @@ pub struct CardModel {
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
     pub log: LogRing,
+    /// The service's bounded run tree (ADR-0068): folded from the `trace` frame stream
+    /// the daemon fans over the wire (`DashboardModel::apply_trace`). Empty until the
+    /// first trace event; refills forward on a reconnect (live-only attach). The
+    /// renderer reads it.
+    pub trace: TraceTree,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
@@ -381,6 +387,7 @@ impl CardModel {
             busy_sampled: Duration::ZERO,
             ring: FireRing::new(RING_CAPACITY_FLOOR),
             log: LogRing::default(),
+            trace: TraceTree::default(),
             orphan: false,
             // The timing anchors are stamped to the launch/add instant by
             // `DashboardModel::seed` / the `Added` fold; a bare seed has none yet.
@@ -1664,6 +1671,16 @@ impl DashboardModel {
             if let Some(n) = evicted_rows {
                 self.ui.log_scroll.on_evict(n);
             }
+        }
+    }
+
+    /// Fold one [`TraceEvent`](afkd_engine::trace::TraceEvent) into its service's run
+    /// tree (ADR-0068) — the structural sibling of [`apply_log`](Self::apply_log).
+    /// Unknown service names (a card we were not seeded with) are ignored, exactly as the
+    /// log fold ignores them.
+    pub fn apply_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
+        if let Some(card) = self.card_mut(service) {
+            card.trace.apply(event);
         }
     }
 

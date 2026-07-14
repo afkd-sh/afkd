@@ -135,6 +135,13 @@ pub enum Frame {
     /// service and stream. **1:1** with that third engine seam, not an overload of
     /// `event`.
     Log(Log),
+    /// A [`TraceSink`](afkd_engine::trace::TraceSink) event carried outbound
+    /// (ADR-0068): one run-tree node opening or closing, tagged with its owning
+    /// service. **1:1** with that fifth engine seam, not an overload of `event`. It
+    /// shares the [`Log`](Frame::Log) **lossy** prune class — a full client drops the
+    /// frame, not the connection — because a busy agent opens node bursts and the
+    /// client's fold reconciles the loss (ADR-0068 decision 4).
+    Trace(Trace),
     /// An unrecognised message type — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -460,6 +467,191 @@ pub struct Log {
     /// The captured, `[name]`-prefixed line text (un-sanitized, trailing-newline
     /// trimmed).
     pub line: String,
+}
+
+/// One trace event crossing the wire (ADR-0068 §6): a run-tree node opening or closing,
+/// tagged with the owning `service`. The engine's [`TraceEvent`](afkd_engine::trace::TraceEvent)
+/// is serviceless (a [`TraceHandle`](afkd_engine::trace::TraceHandle) is *bound* to one
+/// service, so the value carries no name), and the client folds a **per-service** tree —
+/// so the wire wrapper carries the service the same way [`Log`] does. The host maps the
+/// engine event into [`event`](Trace::event); the client folds it back
+/// (`top::trace_to_engine`), keeping this module engine-decoupled like the [`LogStream`]
+/// mirror.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trace {
+    /// The service whose run tree this event belongs to.
+    pub service: String,
+    /// The node open/close event itself.
+    pub event: TraceEvent,
+}
+
+/// A proto-local mirror of the engine's
+/// [`TraceEvent`](afkd_engine::trace::TraceEvent), internally tagged on the `op` key: a
+/// node [`Opened`](TraceEvent::Opened) (its identity + open stamp) or
+/// [`Closed`](TraceEvent::Closed) (its outcome + usage). An unknown `op` decodes to
+/// [`Unknown`](TraceEvent::Unknown) so a newer daemon's event never faults an older
+/// client (§3 skew rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TraceEvent {
+    /// A node was opened — its step began.
+    Opened {
+        /// The node's identity and pre-run facts.
+        node: TraceNode,
+        /// The local civil time the node opened.
+        at: TraceStamp,
+    },
+    /// A node was closed — its step ended, with its terminal outcome and usage.
+    Closed {
+        /// The id of the node that closed (matching a prior [`Opened`](TraceEvent::Opened)).
+        id: u64,
+        /// The node's terminal status.
+        status: NodeStatus,
+        /// The engine-measured span the node took, in milliseconds.
+        elapsed_ms: u64,
+        /// The node's output size, omitted from the wire when unmeasured/meaningless.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out: Option<OutSize>,
+        /// The subtree's agent cost in USD, omitted when none was observed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<f64>,
+        /// The subtree's confirmed agent turn count, omitted when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
+        /// The subtree's confirmed agent token total, omitted when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+    },
+    /// An unrecognised `op` — ignored by the receiver (§3 skew rule).
+    #[serde(other)]
+    Unknown,
+}
+
+/// One node in a run tree (ADR-0068): its identity, place in the tree, and the pre-run
+/// facts an [`Opened`](TraceEvent::Opened) carries. A proto-local mirror of the engine's
+/// [`TraceNode`](afkd_engine::trace::TraceNode). `parent` is omitted from the wire for a
+/// run's root; `detail` is `#[serde(default)]` so an older/absent value decodes empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraceNode {
+    /// The node's per-service monotonic id.
+    pub id: u64,
+    /// The id of the enclosing node, or `None`/absent for a run's root node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    /// Which kind of step this node represents.
+    pub kind: NodeKind,
+    /// The node's headline label.
+    pub label: String,
+    /// A secondary detail shown after the label; empty when there is nothing extra.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// The vendor-blind kind of a trace node (ADR-0068), a mirror of the engine's
+/// [`NodeKind`](afkd_engine::trace::NodeKind). A fieldless enum, so it serializes as a
+/// snake_case string; an unknown string decodes to [`Unknown`](NodeKind::Unknown) (§3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    /// A `run_workflow` step.
+    Workflow,
+    /// A `run_agent` step.
+    Agent,
+    /// A `run_cmd` step.
+    Cmd,
+    /// A provider tool call (reserved for the vendor-side projection).
+    Tool,
+    /// An `in_sandbox` scope.
+    Sandbox,
+    /// An `in_worktree` scope.
+    Worktree,
+    /// An `if` guard decision.
+    Guard,
+    /// An `in_parallel` block.
+    Parallel,
+    /// A `times` (repeat) loop.
+    Repeat,
+    /// A `sleep` step.
+    Sleep,
+    /// A filesystem verb.
+    Fs,
+    /// An afkd control verb.
+    Lifecycle,
+    /// An unrecognised kind — ignored by the receiver (§3 skew rule).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A node's terminal status (ADR-0068), a mirror of the engine's
+/// [`NodeStatus`](afkd_engine::trace::NodeStatus). Fieldless, so it serializes as a
+/// snake_case string; an unknown string decodes to [`Unknown`](NodeStatus::Unknown) (§3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    /// The step succeeded.
+    Ok,
+    /// The step faulted.
+    Failed,
+    /// A guard evaluated false, so its body did not run.
+    Skipped,
+    /// afkd killed the step's child.
+    Killed,
+    /// The node is still open (no close observed yet).
+    Running,
+    /// An unrecognised status — ignored by the receiver (§3 skew rule).
+    #[serde(other)]
+    Unknown,
+}
+
+/// The size of a node's output (ADR-0068), a mirror of the engine's
+/// [`OutSize`](afkd_engine::trace::OutSize). Internally tagged on the `out` key so its
+/// data-carrying variants admit an [`Unknown`](OutSize::Unknown) catch-all — the engine's
+/// `Lines(u64)` newtype is re-spelled as a struct variant here precisely so the internal
+/// tag (and thus `#[serde(other)]`) is legal.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "out", rename_all = "snake_case")]
+pub enum OutSize {
+    /// A line count (a `run_cmd`/`Tool` result body; stdout and stderr summed).
+    Lines {
+        /// The line count.
+        n: u64,
+    },
+    /// A byte count.
+    Bytes {
+        /// The byte count.
+        n: u64,
+    },
+    /// An edit's `+added −removed` line delta.
+    Diff {
+        /// Lines added.
+        added: u64,
+        /// Lines removed.
+        removed: u64,
+    },
+    /// An unrecognised output kind — ignored by the receiver (§3 skew rule).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A civil-time stamp for a trace node's open (ADR-0068), a serializable mirror of the
+/// engine's [`StampTime`](afkd_engine::logclock::StampTime) (which is not `Serialize`), so
+/// the client can reconstruct the engine event faithfully on fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceStamp {
+    /// The civil year.
+    pub year: i32,
+    /// The civil month (1–12).
+    pub month: u8,
+    /// The civil day of month (1–31).
+    pub day: u8,
+    /// The hour (0–23).
+    pub hour: u8,
+    /// The minute (0–59).
+    pub minute: u8,
+    /// The second (0–59).
+    pub second: u8,
+    /// The millisecond (0–999).
+    pub millis: u16,
 }
 
 // --- Codec + skew functions ---------------------------------------------------
@@ -1016,5 +1208,295 @@ mod tests {
         assert!(!line.contains('\n'));
         assert!(line.contains(r"line one\nline two"));
         assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+    }
+
+    // --- Trace family (the fifth `type`, ADR-0068) --------------------------------
+
+    /// A fixed civil stamp for the trace tests.
+    fn trace_stamp() -> TraceStamp {
+        TraceStamp {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    #[test]
+    fn trace_frame_round_trips() {
+        // Both events, carrying every optional, round-trip losslessly and stay one line
+        // (the JSONL invariant): an `Opened` with a parented node + detail, and a `Closed`
+        // carrying `out`/`cost`/`turns`/`tokens`.
+        let opened = Frame::Trace(Trace {
+            service: "deploy_stage".into(),
+            event: TraceEvent::Opened {
+                node: TraceNode {
+                    id: 2,
+                    parent: Some(1),
+                    kind: NodeKind::Cmd,
+                    label: "true".into(),
+                    detail: "note".into(),
+                },
+                at: trace_stamp(),
+            },
+        });
+        let closed = Frame::Trace(Trace {
+            service: "deploy_stage".into(),
+            event: TraceEvent::Closed {
+                id: 2,
+                status: NodeStatus::Ok,
+                elapsed_ms: 128,
+                out: Some(OutSize::Lines { n: 5 }),
+                cost: Some(0.05),
+                turns: Some(3),
+                tokens: Some(2048),
+            },
+        });
+        for frame in [opened, closed] {
+            let line = to_line(&frame);
+            assert!(!line.contains('\n'), "line has interior newline: {line}");
+            assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn trace_wire_shape_is_pinned() {
+        // Lock the exact on-wire spelling of an `Opened` and a `Closed`, so the `type`/`op`/
+        // `out` tag keys and every field name cannot drift under the nested internal tagging.
+        let opened = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Opened {
+                node: TraceNode {
+                    id: 2,
+                    parent: Some(1),
+                    kind: NodeKind::Cmd,
+                    label: "true".into(),
+                    detail: "note".into(),
+                },
+                at: trace_stamp(),
+            },
+        }));
+        assert_eq!(
+            opened,
+            r#"{"type":"trace","service":"svc","event":{"op":"opened","node":{"id":2,"parent":1,"kind":"cmd","label":"true","detail":"note"},"at":{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}}}"#
+        );
+        let closed = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Closed {
+                id: 2,
+                status: NodeStatus::Ok,
+                elapsed_ms: 128,
+                out: Some(OutSize::Lines { n: 5 }),
+                cost: Some(0.05),
+                turns: Some(3),
+                tokens: Some(2048),
+            },
+        }));
+        assert_eq!(
+            closed,
+            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128,"out":{"out":"lines","n":5},"cost":0.05,"turns":3,"tokens":2048}}"#
+        );
+    }
+
+    #[test]
+    fn trace_opened_root_omits_parent_and_closed_omits_absent_usage() {
+        // A root node (`parent: None`) drops the `parent` key; a bare `Closed` (all-`None`
+        // usage, no `out`) drops every optional — the skip-if-none forward-compat rule.
+        let root = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Workflow,
+                    label: "wf".into(),
+                    detail: String::new(),
+                },
+                at: trace_stamp(),
+            },
+        }));
+        assert!(!root.contains("parent"), "a root omits parent: {root}");
+        let bare = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Ok,
+                elapsed_ms: 3,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        }));
+        assert_eq!(
+            bare,
+            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":3}}"#
+        );
+    }
+
+    #[test]
+    fn trace_out_size_variants_round_trip() {
+        // Each `OutSize` shape crosses losslessly under its internal `out` tag.
+        for out in [
+            OutSize::Lines { n: 12 },
+            OutSize::Bytes { n: 4096 },
+            OutSize::Diff {
+                added: 7,
+                removed: 2,
+            },
+        ] {
+            let frame = Frame::Trace(Trace {
+                service: "svc".into(),
+                event: TraceEvent::Closed {
+                    id: 1,
+                    status: NodeStatus::Failed,
+                    elapsed_ms: 1,
+                    out: Some(out),
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            });
+            assert_eq!(from_line::<Frame>(&to_line(&frame)).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn trace_unknown_op_decodes_to_unknown() {
+        // A newer daemon's unknown `op` decodes to `TraceEvent::Unknown` (§3 skew rule).
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"trace","service":"svc","event":{"op":"future"}}"#)
+                .unwrap(),
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event: TraceEvent::Unknown,
+            })
+        );
+    }
+
+    #[test]
+    fn trace_unknown_kind_status_and_outsize_decode_to_unknown() {
+        // An unknown `kind` string on an `Opened` node degrades to `NodeKind::Unknown`.
+        let opened = from_line::<Frame>(
+            r#"{"type":"trace","service":"svc","event":{"op":"opened","node":{"id":1,"kind":"future","label":"x"},"at":{"year":2026,"month":7,"day":14,"hour":9,"minute":30,"second":15,"millis":250}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opened,
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: NodeKind::Unknown,
+                        label: "x".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp(),
+                },
+            })
+        );
+        // An unknown `status` string and an unknown `out` tag both degrade to `Unknown`.
+        let closed = from_line::<Frame>(
+            r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"future","elapsed_ms":1,"out":{"out":"future","n":9}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            closed,
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event: TraceEvent::Closed {
+                    id: 1,
+                    status: NodeStatus::Unknown,
+                    elapsed_ms: 1,
+                    out: Some(OutSize::Unknown),
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn trace_unknown_field_is_ignored() {
+        // An extra field a newer peer added on a known trace event still decodes (we never
+        // set `deny_unknown_fields`).
+        let line = r#"{"type":"trace","service":"svc","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":1,"future":true}}"#;
+        assert_eq!(
+            from_line::<Frame>(line).unwrap(),
+            Frame::Trace(Trace {
+                service: "svc".into(),
+                event: TraceEvent::Closed {
+                    id: 1,
+                    status: NodeStatus::Ok,
+                    elapsed_ms: 1,
+                    out: None,
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn trace_line_with_a_newline_stays_one_line() {
+        // A `label`/`detail` carrying an embedded newline is serde-escaped, so the JSONL
+        // one-line-per-message invariant holds and the frame round-trips back.
+        let frame = Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "echo one\ntwo".into(),
+                    detail: "a\nb".into(),
+                },
+                at: trace_stamp(),
+            },
+        });
+        let line = to_line(&frame);
+        assert!(!line.contains('\n'), "line has interior newline: {line}");
+        assert!(line.contains(r"echo one\ntwo"));
+        assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+    }
+
+    #[test]
+    fn proto_version_is_still_one_and_an_older_peer_drops_a_trace_frame() {
+        // AC#3: the trace frame is additive, so `PROTO_VERSION` does not bump — and an older
+        // `top` (a decoder that predates the `Trace` variant) degrades a trace line to its
+        // `Unknown` catch-all and drops it, rather than erroring. Modelled by a test-local
+        // `FrameV0` that mirrors `Frame` *without* `Trace`.
+        assert_eq!(PROTO_VERSION, 1);
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum FrameV0 {
+            Event(Event),
+            Log(Log),
+            #[serde(other)]
+            Unknown,
+        }
+
+        let line = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Workflow,
+                    label: "wf".into(),
+                    detail: String::new(),
+                },
+                at: trace_stamp(),
+            },
+        }));
+        assert_eq!(from_line::<FrameV0>(&line).unwrap(), FrameV0::Unknown);
     }
 }

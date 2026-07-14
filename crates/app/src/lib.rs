@@ -102,7 +102,7 @@ mod keepalive;
 mod host;
 
 mod top;
-pub use top::run_top;
+pub use top::{run_top, trace_to_engine};
 
 pub mod proto;
 
@@ -1687,8 +1687,18 @@ fn build_service(
     let (trace_sink, trace) = match &run_log {
         Some(_) => {
             let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
-            let handle = afkd_engine::trace::TraceHandle::new(
+            // Fan the handle's events through the wire broadcast BEFORE the file sink
+            // (ADR-0068): under a headless daemon the tap wraps `sink` in a
+            // `BroadcastTraceSink` that forwards to the `JsonlTraceSink` first (so
+            // `trace.jsonl` is byte-for-byte unchanged) and then fans each frame to every
+            // attached `afkd top` client; under `validate`/`doctor`/interactive the global
+            // registry is unset and the tap is a pass-through — the wiring is unchanged.
+            let handle_sink = crate::host::tap_trace_broadcast(
+                &service.name,
                 Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            );
+            let handle = afkd_engine::trace::TraceHandle::new(
+                handle_sink,
                 &service.name,
                 Arc::clone(stamp_clock),
             );

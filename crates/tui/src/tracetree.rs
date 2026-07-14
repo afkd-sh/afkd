@@ -1,0 +1,487 @@
+//! A bounded, loss-tolerant per-service **run tree** (ADR-0068) — the structural
+//! sibling of [`LogRing`](crate::logring::LogRing), folded from the `Frame::Trace`
+//! stream the daemon fans over the control wire.
+//!
+//! **Pure**: no `ratatui`, no clock, no I/O — it folds engine
+//! [`TraceEvent`](afkd_engine::trace::TraceEvent)s into a value the renderer (a later
+//! change) reads. The `afkd top` client hangs one of these on each
+//! [`CardModel`](crate::model::CardModel) and routes every inbound trace frame into
+//! [`apply`](TraceTree::apply).
+//!
+//! **It tolerates loss** because trace frames take the lossy prune class (ADR-0068
+//! decision 4): a busy agent bursts nodes and a slow client drops frames, so the fold
+//! must reconcile the four gaps the ADR names, none of which may panic or fault:
+//!
+//! 1. a `Closed` for an id we never opened → **ignore**;
+//! 2. an `Opened` whose `parent` we never saw → **attach it to the root as an orphan**;
+//! 3. closing a node **implicitly closes any still-open descendant** as [`Unknown`](NodeStatus::Unknown);
+//! 4. a node still open when the service next fires (a new root opens) → [`Unknown`](NodeStatus::Unknown).
+//!
+//! **It is bounded** like the log ring, but evicts a **whole completed root at a time**
+//! (oldest first) so a run is never shown half-evicted — never a live run, never a
+//! partial subtree.
+
+use std::collections::BTreeMap;
+
+use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::{
+    NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode as EngineTraceNode,
+};
+
+/// How many nodes a service's run tree retains before it evicts its oldest completed
+/// root. Mirrors [`LOG_RING_CAPACITY`](crate::logring::LOG_RING_CAPACITY): generous
+/// enough for a deep run's tree, bounded so a chatty agent cannot grow memory without
+/// limit. The bound may be transiently exceeded rather than half-evict a live run.
+pub const TRACE_TREE_CAPACITY: usize = 2000;
+
+/// A node's status in the folded tree: the engine's five terminal/transient states plus
+/// the **client-only** [`Unknown`](NodeStatus::Unknown) — the reconciliation status the
+/// fold assigns to a node abandoned by loss (rules 3 & 4), which the daemon never emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeStatus {
+    /// The step succeeded.
+    Ok,
+    /// The step faulted.
+    Failed,
+    /// A guard evaluated false, so its body did not run.
+    Skipped,
+    /// afkd killed the step's child.
+    Killed,
+    /// The node is still open (no close observed yet).
+    Running,
+    /// The node was abandoned by the fold: a still-open descendant of a closed parent
+    /// (rule 3), or a node left open when the service next fired (rule 4). Never a
+    /// status the daemon sends — the engine has no such variant.
+    Unknown,
+}
+
+impl From<EngineNodeStatus> for NodeStatus {
+    /// Map the engine's five emitted statuses 1:1. The client-only
+    /// [`Unknown`](NodeStatus::Unknown) is never reached here — the engine cannot emit
+    /// it — so it has no arm.
+    fn from(status: EngineNodeStatus) -> Self {
+        match status {
+            EngineNodeStatus::Ok => NodeStatus::Ok,
+            EngineNodeStatus::Failed => NodeStatus::Failed,
+            EngineNodeStatus::Skipped => NodeStatus::Skipped,
+            EngineNodeStatus::Killed => NodeStatus::Killed,
+            EngineNodeStatus::Running => NodeStatus::Running,
+        }
+    }
+}
+
+/// One folded node in a run tree: its identity and pre-run facts (from the `Opened`),
+/// its place in the tree (`parent`/`children`, both resolved by the fold), and its
+/// per-close outcome (`status`/`elapsed_ms`/usage, filled on the `Closed`). Public
+/// fields — the renderer (and the e2e) read the shape directly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    /// The node's per-service monotonic id.
+    pub id: u64,
+    /// The enclosing node's id, or `None` for a root — including an **orphan** root the
+    /// fold re-parented because its declared parent was never seen (rule 2).
+    pub parent: Option<u64>,
+    /// Which kind of step this node represents.
+    pub kind: NodeKind,
+    /// The node's headline label (the command line, agent/workflow name, …).
+    pub label: String,
+    /// A secondary detail shown after the label; empty when there is nothing extra.
+    pub detail: String,
+    /// The civil time the node opened.
+    pub at: StampTime,
+    /// The node's children, in the order they opened.
+    pub children: Vec<u64>,
+    /// The node's status — [`Running`](NodeStatus::Running) until a `Closed` or a
+    /// reconciliation (rules 3 & 4) settles it.
+    pub status: NodeStatus,
+    /// The engine-measured span the node took, in milliseconds (0 until closed).
+    pub elapsed_ms: u64,
+    /// The node's output size, or `None` when unmeasured/meaningless/unclosed.
+    pub out: Option<OutSize>,
+    /// The subtree's agent cost in USD, or `None`.
+    pub cost: Option<f64>,
+    /// The subtree's confirmed agent turn count, or `None`.
+    pub turns: Option<u32>,
+    /// The subtree's confirmed agent token total, or `None`.
+    pub tokens: Option<u64>,
+}
+
+/// A service's folded run tree: the node set keyed by id, and the roots in open order
+/// (each run is a root, plus any orphan the fold re-parented). Loss-tolerant and
+/// bounded — see the module docs for the four reconciliation rules and the
+/// whole-root eviction policy.
+#[derive(Debug, Clone, Default)]
+pub struct TraceTree {
+    /// Every retained node, keyed by its per-service id.
+    nodes: BTreeMap<u64, Node>,
+    /// The root ids in the order they opened (oldest first) — the eviction order.
+    roots: Vec<u64>,
+}
+
+impl TraceTree {
+    /// Fold one engine [`TraceEvent`] into the tree, reconciling loss per the four
+    /// rules (module docs). Never panics; an event it cannot place is dropped, not an
+    /// error.
+    pub fn apply(&mut self, event: TraceEvent) {
+        match event {
+            TraceEvent::Opened { node, at } => self.open(node, at),
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms,
+                out,
+                cost,
+                turns,
+                tokens,
+            } => self.close(id, status, elapsed_ms, out, cost, turns, tokens),
+        }
+    }
+
+    /// The root ids, in open order (the eviction order).
+    pub fn roots(&self) -> &[u64] {
+        &self.roots
+    }
+
+    /// Borrow a node by id, or `None` if it is unknown or has been evicted.
+    pub fn get(&self, id: u64) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    /// The number of retained nodes.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether the tree holds no nodes (a fresh or fully-evicted tree).
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Fold an `Opened`: a new fire's root (rule 4) first abandons every node still open
+    /// from a prior fire; then the node is inserted, linked to its parent (or re-parented
+    /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
+    fn open(&mut self, node: EngineTraceNode, at: StampTime) {
+        // Rule 4: a new root means the previous fire is over. Runs are sequential, so any
+        // node still `Running` when a fresh root opens was abandoned mid-flight (its close
+        // was lost) — mark it `Unknown`.
+        if node.parent.is_none() {
+            for existing in self.nodes.values_mut() {
+                if existing.status == NodeStatus::Running {
+                    existing.status = NodeStatus::Unknown;
+                }
+            }
+        }
+
+        // Rule 2: a declared parent we never saw (its `Opened` was dropped) makes this an
+        // orphan — attach it to the root rather than lose the subtree.
+        let parent = match node.parent {
+            Some(p) if self.nodes.contains_key(&p) => Some(p),
+            _ => None,
+        };
+        let id = node.id;
+        match parent {
+            Some(p) => {
+                if let Some(parent_node) = self.nodes.get_mut(&p) {
+                    parent_node.children.push(id);
+                }
+            }
+            None => self.roots.push(id),
+        }
+        self.nodes.insert(
+            id,
+            Node {
+                id,
+                parent,
+                kind: node.kind,
+                label: node.label,
+                detail: node.detail,
+                at,
+                children: Vec::new(),
+                status: NodeStatus::Running,
+                elapsed_ms: 0,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+        self.evict_to_capacity();
+    }
+
+    /// Fold a `Closed`: a close for an id we never opened is ignored (rule 1); otherwise
+    /// every still-open descendant is abandoned as `Unknown` (rule 3, a lost child close)
+    /// and the node itself takes its terminal outcome.
+    #[allow(clippy::too_many_arguments)]
+    fn close(
+        &mut self,
+        id: u64,
+        status: EngineNodeStatus,
+        elapsed_ms: u64,
+        out: Option<OutSize>,
+        cost: Option<f64>,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+    ) {
+        // Rule 1: a close for an id we never opened (its `Opened` was lost, or it is a
+        // sentinel from a skew-degraded frame) is simply dropped.
+        if !self.nodes.contains_key(&id) {
+            return;
+        }
+        // Rule 3: closing a node implicitly closes any descendant still open — its own
+        // `Closed` was lost, so the parent's close abandons it.
+        self.cascade_unknown(id);
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.status = NodeStatus::from(status);
+            node.elapsed_ms = elapsed_ms;
+            node.out = out;
+            node.cost = cost;
+            node.turns = turns;
+            node.tokens = tokens;
+        }
+    }
+
+    /// Rule 3: walk the subtree under `id` (not `id` itself) and mark every node still
+    /// `Running` as `Unknown`. Iterative, so a deep tree never overflows the stack.
+    fn cascade_unknown(&mut self, id: u64) {
+        let mut stack: Vec<u64> = self
+            .nodes
+            .get(&id)
+            .map(|node| node.children.clone())
+            .unwrap_or_default();
+        while let Some(child_id) = stack.pop() {
+            if let Some(child) = self.nodes.get_mut(&child_id) {
+                if child.status == NodeStatus::Running {
+                    child.status = NodeStatus::Unknown;
+                }
+                stack.extend(child.children.iter().copied());
+            }
+        }
+    }
+
+    /// Enforce the node bound (ADR-0068): while over capacity, drop the **oldest
+    /// completed root** and its whole subtree. A run at a time — a live (`Running`) root
+    /// is never evicted and no subtree is half-removed, so the tree may transiently
+    /// exceed the cap rather than show a partial run. Stops if no completed root exists.
+    fn evict_to_capacity(&mut self) {
+        while self.nodes.len() > TRACE_TREE_CAPACITY {
+            let Some(pos) = self.roots.iter().position(|root| {
+                self.nodes
+                    .get(root)
+                    .is_some_and(|node| node.status != NodeStatus::Running)
+            }) else {
+                // No completed root to reclaim — never evict the live run.
+                break;
+            };
+            let root = self.roots.remove(pos);
+            let mut stack = vec![root];
+            while let Some(id) = stack.pop() {
+                if let Some(node) = self.nodes.remove(&id) {
+                    stack.extend(node.children);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fixed civil stamp for the fold tests.
+    fn stamp() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    /// An `Opened` for node `id` under `parent`, a `Cmd` labelled `label`.
+    fn opened(id: u64, parent: Option<u64>, label: &str) -> TraceEvent {
+        TraceEvent::Opened {
+            node: EngineTraceNode {
+                id,
+                parent,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        }
+    }
+
+    /// A `Closed` for node `id`, status `Ok`, no usage.
+    fn closed(id: u64) -> TraceEvent {
+        TraceEvent::Closed {
+            id,
+            status: EngineNodeStatus::Ok,
+            elapsed_ms: 1,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        }
+    }
+
+    #[test]
+    fn folds_a_nested_open_close_run() {
+        // The happy path: a root with two children folds into a 3-node tree, the children
+        // hang under the root in open order, and each node takes its close status.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "a"));
+        tree.apply(opened(3, Some(1), "b"));
+        tree.apply(closed(2));
+        tree.apply(closed(3));
+        tree.apply(closed(1));
+
+        assert_eq!(tree.roots(), &[1]);
+        assert_eq!(tree.len(), 3);
+        let root = tree.get(1).expect("root");
+        assert_eq!(root.children, vec![2, 3]);
+        assert_eq!(root.status, NodeStatus::Ok);
+        assert_eq!(tree.get(2).expect("child a").status, NodeStatus::Ok);
+    }
+
+    #[test]
+    fn an_orphan_opened_attaches_to_the_root() {
+        // Rule 2: an `Opened` whose parent was never seen (its open was lost) becomes an
+        // orphan root, so the subtree is kept rather than dropped.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        // Node 2's declared parent (99) was never opened — it is re-parented to the root.
+        tree.apply(opened(2, Some(99), "orphan"));
+
+        assert_eq!(tree.roots(), &[1, 2]);
+        let orphan = tree.get(2).expect("orphan");
+        assert_eq!(orphan.parent, None, "an unknown parent is re-rooted");
+    }
+
+    #[test]
+    fn a_close_for_an_unknown_id_is_ignored() {
+        // Rule 1: a `Closed` for an id we never opened is dropped — no panic, no phantom
+        // node, the tree is untouched.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(closed(404));
+
+        assert_eq!(tree.len(), 1);
+        assert!(tree.get(404).is_none());
+        assert_eq!(tree.get(1).expect("root").status, NodeStatus::Running);
+    }
+
+    #[test]
+    fn closing_a_parent_cascades_open_descendants_to_unknown() {
+        // Rule 3: a child's `Closed` was lost, so when its parent closes the still-open
+        // descendant (and grandchild) are reconciled to `Unknown`, not left `Running`.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "child"));
+        tree.apply(opened(3, Some(2), "grandchild"));
+        // Close the root without ever closing 2 or 3.
+        tree.apply(closed(1));
+
+        assert_eq!(tree.get(1).expect("root").status, NodeStatus::Ok);
+        assert_eq!(
+            tree.get(2).expect("child").status,
+            NodeStatus::Unknown,
+            "an open child of a closed parent is Unknown"
+        );
+        assert_eq!(
+            tree.get(3).expect("grandchild").status,
+            NodeStatus::Unknown,
+            "the cascade reaches the whole subtree"
+        );
+    }
+
+    #[test]
+    fn a_still_open_node_at_the_next_fire_becomes_unknown() {
+        // Rule 4: a node left open when the service next fires (a new root opens) is
+        // abandoned to `Unknown` — its close was lost with the prior fire.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "fire-one"));
+        tree.apply(opened(2, Some(1), "still-open"));
+        // A fresh fire opens a new root; the prior fire's open nodes are abandoned.
+        tree.apply(opened(3, None, "fire-two"));
+
+        assert_eq!(tree.get(1).expect("root one").status, NodeStatus::Unknown);
+        assert_eq!(tree.get(2).expect("open child").status, NodeStatus::Unknown);
+        assert_eq!(
+            tree.get(3).expect("root two").status,
+            NodeStatus::Running,
+            "the fresh fire's root stays Running"
+        );
+    }
+
+    #[test]
+    fn evicts_whole_completed_roots_oldest_first() {
+        // Pushing many small completed roots past the cap evicts whole roots (oldest
+        // first) — never a partial subtree. Each root here is a 2-node run (root + child).
+        let mut tree = TraceTree::default();
+        let mut id = 1u64;
+        let runs = TRACE_TREE_CAPACITY; // 2 nodes each ⇒ well past the cap
+        for _ in 0..runs {
+            let root = id;
+            let child = id + 1;
+            id += 2;
+            tree.apply(opened(root, None, "run"));
+            tree.apply(opened(child, Some(root), "step"));
+            tree.apply(closed(child));
+            tree.apply(closed(root));
+        }
+
+        assert!(
+            tree.len() <= TRACE_TREE_CAPACITY,
+            "the tree stays within the cap: {}",
+            tree.len()
+        );
+        // Every surviving root's subtree is intact — no child id dangles at a missing node.
+        for &root in tree.roots() {
+            let node = tree.get(root).expect("a surviving root");
+            for &child in &node.children {
+                assert!(
+                    tree.get(child).is_some(),
+                    "a surviving root {root} points at an evicted child {child}"
+                );
+            }
+        }
+        // The oldest run (root id 1) fell off first.
+        assert!(
+            tree.get(1).is_none(),
+            "the oldest completed root was evicted"
+        );
+    }
+
+    #[test]
+    fn a_single_live_run_over_cap_is_never_half_evicted() {
+        // A single open run larger than the cap is not partially
+        // evicted — there is no completed root to reclaim, so the tree exceeds the cap
+        // transiently rather than show a half-removed live run.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        for child in 2..=(TRACE_TREE_CAPACITY as u64 + 100) {
+            tree.apply(opened(child, Some(1), "step"));
+        }
+
+        assert!(
+            tree.len() > TRACE_TREE_CAPACITY,
+            "a live run is kept whole even over the cap"
+        );
+        assert_eq!(tree.roots(), &[1], "the live root survives");
+        // Every child still resolves — nothing was half-evicted.
+        let root = tree.get(1).expect("live root");
+        assert_eq!(root.children.len(), TRACE_TREE_CAPACITY + 99);
+    }
+
+    #[test]
+    fn a_fresh_tree_is_empty() {
+        let tree = TraceTree::default();
+        assert!(tree.is_empty());
+        assert_eq!(tree.len(), 0);
+        assert!(tree.roots().is_empty());
+    }
+}

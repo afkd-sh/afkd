@@ -57,10 +57,16 @@ use std::time::{Duration, Instant};
 use afkd_config::BindSetting;
 use afkd_engine::control::{ControlSender, ServiceControl};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
+use afkd_engine::logclock::StampTime;
 use afkd_engine::report::Reporter;
+use afkd_engine::trace::{
+    NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
+    TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
+};
 
 use crate::proto::{
-    self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, ServiceState, PROTO_VERSION,
+    self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
+    OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
 };
 use crate::DaemonLog;
 
@@ -905,6 +911,167 @@ impl LogSink for BroadcastLogSink {
         for chunk in line.split_inclusive(|&b| b == b'\n') {
             self.broadcast(stream, chunk);
         }
+    }
+}
+
+/// Wrap `inner` in a [`BroadcastTraceSink`] over the installed daemon registry — the same
+/// [`LOG_BROADCAST`] registry the log tap reuses (clients are shared, so no second global
+/// is needed) — or return `inner` unchanged when no daemon has published one (ADR-0068).
+/// The exact analogue of [`tap_log_broadcast`]: minted per service in `build_service` so the
+/// sink captures its `service` name for the wire frame, and the `inner` (the on-disk
+/// `JsonlTraceSink`) is forwarded to **first**, so `trace.jsonl` is byte-for-byte unchanged.
+/// The `None` arm is the hermetic `validate`/`doctor` / interactive path (the global is never
+/// set there), a zero-behaviour-change pass-through.
+pub(crate) fn tap_trace_broadcast(service: &str, inner: Arc<dyn TraceSink>) -> Arc<dyn TraceSink> {
+    match LOG_BROADCAST.get() {
+        Some(shared) => Arc::new(BroadcastTraceSink {
+            service: service.to_string(),
+            inner,
+            shared: Arc::clone(shared),
+        }),
+        None => inner,
+    }
+}
+
+/// The broadcasting [`TraceSink`] (ADR-0068): the fifth-seam sibling of
+/// [`BroadcastLogSink`]. Each [`emit`](TraceSink::emit) forwards to the base `inner` sink
+/// first (the on-disk `JsonlTraceSink`, so `trace.jsonl` is unchanged), then maps the engine
+/// [`TraceEvent`](afkd_engine::trace::TraceEvent) into a [`Frame::Trace`] (tagged with the
+/// captured `service`, since the engine event is serviceless) and `try_send`s it to every
+/// attached client.
+///
+/// It takes the **lossy** prune rule (ADR-0068 decision 4, the log rule, *not* the
+/// reporter's): a full client drops the **frame**, not the connection — a busy agent bursts
+/// many nodes, and the client's fold reconciles the loss, so a slow client's disconnection
+/// would be routine. A backed-up client is still pruned by the next *event* or by EOF.
+/// `try_send` is non-blocking under the lock, so the interpreter's hot path is never
+/// back-pressured (the [`TraceSink`] contract).
+struct BroadcastTraceSink {
+    /// The service whose events this sink tags on the wire (captured at construction).
+    service: String,
+    /// The base sink (the on-disk `JsonlTraceSink`), forwarded to first so the persisted
+    /// `trace.jsonl` is byte-for-byte unchanged.
+    inner: Arc<dyn TraceSink>,
+    /// The shared client + state registry (the same one the reporter and log sink fan over).
+    shared: Shared,
+}
+
+impl TraceSink for BroadcastTraceSink {
+    fn emit(&self, ev: EngineTraceEvent) {
+        // 1. The on-disk surface first, byte-for-byte the pre-existing behaviour — the wire
+        //    fan-out is purely additive.
+        self.inner.emit(ev.clone());
+        // 2. Fan the event out as a `trace` frame, tagged with this sink's service.
+        let line = format!(
+            "{}\n",
+            proto::to_line(&Frame::Trace(Trace {
+                service: self.service.clone(),
+                event: trace_event_to_wire(ev),
+            }))
+        );
+        let inner = lock(&self.shared);
+        for client in &inner.clients {
+            // Best-effort: a full or gone client drops this frame but keeps its slot.
+            let _ = client.tx.try_send(line.clone());
+        }
+    }
+}
+
+/// Map an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its proto wire mirror —
+/// the inverse of `top::trace_to_engine`, kept inline like `BroadcastLogSink`'s stream map.
+/// `Opened` carries the node's identity + civil stamp; `Closed` its outcome + usage.
+fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
+    match ev {
+        EngineTraceEvent::Opened { node, at } => TraceEvent::Opened {
+            node: trace_node_to_wire(node),
+            at: stamp_to_wire(at),
+        },
+        EngineTraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out,
+            cost,
+            turns,
+            tokens,
+        } => TraceEvent::Closed {
+            id,
+            status: status_to_wire(status),
+            elapsed_ms,
+            out: out.map(outsize_to_wire),
+            cost,
+            turns,
+            tokens,
+        },
+    }
+}
+
+/// Map an engine [`TraceNode`](afkd_engine::trace::TraceNode) to its wire mirror.
+fn trace_node_to_wire(node: EngineTraceNode) -> TraceNode {
+    TraceNode {
+        id: node.id,
+        parent: node.parent,
+        kind: kind_to_wire(node.kind),
+        label: node.label,
+        detail: node.detail,
+    }
+}
+
+/// Map an engine [`NodeKind`](afkd_engine::trace::NodeKind) to its wire mirror. The engine
+/// enum has no `Unknown` variant (it only *emits* real kinds); the wire `Unknown` is
+/// decode-only, so it never appears here.
+fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
+    match kind {
+        EngineNodeKind::Workflow => NodeKind::Workflow,
+        EngineNodeKind::Agent => NodeKind::Agent,
+        EngineNodeKind::Cmd => NodeKind::Cmd,
+        EngineNodeKind::Tool => NodeKind::Tool,
+        EngineNodeKind::Sandbox => NodeKind::Sandbox,
+        EngineNodeKind::Worktree => NodeKind::Worktree,
+        EngineNodeKind::Guard => NodeKind::Guard,
+        EngineNodeKind::Parallel => NodeKind::Parallel,
+        EngineNodeKind::Repeat => NodeKind::Repeat,
+        EngineNodeKind::Sleep => NodeKind::Sleep,
+        EngineNodeKind::Fs => NodeKind::Fs,
+        EngineNodeKind::Lifecycle => NodeKind::Lifecycle,
+    }
+}
+
+/// Map an engine [`NodeStatus`](afkd_engine::trace::NodeStatus) to its wire mirror. The
+/// engine never emits the client-only `Unknown` reconciliation status, so it never appears
+/// here.
+fn status_to_wire(status: EngineNodeStatus) -> NodeStatus {
+    match status {
+        EngineNodeStatus::Ok => NodeStatus::Ok,
+        EngineNodeStatus::Failed => NodeStatus::Failed,
+        EngineNodeStatus::Skipped => NodeStatus::Skipped,
+        EngineNodeStatus::Killed => NodeStatus::Killed,
+        EngineNodeStatus::Running => NodeStatus::Running,
+    }
+}
+
+/// Map an engine [`OutSize`](afkd_engine::trace::OutSize) to its wire mirror — the newtype
+/// `Lines`/`Bytes` re-spelled as the wire's struct variants (so the wire enum admits an
+/// `Unknown` catch-all).
+fn outsize_to_wire(out: EngineOutSize) -> OutSize {
+    match out {
+        EngineOutSize::Lines(n) => OutSize::Lines { n },
+        EngineOutSize::Bytes(n) => OutSize::Bytes { n },
+        EngineOutSize::Diff { added, removed } => OutSize::Diff { added, removed },
+    }
+}
+
+/// Map an engine [`StampTime`](afkd_engine::logclock::StampTime) to its serializable wire
+/// mirror.
+fn stamp_to_wire(at: StampTime) -> TraceStamp {
+    TraceStamp {
+        year: at.year,
+        month: at.month,
+        day: at.day,
+        hour: at.hour,
+        minute: at.minute,
+        second: at.second,
+        millis: at.millis,
     }
 }
 
@@ -2481,6 +2648,227 @@ mod tests {
             0,
             "a dropped event prunes the client"
         );
+    }
+
+    // --- Trace broadcast (ADR-0068) ------------------------------------------------
+
+    /// A civil stamp for the trace tests.
+    fn trace_stamp() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    /// The wire mirror of [`trace_stamp`], for asserting a decoded `Frame::Trace`.
+    fn trace_stamp_wire() -> TraceStamp {
+        TraceStamp {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    /// An engine `Opened` event for a `Workflow` root labelled `label` at id `id`.
+    fn trace_opened(id: u64, label: &str) -> EngineTraceEvent {
+        EngineTraceEvent::Opened {
+            node: EngineTraceNode {
+                id,
+                parent: None,
+                kind: EngineNodeKind::Workflow,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: trace_stamp(),
+        }
+    }
+
+    /// A `BroadcastTraceSink` built directly over the host registry, tagging its events with
+    /// `service` — the trace sibling of the log tap, built in-module (not via the
+    /// process-global tap) so the `OnceLock` never leaks into the sibling tests. Its `inner`
+    /// is the zero-cost noop (no on-disk file in these wire-only tests).
+    fn trace_sink(service: &str, host: &SocketHost) -> BroadcastTraceSink {
+        BroadcastTraceSink {
+            service: service.to_string(),
+            inner: Arc::new(afkd_engine::trace::NoopTraceSink),
+            shared: Arc::clone(&host.shared),
+        }
+    }
+
+    #[test]
+    fn trace_event_fans_out_to_every_client() {
+        // A trace event reaches every attached client as a `Frame::Trace` tagged with its
+        // service — the fifth-seam fan-out (ADR-0068 §6).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = trace_sink("web", &host);
+        let mut a = TestClient::connect(&path);
+        let mut b = TestClient::connect(&path);
+        a.attach();
+        b.attach();
+
+        sink.emit(trace_opened(1, "wf"));
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Trace(Trace {
+                    service: "web".into(),
+                    event: TraceEvent::Opened {
+                        node: TraceNode {
+                            id: 1,
+                            parent: None,
+                            kind: NodeKind::Workflow,
+                            label: "wf".into(),
+                            detail: String::new(),
+                        },
+                        at: trace_stamp_wire(),
+                    },
+                })
+            );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_full_client_keeps_its_connection_when_its_trace_frame_drops() {
+        // AC#4, the crux (ADR-0068 decision 4): a trace frame takes the LOG rule, not the
+        // event rule — a client whose queue is full loses the TRACE FRAME but keeps its slot
+        // (the fold reconciles the loss), whereas the SAME full client is PRUNED by an event.
+        // Deterministic, no socket; `_rx` kept alive so the failed `try_send` is `Full`.
+        let (tx, _rx) = sync_channel::<String>(1);
+        tx.try_send("prefill".into()).unwrap(); // the one slot is now full
+        let shared: Shared = Arc::new(Mutex::new(Inner {
+            clients: vec![Client { id: 0, tx }],
+            services: Vec::new(),
+            fire_started_at: HashMap::new(),
+            next_id: 1,
+            quitting: false,
+            daemon_log: None,
+        }));
+
+        // A trace frame to the full client is dropped; the client stays registered.
+        let sink = BroadcastTraceSink {
+            service: "web".into(),
+            inner: Arc::new(afkd_engine::trace::NoopTraceSink),
+            shared: Arc::clone(&shared),
+        };
+        sink.emit(trace_opened(1, "wf"));
+        assert_eq!(
+            lock(&shared).clients.len(),
+            1,
+            "a dropped trace frame keeps the client"
+        );
+
+        // An event to the same full client prunes it (the reporter's retain-on-failure).
+        let reporter = BroadcastReporter {
+            inner: Arc::new(NoopReporter),
+            shared: Arc::clone(&shared),
+        };
+        reporter.service_armed("web");
+        assert_eq!(
+            lock(&shared).clients.len(),
+            0,
+            "a dropped event prunes the client"
+        );
+    }
+
+    #[test]
+    fn a_slow_client_survives_a_trace_burst_but_an_event_burst_drops_it() {
+        const BURST: u64 = 8192; // past the 1024 queue + the socket send buffer
+
+        // Trace burst: the slow client is kept.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = trace_sink("web", &host);
+        let mut slow = TestClient::connect(&path);
+        slow.attach(); // registered, then never reads again
+        wait_until(|| host.client_count() == 1);
+        for id in 1..=BURST {
+            sink.emit(trace_opened(id, "wf"));
+        }
+        assert_eq!(
+            host.client_count(),
+            1,
+            "a trace burst drops frames, never the slow client"
+        );
+
+        // Event burst on the same host: the slow client is pruned.
+        let observer = host.reporter(Arc::new(NoopReporter));
+        for _ in 0..BURST {
+            observer.service_armed("web");
+        }
+        wait_until(|| host.client_count() == 0);
+        drop(host);
+    }
+
+    #[test]
+    fn a_mid_run_attach_sees_no_trace_then_fills_forward() {
+        // AC#7 (live-only attach, ADR-0068): a client attaching mid-run seeds from the
+        // snapshot — which carries NO trace (the daemon keeps no ring) — then fills forward
+        // from the next event. The two-sided proof: `attach()` reads exactly Welcome +
+        // Snapshot (no trace frame precedes), then a single emit is the first (and only)
+        // frame the client reads.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = trace_sink("web", &host);
+        let mut client = TestClient::connect(&path);
+        client.attach(); // reads Welcome + Snapshot; the snapshot carries no trace
+
+        sink.emit(trace_opened(1, "wf"));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Trace(Trace {
+                service: "web".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "wf".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp_wire(),
+                },
+            }),
+            "the first frame after attach is the live event, not a backfill"
+        );
+        drop(host);
+    }
+
+    /// The on-disk `inner` sink is forwarded to first, before the wire fan-out — proving
+    /// `trace.jsonl` is byte-for-byte unchanged even for a service with no attached clients.
+    #[test]
+    fn trace_sink_forwards_to_its_inner_before_the_wire() {
+        use std::sync::Mutex as StdMutex;
+
+        #[derive(Default)]
+        struct RecordingTraceSink(StdMutex<Vec<EngineTraceEvent>>);
+        impl TraceSink for RecordingTraceSink {
+            fn emit(&self, ev: EngineTraceEvent) {
+                self.0.lock().unwrap().push(ev);
+            }
+        }
+
+        let (host, _path, _rx, _dir) = started(&["web"]);
+        let inner = Arc::new(RecordingTraceSink::default());
+        let sink = BroadcastTraceSink {
+            service: "web".into(),
+            inner: Arc::clone(&inner) as Arc<dyn TraceSink>,
+            shared: Arc::clone(&host.shared),
+        };
+        sink.emit(trace_opened(1, "wf"));
+        assert_eq!(
+            inner.0.lock().unwrap().len(),
+            1,
+            "the on-disk sink saw the event regardless of any client"
+        );
+        drop(host);
     }
 
     // --- TCP endpoint + password auth (ADR-0060 §5/§6) ------------------------------

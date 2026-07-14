@@ -1366,3 +1366,133 @@ fn top_info_view_opens_and_renders_the_service_detail() {
 
     detach_and_drain(tui, daemon);
 }
+
+/// **Observed end-to-end** (AC#8, ADR-0068): the whole trace chain — engine emit → the
+/// `lib.rs` mount → `BroadcastTraceSink` → the wire → the client fold — proven over a real
+/// spawned daemon and the real control socket. A service fires a two-step workflow on an
+/// interval; an in-test wire client attaches, folds each `Frame::Trace` into a real
+/// `afkd_tui` [`TraceTree`] via [`afkd_app::trace_to_engine`], and reads until the workflow
+/// root closes.
+///
+/// The assertion is **via the model**, not the screen: there is no renderer yet, and a
+/// separate `afkd top` process's in-memory tree is unreadable, so the test performs the
+/// client's own fold — the only "via the model" reading possible pre-renderer. The shape it
+/// asserts (one `Workflow` root `wf`, `Ok`, with two `Cmd` children `true`, `Ok`,
+/// `Lines(0)` — 3 nodes) is exactly what the interpreter's per-node bracketing produces.
+#[test]
+fn top_folds_a_run_tree_from_the_wire() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    use afkd_app::proto::{from_line, Frame};
+    use afkd_app::trace_to_engine;
+    use afkd_engine::trace::{NodeKind, OutSize};
+    use afkd_tui::tracetree::{NodeStatus, TraceTree};
+
+    let dir = dir_with_config(
+        r#"
+        workflow wf {
+          run_cmd "true"
+          run_cmd "true"
+        }
+        service svc {
+          trigger interval { every 100ms }
+          on_trigger { run_workflow wf }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Attach a raw wire client (Hello → Welcome → Snapshot), the headless-fan idiom.
+    let stream =
+        UnixStream::connect(socket_path(dir.path())).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome (carrying no trace): {snapshot}"
+    );
+
+    // Fold each trace frame into a real per-service tree, reading until the workflow root
+    // closes (its two children have closed and it settled `Ok`).
+    let mut tree = TraceTree::default();
+    let mut folded = false;
+    for _ in 0..2000 {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let Ok(frame) = from_line::<Frame>(line.trim_end()) else {
+            continue;
+        };
+        if let Frame::Trace(t) = frame {
+            let (service, event) = trace_to_engine(t);
+            if service == "svc" {
+                tree.apply(event);
+            }
+        }
+        if let Some(root) = tree.roots().first().and_then(|&id| tree.get(id)) {
+            if root.kind == NodeKind::Workflow
+                && root.status == NodeStatus::Ok
+                && root.children.len() == 2
+            {
+                folded = true;
+                break;
+            }
+        }
+    }
+
+    // Tear the daemon down before asserting, so a failure never leaks a process.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert!(
+        folded,
+        "the workflow run tree never closed on the wire; daemon stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The whole chain, asserted via the model: one Workflow root `wf` (Ok) with two Cmd
+    // children `true` (Ok, `Lines(0)`) — 3 nodes for the run.
+    let root_id = tree.roots()[0];
+    let root = tree.get(root_id).expect("the workflow root");
+    assert_eq!(root.kind, NodeKind::Workflow);
+    assert_eq!(root.label, "wf");
+    assert_eq!(root.status, NodeStatus::Ok);
+    assert_eq!(root.children.len(), 2, "the workflow has two cmd children");
+    for &cid in &root.children {
+        let child = tree.get(cid).expect("a cmd child");
+        assert_eq!(child.kind, NodeKind::Cmd);
+        assert_eq!(child.label, "true");
+        assert_eq!(child.status, NodeStatus::Ok);
+        assert_eq!(
+            child.out,
+            Some(OutSize::Lines(0)),
+            "an awaited `true` reports 0 output lines"
+        );
+    }
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0), unaffected by the observer"
+    );
+}
