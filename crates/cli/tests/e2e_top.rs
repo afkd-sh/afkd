@@ -1072,11 +1072,11 @@ fn top_log_view_opens_and_renders_the_service_log() {
     detach_and_drain(tui, daemon);
 }
 
-/// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`, inside
-/// `STOP_JOIN_GRACE`), so a single SIGTERM leaves the daemon draining with in-flight work for
-/// the whole test window. Once the sentinel proves the fire is in flight, SIGTERM drains the
-/// daemon — **no wire signal existed for this before** — and the first client attaches and
-/// reads `Quitting`. A second SIGTERM forces the wedged fire down so the daemon exits (130).
+/// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`), so a
+/// single SIGTERM leaves the daemon draining with in-flight work for the whole test window.
+/// Once the sentinel proves the fire is in flight, SIGTERM drains the daemon — **no wire signal
+/// existed for this before** — and the first client attaches and reads `Quitting`. A second
+/// SIGTERM forces the wedged fire down so the daemon exits (130).
 #[test]
 fn top_reattach_mid_drain_still_reads_quitting() {
     let dir = dir_with_config(
@@ -1141,6 +1141,111 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         Some(130),
         "a second interrupt forces the drain and the daemon exits 130"
     );
+}
+
+/// End to end: a cooperative stop from
+/// **another service's DSL**, with `wait true`, on a service whose fire blocks — and the stop
+/// waits for the fire, forever, rather than abandoning it. `worker` fires, touches
+/// `worker.firing`, then blocks on a test-created `RELEASE` sentinel (a fire held open with no
+/// wall-clock bound). `stopper` fires, waits for `worker.firing`, touches `stopper.stopping`,
+/// then runs `afkd_stop worker { wait true }` and — only when that returns — touches
+/// `stopper.returned`.
+///
+/// Before this change the supervisor abandoned `worker`'s join after a 300-second grace,
+/// marking it `Stopped` while its thread ran on, logging that it had abandoned the join, and
+/// resolving the waiter `Undelivered` early. Now: while the fire is in flight `worker` keeps
+/// running (a DSL-issued stop emits no `Stopping` badge — that is drain-only — so `afkd top`
+/// reads it `Busy`, and never `Stopped`), `stopper.returned` does **not** exist, and no run
+/// log records an abandoned join; the fire outlives the observation window with no escalation.
+/// Only once
+/// `RELEASE` lets the fire finish does `worker` settle `Stopped` (proving the stop reached the
+/// client) and the waiter return — so `stopper.returned` appears strictly **after** the fire
+/// ended, the happens-after that proves `wait true` rode the real edge rather than an early
+/// abandon.
+#[test]
+fn top_stop_from_another_services_dsl_waits_for_the_fire() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f worker.firing" {
+              run_cmd "touch worker.firing"
+              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
+            }
+          }
+        }
+
+        service stopper {
+          trigger interval { every 150ms }
+          run {
+            if run_cmd "test ! -f stopper.started" {
+              run_cmd "touch stopper.started"
+              run_cmd "until [ -f worker.firing ]; do sleep 0.05; done"
+              run_cmd "touch stopper.stopping"
+              afkd_stop worker { wait true }
+              run_cmd "touch stopper.returned"
+            }
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // The client attaches and folds `worker`'s fire: it renders `Busy`.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Busy")),
+        "worker never rendered Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `stopper` has waited for `worker.firing` and issued `afkd_stop worker { wait true }`.
+    // With `worker`'s fire still blocked on `RELEASE`, the wait must NOT have returned:
+    // `stopper.returned` does not exist, and nothing was abandoned (no join-abandon log).
+    assert!(
+        wait_for(&dir.path().join("stopper.stopping"), BUDGET),
+        "stopper never reached its `afkd_stop worker`"
+    );
+    assert!(
+        !dir.path().join("stopper.returned").exists(),
+        "the waiting stop returned before the fire finished"
+    );
+    // And the client never shows `worker` `Stopped` while its thread is still running — the
+    // exact lie the deleted escalation told at 300s.
+    assert!(
+        !tui.screen().contains("Stopped"),
+        "worker rendered Stopped while its fire was still in flight; screen:\n{}",
+        tui.screen()
+    );
+    for log in run_logs(dir.path(), "worker") {
+        let body = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !body.contains("abandoning join") && !body.contains("timed out"),
+            "the supervisor abandoned a live thread — {log:?}:\n{body}"
+        );
+    }
+
+    // Let the fire finish: `worker` settles `Stopped` (proving the real stop reached the
+    // client), and the `wait true` waiter returns at that moment, so `stopper.returned` now
+    // appears — strictly after the fire ended.
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create RELEASE sentinel");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Stopped")),
+        "worker never settled Stopped after its fire was released; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        wait_for(&dir.path().join("stopper.returned"), BUDGET),
+        "the waiting stop never returned after the fire finished"
+    );
+
+    detach_and_drain(tui, daemon);
 }
 
 /// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_

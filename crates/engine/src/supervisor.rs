@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use afkd_config::Step;
 
@@ -340,19 +339,6 @@ impl RetainedSpec {
 /// park. Modelled as a **state**, not a side `HashSet<String>` of pending restarts,
 /// because [`Service`] exists precisely to keep the one name-keyed table the single
 /// source of truth (the m6 hazard below).
-/// How long the supervisor waits for an off-loaded stop's join to land before it
-/// gives up on the join (leaks the thread), force-settles the card to `Stopped`, and
-/// surfaces the fault — the safety net behind a **cooperative** stop whose service
-/// thread is wedged in an unbounded step and never reaches its stop check. A single
-/// hung `recv()` must not pin a service in `Stopping` forever, nor hang a drain.
-///
-/// Deliberately large: it must sit **above** normal cooperative-stop latency (a service
-/// finishing its current fire, which can be a long agent run) so it only ever fires on a
-/// genuine wedge, and far below the multi-hour pathology it exists to catch. There is no
-/// config-DSL knob; a crate-internal [`Supervisor::with_join_grace`] lets a test inject a
-/// short grace.
-const STOP_JOIN_GRACE: Duration = Duration::from_secs(300);
-
 enum ServiceState {
     /// Armed: driving on `handle`, drained by flipping `stop`.
     Running {
@@ -371,16 +357,12 @@ enum ServiceState {
     /// landing here **joins** the first rather than answering `NoOp` (its question is not
     /// yet answered).
     ///
-    /// `since` is the instant this in-flight stop began — the deadline behind it is
-    /// `since + join_grace`. The deadline travels *in* the state (not a side map) so it is
-    /// self-identifying: a re-armed then re-stopped service carries a fresh `since`, so a
-    /// stale deadline can never escalate a later stop early. A co-waiter join or a
-    /// `Restart → Stop` downgrade **preserves** the original `since` (the thread has been
-    /// draining since then); only a brand-new stop stamps `Instant::now()`.
-    Stopping {
-        acks: Vec<AckSender>,
-        since: Instant,
-    },
+    /// A cooperative stop is **unbounded**: the state persists until the thread's own join
+    /// lands, however long the fire takes (an agent run has no upper bound). The supervisor
+    /// enforces no join deadline — abandoning a live thread and lying `Stopped` is strictly
+    /// worse than waiting (ADR-0026). The only stop bound in the system is `TimeoutStopSec`
+    /// in the systemd unit, and that governs an *external* stop only.
+    Stopping { acks: Vec<AckSender> },
     /// A control `Restart` is in flight: exactly as `Stopping` — the token is flipped and
     /// a joiner owns the join — except that the terminal [`Event::Stopped`] **re-arms**
     /// the service instead of parking it. Like `Stopping` it holds no handle (the joiner
@@ -388,15 +370,9 @@ enum ServiceState {
     /// re-arm (last writer wins, and parking is the safe outcome) and resolves these
     /// `acks` `Superseded`; a drain landing here downgrades it to `Stopping` the same way,
     /// so a shutdown never spawns a fresh service thread. A second `Restart` **joins**
-    /// these `acks` (its terminal state is the same re-arm).
-    ///
-    /// `since` anchors the join deadline exactly as [`Stopping`](ServiceState::Stopping); an
-    /// expired `Restarting` is **parked** (`Stopped`), not re-armed — re-arming onto a
-    /// still-live wedged thread would double-poll, so the operator re-starts explicitly.
-    Restarting {
-        acks: Vec<AckSender>,
-        since: Instant,
-    },
+    /// these `acks` (its terminal state is the same re-arm). Like `Stopping`, it is
+    /// unbounded — the re-arm waits for the in-flight stop's join however long it takes.
+    Restarting { acks: Vec<AckSender> },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
 }
@@ -432,11 +408,6 @@ pub struct Supervisor {
     /// (ADR-0052 §5). Both receivers get their own forwarder thread; headless therefore
     /// parks one extra forwarder, through which every lifecycle step dispatches.
     control: Option<mpsc::Receiver<ControlRequest>>,
-    /// How long an off-loaded stop's join may hang before the supervisor abandons it and
-    /// force-settles the card (see [`STOP_JOIN_GRACE`]). Defaults to that const; a test
-    /// overrides it with [`with_join_grace`](Supervisor::with_join_grace) so it can drive
-    /// the escalation on a short barrier instead of a 5-minute wait.
-    join_grace: Duration,
 }
 
 /// The one event the `run` select loop blocks on: an interrupt (the shutdown
@@ -476,7 +447,6 @@ impl Supervisor {
             services,
             reporter: Arc::new(NoopReporter),
             control: None,
-            join_grace: STOP_JOIN_GRACE,
         }
     }
 
@@ -493,16 +463,6 @@ impl Supervisor {
     /// internal channel (ADR-0052 §5) is unaffected either way.
     pub fn with_control(mut self, control: Option<mpsc::Receiver<ControlRequest>>) -> Self {
         self.control = control;
-        self
-    }
-
-    /// Override the join grace period (default [`STOP_JOIN_GRACE`]) — the window an
-    /// off-loaded stop's join may hang before the supervisor abandons it and force-settles
-    /// the card. Crate-internal, used only by the escalation tests to drive the timeout on
-    /// a short barrier; production always runs the const default.
-    #[cfg(test)]
-    fn with_join_grace(mut self, grace: Duration) -> Self {
-        self.join_grace = grace;
         self
     }
 
@@ -536,11 +496,6 @@ impl Supervisor {
         // forwarder's `recv` errs, and that thread exits.
         let (self_tx, self_rx) = control_channel();
 
-        // The join grace threaded into both phase loops, captured before `self.services` is
-        // moved below. Both receives become deadline-aware behind it, so a wedged stop is
-        // force-settled rather than pinning a card in `Stopping`/hanging the drain forever.
-        let grace = self.join_grace;
-
         // Build the one source-of-truth service table and arm each service on its own
         // thread. The recipe is retained (not consumed) so a stopped service is
         // re-armed (§retain).
@@ -554,7 +509,7 @@ impl Supervisor {
         // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
         // first interrupt arrives. The reporter is threaded through so a recipe-carrying
         // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
-        if run_until_interrupt(&rx, &tx, &mut services, &self.reporter, &self_tx, grace).is_none() {
+        if run_until_interrupt(&rx, &tx, &mut services, &self.reporter, &self_tx).is_none() {
             // Every sender gone without an interrupt (cannot happen while a forwarder
             // holds a sender): treat as a completed drain.
             return Shutdown::Graceful;
@@ -573,7 +528,7 @@ impl Supervisor {
         // Phase 2 — Drain: broadcast the graceful stop and race the join against a second
         // interrupt. Either way it ends the run — `Graceful` when every service settles,
         // `Forced` when a second interrupt escalates to `kill_all`.
-        drain_or_force(&rx, &tx, &mut services, groups, grace)
+        drain_or_force(&rx, &tx, &mut services, groups)
     }
 }
 
@@ -754,13 +709,12 @@ fn run_until_interrupt(
     services: &mut HashMap<String, Service>,
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
-    grace: Duration,
 ) -> Option<()> {
     loop {
-        // Block until the next event OR the earliest in-flight stop's join deadline, so a
-        // service whose join never lands is force-settled rather than pinned in `Stopping`
-        // forever. `None` (nothing stopping) blocks indefinitely, exactly as before.
-        match recv_until(rx, next_stop_deadline(services, grace)) {
+        // Block indefinitely for the next event: a cooperative stop is unbounded, so an
+        // in-flight `Stopping`/`Restarting` service settles exactly when its off-loaded
+        // joiner posts `Event::Stopped`, however long the fire takes (ADR-0026).
+        match rx.recv() {
             Ok(Event::Control(request)) => {
                 dispatch_control(request, services, tx, reporter, control);
             }
@@ -774,14 +728,8 @@ fn run_until_interrupt(
             Ok(Event::Interrupt) => return Some(()),
             // `Drained` only arises during the drain phase; ignore it defensively here.
             Ok(Event::Drained) => {}
-            // An in-flight stop's join is overdue: abandon it (thread leaked), park the
-            // card `Stopped`, and surface the fault. Phase 1 tracks no count, so the return
-            // is ignored; escalation clears the entry, so the next `next_stop_deadline` no
-            // longer selects it and the loop cannot spin.
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                escalate_overdue_stops(services, grace, Instant::now());
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            // Every sender gone without an interrupt: treat as a completed drain.
+            Err(_) => return None,
         }
     }
 }
@@ -821,7 +769,6 @@ fn drain_or_force(
     tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
     groups: &dyn ProcessGroups,
-    grace: Duration,
 ) -> Shutdown {
     // The count of services this drain is still waiting to settle. Each `Running` entry is
     // transitioned to `Stopping` in place and off-loaded to a joiner; each already-`Stopping`
@@ -833,10 +780,7 @@ fn drain_or_force(
         // arm then decides what becomes of the previous state and of the acks it held.
         match std::mem::replace(
             &mut service.state,
-            ServiceState::Stopping {
-                acks: Vec::new(),
-                since: Instant::now(),
-            },
+            ServiceState::Stopping { acks: Vec::new() },
         ) {
             ServiceState::Running { stop, handle } => {
                 // Flip this service's token, then off-load its join to a per-service joiner
@@ -868,8 +812,8 @@ fn drain_or_force(
             // so the loop below settles its card via `finish_stop` and decrements uniformly
             // with the drained `Running` services. Its waiters are restored untouched and
             // settle `Completed` at their own edge — the drain does not cancel a stop.
-            ServiceState::Stopping { acks, since } => {
-                service.state = ServiceState::Stopping { acks, since };
+            ServiceState::Stopping { acks } => {
+                service.state = ServiceState::Stopping { acks };
                 draining += 1;
             }
             // A control-`Restart` is in flight. Count it like a `Stopping` (its
@@ -883,15 +827,11 @@ fn drain_or_force(
             // with "nothing re-arms". The downgrade **cancels** the pending re-arm, so its
             // waiters resolve `Superseded` (ADR-0052 §5a); the placeholder standing in its
             // place starts with none.
-            ServiceState::Restarting { acks, since } => {
+            ServiceState::Restarting { acks } => {
                 resolve_acks(acks, LifecycleOutcome::Superseded);
-                // Downgrade to `Stopping`, **preserving** the original `since`: the thread
-                // has been draining since the restart began, so its join deadline anchors
-                // there, not at the drain's start. The placeholder's `since` is discarded.
-                service.state = ServiceState::Stopping {
-                    acks: Vec::new(),
-                    since,
-                };
+                // Downgrade to `Stopping`: the drain intent wins over the pending restart,
+                // so the terminal `Stopped` parks the service instead of re-arming it.
+                service.state = ServiceState::Stopping { acks: Vec::new() };
                 draining += 1;
             }
             // Already joined via its off-loaded joiner; contributes nothing.
@@ -916,10 +856,10 @@ fn drain_or_force(
     }
 
     loop {
-        // Block until the next event OR the earliest draining service's join deadline: a
-        // wedged join must not hang the drain, so past the grace it is force-settled and the
-        // drain proceeds (a daemon that quits leaking a thread beats one that cannot quit).
-        match recv_until(rx, next_stop_deadline(services, grace)) {
+        // Block indefinitely for the next event: a graceful drain is unbounded, waiting for
+        // each in-flight service's join to land however long its fire takes (ADR-0026). A
+        // second interrupt still escalates promptly — the loop is always back in `rx.recv()`.
+        match rx.recv() {
             // A drained or adopted-`Stopping` service's thread joined: settle THIS card now
             // via `finish_stop` (transition `Stopping → Stopped`, emit `service_paused(true)`
             // — after its thread and cleanup have finished), then finish once every in-flight
@@ -947,19 +887,8 @@ fn drain_or_force(
             // That is what lets a `cleanup` body's `afkd_stop x { wait true }`, issued
             // during the drain, proceed rather than wedge it.
             Ok(Event::Control(_request)) => {}
-            // One or more draining services' joins are overdue: abandon them (threads
-            // leaked), force-settle each `Stopping` card to `Stopped`, and decrement
-            // `draining` by the number escalated. The drain completes `Graceful` if that
-            // drains the last in-flight service — so a wedged poll cannot hold the daemon's
-            // shutdown hostage. The leaked threads die with the process at exit.
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                draining -= escalate_overdue_stops(services, grace, Instant::now());
-                if draining == 0 {
-                    return Shutdown::Graceful;
-                }
-            }
             // Senders gone without a stop/interrupt message: treat as drained.
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Shutdown::Graceful,
+            Err(_) => return Shutdown::Graceful,
         }
     }
 }
@@ -1055,93 +984,6 @@ fn spawn_join_notifier(
     });
 }
 
-/// Receive the next [`Event`], bounded by `deadline` — the deadline-aware receive both
-/// phase loops block on so an off-loaded stop's join deadline can wake the loop.
-///
-/// `Some(deadline)` waits at most until then, returning
-/// [`Timeout`](mpsc::RecvTimeoutError::Timeout) if it elapses (a past deadline yields
-/// `ZERO`, so `recv_timeout` reports `Timeout` at once and the caller escalates without
-/// spinning). `None` (nothing in flight) blocks indefinitely on [`recv`](mpsc::Receiver::recv),
-/// its `RecvError` mapped to [`Disconnected`](mpsc::RecvTimeoutError::Disconnected) so a
-/// caller treats it exactly as today's `Err(_)` (every sender gone → finish).
-fn recv_until(
-    rx: &mpsc::Receiver<Event>,
-    deadline: Option<Instant>,
-) -> Result<Event, mpsc::RecvTimeoutError> {
-    match deadline {
-        Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-        None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-    }
-}
-
-/// The earliest join deadline (`since + grace`) over every in-flight
-/// [`Stopping`](ServiceState::Stopping)/[`Restarting`](ServiceState::Restarting) entry, or
-/// `None` when nothing is stopping — the receive then blocks indefinitely as before. The
-/// deadline lives *in* the state, so a re-armed then re-stopped service carries a fresh
-/// anchor and no stale deadline can escalate a later stop early.
-fn next_stop_deadline(services: &HashMap<String, Service>, grace: Duration) -> Option<Instant> {
-    services
-        .values()
-        .filter_map(|service| match service.state {
-            ServiceState::Stopping { since, .. } | ServiceState::Restarting { since, .. } => {
-                Some(since + grace)
-            }
-            _ => None,
-        })
-        .min()
-}
-
-/// Force-settle every in-flight stop whose join deadline (`since + grace`) has passed at
-/// `now`: the supervisor abandons the join (the wedged thread is **leaked** — Rust cannot
-/// kill it), parks the card `Stopped`, and surfaces the fault so an operator sees an error
-/// rather than a silent, indefinite `Stopping`. Returns how many were escalated, so the
-/// drain can decrement its `draining` counter by exactly that many.
-///
-/// Per escalated service, in order: a `service_error` reporter event (so `afkd top` shows an
-/// error indicator, not a spinner), a `fault_line` to the service's sink (the daemon-log
-/// line naming the service and how long the join waited, ADR-0027), then
-/// `service_paused(true)` so the card settles out of `Stopping`. Any parked `wait`-ack
-/// waiters resolve [`Undelivered`](LifecycleOutcome::Undelivered) — the stop's completion was
-/// never delivered (the join was abandoned) — letting the step proceed rather than hang. A
-/// `Restarting` that expires is **parked**, not re-armed: re-arming onto a still-live wedged
-/// thread would double-poll, so the operator re-starts explicitly.
-///
-/// The leaked thread's stop token is already flipped, so it does no new work — a later real
-/// join (if it ever unwedges) posts `Event::Stopped`, which [`finish_stop`] finds already
-/// `Stopped` and ignores; a re-`Start`/`Restart` re-arms on a fresh thread and token.
-fn escalate_overdue_stops(
-    services: &mut HashMap<String, Service>,
-    grace: Duration,
-    now: Instant,
-) -> usize {
-    let mut escalated = 0;
-    for service in services.values_mut() {
-        // Take an overdue in-flight stop's waiters out, settling the state `Stopped`; a
-        // service not stopping, or not yet past its deadline, is left untouched. The state
-        // borrow ends with the match so the reporting below can read `service.spec`.
-        let (acks, waited) = match &mut service.state {
-            ServiceState::Stopping { acks, since } | ServiceState::Restarting { acks, since }
-                if *since + grace <= now =>
-            {
-                (std::mem::take(acks), now.saturating_duration_since(*since))
-            }
-            _ => continue,
-        };
-        service.state = ServiceState::Stopped;
-
-        let reason = format!(
-            "stop timed out after {}s; abandoning join (thread leaked)",
-            waited.as_secs()
-        );
-        service.spec.report.service_error(&reason);
-        fault_line(service.spec.sink.as_ref(), &service.spec.name, &reason);
-        service.spec.report.service_paused(true);
-        resolve_acks(acks, LifecycleOutcome::Undelivered);
-        escalated += 1;
-    }
-    escalated
-}
-
 /// Dispatch one [`ControlRequest`] against the service table (ADR-0026), the
 /// **control-dispatch** concern kept separate from lifecycle and shutdown.
 ///
@@ -1220,10 +1062,7 @@ fn dispatch_control(
             // a state with nothing to stop is restored unchanged (the ack no-op).
             match std::mem::replace(
                 &mut service.state,
-                ServiceState::Stopping {
-                    acks: Vec::new(),
-                    since: Instant::now(),
-                },
+                ServiceState::Stopping { acks: Vec::new() },
             ) {
                 ServiceState::Running { stop, handle } => {
                     // Flip ONLY this service's token: the in-flight fire drains, the
@@ -1237,18 +1076,15 @@ fn dispatch_control(
                     // cleanup) has finished. The waiter parks until that same edge.
                     stop.stop();
                     spawn_join_notifier(format!("supervisor-stop-{name}"), handle, name, tx);
-                    // A brand-new stop: stamp `since` now — its join deadline runs from here.
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
-                        since: Instant::now(),
                     };
                 }
                 // A stop is already in flight and this one asks the same question ("is it
                 // stopped?"), unanswered so far: join its waiters and settle together.
-                // Preserve the original `since` — the thread has been draining since then.
-                ServiceState::Stopping { mut acks, since } => {
+                ServiceState::Stopping { mut acks } => {
                     acks.extend(ack);
-                    service.state = ServiceState::Stopping { acks, since };
+                    service.state = ServiceState::Stopping { acks };
                 }
                 // A `Restart` is in flight: its token is already flipped and its joiner
                 // already owns the join. Leaving the `Stopping` placeholder standing (i.e.
@@ -1256,12 +1092,10 @@ fn dispatch_control(
                 // `Event::Stopped` now finds a `Stopping` service and parks it. Last
                 // writer wins, and stopped is the safe outcome; the restart's waiters are
                 // `Superseded`, and this stop's waiter parks on the surviving `Stopping`.
-                // Preserve the restart's original `since` — the thread has drained since it.
-                ServiceState::Restarting { acks, since } => {
+                ServiceState::Restarting { acks } => {
                     resolve_acks(acks, LifecycleOutcome::Superseded);
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
-                        since,
                     };
                 }
                 // Already Stopped: restore the state and ack `NoOp` (no live stop to join),
@@ -1285,26 +1119,21 @@ fn dispatch_control(
             // placeholder — the only difference is what the `Stopped` edge then does.
             match std::mem::replace(
                 &mut service.state,
-                ServiceState::Restarting {
-                    acks: Vec::new(),
-                    since: Instant::now(),
-                },
+                ServiceState::Restarting { acks: Vec::new() },
             ) {
                 ServiceState::Running { stop, handle } => {
                     // Drain exactly as `Stop` does; `finish_stop` re-arms on the edge.
                     stop.stop();
                     spawn_join_notifier(format!("supervisor-restart-{name}"), handle, name, tx);
-                    // A brand-new restart: stamp `since` now — its join deadline runs here.
                     service.state = ServiceState::Restarting {
                         acks: ack.into_iter().collect(),
-                        since: Instant::now(),
                     };
                 }
                 // A restart is already in flight, and its terminal state is the very
-                // re-arm this one asks for: join its waiters. Preserve the original `since`.
-                ServiceState::Restarting { mut acks, since } => {
+                // re-arm this one asks for: join its waiters.
+                ServiceState::Restarting { mut acks } => {
                     acks.extend(ack);
-                    service.state = ServiceState::Restarting { acks, since };
+                    service.state = ServiceState::Restarting { acks };
                 }
                 // Nothing to drain — its thread is already joined — so restart *is* start
                 // (ADR-0052 §8). `rearm` overwrites the `Restarting` placeholder.
@@ -5968,37 +5797,21 @@ mod tests {
     }
 
     #[test]
-    fn control_stop_on_wedged_poll_escalates_out_of_stopping() {
-        // A cooperative `Stop` off-loads the join; if the service thread is wedged in an
-        // unbounded poll (`Tick::Park` ignores the flipped stop) that join never lands. With
-        // a short join grace the supervisor abandons the join (leaks the thread), parks the
-        // card `Stopped`, and surfaces the fault: prove `paused:svc:true` arrives despite
-        // the wedge (the core proof — without the fix this never settles and the test times
-        // out), a `service_error:svc:*` fires for `afkd top`, and the sink captured the
-        // daemon-log fault line.
-        let park = ParkSwitch::new();
-        let sink = Arc::new(RecordingSink::new());
-        let svc = SupervisedService {
-            name: "svc".to_string(),
-            autostart: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
-            // The poll ignores the stop token — the wedged step a bounded join must backstop.
-            clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(&park))),
-            runner: Arc::new(RecordingRunner::new()),
-            init: Vec::new(),
-            cleanup: Vec::new(),
-            lifecycle_base: base(),
-            host_requirements: Vec::new(),
-            sink: Arc::clone(&sink) as Arc<dyn LogSink>,
-            trace: SupervisedService::noop_trace(),
-        };
+    fn a_waiting_stop_blocks_until_the_gated_fire_finishes() {
+        // Acceptance #2 + #3: a cooperative `Stop` on a service whose fire is in flight
+        // settles to `Stopped` ONLY when that fire finishes — however long it takes — and its
+        // `wait true` waiter resolves the real stop (`Completed`), never `Undelivered`.
+        // Without the old escalation this settles exactly once, on the fire's edge.
+        let stop = StopToken::new();
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![gated_service("svc", runner), probe_service()])
             .with_reporter(reporter)
-            .with_control(Some(inbox))
-            .with_join_grace(Duration::from_millis(50));
+            .with_control(Some(inbox));
 
         let signals = Arc::new(GatedSignals::new());
         let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
@@ -6008,37 +5821,56 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        // Arm, then stop the wedged service. Its token flips but the parked poll ignores it,
-        // so the join never lands — the grace must settle it.
-        wait_for(&events, "armed:svc");
-        sender.send(ServiceControl::Stop("svc".into()));
+        // Wait until the fire is actually in flight, then stop it with a `wait true` waiter.
+        wait_flag(&entered);
+        let stopping = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+        // FIFO barrier: observing `probe` settle proves the `Stop` above has already been
+        // dispatched (its token flipped, its join off-loaded) — so `svc` is now `Stopping`.
+        barrier(&sender, &events);
 
+        // It blocks: while the gated fire is in flight the stop has not settled. A short
+        // bounded wait on a co-waiter times out rather than resolving, and no early
+        // `paused:svc:true` — nor any `service_error:svc` (the escalation is gone) — leaked.
+        let co_waiter = pending(&sender, ServiceControl::Stop("svc".into()), &stop);
+        assert_eq!(
+            co_waiter.wait(&BoundedClock, &stop, Some(Duration::from_millis(50))),
+            LifecycleOutcome::TimedOut,
+            "a cooperative stop stays pending while its fire is still in flight",
+        );
+        {
+            let seen = events.lock().unwrap();
+            assert!(
+                !seen.iter().any(|e| e == "paused:svc:true"),
+                "the stop must not settle before the fire finishes, saw {seen:?}",
+            );
+            assert!(
+                !seen.iter().any(|e| e.starts_with("service_error:svc")),
+                "no escalation/timeout error may surface, saw {seen:?}",
+            );
+        }
+
+        // Release the fire: its join lands, the stop settles, and the waiter resolves the
+        // real stop — `Completed`, never `Undelivered`.
+        set_flag(&gate);
+        assert_eq!(
+            settle(stopping, &stop),
+            LifecycleOutcome::Completed,
+            "the `wait true` waiter rides the real `Stopped` edge",
+        );
         wait_for(&events, "paused:svc:true");
+        {
+            let seen = events.lock().unwrap();
+            assert_eq!(
+                seen.iter().filter(|e| *e == "paused:svc:true").count(),
+                1,
+                "the stop settles exactly once, got {seen:?}",
+            );
+            assert!(
+                !seen.iter().any(|e| e.starts_with("service_error:svc")),
+                "no timeout error ever surfaced, got {seen:?}",
+            );
+        }
 
-        // Operator visibility (Decision 2): the `afkd top` error event and the daemon-log line.
-        // Escalation emits both before the `paused` above (same thread, in order), so they are
-        // present now — no race.
-        assert!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.starts_with("service_error:svc:")),
-            "a wedged stop must surface a service_error, saw {:?}",
-            *events.lock().unwrap(),
-        );
-        let logged = sink.lines();
-        assert!(
-            logged
-                .iter()
-                .any(|l| l.contains("[svc]") && l.contains("timed out") && l.contains("leaked")),
-            "the fault line must name the service and the abandoned join, saw {logged:?}",
-        );
-
-        // Teardown: release the parked worker (and its leaked joiner), then end the run. The
-        // late join posts `Event::Stopped(svc)`, which `finish_stop` finds already `Stopped`
-        // and ignores — no double-settle.
-        park.cancel();
         signals.release();
         let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Graceful);
@@ -6046,32 +5878,17 @@ mod tests {
     }
 
     #[test]
-    fn drain_completes_despite_wedged_poll() {
-        // Decision 3: a wedged poll must not hold a drain hostage. A single graceful `q`
-        // drains a service whose join never lands; past the join grace the drain abandons the
-        // join, settles the card, and completes `Graceful` — NOT a second-interrupt `Forced`
-        // — leaving the thread to die with the process. Without the fix the drain blocks on
-        // the never-landing join and this times out.
-        let park = ParkSwitch::new();
-        let svc = SupervisedService {
-            name: "svc".to_string(),
-            autostart: true,
-            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
-            clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(&park))),
-            runner: Arc::new(RecordingRunner::new()),
-            init: Vec::new(),
-            cleanup: Vec::new(),
-            lifecycle_base: base(),
-            host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
-        };
-        let reporter = Arc::new(RecordingReporter::new());
-        let events = reporter.events();
-        // Headless drain (no `with_control`), exactly as the binary builds a `run`.
-        let supervisor = Supervisor::new(vec![svc])
-            .with_reporter(reporter)
-            .with_join_grace(Duration::from_millis(50));
+    fn a_graceful_drain_waits_for_the_gated_fire() {
+        // Acceptance #4: a graceful drain (`afkd_quit`) waits for an in-flight fire however
+        // long it takes — it must not complete early by abandoning the join. A single
+        // interrupt enters the drain; while the gated fire is held open the run has not
+        // returned; releasing the gate lets the join land and the drain finishes `Graceful`,
+        // never a forced kill. The exact inverse of the deleted wedged-drain escalation.
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        // Headless drain (no control channel), exactly as the binary builds a `run`.
+        let supervisor = Supervisor::new(vec![gated_service("svc", runner)]);
 
         let signals = Arc::new(GatedSignals::new());
         let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
@@ -6086,32 +5903,39 @@ mod tests {
             let _ = done_tx.send(outcome);
         });
 
-        wait_for(&events, "armed:svc");
-        // A SINGLE interrupt: the graceful drain. The wedged poll ignores the broadcast stop.
+        wait_flag(&entered);
+        // A single interrupt: the graceful drain. The gated fire ignores the broadcast stop.
         signals.release();
 
-        // The drain completes gracefully once the grace expires — the wedged join is
-        // abandoned, not waited on forever, and no second interrupt was needed.
+        // The drain does NOT complete while the fire is in flight — it is waiting for the
+        // join to land, not abandoning it.
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "a graceful drain waits for the in-flight fire — it must not finish early",
+        );
+
+        // Release the fire: its join lands, the drain settles the card and finishes
+        // `Graceful` — never a forced kill.
+        set_flag(&gate);
         let outcome = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("a wedged poll must not hang the drain past the join grace");
+            .expect("the drain completes once the fire finishes");
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(
             !groups.killed(),
-            "the drain proceeded and left the thread — not a forced kill",
+            "the drain waited for the fire — no forced kill"
         );
 
-        // Teardown: release the parked worker so its thread (and leaked joiner) exit.
-        park.cancel();
         run.join().unwrap();
     }
 
     #[test]
-    fn stop_grace_does_not_disturb_a_cooperative_stop() {
-        // Regression lock: the deadline path is inert for a healthy cooperative stop. With the
-        // DEFAULT (5-minute) grace a normal `Stop` settles via the ordinary `finish_stop` path
-        // exactly once — no escalation `service_error`, no timeout fault line, one
-        // `paused:svc:true`. Guards against the escalation leaking onto the normal path.
+    fn a_cooperative_stop_settles_exactly_once() {
+        // A healthy cooperative `Stop` settles via the ordinary `finish_stop` path exactly
+        // once — no escalation `service_error`, no timeout fault line, one `paused:svc:true`.
+        // With the join deadline removed there is no spurious-timeout path left that could
+        // ever perturb a normal stop.
         let sink = Arc::new(RecordingSink::new());
         let svc = SupervisedService {
             name: "svc".to_string(),
@@ -6130,7 +5954,6 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        // Default grace (no `with_join_grace`): the deadline path must stay inert.
         let supervisor = Supervisor::new(vec![svc])
             .with_reporter(reporter)
             .with_control(Some(inbox));

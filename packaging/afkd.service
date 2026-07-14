@@ -30,13 +30,14 @@ Restart=always
 # failing start room for a human to notice.
 RestartSec=10
 
-# Bounds only an explicit stop (`systemctl stop`/`restart`, host shutdown): systemd
-# SIGTERMs afkd, which then drains its in-flight agents. When this expires systemd
-# SIGKILLs whatever is still draining — losing the run, skipping its `cleanup`, and
-# stranding a claimed card/issue with no reaper to release it. `infinity` lets systemd
-# wait for the drain, as afkd intends. (This does not bound `afkd_quit`, a self-exit
-# systemd does not time-limit.)
-TimeoutStopSec=infinity
+# Bounds an **explicit external stop only** (`systemctl stop`/`restart`, host shutdown):
+# systemd SIGTERMs afkd, waits up to this long for the drain, then SIGKILLs the whole
+# process — honest, because a killed process mutates no more work dirs. An operator who
+# typed `stop` has already decided; waiting forever on a wedged service is wrong. afkd's
+# own cooperative stops (`afkd_stop`, `afkd_quit`) are **unbounded** and are NOT governed
+# by this value — systemd does not time-limit a self-exit, so a self-update drain finishes
+# its fire however long it takes. This is the only stop timeout in the entire system.
+TimeoutStopSec=300
 
 NoNewPrivileges=true
 ProtectSystem=strict
