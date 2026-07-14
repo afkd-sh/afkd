@@ -28,10 +28,10 @@ use crate::sparkline::DEFAULT_SPARK_STYLE;
 pub enum Column {
     /// The 1-based row index (the `#` cell).
     Index,
-    /// The service's [`Badge`] glyph + state word.
-    State,
     /// The service name (plus its reconcile sigil), content-sized.
     Service,
+    /// The service's [`Badge`] glyph + state word.
+    State,
     /// The trigger·cadence label.
     Trigger,
     /// The bare total of fires.
@@ -49,8 +49,8 @@ pub enum Column {
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
 pub(crate) const COLUMN_ORDER: [Column; 8] = [
     Column::Index,
-    Column::State,
     Column::Service,
+    Column::State,
     Column::Trigger,
     Column::Runs,
     Column::Errors,
@@ -1169,7 +1169,7 @@ mod tests {
         // the old `history` column (it now samples in-flight activity on a cadence).
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["#", "State", "Service", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
+            ["#", "Service", "State", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
         );
     }
 

@@ -3966,13 +3966,13 @@ mod tests {
         assert!(
             visible_columns(NARROW_MAX_WIDTH).eq([
                 Column::Index,
-                Column::State,
                 Column::Service,
+                Column::State,
                 Column::Trigger,
                 Column::Activity,
                 Column::Elapsed,
             ]),
-            "at the boundary the list is `# State Service Trigger Activity Elapsed`"
+            "at the boundary the list is `# Service State Trigger Activity Elapsed`"
         );
         assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
         assert_eq!(column_count(NARROW_MAX_WIDTH), 6);
@@ -3982,7 +3982,7 @@ mod tests {
         // can spell `Runs` or `Errors` and pass the check by accident.
         let m = one_service_model();
         let narrow = header_row(&m, NARROW_MAX_WIDTH);
-        for label in ["#", "State", "Service", "Trigger", "Activity", "Elapsed"] {
+        for label in ["#", "Service", "State", "Trigger", "Activity", "Elapsed"] {
             assert!(
                 narrow.contains(label),
                 "{label:?} renders at 86: {narrow:?}"
@@ -4097,7 +4097,7 @@ mod tests {
         use ratatui::backend::TestBackend;
 
         // Locate the cell where `service`'s name begins (a NON-state cell — the `state`
-        // badge column sits to its left), so reading its fg proves the row tint reaches
+        // badge column sits to its right), so reading its fg proves the row tint reaches
         // cells beyond `state`. The name is ASCII, so its byte offset equals its column.
         fn name_cell(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> (u16, u16) {
             (0..h)

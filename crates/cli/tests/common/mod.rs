@@ -153,7 +153,7 @@ fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
 }
 
 /// The terminal geometry the frame-capturing harness pins by default
-/// ([`spawn_captured`]): wide enough that the list's `State`/`Service`/`Trigger` columns
+/// ([`spawn_captured`]): wide enough that the list's `Service`/`State`/`Trigger` columns
 /// render in full, so content assertions are never defeated by truncation. The
 /// `vt100::Parser` is sized to the same grid. A test that needs a different terminal
 /// width (e.g. the narrow-column layout) reaches for [`spawn_captured_sized`].
