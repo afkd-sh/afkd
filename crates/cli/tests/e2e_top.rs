@@ -528,6 +528,92 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
 }
 
+/// A daemon runs one autostart `interval { every 1h }` service `svc` under `group alpha`;
+/// the client attaches and renders `svc` beneath the `alpha` header. The on-disk config is
+/// rewritten to `group omega`, and `Ctrl-R` is sent: the reconcile carries `svc`'s fresh
+/// metadata across the split (`changed`), so the client's row moves under the `omega`
+/// header. A **second** client attaching *after* the reload also sees `omega` — proving the
+/// daemon's late-attach snapshot table was fixed, not just the live broadcast.
+#[test]
+fn top_ctrl_r_regroups_a_running_service() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          group "alpha"
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // `svc` settles Idle beneath its `alpha` group header.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha")
+            && s.contains("svc")
+            && s.contains("Idle")),
+        "the client never rendered `svc` Idle under the `alpha` group; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Rewrite the config to move `svc` into `group omega`, then reload. The regroup makes
+    // `svc` stale (group is semantic identity), so the reconcile ships its fresh metadata.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service svc {
+          group "omega"
+          trigger interval { every 1h }
+          on_trigger { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config to regroup svc");
+
+    tui.send(b"\x12");
+    // The changed service's metadata crosses the reload: the row moves under the new `omega`
+    // header and `alpha` is gone (previously the row stayed frozen under `alpha` forever).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("omega")
+            && s.contains("svc")
+            && !s.contains("alpha")),
+        "Ctrl-R never moved `svc` to its new `omega` group; last screen:\n{}",
+        tui.screen()
+    );
+
+    // A second client attaching AFTER the reload snapshots the merged metadata: it too shows
+    // `svc` under `omega`, never the stale `alpha` — the daemon's late-attach table was fixed.
+    let late = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        late.wait_until(BUDGET, |s| s.contains("omega")
+            && s.contains("svc")
+            && !s.contains("alpha")),
+        "a late-attaching client snapshotted the stale `alpha` group; last screen:\n{}",
+        late.screen()
+    );
+
+    for client in [tui, late] {
+        client.send(b"q");
+        assert_eq!(
+            client.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "the client detaches with exit 0"
+        );
+    }
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly after the wire reload"
+    );
+}
+
 /// A daemon runs service `a`; the client attaches; the on-disk config is rewritten to a
 /// garbage tree and `Ctrl-R` is sent. The daemon rejects the build, keeps the last-good
 /// config running, and broadcasts the fault — which lands in the client footer as `reload

@@ -531,6 +531,25 @@ fn headless_reload(
                 .filter_map(|name| new.services.iter().find(|s| &s.name == name))
                 .map(|svc| service_state(&new, svc, &added_registry))
                 .collect();
+            // Surviving services whose **wire metadata** drifted: build each one's fresh
+            // `ServiceState` via the SAME path, keyed on the four wire fields differing
+            // (not on the reconcile's `stale`/`changed` verdict), so a regroup or a
+            // cadence change updates the client's card while an autostart-only flip — which
+            // moves `state` but no wire field — does not spuriously push. `cor.config` is
+            // still the OLD config here (moved into the config-of-record below), so its
+            // sandbox registry gives the old `confined`.
+            let old_registry = sandbox_registry(&cor.config.sandboxes);
+            let changed: Vec<ServiceState> = new
+                .services
+                .iter()
+                .filter(|svc| !result.added.contains(&svc.name))
+                .filter_map(|svc| {
+                    let new_ss = service_state(&new, svc, &added_registry);
+                    let old = cor.config.services.iter().find(|s| s.name == svc.name)?;
+                    let old_ss = service_state(&cor.config, old, &old_registry);
+                    (wire_meta(&old_ss) != wire_meta(&new_ss)).then_some(new_ss)
+                })
+                .collect();
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
 
@@ -551,7 +570,7 @@ fn headless_reload(
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
             if let Some(host) = host {
-                host.broadcast_reload_result(msg, added, orphaned, adopted);
+                host.broadcast_reload_result(msg, added, changed, orphaned, adopted);
             }
         }
     }
@@ -579,6 +598,21 @@ fn service_state(
         busy_ms: 0,
         group: svc.group.clone(),
     }
+}
+
+/// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
+/// derived from config and not from the live run: the trigger label/detail, the sandbox
+/// flag, and the dashboard group. The reload's changed-set keys on these differing (not
+/// on `state`, which an autostart flip moves, nor `busy_ms`, which is per-fire), so a
+/// cosmetic-only drift still pushes and a state-only flip does not. Borrows to avoid a
+/// clone in the diff hot path.
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str) {
+    (
+        &ss.trigger_label,
+        &ss.trigger_detail,
+        ss.confined,
+        &ss.group,
+    )
 }
 
 /// The `afkd top` attach seed's compact trigger label (ADR-0060 §3): the trigger

@@ -472,19 +472,24 @@ impl SocketHost {
 
     /// Broadcast an **applied** reload's outcome plus its per-service reconcile
     /// verdicts (ADR-0028 across the ADR-0060 split): a [`Meta::Reloaded`] carrying
-    /// the `added` services with their full seed metadata, the `orphaned` names (the
-    /// client lights `!`), and the `adopted` names (the client clears `!`). Unlike the
-    /// message-only [`broadcast_reload`](Self::broadcast_reload), an added service also
-    /// **upserts** into the seed registry under the one lock, so a *late-attaching*
-    /// client's `Snapshot` carries the real trigger label/detail + sandbox flag rather
-    /// than the blank husk `BroadcastReporter::emit` would otherwise append for a name
-    /// the boot seed never saw. `orphaned`/`adopted` touch no snapshot state (orphan is
-    /// a client-model flag with no `ServiceState` field). Best-effort fan-out, pruning a
-    /// full or gone client on a failed `try_send`.
+    /// the `added` services with their full seed metadata, the `changed` services
+    /// whose wire metadata drifted, the `orphaned` names (the client lights `!`), and
+    /// the `adopted` names (the client clears `!`). Unlike the message-only
+    /// [`broadcast_reload`](Self::broadcast_reload), an added service also **upserts**
+    /// into the seed registry under the one lock, so a *late-attaching* client's
+    /// `Snapshot` carries the real trigger label/detail + sandbox flag rather than the
+    /// blank husk `BroadcastReporter::emit` would otherwise append for a name the boot
+    /// seed never saw. A changed service **metadata-merges** onto its existing entry —
+    /// only the metadata fields, never the live `state`/`busy_ms` — so a late attach
+    /// reads the new group without a client's in-flight fire being clobbered.
+    /// `orphaned`/`adopted` touch no snapshot state (orphan is a client-model flag with
+    /// no `ServiceState` field). Best-effort fan-out, pruning a full or gone client on a
+    /// failed `try_send`.
     pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
         added: Vec<ServiceState>,
+        changed: Vec<ServiceState>,
         orphaned: Vec<String>,
         adopted: Vec<String>,
     ) {
@@ -493,6 +498,7 @@ impl SocketHost {
             proto::to_line(&Frame::Meta(Meta::Reloaded {
                 message,
                 added: added.clone(),
+                changed: changed.clone(),
                 orphaned,
                 adopted,
             }))
@@ -504,6 +510,21 @@ impl SocketHost {
         for svc in added {
             match inner.services.iter_mut().find(|s| s.name == svc.name) {
                 Some(entry) => *entry = svc,
+                None => inner.services.push(svc),
+            }
+        }
+        // Merge each changed service's fresh **metadata** onto its snapshot entry so a
+        // late attach reads the new group/trigger/sandbox rather than the boot seed —
+        // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight fire)
+        // untouched. A name the seed never saw is pushed whole as a fallback.
+        for svc in changed {
+            match inner.services.iter_mut().find(|s| s.name == svc.name) {
+                Some(entry) => {
+                    entry.trigger_label = svc.trigger_label;
+                    entry.trigger_detail = svc.trigger_detail;
+                    entry.confined = svc.confined;
+                    entry.group = svc.group;
+                }
                 None => inner.services.push(svc),
             }
         }
@@ -1582,6 +1603,7 @@ mod tests {
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
             vec![added.clone()],
+            Vec::new(),
             vec!["gone".into()],
             vec!["back".into()],
         );
@@ -1590,6 +1612,7 @@ mod tests {
             Frame::Meta(Meta::Reloaded {
                 message: "config reloaded (2 change(s) applied)".into(),
                 added: vec![added.clone()],
+                changed: Vec::new(),
                 orphaned: vec!["gone".into()],
                 adopted: vec!["back".into()],
             })
@@ -1645,6 +1668,7 @@ mod tests {
             vec![full.clone()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         let inner = lock(&host.shared);
         let workers: Vec<&ServiceState> = inner
@@ -1654,6 +1678,74 @@ mod tests {
             .collect();
         assert_eq!(workers.len(), 1, "the husk is overwritten, not duplicated");
         assert_eq!(workers[0], &full, "the full metadata replaces the husk");
+        drop(inner);
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_metadata_merges_a_changed_service_and_preserves_live_state() {
+        // A `changed` service metadata-merges onto its existing snapshot entry: the new
+        // group/trigger/sandbox land while the entry's live `state`/`busy_ms` — a client's
+        // in-flight fire — are preserved (the reason the merge is field-scoped, not a whole
+        // `*entry = svc`). The broadcast frame carries the changed service too.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut a = TestClient::connect(&path);
+        a.attach();
+
+        // Pre-seed `web` mid-fire under its boot group, as the live event stream would.
+        {
+            let mut inner = lock(&host.shared);
+            let web = inner
+                .services
+                .iter_mut()
+                .find(|s| s.name == "web")
+                .expect("web is in the seed registry");
+            web.state = "busy".into();
+            web.busy_ms = 5_000;
+            web.group = "old".into();
+        }
+
+        let changed = ServiceState {
+            name: "web".into(),
+            // A changed `ServiceState` still carries a `state`, but the merge must ignore it.
+            state: "starting".into(),
+            trigger_label: "interval 2h".into(),
+            trigger_detail: "interval · every 2h".into(),
+            confined: true,
+            busy_ms: 0,
+            group: "new".into(),
+        };
+        host.broadcast_reload_result(
+            "config reloaded (1 change(s) applied)".to_string(),
+            Vec::new(),
+            vec![changed.clone()],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            a.read::<Frame>(),
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded (1 change(s) applied)".into(),
+                added: Vec::new(),
+                changed: vec![changed],
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+            }),
+            "the broadcast frame carries the changed service's fresh metadata"
+        );
+
+        let inner = lock(&host.shared);
+        let web = inner
+            .services
+            .iter()
+            .find(|s| s.name == "web")
+            .expect("web survives the merge");
+        assert_eq!(web.group, "new", "the new group merged in");
+        assert_eq!(web.trigger_label, "interval 2h", "the new label merged in");
+        assert_eq!(web.trigger_detail, "interval · every 2h");
+        assert!(web.confined, "the new sandbox flag merged in");
+        assert_eq!(web.state, "busy", "the live coarse state is preserved");
+        assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
         drop(inner);
         drop(host);
     }

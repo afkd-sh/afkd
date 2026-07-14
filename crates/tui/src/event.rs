@@ -183,6 +183,22 @@ pub enum ServiceEvent {
         /// Whether the new service applies an `in_sandbox` scope (the indicator).
         confined: bool,
     },
+    /// A surviving service whose wire metadata drifted across a reload (the reconcile
+    /// "changed" case): overwrite the existing card's trigger label/detail, sandbox
+    /// flag, and group **in place**, leaving its badge/ring/timing untouched — so a
+    /// regroup or cadence change updates the row without disturbing its live state.
+    Changed {
+        /// The changed service's name; a no-op when no card carries it.
+        service: String,
+        /// The fresh trigger·cadence label (the compact list cell).
+        trigger_label: String,
+        /// The fresh expanded info-view trigger string (ADR-0034).
+        trigger_detail: String,
+        /// Whether the service now applies an `in_sandbox` scope (the indicator).
+        confined: bool,
+        /// The fresh dashboard group (ADR-0066) — moves the card to its new bucket.
+        group: String,
+    },
     /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
     /// card orphan; its running badge is left untouched.
     Orphaned {

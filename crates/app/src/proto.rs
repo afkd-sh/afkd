@@ -324,11 +324,13 @@ pub enum Meta {
     /// the client renders the reconcile outcome (ADR-0028 across the ADR-0060
     /// split): each `added` service crosses with the *same* seed fields the
     /// attach [`Snapshot`](Meta::Snapshot) carries (real trigger label/detail +
-    /// sandbox flag, never a blank husk), each `orphaned` name lights the `!`
-    /// orphan sigil, and each `adopted` name clears it. All three are
-    /// `#[serde(default, skip_serializing_if)]`, so a no-change/failed reload (and
-    /// an older daemon) omits them and an older client ignores them — additive,
-    /// no [`PROTO_VERSION`] bump.
+    /// sandbox flag, never a blank husk), each `changed` service carries the fresh
+    /// metadata of a surviving service whose wire fields drifted (so a regroup or
+    /// cadence change updates its card, never freezing the boot-time seed), each
+    /// `orphaned` name lights the `!` orphan sigil, and each `adopted` name clears
+    /// it. All four are `#[serde(default, skip_serializing_if)]`, so a
+    /// no-change/failed reload (and an older daemon) omits them and an older client
+    /// ignores them — additive, no [`PROTO_VERSION`] bump.
     Reloaded {
         /// The reload-outcome text to flash.
         message: String,
@@ -337,6 +339,13 @@ pub enum Meta {
         /// attach snapshot uses. Empty for a no-change/failed reload.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         added: Vec<ServiceState>,
+        /// The surviving services whose **wire metadata** (trigger label/detail,
+        /// sandbox flag, group) drifted across the reload, each carrying its fresh
+        /// [`ServiceState`] — the same struct `added` uses. The consumers apply
+        /// only the metadata fields (never `state`/`busy_ms`), so a changed
+        /// service's live per-card state is preserved. Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<ServiceState>,
         /// The removed-but-still-running services (the reconcile "orphaned"
         /// delta): each lights the client's `!` orphan sigil. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -362,6 +371,7 @@ impl Meta {
         Meta::Reloaded {
             message,
             added: Vec::new(),
+            changed: Vec::new(),
             orphaned: Vec::new(),
             adopted: Vec::new(),
         }
@@ -721,7 +731,8 @@ mod tests {
         );
         assert_eq!(from_line::<Frame>(&bare_line).unwrap(), bare);
         // An applied reload carries its per-service verdicts: an added service with
-        // its full seed metadata, plus orphaned/adopted names.
+        // its full seed metadata, a changed service with its fresh metadata, plus
+        // orphaned/adopted names.
         let rich = Frame::Meta(Meta::Reloaded {
             message: "config reloaded (3 change(s) applied)".into(),
             added: vec![ServiceState {
@@ -733,10 +744,40 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
             }],
+            changed: vec![ServiceState {
+                name: "api".into(),
+                state: "armed".into(),
+                trigger_label: "interval 2h".into(),
+                trigger_detail: "interval · every 2h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "new".into(),
+            }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
         });
         assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
+    }
+
+    #[test]
+    fn a_reload_without_changed_omits_the_key_and_decodes_on_an_older_client() {
+        // `changed` is `#[serde(default, skip_serializing_if)]`: a reload that carries
+        // no changed services never spells the key (so an older client that predates it
+        // sees a shape it already understood), and a wire line missing the key still
+        // decodes to an empty `changed` (the additive forward-compat rule, both directions).
+        let no_changed = Frame::Meta(Meta::Reloaded {
+            message: "config reloaded (1 change(s) applied)".into(),
+            added: Vec::new(),
+            changed: Vec::new(),
+            orphaned: vec!["worker".into()],
+            adopted: Vec::new(),
+        });
+        let line = to_line(&no_changed);
+        assert!(
+            !line.contains("changed"),
+            "an empty `changed` must not be serialized; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), no_changed);
     }
 
     #[test]

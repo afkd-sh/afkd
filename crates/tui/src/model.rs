@@ -1988,6 +1988,25 @@ impl DashboardModel {
                 card.enter(Badge::Stopped, at);
                 self.cards.push(card);
             }
+            ServiceEvent::Changed {
+                service,
+                trigger_label,
+                trigger_detail,
+                confined,
+                group,
+            } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Overwrite only the config-derived metadata; a regroup moves the card
+                    // to its new bucket on the next render. The badge, ring, timing, and
+                    // in-flight marker are the *live* state and stay untouched. An absent
+                    // service is a no-op (mirrors `Orphaned`), so a `changed` for a card
+                    // this client never seeded folds to nothing.
+                    card.trigger_label = trigger_label;
+                    card.trigger_detail = trigger_detail;
+                    card.confined = confined;
+                    card.group = group;
+                }
+            }
             ServiceEvent::Orphaned { service } => {
                 if let Some(card) = self.card_mut(&service) {
                     // Flag only — the running badge is untouched (an orphan keeps running).
@@ -2647,6 +2666,66 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(card(&m, "late").ring.capacity(), high_water);
+    }
+
+    #[test]
+    fn changed_overwrites_metadata_in_place_and_leaves_live_state_alone() {
+        // A reconcile `Changed` overwrites only the config-derived metadata (trigger
+        // label/detail, sandbox flag, group) of an existing card, moving it to its new
+        // group — while its live badge, in-flight marker, and ring are untouched. This is
+        // the client half of the reload-metadata fix (the daemon half is host.rs's merge).
+        let mut m = model();
+        let t = m.started;
+        // Drive `svc` mid-fire so it carries live state a metadata update must not disturb.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Busy);
+        let in_flight = card(&m, "svc").in_flight_since;
+
+        m.apply(
+            ServiceEvent::Changed {
+                service: "svc".into(),
+                trigger_label: "interval 2h".into(),
+                trigger_detail: "interval · every 2h".into(),
+                confined: true,
+                group: "new".into(),
+            },
+            t + Duration::from_secs(1),
+        );
+
+        let c = card(&m, "svc");
+        assert_eq!(c.group, "new", "the card moved to its new group");
+        assert_eq!(c.trigger_label, "interval 2h", "the fresh label landed");
+        assert_eq!(c.trigger_detail, "interval · every 2h");
+        assert!(c.confined, "the fresh sandbox flag landed");
+        assert_eq!(c.badge, Badge::Busy, "the live badge is untouched");
+        assert_eq!(
+            c.in_flight_since, in_flight,
+            "the in-flight marker is untouched"
+        );
+    }
+
+    #[test]
+    fn changed_for_an_unknown_service_is_a_noop() {
+        // A `Changed` for a service this client never seeded folds to nothing (mirrors the
+        // `Orphaned`/`Adopted` absent-card guard) — no panic, no phantom card.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Changed {
+                service: "ghost".into(),
+                trigger_label: "interval 2h".into(),
+                trigger_detail: "interval · every 2h".into(),
+                confined: true,
+                group: "new".into(),
+            },
+            m.started,
+        );
+        assert_eq!(m.cards.len(), 1, "no phantom card was created");
+        assert!(m.cards.iter().all(|c| c.name != "ghost"));
     }
 
     #[test]
