@@ -69,13 +69,6 @@ use crate::sync::StopToken;
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
-/// - [`AbortShutdown`](ServiceControl::AbortShutdown) — a **global**, name-less signal:
-///   cancel an in-flight graceful drain and return the supervisor to Phase 1 (running)
-///   instead of exiting. Rides this same control channel, so no new inbox is invented; it
-///   is the only control the drain loop does **not** ignore. A no-op outside a drain
-///   (Phase 1 dispatches it to nothing). Headless it is unreachable because no front-end
-///   channel is attached and no step writes the seeded [`ControlHandle`], so the
-///   byte-for-byte headless `run` path is preserved.
 ///
 /// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
 /// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A
@@ -109,10 +102,6 @@ pub enum ServiceControl {
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
-    /// Cancel an in-flight graceful drain and resume Phase 1 (running) — the `a` abort
-    /// (return to the dashboard, don't exit). Global (names no service). A no-op unless a
-    /// drain is in flight.
-    AbortShutdown,
 }
 
 impl std::fmt::Debug for ServiceControl {
@@ -131,7 +120,6 @@ impl std::fmt::Debug for ServiceControl {
             }
             ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
-            ServiceControl::AbortShutdown => f.write_str("AbortShutdown"),
         }
     }
 }
@@ -489,10 +477,6 @@ mod tests {
             replace,
             r#"Start { name: "web", recipe: Some("<recipe>") }"#
         );
-
-        // The global, name-less abort renders as the bare variant (no service, no recipe).
-        let abort = format!("{:?}", ServiceControl::AbortShutdown);
-        assert_eq!(abort, "AbortShutdown");
     }
 
     #[test]
@@ -524,7 +508,7 @@ mod tests {
     #[test]
     fn a_plain_send_carries_no_ack() {
         // `ControlSender::send` keeps its fire-and-forget signature: the front-end's
-        // `t`/`r`/reload/abort paths never mint a completion handle.
+        // `t`/`r`/reload paths never mint a completion handle.
         let (sender, rx) = control_channel();
         sender.send(ServiceControl::Stop("svc".into()));
         assert!(rx.recv().unwrap().ack.is_none());

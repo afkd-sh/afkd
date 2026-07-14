@@ -51,11 +51,13 @@
 //!   half is `-i`-only; the clean-exit tail is the `detach_and_drain` assertion every `top_…`
 //!   test already carries.
 //! - `interactive_quit_drain_counts_and_styles_a_stopping_service` — asserts the **drain
-//!   frame** (`draining N in-flight`, the force-confirm modal, forced exit 130). The client
-//!   `q` detaches; `ForceConfirmed`/`AbortQuit` are client no-ops, so there is no drain path.
+//!   frame** (`draining N in-flight`, forced exit 130). The client `q` detaches, so there is
+//!   no drain path. The force-confirm modal and the `a` abort escape hatch have been
+//!   **removed** end to end (there is no TUI force/abort surface and no wire verb for it).
 //! - `interactive_abort_key_returns_to_dashboard_without_restarting`,
-//!   `interactive_abort_keeps_a_drained_service_stopping_never_busy` — both drive the `a`
-//!   **abort-a-drain** path, which has no client counterpart (`AbortQuit` is a no-op).
+//!   `interactive_abort_keeps_a_drained_service_stopping_never_busy` — both drove the `a`
+//!   **abort-a-drain** path, which has been **removed**: a drain is no longer cancellable
+//!   from any TUI surface.
 //! - `interactive_restart_key_is_a_no_op_on_a_stopping_service` — the client's `top_command`
 //!   gate resolves `RestartSelected` on a `Stopping` card to `None` (`can_stop()` excludes
 //!   `Stopping`), so `r`-on-`Stopping` never reaches the wire. The daemon-side restart-gate

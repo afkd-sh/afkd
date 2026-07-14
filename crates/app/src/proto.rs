@@ -281,8 +281,6 @@ pub enum Command {
         /// The service to fire.
         service: String,
     },
-    /// Cancel a pending graceful shutdown. Global — no service field.
-    AbortShutdown,
     /// Ask the daemon to re-read **its own** config and reconcile — the wire
     /// counterpart of a SIGHUP / the dashboard's `Ctrl-R` (§2). Global — no service
     /// field. **Not** a `ServiceControl`: it is not recipe-bearing and carries no
@@ -639,21 +637,12 @@ mod tests {
             Command::Fire {
                 service: "a".into(),
             },
-            Command::AbortShutdown,
             Command::Reload,
         ] {
             let frame = Frame::Command(cmd.clone());
             let back: Frame = from_line(&to_line(&frame)).unwrap();
             assert_eq!(frame, back);
         }
-    }
-
-    #[test]
-    fn abort_shutdown_carries_no_service() {
-        // The one global verb serializes with no `service` key.
-        let line = to_line(&Frame::Command(Command::AbortShutdown));
-        assert_eq!(line, r#"{"type":"command","command":"abort_shutdown"}"#);
-        assert!(!line.contains("service"));
     }
 
     #[test]

@@ -1147,7 +1147,6 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Stop { service } => format!("stop {service}"),
         Command::Restart { service } => format!("restart {service}"),
         Command::Fire { service } => format!("fire {service}"),
-        Command::AbortShutdown => "abort-shutdown".to_string(),
         Command::Reload => "reload".to_string(),
         Command::Unknown => return None,
     })
@@ -1165,7 +1164,6 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Stop { service } => Some(ServiceControl::Stop(service)),
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
-        Command::AbortShutdown => Some(ServiceControl::AbortShutdown),
         // Reload is intercepted by the mux before this maps (it is not a
         // `ServiceControl`, §2); the arm keeps the match total.
         Command::Reload => None,
@@ -1866,8 +1864,6 @@ mod tests {
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
 
-        client.send(&Frame::Command(Command::AbortShutdown));
-        assert!(matches!(recv(&rx), ServiceControl::AbortShutdown));
         drop(host);
     }
 

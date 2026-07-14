@@ -55,21 +55,8 @@ pub enum Control {
     /// The user asked to **gracefully** quit (`q` or Ctrl-C): the app raises the
     /// **first** interrupt onto the existing shutdown machine and the model enters
     /// quitting mode (ADR-0026). The dashboard keeps rendering the drain until the
-    /// supervisor finishes. A second `q`/`Ctrl-C` while quitting raises the
-    /// force-confirm modal (the app calls `request_force`), not the kill itself.
+    /// supervisor finishes.
     Quit,
-    /// The force-confirm modal's `y`: the user confirmed the forced kill. The app raises
-    /// the **second** interrupt onto the same shutdown machine → the `kill_all` path
-    /// (ADR-0026). Only reachable while the modal is up (which is only while quitting).
-    ForceConfirmed,
-    /// The force-confirm modal's `n`/`Esc`: the user declined the forced kill. The app
-    /// dismisses the modal back to plain draining (`cancel_force`); nothing is raised.
-    ForceCancelled,
-    /// `a` while the graceful drain is in flight (not while the force-confirm modal is up):
-    /// abort the quit (ADR-0026). The app sends `ServiceControl::AbortShutdown` to cancel
-    /// the supervisor's drain and calls `abort_quitting` to return the model to Running —
-    /// the app stays alive on the live dashboard. Emitted **only** while quitting.
-    AbortQuit,
     /// `s`: start the **selected** service (the app resolves the name + sends the
     /// engine `ServiceControl::Start`). Neutral — no engine type reaches the shell.
     StartSelected,
@@ -560,41 +547,25 @@ impl Shell {
     }
 
     /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
-    /// flags all come from the model (`is_confirming_force`/`is_help_open`/
-    /// `is_filter_typing`/`is_log_view`/`is_info_view`) — the single source of truth for
-    /// which surface owns the keys; the shell holds no parallel flag. The capturing
-    /// overlays (`is_confirm`, `is_help`) take precedence over the base views. `/` begins
-    /// filter typing; while typing, characters feed the filter and Enter confirms / Esc
-    /// cancels. With no key (or a not-yet-wired one) it returns [`Control::Continue`].
-    ///
-    /// `is_quitting` routes the `a` abort (ADR-0026) while the graceful drain owns the
-    /// surface. The surface flags are passed positionally (like `translate_key`), so this
-    /// carries one bool per surface — over clippy's arg cap, but the flat shape matches the
-    /// pure translator it delegates to.
-    #[allow(clippy::too_many_arguments)]
+    /// flags all come from the model (`is_help_open`/`is_filter_typing`/`is_log_view`/
+    /// `is_info_view`) — the single source of truth for which surface owns the keys; the
+    /// shell holds no parallel flag. The capturing help overlay (`is_help`) takes
+    /// precedence over the base views. `/` begins filter typing; while typing, characters
+    /// feed the filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired
+    /// one) it returns [`Control::Continue`].
     pub fn poll_control(
         &mut self,
         timeout: Duration,
-        is_confirm: bool,
         is_help: bool,
         is_typing: bool,
         is_log: bool,
         is_info: bool,
-        is_quitting: bool,
     ) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
         match event::read()? {
-            Event::Key(key) => Ok(translate_key(
-                is_confirm,
-                is_help,
-                is_typing,
-                is_log,
-                is_info,
-                is_quitting,
-                key,
-            )),
+            Event::Key(key) => Ok(translate_key(is_help, is_typing, is_log, is_info, key)),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
             _ => Ok(Control::Continue),
         }
@@ -771,14 +742,6 @@ fn styled_list_footer(footer: &str, is_legend: bool, color: bool) -> Line<'stati
         spans.push(Span::styled(affordance.to_string(), dim));
     }
     Line::from(spans)
-}
-
-/// The force-quit modal's key legend (ADR-0026). Obeys the same convention as the
-/// footers and the help overlay (the modal shares the centered-popup render class):
-/// each key wrapped in `[…]` (whitened at render by [`legend_spans`]), a tight `/` join
-/// (`[n/esc]`), and hints separated by two spaces.
-fn force_quit_legend() -> &'static str {
-    "[y] kill now  [n/esc] keep draining"
 }
 
 /// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
@@ -982,20 +945,18 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
-/// Draw the active **capturing overlay** on top of the base frame, if any (ADR-0026
-/// force-confirm, `?` help). Called **last** inside each of the three draw closures
-/// (list/log/info) — and both list-fallback frames — so the overlay layers over the base
-/// render in *every* mode (a second `terminal.draw` cannot layer over the first, and the
-/// help flag does not change `ViewMode`, so a single shared helper invoked from all three
-/// closures is what makes `?` work in the log/info views, not only the list).
+/// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
+/// overlay). Called **last** inside each of the three draw closures (list/log/info) — and
+/// both list-fallback frames — so the overlay layers over the base render in *every* mode
+/// (a second `terminal.draw` cannot layer over the first, and the help flag does not
+/// change `ViewMode`, so a single shared helper invoked from all three closures is what
+/// makes `?` work in the log/info views, not only the list).
 ///
-/// The force-confirm modal outranks help (it can only be requested while quitting, where
-/// the base mode is always `List`, but the check is uniform). Each overlay is `Clear` +
-/// a bordered `Block` + a `Paragraph`, centered on the frame.
+/// Each overlay is `Clear` + a bordered `Block` + a `Paragraph`, centered on the frame.
 fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool) {
-    // The disconnected overlay outranks force/help: while detached those two cannot be
-    // toggled (keys are swallowed), but if one was already open when the daemon died, the
-    // lost-connection notice is what the operator must see.
+    // The disconnected overlay outranks help: while detached help cannot be toggled (keys
+    // are swallowed), but if it was already open when the daemon died, the lost-connection
+    // notice is what the operator must see.
     if model.is_disconnected() {
         let lines = vec![
             Line::from(DISCONNECTED_LINE),
@@ -1003,29 +964,6 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
             Line::from(RECONNECTING_LINE),
         ];
         render_popup(frame, "disconnected", lines, color);
-    } else if model.is_confirming_force() {
-        let count = model.in_flight_count();
-        let mut lines: Vec<Line> = vec![
-            Line::from(format!("force-kill {count} in-flight service(s)?")),
-            Line::from(""),
-        ];
-        if count == 0 {
-            lines.push(Line::from("  (nothing still in flight)"));
-        } else {
-            for name in model.in_flight_services() {
-                lines.push(Line::from(format!("  {name}")));
-            }
-        }
-        lines.push(Line::from(""));
-        // Only the legend line is scanned for keys; the `force-kill N …` prompt and the
-        // per-service `  {name}` drain lines above stay base (a bracketed service name is
-        // never dressed up as a key). The popup body renders un-dimmed, so base is default.
-        lines.push(Line::from(legend_spans(
-            force_quit_legend(),
-            Style::default(),
-            color,
-        )));
-        render_popup(frame, "force quit", lines, color);
     } else if model.is_help_open() {
         // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
         // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
@@ -1040,7 +978,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
 /// Draw a centered overlay popup: `Clear` the cells under it, then a bordered `Block`
 /// titled `title` wrapping `lines`. The box is sized to its content (clamped to the
 /// frame). The title bolds under color; the body inherits the default style so it reads
-/// clearly over the cleared region. Shared by the force-confirm modal and the `?` help
+/// clearly over the cleared region. Shared by the disconnected notice and the `?` help
 /// overlay so both center and frame identically.
 fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
     let content_w = lines
@@ -1433,30 +1371,20 @@ fn bucket_boundary(anchor: Instant, bucket: u64, cadence: Duration) -> Instant {
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
-/// Precedence (highest first): the **confirm** modal, the **help** overlay, then the
-/// base views (**log**, **info**, filter **typing**, **list**). The two overlays are
-/// *capturing* — while one is up the whole key event routes through its translator,
-/// which binds only its own dismiss/confirm keys and returns [`Control::Continue`] for
-/// everything else. **Pure** (no terminal, no shell state), so it is unit-tested
-/// directly. The emitted [`UiIntent`]s are applied to the model by the caller.
-///
-/// The surface flags are passed positionally, so this carries one bool per surface — over
-/// clippy's arg cap, but the flat shape matches the shell's `poll_control` caller.
-#[allow(clippy::too_many_arguments)]
+/// Precedence (highest first): the **help** overlay, then the base views (**log**,
+/// **info**, filter **typing**, **list**). The help overlay is *capturing* — while it is
+/// up the whole key event routes through its translator, which binds only its own dismiss
+/// keys and returns [`Control::Continue`] for everything else. **Pure** (no terminal, no
+/// shell state), so it is unit-tested directly. The emitted [`UiIntent`]s are applied to
+/// the model by the caller.
 fn translate_key(
-    is_confirm: bool,
     is_help: bool,
     is_typing: bool,
     is_log: bool,
     is_info: bool,
-    is_quitting: bool,
     key: KeyEvent,
 ) -> Control {
-    if is_confirm {
-        // The force-confirm modal captures the surface: only y/n/Esc act (ADR-0026). `a`
-        // there falls through to `Continue` — inert, the modal is a hard gate (decision 2).
-        translate_confirm_key(key)
-    } else if is_help {
+    if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
         translate_help_key(key)
     } else if is_log {
@@ -1469,27 +1397,8 @@ fn translate_key(
         translate_info_key(key)
     } else if is_typing {
         translate_filter_key(key)
-    } else if is_quitting {
-        // The graceful drain owns the surface (P0-B): `a` aborts it (ADR-0026); every other
-        // key still falls through to `translate_list_key` and is gated app-side while
-        // quitting (only `q`/`Ctrl-C` stay live there).
-        match key.code {
-            KeyCode::Char('a') if key.modifiers.is_empty() => Control::AbortQuit,
-            _ => translate_list_key(key),
-        }
     } else {
         translate_list_key(key)
-    }
-}
-
-/// Force-confirm modal keys (ADR-0026): `y` confirms the forced kill, `n`/`Esc` cancel.
-/// **Every other key is inert** — a stray key must never force the kill, so the modal is
-/// a hard gate ("press q three times" cannot skip it). Capturing: nothing passes through.
-fn translate_confirm_key(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('y') => Control::ForceConfirmed,
-        KeyCode::Char('n') | KeyCode::Esc => Control::ForceCancelled,
-        _ => Control::Continue,
     }
 }
 
@@ -1570,15 +1479,14 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// `o` opens the selected service's log view (ADR-0027, moved off `l`) and `i` opens its
 /// info/detail view (ADR-0030).
 ///
-/// Quit is now a single key (`q`/`Ctrl-C`): a second press while quitting raises the
-/// force-confirm modal (no `Q`). Reload is `Ctrl-R` (global, also live in the log/info
-/// tables); the bare `r` restarts the selected service — both list-mode only.
+/// Quit is a single key (`q`/`Ctrl-C`). Reload is `Ctrl-R` (global, also live in the
+/// log/info tables); the bare `r` restarts the selected service — both list-mode only.
 fn translate_list_key(key: KeyEvent) -> Control {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
         // Ctrl-R reloads the config (ADR-0028); checked before the bare `r` restart arm.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
-        // q = quit (first press → graceful drain; a second while quitting → confirm modal).
+        // q = quit (raises the graceful drain).
         KeyCode::Char('q') => Control::Quit,
         // s = start, x = stop the selected service (distinct keys, ADR-0026).
         KeyCode::Char('s') => Control::StartSelected,
@@ -1655,40 +1563,29 @@ mod tests {
     }
 
     /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info view, not quitting.
+    /// log/info view.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, false, key)
+        translate_key(false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, false, false, key)
+        translate_key(false, true, false, false, key)
     }
 
     /// Translate while the log view is open (ADR-0027).
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, false, false, key)
+        translate_key(false, false, true, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, true, false, key)
-    }
-
-    /// Translate while the force-confirm modal is up (ADR-0026): the capturing surface.
-    fn confirm(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, false, false, key)
+        translate_key(false, false, false, true, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface.
     fn help(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, false, false, key)
-    }
-
-    /// Translate while the graceful drain is in flight (ADR-0026): `a` aborts, every other
-    /// key falls through to the list translator (app-gated while quitting).
-    fn quitting(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, true, key)
+        translate_key(true, false, false, false, key)
     }
 
     #[test]
@@ -1719,9 +1616,8 @@ mod tests {
 
     #[test]
     fn quit_is_a_single_key_and_shift_q_is_inert() {
-        // Quit is now one key (`q`/Ctrl-C); the old force-quit `Q` is gone — a second `q`
-        // while quitting raises the confirm modal (an app-side decision), not a distinct
-        // key. So bare `Q` is inert in every base view.
+        // Quit is one key (`q`/Ctrl-C); the old force-quit `Q` is gone. So bare `Q` is
+        // inert in every base view.
         assert_eq!(list(key('q')), Control::Quit);
         assert_eq!(list(ctrl('c')), Control::Quit);
         assert_eq!(list(key('Q')), Control::Continue);
@@ -1729,36 +1625,6 @@ mod tests {
         assert_eq!(logview(key('Q')), Control::Continue);
         assert_eq!(infoview(key('q')), Control::Quit);
         assert_eq!(infoview(key('Q')), Control::Continue);
-    }
-
-    #[test]
-    fn a_aborts_only_while_quitting() {
-        // `a` maps to `AbortQuit` ONLY while the graceful drain is
-        // in flight; a not-quitting `a` stays unbound (`Continue`).
-        assert_eq!(
-            list(key('a')),
-            Control::Continue,
-            "a is unbound while running"
-        );
-        assert_eq!(
-            quitting(key('a')),
-            Control::AbortQuit,
-            "a aborts while quitting"
-        );
-        // Every other while-quitting key keeps today's list routing — only `a` is added.
-        assert_eq!(quitting(key('q')), Control::Quit);
-        assert_eq!(quitting(ctrl('c')), Control::Quit);
-    }
-
-    #[test]
-    fn a_is_inert_while_confirming_force() {
-        // Decision 2: the force-confirm modal captures the whole surface — an `a` there is
-        // inert (`Continue`), it must not pierce the hard gate even though the model is also
-        // quitting (`is_confirm` takes precedence over `is_quitting`).
-        assert_eq!(
-            translate_key(true, false, false, false, false, true, key('a')),
-            Control::Continue,
-        );
     }
 
     #[test]
@@ -1789,20 +1655,6 @@ mod tests {
         assert_eq!(list(key('R')), Control::Continue);
         assert_eq!(logview(key('Q')), Control::Continue);
         assert_eq!(infoview(key('Q')), Control::Continue);
-    }
-
-    #[test]
-    fn confirm_modal_only_y_forces_n_esc_cancel_else_ignored() {
-        // The force-confirm modal is a hard gate (ADR-0026): `y` confirms, `n`/`Esc`
-        // cancel, and EVERY other key is inert — a stray key must never force the kill.
-        assert_eq!(confirm(key('y')), Control::ForceConfirmed);
-        assert_eq!(confirm(key('n')), Control::ForceCancelled);
-        assert_eq!(confirm(code(KeyCode::Esc)), Control::ForceCancelled);
-        // A stray key (even `q`/`Q`/Ctrl-C) does not force or cancel — it is captured.
-        assert_eq!(confirm(key('q')), Control::Continue);
-        assert_eq!(confirm(key('Q')), Control::Continue);
-        assert_eq!(confirm(ctrl('c')), Control::Continue);
-        assert_eq!(confirm(key('z')), Control::Continue);
     }
 
     #[test]
@@ -1951,8 +1803,7 @@ mod tests {
     fn stop_is_x_not_a_bare_destructive_key() {
         // s = start, x = stop the selected service (ADR-0026). The shell emits them
         // neutrally; the app gates by state and resolves the name. The old `S` stop is
-        // gone (and `x` is the deliberate stop key, not a destructive accident — quit
-        // still needs the modal gate).
+        // gone (and `x` is the deliberate stop key, not a destructive accident).
         assert_eq!(list(key('s')), Control::StartSelected);
         assert_eq!(list(key('x')), Control::StopSelected);
         assert_eq!(list(key('t')), Control::FireSelected);
@@ -2205,26 +2056,12 @@ mod tests {
     }
 
     #[test]
-    fn force_quit_legend_uses_two_space_separator() {
-        // The modal legend brackets each key and separates its hints by exactly two
-        // spaces, keys joined tightly inside the brackets (`[n/esc]`).
-        assert_eq!(force_quit_legend(), "[y] kill now  [n/esc] keep draining");
-        assert!(!force_quit_legend().contains("    "), "no four-space gap");
-    }
-
-    #[test]
     fn popup_legends_are_bare_and_tight() {
-        // The two centered-popup surfaces (force-quit modal + `?` help overlay) mark
-        // keys identically — each pressable key wrapped in `[…]` and joined with a tight
-        // `/`. The exception is the list help overlay's `!` orphan sigil row, which is not
-        // a pressable key and stays bare (no brackets).
+        // The `?` help overlay marks keys as the centered-popup convention requires —
+        // each pressable key wrapped in `[…]` and joined with a tight `/`. The exception is
+        // the list help overlay's `!` orphan sigil row, which is not a pressable key and
+        // stays bare (no brackets).
         use crate::model::ViewMode;
-        let modal = force_quit_legend();
-        assert!(modal.contains("[y]"), "modal brackets keys");
-        assert!(
-            modal.contains("[n/esc]"),
-            "modal joins tightly inside brackets"
-        );
         for view in [
             ViewMode::List,
             ViewMode::Log {
@@ -2419,54 +2256,6 @@ mod tests {
         assert_eq!(line.spans[0].content.as_ref(), "reloaded [x] configs");
     }
 
-    #[test]
-    fn quitting_footer_whitens_the_q_and_a_glyphs() {
-        // AC-C1: the drain footer is a legend — `styled_list_footer` peels the dim prose
-        // prefix (`Quitting…  <target>   `, brackets included) and whitens exactly the `q`
-        // and `a` glyphs (`[q] force-kill  [a] abort`); the joined spans reproduce the
-        // footer byte-for-byte (guarding the peel of the longer legend).
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.begin_quitting();
-        let v = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
-        assert!(v.footer_is_legend, "the drain footer is a legend");
-        assert!(v.footer.contains("[q]"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[a]"), "got {:?}", v.footer);
-
-        // color = true: two white spans, their content the bare `q` and `a`; all else dim.
-        let line = styled_list_footer(&v.footer, v.footer_is_legend, true);
-        let white: Vec<String> = line
-            .spans
-            .iter()
-            .filter(|s| s.style.fg == Some(Color::White))
-            .map(|s| s.content.to_string())
-            .collect();
-        assert_eq!(
-            white,
-            vec!["q".to_string(), "a".to_string()],
-            "the q and a glyphs whiten"
-        );
-        let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
-        assert_eq!(
-            joined, v.footer,
-            "the spans reproduce the footer byte-for-byte"
-        );
-
-        // color = false: no white; the single base span still carries the literal `[q]`.
-        let plain = styled_list_footer(&v.footer, v.footer_is_legend, false);
-        assert!(
-            plain.spans.iter().all(|s| s.style.fg != Some(Color::White)),
-            "NO_COLOR whitens nothing"
-        );
-        let joined_plain: String = plain.spans.iter().map(|s| s.content.to_string()).collect();
-        assert_eq!(joined_plain, v.footer, "NO_COLOR reproduces the footer");
-    }
-
     /// The one-service model with its service armed to `Idle`, so the contextual footer
     /// advertises the full legend (the idle service's `[t] trigger`/`[r] restart` plus every
     /// global key) — the long legend the wrap tests exercise.
@@ -2534,8 +2323,8 @@ mod tests {
             vec![footer.clone()],
             "a fitting legend is returned unchanged as one line",
         );
-        // The drain footer's 3-space prose→hints gap survives the fits-case verbatim.
-        let drain = "Quitting…  draining 1 service   [q] force-kill  [a] abort";
+        // The bare drain footer survives the fits-case verbatim.
+        let drain = "Quitting…  draining 1 service";
         assert_eq!(wrap_footer(drain, 200), vec![drain.to_string()]);
     }
 
@@ -2879,28 +2668,6 @@ mod tests {
             whole.contains("quit"),
             "the info footer keeps `quit`: {whole:?}"
         );
-    }
-
-    #[test]
-    fn narrow_drain_footer_wraps_without_dropping_keys() {
-        // AC "quitting/filter/flash go through the same path, must not break": the drain
-        // legend wraps at a narrow width keeping both `[q]` and `[a]`, no panic.
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.begin_quitting();
-        let view = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
-        let lines = wrap_footer(&view.footer, 20);
-        let joined = lines.join(" | ");
-        assert!(
-            joined.contains("[q]"),
-            "the force-kill key survives: {lines:?}"
-        );
-        assert!(joined.contains("[a]"), "the abort key survives: {lines:?}");
     }
 
     #[test]
@@ -4957,55 +4724,6 @@ mod tests {
         assert!(
             !edges_have_box_glyph(buf, w, h),
             "no outer frame survives, overlay or not"
-        );
-    }
-
-    #[test]
-    fn force_modal_counts_a_stopping_in_flight_service() {
-        // AC-A2: the force-confirm modal reads the same aggregate as the header/footer — a
-        // service stopped mid-fire still counts, so the prompt reads `1` and lists the
-        // service (not `0` / `(nothing still in flight)`).
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 24u16);
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::Stopping {
-                service: "svc".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting();
-        m.request_force();
-        assert!(m.is_confirming_force(), "the force modal is raised");
-
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, false))
-            .unwrap();
-        let text = whole_buf(terminal.backend().buffer(), w, h);
-        assert!(
-            text.contains("force-kill 1 in-flight service(s)?"),
-            "the modal counts the stopping in-flight service: {text:?}"
-        );
-        assert!(
-            text.contains("svc"),
-            "the modal lists the service: {text:?}"
-        );
-        assert!(
-            !text.contains("(nothing still in flight)"),
-            "the modal is not the empty-state: {text:?}"
         );
     }
 

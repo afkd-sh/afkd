@@ -267,7 +267,7 @@ the committed config.
 | `i`         | Open the info / detail view                        |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |
-| `q`         | Quit (press again while quitting to force-quit)    |
+| `q`         | Quit (detach; the daemon keeps running)            |
 
 ---
 

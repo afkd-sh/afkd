@@ -564,12 +564,10 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
         let polled = shell
             .poll_control(
                 TICK,
-                model.is_confirming_force(),
                 model.is_help_open(),
                 model.is_filter_typing(),
                 model.is_log_view(),
                 model.is_info_view(),
-                model.is_quitting(),
             )
             .map_err(|_| ());
         // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
@@ -662,12 +660,10 @@ where
         let polled = shell
             .poll_control(
                 TICK,
-                model.is_confirming_force(),
                 model.is_help_open(),
                 model.is_filter_typing(),
                 model.is_log_view(),
                 model.is_info_view(),
-                model.is_quitting(),
             )
             .map_err(|_| ());
         let d = dispatch_top_control(polled, model, writer, now);
@@ -936,14 +932,8 @@ fn dispatch_top_control(
                 true
             }
         }
-        // The drain/force/abort controls have no client counterpart (§1), and an idle
-        // tick changes nothing — nothing to paint.
-        Ok(
-            Control::ForceConfirmed
-            | Control::ForceCancelled
-            | Control::AbortQuit
-            | Control::Continue,
-        ) => false,
+        // An idle tick changes nothing — nothing to paint.
+        Ok(Control::Continue) => false,
     };
     Dispatched {
         step: Step::Continue,

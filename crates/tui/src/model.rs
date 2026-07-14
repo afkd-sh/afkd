@@ -163,17 +163,15 @@ impl Badge {
 /// pair can reach the screen.
 ///
 /// The transitions are a small DAG: a run begins [`Running`](RunState::Running), `q` moves
-/// it to [`Quitting`](RunState::Quitting) (a second `q` raises the force-confirm modal that
-/// sequels it), `a` moves it back Quitting → Running via
-/// [`abort_quitting`](DashboardModel::abort_quitting) (the escape hatch from the drain), and
-/// a config that never armed any service (a refused build) is seeded
-/// [`Stopped`](RunState::Stopped).
+/// it to [`Quitting`](RunState::Quitting) via
+/// [`begin_quitting`](DashboardModel::begin_quitting), and a config that never armed any
+/// service (a refused build) is seeded [`Stopped`](RunState::Stopped).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     /// The supervisor is live; services are armed and firing.
     Running,
-    /// `q` was pressed: the graceful drain is in flight (ADR-0026). `a` aborts it back to
-    /// `Running` (the drain escape hatch); a second `q` raises the force-confirm modal.
+    /// `q` was pressed: the graceful drain is in flight (ADR-0026). The dashboard keeps
+    /// rendering the drain until the supervisor finishes.
     Quitting,
     /// The run never started (a refused build) or has fully stopped — the dashboard is
     /// shown only to surface the pinned refusal flash, with no live supervisor behind it.
@@ -395,7 +393,7 @@ impl CardModel {
         }
     }
 
-    /// Whether this card has a fire a force-kill would interrupt — the shared predicate
+    /// Whether this card has a fire a forced shutdown would interrupt — the shared predicate
     /// behind [`in_flight_count`](DashboardModel::in_flight_count) and
     /// [`in_flight_services`](DashboardModel::in_flight_services), so the two can never
     /// drift. A fire is live iff `in_flight_since.is_some()` (set with `Badge::Busy` at
@@ -839,11 +837,6 @@ pub struct UiState {
     /// Whether the `?` help overlay is open. A capturing overlay drawn on top of the
     /// current base view; defaults closed.
     help_open: bool,
-    /// Whether the force-confirm modal is up — the `ConfirmForce` half of the quit
-    /// machine. Only mutable through the invariant-enforcing methods on
-    /// [`DashboardModel`] (`request_force`/`cancel_force`/`begin_quitting`), which keep
-    /// `confirm_force ⟹ is_quitting`; defaults closed.
-    confirm_force: bool,
     /// Whether the client has lost its connection to the daemon and is waiting to
     /// reconnect (ADR-0060). While set, the shell freezes the board (the driver pins the
     /// clock so no motion advances) and draws a centered "lost connection — reconnecting"
@@ -1009,7 +1002,7 @@ pub struct DashboardModel {
     /// quitting, each service renders its real per-card drain progress
     /// ([`stopping`](Badge::Stopping) until the engine confirms its stop, then
     /// [`stopped`](Badge::Stopped)), the header shows `◓ quitting · draining N in-flight`,
-    /// and the footer becomes the force-quit prompt. Pure UI state; the actual drain is
+    /// and the footer becomes the drain line. Pure UI state; the actual drain is
     /// the existing supervisor shutdown machine, not anything this flag drives.
     pub run_state: RunState,
     /// The current transient footer message, if any — a reload summary, a parse/refusal
@@ -1098,48 +1091,25 @@ impl DashboardModel {
 
     /// Enter **quitting** mode (`q`, ADR-0026): the graceful drain has begun. Pure UI
     /// state — it moves [`run_state`](Self::run_state) to [`Quitting`](RunState::Quitting)
-    /// (reversible only by [`abort_quitting`](Self::abort_quitting), the `a` escape hatch) so
-    /// the layout renders each
+    /// so the layout renders each
     /// service's real per-card drain progress (`stopping`/`stopped`, driven by the engine's
     /// per-service `service_paused(true)` as each thread joins) and the footer becomes the
-    /// force-quit prompt. It also
+    /// drain line. It also
     /// returns to the **list** view (leaving any open log) so the user sees the
     /// drain-progress frame the ADR-0026 quitting target shows, and it **clears any
     /// in-progress filter typing** (P0-A): once quitting, the shell must not route keys
-    /// into the filter. It also clears the `?` help and force-confirm overlays — the
-    /// drain frame owns the screen; only the force-confirm modal may re-appear, via
-    /// [`request_force`](Self::request_force). It drives **no** drain itself: the app
+    /// into the filter. It also clears the `?` help overlay — the drain frame owns the
+    /// screen. It drives **no** drain itself: the app
     /// raises the first interrupt onto the existing supervisor shutdown machine in
-    /// parallel. Idempotent (a second `q` is a no-op; pressing `q` again raises the
-    /// confirm modal).
+    /// parallel. Idempotent (a second `q` is a no-op).
     pub fn begin_quitting(&mut self) {
         self.run_state = RunState::Quitting;
         // Drop back to the list so the quitting frame (drain progress) is visible.
         self.ui.view = ViewMode::List;
         // Clear any active filter typing so `is_filter_typing()` is false while quitting.
         self.ui.filter = Filter::Off;
-        // The drain frame owns the screen: drop both overlays. Only the force-confirm
-        // modal may re-appear, and only via `request_force` (which re-checks the invariant).
+        // The drain frame owns the screen: drop the help overlay.
         self.ui.help_open = false;
-        self.ui.confirm_force = false;
-    }
-
-    /// Abort the graceful quit (`a`, ADR-0026): the clean inverse of
-    /// [`begin_quitting`](Self::begin_quitting). A **no-op unless** currently
-    /// [`Quitting`](RunState::Quitting); otherwise it returns
-    /// [`run_state`](Self::run_state) to [`Running`](RunState::Running) and clears the
-    /// force-confirm modal — the `Quitting → Running` edge in the DAG. That alone restores
-    /// the live dashboard: the selection cursor, real per-card badges, and intent routing
-    /// all key off [`is_quitting`](Self::is_quitting), so they revert for free (no per-card
-    /// reporter replay). It does **not** restart anything — the engine's abort leaves
-    /// drained services parked `Stopped`; the user restarts by hand. Idempotent (a second
-    /// `a`, or an `a` while already Running, is inert), mirroring `begin_quitting`.
-    pub fn abort_quitting(&mut self) {
-        if !self.is_quitting() {
-            return;
-        }
-        self.run_state = RunState::Running;
-        self.ui.confirm_force = false;
     }
 
     /// Whether the `?` help overlay is open (the shell draws it on top of the current
@@ -1173,32 +1143,10 @@ impl DashboardModel {
         self.ui.disconnected = true;
     }
 
-    /// Whether the force-confirm modal is up — the `ConfirmForce` state of the quit
-    /// machine (the pair `(Quitting, confirm_force)`). The shell draws the modal iff this
-    /// is true, and routes keys through the capturing confirm translator.
-    pub fn is_confirming_force(&self) -> bool {
-        self.ui.confirm_force
-    }
-
-    /// Raise the force-confirm modal — the `Draining → ConfirmForce` transition (a second
-    /// `q`/`Ctrl-C` while quitting). It is a **no-op unless already quitting**, which is
-    /// the sole entry into `ConfirmForce` and keeps the invariant `confirm_force ⟹
-    /// is_quitting` (so the illegal `confirm_force && !quitting` triple is unreachable).
-    pub fn request_force(&mut self) {
-        if self.is_quitting() {
-            self.ui.confirm_force = true;
-        }
-    }
-
-    /// Dismiss the force-confirm modal back to plain `Draining` (`n`/`Esc`).
-    pub fn cancel_force(&mut self) {
-        self.ui.confirm_force = false;
-    }
-
-    /// The names of every still-in-flight service, in config order — the body of the
-    /// force-confirm modal (the work a forced kill would interrupt). Counts a card whose
+    /// The names of every still-in-flight service, in config order — the work a forced
+    /// shutdown would interrupt. Counts a card whose
     /// fire is live *and* whose badge is `Busy` **or** `Stopping`: a service stopped
-    /// mid-fire is still draining an agent a force-kill would interrupt. Mirrors
+    /// mid-fire is still draining an agent a forced shutdown would interrupt. Mirrors
     /// [`in_flight_count`](Self::in_flight_count) at the name level via the shared
     /// [`is_in_flight`](CardModel::is_in_flight) predicate, so the two never drift.
     pub fn in_flight_services(&self) -> impl Iterator<Item = &str> {
@@ -1212,7 +1160,7 @@ impl DashboardModel {
     /// reports (`draining N in-flight`). A card counts when its fire is live
     /// (`in_flight_since.is_some()`) and it is either [`Busy`](Badge::Busy) or being
     /// stopped mid-fire ([`Stopping`](Badge::Stopping)) — the latter still counts because
-    /// a force-kill would interrupt its running agent. As each fire completes the existing
+    /// a forced shutdown would interrupt its running agent. As each fire completes the existing
     /// `FireOk`/`FireFailed` fold clears `in_flight_since`, so the count falls without any
     /// new engine event. Idle/stopped/starting services (and an idle service merely
     /// *stopping* with no live fire) have no in-flight fire and are excluded.
@@ -2398,12 +2346,11 @@ mod tests {
     }
 
     #[test]
-    fn draining_event_folds_to_stopping_and_abort_keeps_it() {
+    fn draining_event_folds_to_stopping_and_settles() {
         // The engine's graceful-drain transcription (`ServiceEvent::Draining`)
-        // folds a busy card to a genuine `Badge::Stopping` in the model — so aborting the
-        // quit is a badge NO-OP (the card stays `Stopping`, never jumps back to `Busy`),
-        // and a later `Paused(true)` settles it `Stopped` with no self-driven `Busy →
-        // Stopped`. This is the direct model-level proof of the regression fix.
+        // folds a busy card to a genuine `Badge::Stopping` in the model, and a later
+        // `Paused(true)` settles it `Stopped` with no self-driven `Busy → Stopped`. This is
+        // the direct model-level proof of the regression fix.
         let mut m = model();
         m.apply(
             ServiceEvent::FireStarted {
@@ -2421,13 +2368,6 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(card(&m, "svc").badge, Badge::Stopping);
-        // Abort (`a`): the badge is untouched — it must NOT read `Busy` again.
-        m.abort_quitting();
-        assert_eq!(
-            card(&m, "svc").badge,
-            Badge::Stopping,
-            "abort is a badge no-op: the card stays Stopping, never jumps back to Busy",
-        );
         // The joiner settles it, exactly as the engine parks the drained stop.
         m.apply(
             ServiceEvent::Paused {
@@ -4429,36 +4369,6 @@ mod tests {
     }
 
     #[test]
-    fn abort_quitting_is_the_clean_inverse_of_begin_quitting() {
-        // `abort_quitting` reverses `begin_quitting` — `run_state` back to
-        // `Running` and the force-confirm modal cleared. It is a no-op when not quitting
-        // (idempotent), mirroring `begin_quitting`.
-        let mut m = five();
-        m.begin_quitting();
-        m.request_force(); // raise the modal so we prove abort clears it too
-        assert!(m.is_quitting());
-        assert!(m.is_confirming_force());
-
-        m.abort_quitting();
-        assert!(!m.is_quitting(), "abort returns to running");
-        assert_eq!(m.run_state, RunState::Running);
-        assert!(
-            !m.is_confirming_force(),
-            "abort clears the force-confirm modal"
-        );
-
-        // A second abort (already Running) is a no-op.
-        m.abort_quitting();
-        assert_eq!(m.run_state, RunState::Running);
-        // A fresh Running model: abort is inert.
-        let mut fresh = five();
-        assert!(!fresh.is_quitting());
-        fresh.abort_quitting();
-        assert!(!fresh.is_quitting());
-        assert_eq!(fresh.run_state, RunState::Running);
-    }
-
-    #[test]
     fn quit_requested_enters_quitting() {
         // ADR-0049 §4: applying `QuitRequested` (the `afkd_quit` breadcrumb) moves
         // `run_state` to `Quitting` — the daemon-wide quit intent folds onto the same
@@ -4498,11 +4408,10 @@ mod tests {
     }
 
     #[test]
-    fn quitting_clears_active_filter_typing_so_force_quit_is_reachable() {
+    fn quitting_clears_active_filter_typing_so_the_drain_frame_is_reachable() {
         // P0-A: if `q` (Ctrl-C) is pressed while typing a filter, quitting must clear the
         // filter so `is_filter_typing()` is false — otherwise the shell keeps routing keys
-        // into the filter and a second `q` (the one that raises the force-confirm modal)
-        // would be swallowed as a `FilterPush('q')`, leaving the force path dead.
+        // into the filter, so the drain-progress frame never takes the surface.
         let mut m = five();
         m.apply_intent(UiIntent::FilterBegin);
         for c in "dep".chars() {
@@ -4511,8 +4420,7 @@ mod tests {
         assert!(m.is_filter_typing(), "typing a filter before quitting");
         m.begin_quitting();
         assert!(m.is_quitting());
-        // The filter is cleared, so the shell routes a second `q` through the list table to
-        // the confirm modal rather than swallowing it into the filter.
+        // The filter is cleared, so the shell no longer swallows keys into it.
         assert!(
             !m.is_filter_typing(),
             "quitting clears filter typing (P0-A)"
@@ -4568,35 +4476,9 @@ mod tests {
     }
 
     #[test]
-    fn request_force_only_fires_while_quitting() {
-        // The `confirm_force ⟹ is_quitting` invariant (ADR-0026): `request_force` is a
-        // no-op when Running, sets the modal when Quitting, and `cancel_force` clears it.
-        let mut m = five();
-        assert!(!m.is_confirming_force());
-        m.request_force();
-        assert!(
-            !m.is_confirming_force(),
-            "request_force is a no-op while not quitting"
-        );
-        m.begin_quitting();
-        m.request_force();
-        assert!(
-            m.is_confirming_force(),
-            "request_force fires while quitting"
-        );
-        m.cancel_force();
-        assert!(!m.is_confirming_force(), "cancel_force clears the modal");
-        // begin_quitting also clears a raised modal (the drain frame owns the screen).
-        m.request_force();
-        assert!(m.is_confirming_force());
-        m.begin_quitting();
-        assert!(!m.is_confirming_force(), "begin_quitting clears the modal");
-    }
-
-    #[test]
     fn in_flight_services_names_the_busy_cards() {
-        // The modal body source: the names of every busy (in-flight) service, in config
-        // order — the work a forced kill would interrupt.
+        // The drain source: the names of every busy (in-flight) service, in config
+        // order — the work a forced shutdown would interrupt.
         let mut m = five();
         m.apply(
             ServiceEvent::FireStarted {
@@ -4617,7 +4499,7 @@ mod tests {
     #[test]
     fn stopping_with_live_fire_counts_as_in_flight() {
         // A service stopped mid-fire wears `Badge::Stopping` but keeps its `in_flight_since`
-        // stamp — a force-kill would still interrupt its running agent, so it counts.
+        // stamp — a forced shutdown would still interrupt its running agent, so it counts.
         let mut m = model();
         m.apply(
             ServiceEvent::FireStarted {
@@ -4640,8 +4522,8 @@ mod tests {
     #[test]
     fn stopping_without_a_fire_does_not_count() {
         // An idle/armed service stopped without ever firing also passes through
-        // `Badge::Stopping`, but `in_flight_since == None` — no agent for a force-kill to
-        // interrupt, so it must not inflate the count (pins A1 vs "every Stopping").
+        // `Badge::Stopping`, but `in_flight_since == None` — no agent for a forced shutdown
+        // to interrupt, so it must not inflate the count (pins A1 vs "every Stopping").
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
