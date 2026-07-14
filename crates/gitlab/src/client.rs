@@ -425,6 +425,14 @@ impl Gitlab {
             .timeout_connect(connect)
             .timeout_read(read)
             .timeout_write(read)
+            // Disable connection pooling. ureq clears a pooled socket's read
+            // timeout in `Stream::reset` and only re-arms one for a fresh
+            // connect or an overall `.timeout()` deadline — so a *recycled*
+            // connection reads unbounded and one silent peer parks the thread
+            // forever. With no idle pool every call is a fresh connect, which
+            // arms `timeout_read` above, so the read budget holds on every
+            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
+            .max_idle_connections(0)
             .build();
         Self {
             base: gitlab_api_base(base_url.as_ref()),

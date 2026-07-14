@@ -87,6 +87,14 @@ impl TrelloClient {
             .timeout_connect(connect)
             .timeout_read(read)
             .timeout_write(read)
+            // Disable connection pooling. ureq clears a pooled socket's read
+            // timeout in `Stream::reset` and only re-arms one for a fresh
+            // connect or an overall `.timeout()` deadline — so a *recycled*
+            // connection reads unbounded and one silent peer parks the thread
+            // forever. With no idle pool every call is a fresh connect, which
+            // arms `timeout_read` above, so the read budget holds on every
+            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
+            .max_idle_connections(0)
             .build();
         Self {
             base: base.into(),
@@ -1690,6 +1698,83 @@ mod tests {
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "should time out near the 200ms read budget, took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                BoardError::Transport {
+                    stage: "read comments",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    /// Bind a loopback port and serve two sequential connections: the first is
+    /// answered normally with a **keep-alive** reply (no `Connection: close`), so
+    /// the client is *offered* a poolable socket; the second is drained but never
+    /// answered, and the socket held open far past the assertion margin. A client
+    /// that reuses the first connection would go unbounded on the second read; a
+    /// client that opens a fresh, read-bounded connection times out instead. The
+    /// serving thread is detached and self-expires — the test never joins it.
+    fn pooled_then_silent_base() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // Connection #1: read the request and answer with a keep-alive reply,
+            // so the client is offered a socket it *could* pool.
+            let (mut first, _) = listener.accept().expect("accept #1");
+            let _ = read_request(&first);
+            first.write_all(ok_json("[]").as_bytes()).expect("write #1");
+            first.flush().ok();
+            // Connection #2: with pooling disabled the client refuses to reuse #1
+            // and opens a fresh socket here. Drain its request, then sit silent —
+            // the client's read timeout must be what ends the call. The hold
+            // outlasts the assertion margin so a slow run fails as "too slow",
+            // never by racing this detached thread's socket drop. (Pre-fix, the
+            // client reuses #1 instead and this second accept never fires: request
+            // #2 sits unread on the pooled socket with no read timeout and the
+            // call hangs forever.)
+            if let Ok((mut second, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = second.read(&mut buf);
+                std::thread::sleep(Duration::from_secs(10));
+                drop(second);
+            }
+            drop(first);
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn a_recycled_connection_still_honours_the_read_timeout() {
+        // The fresh-connect wedged test above only covers the *first* request on a
+        // socket. This is the pooled-reuse regression: ureq clears a pooled
+        // socket's read timeout on return-to-pool and only re-arms one for a fresh
+        // connect (or an overall deadline), so a *recycled* connection to a silent
+        // peer used to read unbounded and park the thread forever. Disabling
+        // pooling makes call #2 a fresh, read-bounded connect instead.
+        let client = TrelloClient::with_base_timeouts(
+            pooled_then_silent_base(),
+            "k",
+            "t",
+            Duration::from_secs(1),
+            Duration::from_millis(200),
+        );
+        // Call #1 succeeds and (pre-fix) leaves a poolable keep-alive socket.
+        assert!(
+            client.card_comments("CARD").unwrap().is_empty(),
+            "empty comment list expected"
+        );
+        // Call #2 rides what would have been the recycled connection; it must
+        // still trip the read budget rather than block forever.
+        let start = std::time::Instant::now();
+        let err = client.card_comments("CARD").unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "recycled call should time out near the 200ms read budget, took {:?}",
             start.elapsed()
         );
         assert!(
