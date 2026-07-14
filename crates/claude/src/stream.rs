@@ -12,12 +12,24 @@
 //! - [`result_envelope`] locates the terminal `{"type":"result"}` line in the JSONL
 //!   stdout so the unchanged [`crate::worker::classify`] keeps its single-envelope
 //!   contract — even though that line no longer prints.
+//! - [`StreamState`] is the one **stateful** part: alongside the very same rendered
+//!   lines, it pairs each `tool_use` with its `tool_result` **by id** and emits the
+//!   trace events (ADR-0068) a run tree reconstructs the agent's tool subtree from. It
+//!   stays pure and sink-free — the drain owns the sink, clock, and id allocator.
 //!
-//! Both are total functions over `&str`, unit-tested with no sink and no process;
-//! the effectful drain that calls them lives in [`crate::worker`].
+//! [`decode_event`]/[`result_envelope`] are total functions over `&str` and
+//! [`StreamState`] is pure state over hand-built stamps; all are unit-tested with no
+//! sink and no process. The effectful drain that calls them lives in [`crate::worker`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
+
+use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 
 /// One `stream-json` envelope. Internally tagged on `type`; the `#[serde(other)]`
 /// `Unknown` arm swallows a future frame type instead of dumping it. The noise
@@ -29,9 +41,18 @@ use serde_json::Value;
 enum Frame {
     Assistant {
         message: Message,
+        /// The id of the `Task` tool call whose sub-agent produced this frame, or
+        /// `None` for the top-level agent's own turns. It is the sub-agent nesting
+        /// edge: a `Task`'s child tool calls carry its `tool_use.id` here so the
+        /// correlator parents them under the `Task` node, not the agent (§2). Read
+        /// only by [`StreamState::correlate`]; the renderer ignores it.
+        #[serde(default)]
+        parent_tool_use_id: Option<String>,
     },
     User {
         message: Message,
+        #[serde(default)]
+        parent_tool_use_id: Option<String>,
     },
     System {},
     Result {},
@@ -59,11 +80,22 @@ enum Block {
     Thinking {},
     RedactedThinking {},
     ToolUse {
+        /// The tool call's id — **the join key** the matching `tool_result` carries
+        /// back as `tool_use_id`, and the key a child frame's `parent_tool_use_id`
+        /// points at. Additive: the renderer never reads it.
+        #[serde(default)]
+        id: String,
         name: String,
         #[serde(default)]
         input: Value,
     },
     ToolResult {
+        /// The id of the `tool_use` this result closes (the other half of the join).
+        #[serde(default)]
+        tool_use_id: String,
+        /// Whether the tool call faulted — the per-call status (`Failed` vs `Ok`).
+        #[serde(default)]
+        is_error: bool,
         content: ToolResultContent,
     },
     #[serde(other)]
@@ -98,12 +130,22 @@ struct ContentPiece {
 pub fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
-        Ok(Frame::Assistant { message } | Frame::User { message }) => {
-            message.content.iter().filter_map(render_block).collect()
-        }
-        Ok(_) => Vec::new(),
+        Ok(frame) => render_frame(&frame),
         // Unparseable (not JSON): keep the line raw so the event is never lost.
         Err(_) => vec![trimmed.to_string()],
+    }
+}
+
+/// Render one parsed [`Frame`] to its readable lines — the pure projection half,
+/// shared by the stateless [`decode_event`] and the stateful [`StreamState::feed`] so
+/// both walk the frame identically off a single parse. An `assistant`/`user` frame
+/// walks all of `message.content`; every other frame renders nothing.
+fn render_frame(frame: &Frame) -> Vec<String> {
+    match frame {
+        Frame::Assistant { message, .. } | Frame::User { message, .. } => {
+            message.content.iter().filter_map(render_block).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -111,8 +153,12 @@ pub fn decode_event(line: &str) -> Vec<String> {
 fn render_block(block: &Block) -> Option<String> {
     match block {
         Block::Text { text } => Some(text.clone()),
-        Block::ToolUse { name, input } => Some(format!("tool: {name}({})", tool_arg(name, input))),
-        Block::ToolResult { content } => Some(format!("tool result: {}", flatten_result(content))),
+        Block::ToolUse { name, input, .. } => {
+            Some(format!("tool: {name}({})", tool_arg(name, input)))
+        }
+        Block::ToolResult { content, .. } => {
+            Some(format!("tool result: {}", flatten_result(content)))
+        }
         Block::Thinking {} | Block::RedactedThinking {} | Block::Unknown => None,
     }
 }
@@ -166,6 +212,224 @@ fn flatten_result(content: &ToolResultContent) -> String {
             pieces.iter().filter_map(|p| p.text.as_deref()).collect()
         }
     }
+}
+
+/// A stateful, pure correlator over a `stream-json` stream: alongside each line's
+/// rendered lines (unchanged from [`decode_event`]), it pairs every `tool_use` with
+/// its `tool_result` **by id** and emits the [`TraceEvent`]s an attached run tree
+/// (ADR-0068) reconstructs the agent's tool subtree from.
+///
+/// It stays **pure and sink-free** — no I/O, no process, no clock of its own — so it
+/// unit-tests with a hand-built [`StampTime`] and a fresh id allocator (ADR-0035 is
+/// otherwise stateless; this is the one place pairing needs state across lines). The
+/// effectful drain in [`crate::worker`] owns the sink, the clock, and the shared id
+/// allocator; it feeds lines in and forwards the emitted events.
+///
+/// **Vendor-blindness (ADR-0006 §3/§5).** All the projection knowledge lives here: the
+/// `id`/`tool_use_id`/`is_error`/`parent_tool_use_id` fields, which `input` key names a
+/// tool's `OUT`, and the per-tool line/diff shape. The engine's [`TraceEvent`] carries
+/// only plain enums and strings.
+pub struct StreamState {
+    /// The agent's own node — the default parent for a tool call, and the fallback when
+    /// a child frame names a `parent_tool_use_id` this stream never opened.
+    parent: Option<u64>,
+    /// The **service's shared** id allocator, cloned from the run's `TraceHandle`, so a
+    /// tool node's id is drawn from the same sequence the interpreter's own nodes are —
+    /// otherwise ids would collide and break the client fold (ADR-0068 decision 3).
+    ids: Arc<AtomicU64>,
+    /// `tool_use.id` → node id, retained across the whole stream so a later child frame's
+    /// `parent_tool_use_id` resolves to the `Task` node even after it closed.
+    node_of: HashMap<String, u64>,
+    /// `tool_use.id` → the pending close facts, removed when the matching result arrives.
+    /// A call with no result stays here (leaving the node open — §7).
+    open: HashMap<String, Pending>,
+}
+
+/// The facts a `tool_use` carries until its `tool_result` closes it: the node to close,
+/// when it opened (for the elapsed span), and how to size its output.
+struct Pending {
+    node_id: u64,
+    started_at: StampTime,
+    out: PendingOut,
+}
+
+/// How a pending tool call's `OUT` will be measured at close. `Edit`/`Write` size from
+/// the **call's** input (the strings are there at open); `Bash`/`Read` size from the
+/// **result** body's line count; any other tool reports no output of its own.
+enum PendingOut {
+    /// An edit's line delta, computed at open from the tool's input strings.
+    Diff { added: u64, removed: u64 },
+    /// The result body's line count, computed at close.
+    ResultLines,
+    /// No output size to report.
+    None,
+}
+
+impl StreamState {
+    /// A fresh correlator whose tool nodes parent onto `parent` (the agent's node) and
+    /// draw ids from `ids` (the service's shared allocator, cloned from the handle).
+    pub fn new(parent: Option<u64>, ids: Arc<AtomicU64>) -> Self {
+        Self {
+            parent,
+            ids,
+            node_of: HashMap::new(),
+            open: HashMap::new(),
+        }
+    }
+
+    /// Feed one `stream-json` `line`, stamped `now`, and return both halves: the same
+    /// rendered lines [`decode_event`] would yield (byte-identical), and the trace events
+    /// this line correlated. A line that does not parse mirrors `decode_event`'s raw-line
+    /// fallback and correlates nothing.
+    pub fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        match serde_json::from_str::<Frame>(trimmed) {
+            Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
+            Err(_) => (vec![trimmed.to_string()], Vec::new()),
+        }
+    }
+
+    /// Walk a frame's blocks, opening a node per `tool_use` and closing the matching one
+    /// per `tool_result`. A `tool_use` draws an id, records its pending close, and emits
+    /// an [`TraceEvent::Opened`] parented to the frame's `parent_tool_use_id` node (a
+    /// `Task` sub-agent's calls nest under it — §6) or the agent otherwise. A
+    /// `tool_result` removes its pending entry and emits an [`TraceEvent::Closed`]; an
+    /// unknown `tool_use_id` is ignored.
+    fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
+        let (message, parent_tool_use_id) = match frame {
+            Frame::Assistant {
+                message,
+                parent_tool_use_id,
+            }
+            | Frame::User {
+                message,
+                parent_tool_use_id,
+            } => (message, parent_tool_use_id),
+            _ => return Vec::new(),
+        };
+        let mut events = Vec::new();
+        for block in &message.content {
+            match block {
+                Block::ToolUse { id, name, input } => {
+                    let node_id = self.ids.fetch_add(1, Ordering::Relaxed);
+                    // Parent onto the `Task` node this frame descends from (its
+                    // `parent_tool_use_id`), falling back to the agent's own node when
+                    // there is none or it was never opened here.
+                    let parent = parent_tool_use_id
+                        .as_deref()
+                        .and_then(|pid| self.node_of.get(pid).copied())
+                        .or(self.parent);
+                    self.node_of.insert(id.clone(), node_id);
+                    self.open.insert(
+                        id.clone(),
+                        Pending {
+                            node_id,
+                            started_at: now,
+                            out: pending_out(name, input),
+                        },
+                    );
+                    events.push(TraceEvent::Opened {
+                        node: TraceNode {
+                            id: node_id,
+                            parent,
+                            kind: NodeKind::Tool,
+                            label: name.clone(),
+                            detail: tool_arg(name, input),
+                        },
+                        at: now,
+                    });
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    content,
+                } => {
+                    // Pair by id, not by arrival order: an interleaved B-open/B-close
+                    // between A-open and A-close closes exactly B's node (§5).
+                    if let Some(pending) = self.open.remove(tool_use_id) {
+                        let out = match pending.out {
+                            PendingOut::Diff { added, removed } => {
+                                Some(OutSize::Diff { added, removed })
+                            }
+                            PendingOut::ResultLines => Some(OutSize::Lines(
+                                flatten_result(content).lines().count() as u64,
+                            )),
+                            PendingOut::None => None,
+                        };
+                        let status = if *is_error {
+                            NodeStatus::Failed
+                        } else {
+                            NodeStatus::Ok
+                        };
+                        events.push(TraceEvent::Closed {
+                            id: pending.node_id,
+                            status,
+                            elapsed_ms: elapsed_ms(pending.started_at, now),
+                            out,
+                            cost: None,
+                            turns: None,
+                            tokens: None,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+}
+
+/// How a tool call's `OUT` will be sized at close, decided from its name + input at
+/// open. `Edit`/`Write` carry their strings in the call input, so the diff is known
+/// now; `Bash`/`Read` size from their result body; any other tool has no output size.
+fn pending_out(name: &str, input: &Value) -> PendingOut {
+    let str_field = |key: &str| input.get(key).and_then(Value::as_str);
+    match name {
+        "Edit" => PendingOut::Diff {
+            added: line_count(str_field("new_string")),
+            removed: line_count(str_field("old_string")),
+        },
+        "Write" => PendingOut::Diff {
+            added: line_count(str_field("content")),
+            removed: 0,
+        },
+        "Bash" | "Read" => PendingOut::ResultLines,
+        _ => PendingOut::None,
+    }
+}
+
+/// The line count of an optional string field (`None` ⇒ `0`), by `str::lines`.
+fn line_count(field: Option<&str>) -> u64 {
+    field.map_or(0, |s| s.lines().count() as u64)
+}
+
+/// The best-effort elapsed milliseconds between two civil stamps, saturating at `0`.
+/// A civil-time difference (not a monotonic one) — a DST discontinuity could skew it
+/// ±1h, which is irrelevant to best-effort trace durations.
+fn elapsed_ms(from: StampTime, to: StampTime) -> u64 {
+    (civil_ms(to) - civil_ms(from)).max(0) as u64
+}
+
+/// A civil [`StampTime`] as milliseconds since an arbitrary fixed epoch — only
+/// **differences** are meaningful. Days come from the proleptic-Gregorian
+/// days-from-civil algorithm (Hinnant); the intra-day part is the obvious fold.
+fn civil_ms(t: StampTime) -> i64 {
+    let days = days_from_civil(t.year, t.month, t.day);
+    ((((days * 24 + t.hour as i64) * 60 + t.minute as i64) * 60 + t.second as i64) * 1000)
+        + t.millis as i64
+}
+
+/// Days since 1970-01-01 for a proleptic-Gregorian civil date (Howard Hinnant's
+/// `days_from_civil`). Only used inside a difference, so the epoch choice is immaterial.
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = i64::from(if month <= 2 { year - 1 } else { year });
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// Locate the terminal `{"type":"result"}` envelope in a `stream-json` `stdout`:
@@ -384,5 +648,254 @@ mod tests {
             result_envelope(stdout),
             Some(r#"{"type":"result","subtype":"success","is_error":false}"#)
         );
+    }
+
+    // ---- StreamState correlator ---------------------------------------------
+
+    /// A stamp on a fixed date, varying only in the intra-minute part (the correlator
+    /// only ever reads a *difference*, so the date is immaterial).
+    fn at(second: u8, millis: u16) -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 12,
+            minute: 0,
+            second,
+            millis,
+        }
+    }
+
+    /// A fresh per-service id allocator starting at 1 (the shape the handle hands over).
+    fn ids() -> Arc<AtomicU64> {
+        Arc::new(AtomicU64::new(1))
+    }
+
+    /// The `Opened` nodes among `events`, in order.
+    fn opens(events: &[TraceEvent]) -> Vec<&TraceNode> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Opened { node, .. } => Some(node),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `Closed` events among `events`, in order.
+    fn closes(events: &[TraceEvent]) -> Vec<&TraceEvent> {
+        events
+            .iter()
+            .filter(|e| matches!(e, TraceEvent::Closed { .. }))
+            .collect()
+    }
+
+    /// An assistant frame carrying one `tool_use` block with `id`/`name`/`input`.
+    fn tool_use_line(id: &str, name: &str, input: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}}}}"#
+        )
+    }
+
+    /// A user frame carrying one `tool_result` block closing `tool_use_id`.
+    fn tool_result_line(tool_use_id: &str, is_error: bool, content: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{tool_use_id}","is_error":{is_error},"content":"{content}"}}]}}}}"#
+        )
+    }
+
+    // The rendered half of `feed` is byte-identical to `decode_event`'s output —
+    // widening the frame model moved not one rendered line.
+    #[test]
+    fn feed_rendered_half_matches_decode_event() {
+        let line = tool_use_line("t1", "Bash", r#"{"command":"cargo check"}"#);
+        let mut state = StreamState::new(Some(7), ids());
+        let (rendered, _events) = state.feed(&line, at(0, 0));
+        assert_eq!(rendered, decode_event(&line));
+        assert_eq!(rendered, vec!["tool: Bash(cargo check)".to_string()]);
+    }
+
+    // One `tool_use` + its `tool_result` ⇒ exactly one Opened + one Closed with the
+    // same node id, the elapsed from the two stamps, and `out` from the result body.
+    #[test]
+    fn pairs_one_call_with_its_result() {
+        let mut state = StreamState::new(Some(7), ids());
+        let (_r, open_ev) = state.feed(
+            &tool_use_line("t1", "Bash", r#"{"command":"ls"}"#),
+            at(0, 0),
+        );
+        let (_r, close_ev) = state.feed(
+            &tool_result_line("t1", false, "one\\ntwo\\nthree"),
+            at(1, 500),
+        );
+
+        let opened = opens(&open_ev);
+        assert_eq!(opened.len(), 1);
+        let node = opened[0];
+        assert_eq!(node.kind, NodeKind::Tool);
+        assert_eq!(node.label, "Bash");
+        assert_eq!(node.detail, "ls");
+        assert_eq!(node.parent, Some(7));
+
+        assert_eq!(close_ev.len(), 1);
+        match &close_ev[0] {
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms,
+                out,
+                ..
+            } => {
+                assert_eq!(*id, node.id, "the close carries the opener's node id");
+                assert_eq!(*status, NodeStatus::Ok);
+                assert_eq!(*elapsed_ms, 1_500);
+                assert_eq!(*out, Some(OutSize::Lines(3)));
+            }
+            other => panic!("expected a Closed, got {other:?}"),
+        }
+    }
+
+    // `is_error: true` closes the node `Failed`.
+    #[test]
+    fn an_errored_result_closes_failed() {
+        let mut state = StreamState::new(None, ids());
+        state.feed(&tool_use_line("t1", "Bash", r#"{"command":"x"}"#), at(0, 0));
+        let (_r, close_ev) = state.feed(&tool_result_line("t1", true, "boom"), at(0, 10));
+        match &close_ev[0] {
+            TraceEvent::Closed { status, .. } => assert_eq!(*status, NodeStatus::Failed),
+            other => panic!("expected a Closed, got {other:?}"),
+        }
+    }
+
+    // Two interleaved calls (A open, B open, B close, A close) pair by id, not by
+    // arrival order — the case a last-call-wins correlator gets wrong.
+    #[test]
+    fn interleaved_calls_pair_by_id_not_order() {
+        let mut state = StreamState::new(Some(1), ids());
+        let (_r, a_open) = state.feed(&tool_use_line("a", "Bash", r#"{"command":"a"}"#), at(0, 0));
+        let (_r, b_open) = state.feed(&tool_use_line("b", "Bash", r#"{"command":"b"}"#), at(0, 0));
+        let a_node = opens(&a_open)[0].id;
+        let b_node = opens(&b_open)[0].id;
+        assert_ne!(a_node, b_node);
+
+        // B closes first, then A — each close must carry its OWN opener's node id.
+        let (_r, b_close) = state.feed(&tool_result_line("b", false, "b"), at(0, 0));
+        let (_r, a_close) = state.feed(&tool_result_line("a", false, "a"), at(0, 0));
+        assert!(matches!(&b_close[0], TraceEvent::Closed { id, .. } if *id == b_node));
+        assert!(matches!(&a_close[0], TraceEvent::Closed { id, .. } if *id == a_node));
+    }
+
+    // A `Task` tool's child calls carry `parent_tool_use_id` and nest UNDER the Task
+    // node, not under the agent.
+    #[test]
+    fn task_children_nest_under_the_task_node() {
+        let agent_node = 42;
+        let mut state = StreamState::new(Some(agent_node), ids());
+        // The Task call itself, at the agent level (no parent_tool_use_id).
+        let (_r, task_open) = state.feed(
+            &tool_use_line("task1", "Task", r#"{"description":"sub"}"#),
+            at(0, 0),
+        );
+        let task_node = opens(&task_open)[0].id;
+        assert_eq!(opens(&task_open)[0].parent, Some(agent_node));
+
+        // A child frame produced by that sub-agent carries parent_tool_use_id=task1.
+        let child = r#"{"type":"assistant","parent_tool_use_id":"task1","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"inner"}}]}}"#;
+        let (_r, child_open) = state.feed(child, at(0, 0));
+        assert_eq!(
+            opens(&child_open)[0].parent,
+            Some(task_node),
+            "the child parents onto the Task node, not the agent"
+        );
+    }
+
+    // A `tool_use` with no matching result leaves the node open — no fabricated Closed.
+    #[test]
+    fn a_call_with_no_result_stays_open() {
+        let mut state = StreamState::new(None, ids());
+        let (_r, open_ev) =
+            state.feed(&tool_use_line("t1", "Bash", r#"{"command":"x"}"#), at(0, 0));
+        assert_eq!(opens(&open_ev).len(), 1);
+        // A different call's result never closes the orphan, and no close is fabricated.
+        let (_r, other) = state.feed(&tool_result_line("nope", false, "x"), at(0, 0));
+        assert!(closes(&other).is_empty(), "an unknown id closes nothing");
+    }
+
+    // Edit/Write close with Diff{added,removed}; Bash/Read close with Lines(n).
+    #[test]
+    fn out_size_is_per_tool() {
+        // Edit: added = new_string lines, removed = old_string lines.
+        let mut state = StreamState::new(None, ids());
+        state.feed(
+            &tool_use_line(
+                "e",
+                "Edit",
+                r#"{"file_path":"f","old_string":"a\nb","new_string":"a\nB\nc\nd"}"#,
+            ),
+            at(0, 0),
+        );
+        let (_r, edit_close) = state.feed(&tool_result_line("e", false, "ok"), at(0, 0));
+        assert!(matches!(
+            &edit_close[0],
+            TraceEvent::Closed {
+                out: Some(OutSize::Diff {
+                    added: 4,
+                    removed: 2
+                }),
+                ..
+            }
+        ));
+
+        // Write: added = content lines, removed = 0.
+        let mut state = StreamState::new(None, ids());
+        state.feed(
+            &tool_use_line("w", "Write", r#"{"file_path":"f","content":"x\ny\nz"}"#),
+            at(0, 0),
+        );
+        let (_r, write_close) = state.feed(&tool_result_line("w", false, "ok"), at(0, 0));
+        assert!(matches!(
+            &write_close[0],
+            TraceEvent::Closed {
+                out: Some(OutSize::Diff {
+                    added: 3,
+                    removed: 0
+                }),
+                ..
+            }
+        ));
+
+        // Read: Lines(n) from the RESULT body (not the input).
+        let mut state = StreamState::new(None, ids());
+        state.feed(
+            &tool_use_line("r", "Read", r#"{"file_path":"f"}"#),
+            at(0, 0),
+        );
+        let (_r, read_close) = state.feed(&tool_result_line("r", false, "l1\\nl2"), at(0, 0));
+        assert!(matches!(
+            &read_close[0],
+            TraceEvent::Closed {
+                out: Some(OutSize::Lines(2)),
+                ..
+            }
+        ));
+
+        // A tool with no OUT projection (Grep) closes `out: None`.
+        let mut state = StreamState::new(None, ids());
+        state.feed(&tool_use_line("g", "Grep", r#"{"pattern":"x"}"#), at(0, 0));
+        let (_r, grep_close) = state.feed(&tool_result_line("g", false, "hit"), at(0, 0));
+        assert!(matches!(
+            &grep_close[0],
+            TraceEvent::Closed { out: None, .. }
+        ));
+    }
+
+    // A line that does not parse mirrors `decode_event`'s raw-line fallback and
+    // correlates nothing — the pure/effectful boundary holds for the stateful path too.
+    #[test]
+    fn unparseable_line_renders_raw_and_correlates_nothing() {
+        let mut state = StreamState::new(None, ids());
+        let (rendered, events) = state.feed("not json at all\n", at(0, 0));
+        assert_eq!(rendered, vec!["not json at all".to_string()]);
+        assert!(events.is_empty());
     }
 }

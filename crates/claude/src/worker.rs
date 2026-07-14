@@ -170,17 +170,31 @@ fn is_turn_limit(subtype: &str) -> bool {
 /// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, and
 /// — when `capture` is `Some` — decode each event line and stream the rendered,
 /// source-tagged result through the sink **as it arrives** (the live-streaming path;
-/// ADR-0035).
+/// ADR-0035). When `trace` is `Some`, additionally pair each `tool_use` with its
+/// `tool_result` through a [`StreamState`](crate::stream::StreamState) and emit the
+/// resulting trace nodes onto the handle (ADR-0068), stamped from the handle's clock.
 ///
 /// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
 /// [`drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
-/// pure/effectful boundary (the bytes are never the decoder's rendered text). When
-/// `capture` is `Some`, each input line is rendered by [`crate::stream::decode_event`],
-/// split on `\r\n`/`\r`/`\n`, and each physical line is emitted through [`emit_line`]
-/// framed with `prefix` (the source-tagged stdout prefix), so a multi-line decoded body
-/// wears the tag on every line and each sub-line is independently framed and downstream
-/// stamped. When `None` (headless), nothing is streamed — a plain drain to EOF.
-fn drain_decoding(mut reader: impl BufRead, capture: Option<(&dyn LogSink, &[u8])>) -> Vec<u8> {
+/// pure/effectful boundary (the bytes are never the decoder's rendered text). The
+/// rendered lines are streamed identically whether they come from the stateless
+/// [`crate::stream::decode_event`] (no trace) or the stateful `StreamState::feed`
+/// (trace): each is split on `\r\n`/`\r`/`\n` and each physical line is emitted through
+/// [`emit_line`] framed with `prefix`, so a multi-line decoded body wears the tag on
+/// every line. With **both** `capture` and `trace` `None` (headless) nothing is streamed
+/// or correlated — a byte-identical plain drain to EOF.
+fn drain_decoding(
+    mut reader: impl BufRead,
+    capture: Option<(&dyn LogSink, &[u8])>,
+    trace: Option<(&afkd_engine::trace::TraceHandle, Option<u64>)>,
+) -> Vec<u8> {
+    // When tracing, one `StreamState` correlates the whole stream, drawing ids from the
+    // handle's shared allocator (so tool node ids never collide with the interpreter's)
+    // and stamping opens/closes from its clock.
+    let mut state = trace.map(|(handle, parent)| {
+        let correlator = crate::stream::StreamState::new(parent, handle.id_source());
+        (handle, handle.clock(), correlator)
+    });
     let mut acc = Vec::new();
     let mut chunk = Vec::new();
     loop {
@@ -188,26 +202,50 @@ fn drain_decoding(mut reader: impl BufRead, capture: Option<(&dyn LogSink, &[u8]
         match reader.read_until(b'\n', &mut chunk) {
             Ok(0) | Err(_) => return acc,
             Ok(_) => {
-                if let Some((sink, prefix)) = capture {
-                    // One event decodes to zero, one, or many rendered lines (a noise
-                    // frame emits none — that is the suppression). Each rendered line may
-                    // itself carry several physical lines (a multi-line `tool_result`
-                    // body), and an embedded `\r` is a line break too. Normalize CRs to
-                    // LF first — the `\r\n`-before-`\r` order keeps a CRLF pair from
-                    // synthesizing a spurious empty — then frame each physical line so
-                    // every one wears the tag and is separately stamped.
-                    for rendered in crate::stream::decode_event(&String::from_utf8_lossy(&chunk)) {
-                        let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
-                        for physical in normalized.split('\n') {
-                            let mut line = Vec::with_capacity(physical.len() + 1);
-                            line.extend_from_slice(physical.as_bytes());
-                            line.push(b'\n');
-                            emit_line(sink, prefix, LogStream::Stdout, &line);
+                // Route the line through the stateful correlator when tracing (it must
+                // run to emit events, capture or not), else the stateless decoder — but
+                // only when a capture sink wants the rendered lines. With neither, the
+                // fully-headless path skips decoding entirely and just accumulates bytes.
+                match &mut state {
+                    Some((handle, clock, state)) => {
+                        let line = String::from_utf8_lossy(&chunk);
+                        let (rendered, events) = state.feed(&line, clock.now_local());
+                        for ev in events {
+                            handle.emit(ev);
+                        }
+                        if let Some((sink, prefix)) = capture {
+                            stream_rendered(sink, prefix, &rendered);
+                        }
+                    }
+                    None => {
+                        if let Some((sink, prefix)) = capture {
+                            let rendered =
+                                crate::stream::decode_event(&String::from_utf8_lossy(&chunk));
+                            stream_rendered(sink, prefix, &rendered);
                         }
                     }
                 }
                 acc.extend_from_slice(&chunk);
             }
+        }
+    }
+}
+
+/// Frame each of an event's `rendered` lines onto `sink` with the source-tagged
+/// `prefix`. One event decodes to zero, one, or many rendered lines (a noise frame emits
+/// none — that is the suppression); each rendered line may itself carry several physical
+/// lines (a multi-line `tool_result` body), and an embedded `\r` is a line break too.
+/// Normalize CRs to LF first — the `\r\n`-before-`\r` order keeps a CRLF pair from
+/// synthesizing a spurious empty — then frame each physical line so every one wears the
+/// tag and is separately stamped.
+fn stream_rendered(sink: &dyn LogSink, prefix: &[u8], rendered: &[String]) {
+    for line in rendered {
+        let normalized = line.replace("\r\n", "\n").replace('\r', "\n");
+        for physical in normalized.split('\n') {
+            let mut framed = Vec::with_capacity(physical.len() + 1);
+            framed.extend_from_slice(physical.as_bytes());
+            framed.push(b'\n');
+            emit_line(sink, prefix, LogStream::Stdout, &framed);
         }
     }
 }
@@ -335,6 +373,12 @@ impl Worker for ClaudeWorker {
                 source_prefix(c.prefix.as_ref(), &task.agent_name, LogStream::Stderr),
             )
         });
+        // The trace seam (ADR-0068): when the run carries a trace handle, the stdout
+        // drain projects each tool call into a node parented under this agent's node
+        // (`trace_parent`). Cloned before the reaper closure captures it. `None` ⇒ no
+        // correlation (the headless/unit path, byte-identical drain).
+        let out_trace = task.trace.clone();
+        let trace_parent = task.trace_parent;
         let (tx, rx) = mpsc::channel();
         let reaper = thread::spawn(move || {
             let stderr_drain = thread::spawn(move || match stderr {
@@ -353,6 +397,7 @@ impl Worker for ClaudeWorker {
                     out_capture
                         .as_ref()
                         .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
+                    out_trace.as_ref().map(|handle| (handle, trace_parent)),
                 ),
                 None => Vec::new(),
             };
@@ -698,6 +743,11 @@ mod tests {
     /// newlines, so the decoded body spans several physical lines — pinning that the
     /// source prefix lands on **every** line, not just the head.
     const STREAM_TOOL_RESULT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"167-a\n168-b\n169-c"}]}}"#;
+    /// A `tool_use`/`tool_result` pair sharing an `id` — the join the trace correlator
+    /// pairs into one `Tool` node (ADR-0068). A `Bash` call whose two-line result body
+    /// sizes the node's `OUT`.
+    const STREAM_TOOL_USE_ID: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"cargo check"}}]}}"#;
+    const STREAM_TOOL_RESULT_ID: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","is_error":false,"content":"line one\nline two"}]}}"#;
 
     #[test]
     fn agent_stdout_events_are_decoded_and_streamed_when_capture_present() {
@@ -771,7 +821,7 @@ mod tests {
         for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
             let captured: CapturedLines = Arc::new(Mutex::new(Vec::new()));
             let sink = CapturingSink(Arc::clone(&captured));
-            drain_decoding(input, Some((&sink, b"[svc] ")));
+            drain_decoding(input, Some((&sink, b"[svc] ")), None);
             let lines: Vec<String> = captured
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -791,7 +841,7 @@ mod tests {
         // With `None` capture, `drain_decoding` returns the input
         // bytes unchanged and streams nothing — the headless path is wholly untouched.
         let input = b"a\r\nb\n";
-        let acc = drain_decoding(&input[..], None);
+        let acc = drain_decoding(&input[..], None, None);
         assert_eq!(acc, input);
     }
 
@@ -827,6 +877,107 @@ mod tests {
             run_until_launched(&worker, &task),
             RunOutcome::Finished { .. }
         ));
+    }
+
+    #[test]
+    fn tool_calls_project_trace_nodes_parented_to_the_agent() {
+        // The REAL `ClaudeWorker` drives a
+        // PATH-stub `claude` (the hermetic e2e pattern) emitting a scripted
+        // `tool_use`/`tool_result` pair, with a recording `TraceSink` on the task's
+        // trace handle. The correlator projects the pair into one `Tool` node parented
+        // to the AGENT node, and the tool durations sum to less than the agent's own
+        // wall time (spawn dominates the agent span; the civil tool-diff is ≈0).
+        use afkd_engine::trace::{
+            NodeKind, NodeStatus, TraceEvent, TraceHandle, TraceNode, TraceSink,
+        };
+
+        /// A recording sink standing in for the frontend's `JsonlTraceSink`.
+        struct Recorder(Mutex<Vec<TraceEvent>>);
+        impl TraceSink for Recorder {
+            fn emit(&self, ev: TraceEvent) {
+                self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+            }
+        }
+
+        // The stub prints the pair, then sleeps before exiting: the drain reads both
+        // tool lines up front (their civil-time diff is ≈0, sub-millisecond), while the
+        // reaper blocks on the child until the sleep elapses — so the agent's measured
+        // wall span reliably exceeds the tool span at millisecond granularity (the
+        // plan's "spawn ≥1ms" premise does not hold on a fast sub-ms spawn).
+        let (_dir, script) = shell_stub(&format!(
+            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TOOL_USE_ID}' '{STREAM_TOOL_RESULT_ID}' '{SUCCESS_ENVELOPE}'\nsleep 0.05"
+        ));
+        let worker = ClaudeWorker::with_program(
+            script.to_string_lossy().into_owned(),
+            ChildProcessGroups::new(),
+            BTreeMap::new(),
+        );
+
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let handle = TraceHandle::new(
+            Arc::clone(&rec) as Arc<dyn TraceSink>,
+            "svc",
+            Arc::new(afkd_system::SystemLogClock::default()),
+        );
+        // Open the `Agent` node the interpreter's `run_agent` bracket would, drawing its
+        // id from the SAME handle so the tool node ids continue the one per-service
+        // sequence — then hand the node id to the task as the tool nodes' parent.
+        let agent_id = handle.opened(
+            None,
+            NodeKind::Agent,
+            "run_agent: planner".into(),
+            String::new(),
+        );
+        let task = WorkerTask::new("planner", "claude", "go", _dir.path())
+            .with_run_token("run-trace")
+            .with_trace(Some(handle.clone()), Some(agent_id));
+
+        // Measure the agent's own span across the worker run (spawn + drain + reap).
+        let start = std::time::Instant::now();
+        let outcome = run_until_launched(&worker, &task);
+        let agent_ms = start.elapsed().as_millis() as u64;
+        handle.closed(agent_id, NodeStatus::Ok, agent_ms, None, None, None, None);
+        assert!(matches!(outcome, RunOutcome::Finished { .. }));
+
+        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        // Exactly one `Tool` node opened, parented UNDER the agent node.
+        let tool_nodes: Vec<&TraceNode> = events
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Tool => Some(node),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_nodes.len(), 1, "one tool node opened: {events:?}");
+        assert_eq!(
+            tool_nodes[0].parent,
+            Some(agent_id),
+            "the tool node parents onto the agent node"
+        );
+        assert_eq!(tool_nodes[0].label, "Bash");
+        let tool_id = tool_nodes[0].id;
+
+        // Its close paired by id, sizing `OUT` from the two-line result body, and the
+        // tool durations sum to LESS than the agent's own wall time.
+        let tool_ms: u64 = events
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Closed {
+                    id,
+                    elapsed_ms,
+                    out,
+                    ..
+                } if *id == tool_id => {
+                    assert_eq!(*out, Some(afkd_engine::trace::OutSize::Lines(2)));
+                    Some(*elapsed_ms)
+                }
+                _ => None,
+            })
+            .sum();
+        assert!(
+            tool_ms < agent_ms,
+            "tool span {tool_ms}ms should be under the agent's {agent_ms}ms wall time"
+        );
     }
 
     #[test]

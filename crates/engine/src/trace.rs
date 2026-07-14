@@ -196,6 +196,23 @@ impl std::fmt::Debug for TraceHandle {
     }
 }
 
+impl PartialEq for TraceHandle {
+    /// Compare by **identity** (`Arc::ptr_eq` on the three `Arc`s) plus the bound
+    /// service name. This exists **only** to keep the derived `Eq` on
+    /// [`WorkerTask`](crate::worker::WorkerTask), which now carries an
+    /// `Option<TraceHandle>`, compilable — no production path equates two handles, so
+    /// the ptr-eq is a structural compile-time convenience, not a value compare (the
+    /// same rationale [`CapturedOutput`](crate::log::CapturedOutput)'s hand impl gives).
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.sink, &other.sink)
+            && Arc::ptr_eq(&self.clock, &other.clock)
+            && Arc::ptr_eq(&self.next, &other.next)
+            && self.service == other.service
+    }
+}
+
+impl Eq for TraceHandle {}
+
 impl TraceHandle {
     /// A handle bound to no service over the zero-cost [`NoopTraceSink`] — the context
     /// default, so a step always has a handle to call and never has to branch on an
@@ -247,6 +264,29 @@ impl TraceHandle {
             at: self.clock.now_local(),
         });
         id
+    }
+
+    /// Emit a pre-built [`TraceEvent`] straight onto the sink. A vendor-side projection
+    /// builds its own [`TraceEvent::Opened`]/`Closed` for a provider tool call — drawing
+    /// ids from [`id_source`](Self::id_source) and stamping from [`clock`](Self::clock) —
+    /// and pushes them through here, so `opened`/`closed` stay the engine's own
+    /// convenience constructors.
+    pub fn emit(&self, ev: TraceEvent) {
+        self.sink.emit(ev);
+    }
+
+    /// Clone the per-service id allocator so a caller minting its own nodes (the
+    /// vendor-side tool-call projection) draws ids from the **same** source the
+    /// interpreter uses — otherwise its ids would collide with the engine's own and
+    /// break the client fold (ADR-0068 decision 3).
+    pub fn id_source(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.next)
+    }
+
+    /// Clone the [`LogClock`] a caller minting its own nodes stamps its opens/closes
+    /// from — the same civil-time source [`opened`](Self::opened) reads.
+    pub fn clock(&self) -> Arc<dyn LogClock> {
+        Arc::clone(&self.clock)
     }
 
     /// Emit an [`TraceEvent::Closed`] for `id` with its terminal outcome.

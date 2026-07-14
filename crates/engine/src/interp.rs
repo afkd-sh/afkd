@@ -701,7 +701,14 @@ impl<'a> Interpreter<'a> {
                 // interactive mode the wiring stamped a capturing sink + prefix
                 // onto the context, so the worker streams its child pipes into the
                 // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
-                .with_log_capture(ctx.captured_output.clone());
+                .with_log_capture(ctx.captured_output.clone())
+                // Hand the provider the run's trace handle and this step's own node
+                // as the parent for any tool call it projects (ADR-0068). `step_flow`
+                // opened this `run_agent`'s `Agent` node and ran us under
+                // `with_node`, so `ctx.trace_node` IS that node — the correct parent
+                // for the agent's tool nodes. Drawing ids from this handle keeps them
+                // in the same per-service sequence the interpreter uses.
+                .with_trace(Some(ctx.trace.clone()), ctx.trace_node);
                 // The start line and the result lines share one label — `run_agent:
                 // <name>` plus the prompt token — so the reader pairs them. Emit the
                 // start before the deadline race; measure the span across it through
@@ -2082,6 +2089,78 @@ mod tests {
         assert_eq!(
             task.skill_staging_dir,
             Some(std::path::PathBuf::from("/scratch/run1/stage"))
+        );
+    }
+
+    #[test]
+    fn run_agent_threads_the_trace_handle_and_its_own_node_as_parent() {
+        // §3/§6 (ADR-0068): the `RunAgent` arm hands the provider the run's trace handle
+        // and its OWN `Agent` node as the parent for any tool node the provider projects
+        // (the vendor-side tool-call correlator). Proven with a capturing worker (records
+        // the task) under a ctx carrying a recording `TraceSink`: the task's `trace` is
+        // present and its `trace_parent` equals the `Agent` `Opened` node's id — so a
+        // projected tool node nests under this agent, not at the run root.
+        use std::sync::Mutex;
+
+        struct CapturingWorker(Mutex<Option<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                *self.0.lock().unwrap() = Some(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+
+        let worker = CapturingWorker(Mutex::new(None));
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![agent("planner")];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+
+        let rec = std::sync::Arc::new(RecordingTrace(Mutex::new(Vec::new())));
+        let c = ctx().with_trace(TraceHandle::new(
+            std::sync::Arc::clone(&rec) as std::sync::Arc<dyn TraceSink>,
+            "svc",
+            std::sync::Arc::new(crate::logclock::EpochLogClock),
+        ));
+        let signal = interp.run(&[run_agent("planner", Prompt::Empty)], &c);
+        assert_eq!(signal, Signal::Proceed);
+
+        // The `Agent` node the `run_agent` bracket opened before it ran the arm.
+        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        let agent_node = events
+            .iter()
+            .find_map(|e| match e {
+                TraceEvent::Opened { node, .. } if node.kind == NodeKind::Agent => Some(node.id),
+                _ => None,
+            })
+            .expect("an Agent node opened");
+
+        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
+        assert!(
+            task.trace.is_some(),
+            "the task carries the run's trace handle"
+        );
+        assert_eq!(
+            task.trace_parent,
+            Some(agent_node),
+            "the tool-node parent is the run_agent step's own Agent node"
         );
     }
 

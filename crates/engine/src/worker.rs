@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::log::CapturedOutput;
 use crate::sandbox::SandboxStack;
+use crate::trace::TraceHandle;
 
 /// One unit of work handed to a [`Worker`].
 ///
@@ -81,6 +82,18 @@ pub struct WorkerTask {
     /// console stdout dump. Carried per-fire because the worker is a single shared
     /// `Arc<dyn Worker>` and so cannot hold a per-service sink as a field.
     pub log_capture: Option<CapturedOutput>,
+    /// The run's trace observer handle (ADR-0068), beside `log_capture` as the other
+    /// per-fire seam a provider drives. A provider that decodes its child's events
+    /// (Claude's `stream-json`) uses this to project each tool call into a trace node —
+    /// drawing ids from the handle's shared allocator so they never collide with the
+    /// interpreter's own. `None` outside an instrumented run; carried per-fire for the
+    /// same reason `log_capture` is (a single shared worker cannot hold a per-service
+    /// handle as a field).
+    pub trace: Option<TraceHandle>,
+    /// The id of the **enclosing** trace node (the `run_agent` step's own `Agent` node)
+    /// that any tool node a provider projects should parent onto. `None` when `trace`
+    /// is `None`, or when the run has no current node.
+    pub trace_parent: Option<u64>,
 }
 
 impl WorkerTask {
@@ -105,6 +118,8 @@ impl WorkerTask {
             skill_staging_dir: None,
             sandbox: SandboxStack::default(),
             log_capture: None,
+            trace: None,
+            trace_parent: None,
         }
     }
 
@@ -153,6 +168,15 @@ impl WorkerTask {
     /// unless the interactive wiring stamped a capturing sink onto the context.
     pub fn with_log_capture(mut self, capture: Option<CapturedOutput>) -> Self {
         self.log_capture = capture;
+        self
+    }
+
+    /// Set the run's trace handle and the parent node id a provider's projected tool
+    /// nodes should hang under (ADR-0068). Left `None`/`None` (no trace projection)
+    /// unless the interpreter's `run_agent` arm stamped its own node onto the task.
+    pub fn with_trace(mut self, trace: Option<TraceHandle>, parent: Option<u64>) -> Self {
+        self.trace = trace;
+        self.trace_parent = parent;
         self
     }
 }
