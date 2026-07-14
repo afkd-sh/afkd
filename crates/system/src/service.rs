@@ -28,7 +28,7 @@ use afkd_config::{Agent, EnvBinding, Step, Workflow};
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
-use afkd_engine::log::RunFileTee;
+use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
@@ -49,6 +49,13 @@ use crate::worktree::GitWorktrees;
 /// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
 /// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
 const RUN_LOG_FILE: &str = "run.log";
+
+/// The per-run trace projection afkd writes beside [`RUN_LOG_FILE`] inside each run's
+/// scratch dir (ADR-0068 / ADR-0050 §3): the fire's node tree, one `TraceEvent` per
+/// line as JSON. A fixed, reserved name under the same gate as `run.log` — one
+/// supervised fire, one run dir, both files. Opened lazily on the first node, so a fire
+/// that opens none leaves no empty file.
+const TRACE_FILE: &str = "trace.jsonl";
 
 /// How [`ServiceRunner`] obtains each fire's per-run scratch directory.
 pub enum ScratchPolicy {
@@ -155,6 +162,12 @@ pub struct ServiceRunner {
     /// injected by the wiring via [`Self::with_run_log`]; `None` on the
     /// `validate`/`doctor` build (no file log) and in the many tests that omit it.
     run_log: Option<Arc<RunFileTee>>,
+    /// The per-service JSONL trace sink (ADR-0068) the keyless path arms with each run's
+    /// `trace.jsonl` file target, beside `run_log` and under the same gate. `Some` on the
+    /// run path (the wiring passes the same sink the service's [`TraceHandle`] forwards
+    /// to, via [`Self::with_trace_sink`]); `None` on the `validate`/`doctor` build and in
+    /// the tests that omit it.
+    trace_sink: Option<Arc<JsonlTraceSink>>,
 }
 
 impl ServiceRunner {
@@ -224,6 +237,7 @@ impl ServiceRunner {
             narration: None,
             naming_clock: Arc::new(SystemLogClock::new()),
             run_log: None,
+            trace_sink: None,
         }
     }
 
@@ -312,6 +326,16 @@ impl ServiceRunner {
         self
     }
 
+    /// Set the per-service JSONL trace sink (ADR-0068) the keyless path arms with each
+    /// fire's `trace.jsonl` target, beside [`Self::with_run_log`] and under the same
+    /// gate. The run wiring passes the same sink the service's [`TraceHandle`] forwards
+    /// to (so the interpreter's node events reach the file it opens); left `None` (no
+    /// trace file) on the `validate`/`doctor` build.
+    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
+        self.trace_sink = trace_sink;
+        self
+    }
+
     /// Derive the per-run context for one fire from `base`, per the policy.
     fn context_for(&self, base: &RunContext) -> RunContext {
         let mut ctx = match &self.scratch {
@@ -350,6 +374,13 @@ impl ServiceRunner {
                 // reset to the no-op default here — silently dropping every
                 // breadcrumb for the interval/daily/hourly/watch triggers.
                 ctx.report = base.report.clone();
+                // Carry the run's trace observer handle forward for the SAME reason as
+                // `report` above (ADR-0068 / ADR-0050 §3): this arm mints a FRESH
+                // RunContext, so without this the ReportingRunner-stamped per-service
+                // handle is reset to the no-op default here, silently dropping every
+                // trace node — and so `trace.jsonl` is never written — for the
+                // interval/daily/hourly/watch/monthly and manual `t` triggers.
+                ctx.trace.clone_from(&base.trace);
                 // Carry the write-side control handle and the service's identity
                 // forward for the same reason (ADR-0052 §5/§6): without them a
                 // lifecycle step under an interval/daily/hourly/watch trigger would
@@ -415,6 +446,29 @@ impl ServiceRunner {
         tee.install(Box::new(file));
         Some(TeeGuard(tee))
     }
+
+    /// Arm this run's [`TRACE_FILE`] on the per-service JSONL trace sink for the fire's
+    /// extent (ADR-0068), returning a guard that clears the sink on drop — the trace
+    /// sibling of [`Self::install_run_log`], under the identical gate. Only the keyless
+    /// `PerRunSubdir` path arms here (the vendor `CallerPrepared` triggers own their own
+    /// dir-mint seam); `None` when no sink is wired (the `validate`/`doctor` build). The
+    /// file is opened **lazily** by the sink on the first emitted node — the passed
+    /// factory does the `std::fs::File::create` (the engine owns no `std::fs`) — so a
+    /// fire that opens no node leaves no empty `trace.jsonl`, and a create failure drops
+    /// the trace best-effort without faulting the fire.
+    fn install_trace(&self, ctx: &RunContext) -> Option<TraceGuard<'_>> {
+        if !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
+            return None;
+        }
+        let sink = self.trace_sink.as_ref()?;
+        let path = ctx.scratch_dir.join(TRACE_FILE);
+        sink.install(Box::new(move || {
+            std::fs::File::create(&path)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        Some(TraceGuard(sink))
+    }
 }
 
 /// Clears the per-service [`RunFileTee`] when dropped, so a fire's `run.log` is
@@ -422,6 +476,17 @@ impl ServiceRunner {
 struct TeeGuard<'a>(&'a RunFileTee);
 
 impl Drop for TeeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Clears the per-service [`JsonlTraceSink`] when dropped, so a fire's `trace.jsonl` is
+/// detached at run end even on an early return or panic (ADR-0068) — the trace sibling
+/// of [`TeeGuard`].
+struct TraceGuard<'a>(&'a JsonlTraceSink);
+
+impl Drop for TraceGuard<'_> {
     fn drop(&mut self) {
         self.0.clear();
     }
@@ -455,6 +520,7 @@ impl StepsRunner for ServiceRunner {
         // wrapping this runner stamps the authoritative fire span (ADR-0024).
         let ctx = self.context_for(base);
         let _run_log = self.install_run_log(&ctx);
+        let _trace = self.install_trace(&ctx);
         Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -483,6 +549,7 @@ impl StepsRunner for ServiceRunner {
         // `PerRunSubdir` path opens here — the `CallerPrepared` vendor triggers own the
         // open/close at their own dir-mint seam.
         let _run_log = self.install_run_log(&ctx);
+        let _trace = self.install_trace(&ctx);
         Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -576,6 +643,101 @@ mod tests {
         // The per-run scratch dir was created under the base scratch root, named by the
         // §5 grammar (keyless: `<yymmdd>-<hhmmss>`, no counter).
         assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
+    }
+
+    /// ADR-0068: the keyless `PerRunSubdir` path writes a `trace.jsonl` beside `run.log`
+    /// inside the fire's scratch dir. A runner wired with a [`JsonlTraceSink`] and a base
+    /// context carrying a real [`TraceHandle`] over the SAME sink (mirroring what
+    /// [`ReportingRunner::stamp`] does) runs a `run_cmd` body; the fire's node tree lands
+    /// in `trace.jsonl`. This is ALSO the guard for the `context_for` trace carry-forward:
+    /// the interpreter runs on `context_for(base)` — a FRESH `RunContext` on this arm — so
+    /// the file is written only if `ctx.trace` is carried from `base.trace`. Drop that
+    /// line and the noop handle swallows every node and nothing is written.
+    #[test]
+    fn keyless_run_writes_a_trace_jsonl_beside_the_run() {
+        let dir = TempDir::new().unwrap();
+        let sink = Arc::new(JsonlTraceSink::new());
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("watcher"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_trace_sink(Some(Arc::clone(&sink)));
+
+        // The base ctx carries a real handle over the SAME sink, exactly as the
+        // supervisor's `ReportingRunner` stamps it — the handle `context_for` must
+        // carry forward for the interpreter's node events to reach the file.
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "watcher",
+            fixed_clock(),
+        );
+        let base = base_in(&dir).with_trace(handle);
+        let body = vec![Step::RunCmd {
+            cmd: "true".into(),
+            timeout: None,
+            detached: false,
+        }];
+        assert_eq!(runner.run_body(&base, &body), Signal::Proceed);
+
+        let trace = dir.path().join(format!("scratch/{FIXED_NAME}/trace.jsonl"));
+        let written = std::fs::read_to_string(&trace)
+            .unwrap_or_else(|e| panic!("no trace.jsonl at {trace:?}: {e}"));
+        assert!(written.contains("\"ev\":\"opened\""), "{written}");
+        assert!(written.contains("\"ev\":\"closed\""), "{written}");
+        assert!(written.contains("\"kind\":\"cmd\""), "{written}");
+        for line in written.lines() {
+            assert!(
+                line.starts_with('{') && line.ends_with('}'),
+                "each line is a JSON object: {line:?}"
+            );
+        }
+    }
+
+    /// The trace installer honours the `run.log` gate exactly: no sink wired (the
+    /// `validate`/`doctor` build) arms nothing, and the `CallerPrepared` vendor path — which
+    /// owns its own dir-mint seam — arms nothing even with a sink wired.
+    #[test]
+    fn install_trace_is_gated_like_the_run_log() {
+        let dir = TempDir::new().unwrap();
+        let def = || ServiceDef {
+            on_trigger: Vec::new(),
+            workflows: Vec::new(),
+            agents: Vec::new(),
+            env: Vec::new(),
+        };
+        let ctx = base_in(&dir);
+
+        // No sink wired: nothing to arm even on the keyless path.
+        let keyless_no_sink = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            def(),
+            LinePrefix::plain("svc"),
+        );
+        assert!(keyless_no_sink.install_trace(&ctx).is_none());
+
+        // CallerPrepared: the vendor path owns its open/close, so nothing is armed here
+        // even with a sink wired.
+        let caller_prepared = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            def(),
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain("svc"),
+        )
+        .with_trace_sink(Some(Arc::new(JsonlTraceSink::new())));
+        assert!(caller_prepared.install_trace(&ctx).is_none());
     }
 
     #[test]

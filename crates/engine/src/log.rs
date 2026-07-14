@@ -28,6 +28,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use crate::logclock::LogClock;
+use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
 /// Which standard stream a captured line belongs to. The default [`StdioSink`]
 /// maps these to the real `stdout`/`stderr`; a capturing sink may tag the line or
@@ -205,6 +206,232 @@ fn push_json_string(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+/// The run-trace seam's JSONL writer (ADR-0068 / ADR-0050 §3): the concrete
+/// [`TraceSink`](crate::trace::TraceSink) that projects a fire's node tree into the
+/// run's `trace.jsonl`, **one [`TraceEvent`](crate::trace::TraceEvent) per line**. It is
+/// the trace sibling of [`RunFileTee`]'s file half — `system` mints the per-run `File`
+/// (this crate owns no `std::fs`) and the sink is re-pointed each fire by the same
+/// dir-minting seam: [`install`](Self::install) arms this run's file target and
+/// [`clear`](Self::clear) detaches it at run end. Because services fire serially, the
+/// interior-mutable "current destination" has a clean single-writer lifetime.
+///
+/// `install` does not open the file; it stores a factory closure the sink calls **once**,
+/// on the first emitted event. A fire that opens no node therefore leaves no empty
+/// `trace.jsonl` behind. A factory that fails (an unwritable scratch dir) drops that
+/// event and every later one this run — no retry storm — and never faults the fire.
+///
+/// **Serializer-free (ADR-0059).** Each event is rendered to JSON by hand, reusing
+/// [`push_json_string`], so the engine core stays free of a serializer and
+/// [`crate::trace`] names none.
+///
+/// Best-effort throughout, like every sink: a poisoned lock or a write/flush error drops
+/// the line rather than panicking, and the writer is flushed per line so a killed run
+/// keeps the lines it already emitted (mirroring [`RunFile`]).
+pub struct JsonlTraceSink {
+    current: Mutex<TraceDest>,
+}
+
+/// The factory the sink calls once to mint this run's writer (lazy open). Returns `None`
+/// when the file cannot be created, leaving the sink idle for the rest of the run.
+type TraceOpen = Box<dyn FnOnce() -> Option<Box<dyn Write + Send>> + Send>;
+
+/// The sink's current per-run destination: idle between fires, armed-but-unopened after
+/// [`JsonlTraceSink::install`], or the open writer after the first event.
+enum TraceDest {
+    /// Between fires (and after a failed open): every event drops.
+    Idle,
+    /// Armed by `install`, not yet opened: the factory mints the file on the first event
+    /// (the lazy-open decision).
+    Pending(TraceOpen),
+    /// This run's open writer, receiving one JSON line per event.
+    Open(Box<dyn Write + Send>),
+}
+
+impl JsonlTraceSink {
+    /// A sink with no run installed — the between-fires idle state.
+    pub fn new() -> Self {
+        Self {
+            current: Mutex::new(TraceDest::Idle),
+        }
+    }
+
+    /// Arm this run's file target: `open` is called **once**, on the first emitted event,
+    /// to mint the writer (lazy open). A poisoned lock is recovered — dropping a stale
+    /// destination is harmless.
+    pub fn install(&self, open: TraceOpen) {
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Pending(open);
+    }
+
+    /// Detach this run's destination (dropping any open writer, closing the handle), so
+    /// later events drop until the next `install`. Called at run end via the seam's RAII
+    /// guard.
+    pub fn clear(&self) {
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Idle;
+    }
+}
+
+impl Default for JsonlTraceSink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TraceSink for JsonlTraceSink {
+    fn emit(&self, ev: TraceEvent) {
+        // Best-effort: a poisoned lock drops the event rather than faulting the fire.
+        let Ok(mut dest) = self.current.lock() else {
+            return;
+        };
+        // Open lazily on the first event: mint the writer from the stored factory. A
+        // failed create leaves `Idle`, so this event and every later one this run drop
+        // (no retry storm) — an unwritable scratch dir is not a run failure.
+        if matches!(&*dest, TraceDest::Pending(_)) {
+            let TraceDest::Pending(open) = std::mem::replace(&mut *dest, TraceDest::Idle) else {
+                unreachable!("just matched Pending");
+            };
+            match open() {
+                Some(writer) => *dest = TraceDest::Open(writer),
+                None => return,
+            }
+        }
+        if let TraceDest::Open(writer) = &mut *dest {
+            let mut line = render_event(&ev);
+            line.push('\n');
+            // Flush per line so a killed run keeps the lines it emitted; any write error
+            // is dropped (a broken file never faults a fire).
+            let _ = writer.write_all(line.as_bytes());
+            let _ = writer.flush();
+        }
+    }
+}
+
+/// Render one [`TraceEvent`] as a single-line JSON object (no trailing newline),
+/// hand-rolled so the engine stays serializer-free (ADR-0059). Field order is fixed for
+/// stable, greppable output; `label`/`detail` route through [`push_json_string`].
+fn render_event(ev: &TraceEvent) -> String {
+    let mut out = String::new();
+    match ev {
+        TraceEvent::Opened { node, at } => {
+            out.push_str("{\"ev\":\"opened\",\"id\":");
+            out.push_str(&node.id.to_string());
+            out.push_str(",\"parent\":");
+            match node.parent {
+                Some(p) => out.push_str(&p.to_string()),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"kind\":\"");
+            out.push_str(node_kind_str(node.kind));
+            out.push_str("\",\"label\":");
+            push_json_string(&mut out, &node.label);
+            out.push_str(",\"detail\":");
+            push_json_string(&mut out, &node.detail);
+            out.push_str(",\"at\":");
+            // The fixed 19-byte civil stamp is pure ASCII; render it as a JSON string.
+            push_json_string(&mut out, &String::from_utf8_lossy(&at.format()));
+            out.push('}');
+        }
+        TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out: out_size,
+            cost,
+            turns,
+            tokens,
+        } => {
+            out.push_str("{\"ev\":\"closed\",\"id\":");
+            out.push_str(&id.to_string());
+            out.push_str(",\"status\":\"");
+            out.push_str(node_status_str(*status));
+            out.push_str("\",\"elapsed_ms\":");
+            out.push_str(&elapsed_ms.to_string());
+            out.push_str(",\"out\":");
+            push_out_size(&mut out, out_size);
+            out.push_str(",\"cost\":");
+            push_opt_f64(&mut out, *cost);
+            out.push_str(",\"turns\":");
+            push_opt_u64(&mut out, turns.map(u64::from));
+            out.push_str(",\"tokens\":");
+            push_opt_u64(&mut out, *tokens);
+            out.push('}');
+        }
+    }
+    out
+}
+
+/// The lowercase wire name of a [`NodeKind`] — the vendor-blind vocabulary the wire and
+/// `trace.jsonl` share (ADR-0068 decision 2).
+fn node_kind_str(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Workflow => "workflow",
+        NodeKind::Agent => "agent",
+        NodeKind::Cmd => "cmd",
+        NodeKind::Tool => "tool",
+        NodeKind::Sandbox => "sandbox",
+        NodeKind::Worktree => "worktree",
+        NodeKind::Guard => "guard",
+        NodeKind::Parallel => "parallel",
+        NodeKind::Repeat => "repeat",
+        NodeKind::Sleep => "sleep",
+        NodeKind::Fs => "fs",
+        NodeKind::Lifecycle => "lifecycle",
+    }
+}
+
+/// The lowercase wire name of a terminal [`NodeStatus`] (`Running` is the transient
+/// pre-close status; rendered for match totality, never emitted at close).
+fn node_status_str(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Ok => "ok",
+        NodeStatus::Failed => "failed",
+        NodeStatus::Skipped => "skipped",
+        NodeStatus::Killed => "killed",
+        NodeStatus::Running => "running",
+    }
+}
+
+/// Render an optional [`OutSize`] as `null` or its tagged object: `{"lines":N}`,
+/// `{"bytes":N}`, or `{"diff":{"added":N,"removed":N}}`.
+fn push_out_size(out: &mut String, size: &Option<OutSize>) {
+    match size {
+        None => out.push_str("null"),
+        Some(OutSize::Lines(n)) => {
+            out.push_str("{\"lines\":");
+            out.push_str(&n.to_string());
+            out.push('}');
+        }
+        Some(OutSize::Bytes(n)) => {
+            out.push_str("{\"bytes\":");
+            out.push_str(&n.to_string());
+            out.push('}');
+        }
+        Some(OutSize::Diff { added, removed }) => {
+            out.push_str("{\"diff\":{\"added\":");
+            out.push_str(&added.to_string());
+            out.push_str(",\"removed\":");
+            out.push_str(&removed.to_string());
+            out.push_str("}}");
+        }
+    }
+}
+
+/// Render an optional `u64` as `null` or its decimal.
+fn push_opt_u64(out: &mut String, v: Option<u64>) {
+    match v {
+        Some(n) => out.push_str(&n.to_string()),
+        None => out.push_str("null"),
+    }
+}
+
+/// Render an optional agent cost as `null` or its `f64` decimal. Cost is bounded USD
+/// (never NaN/Inf), so the default `f64` formatting is valid JSON.
+fn push_opt_f64(out: &mut String, v: Option<f64>) {
+    match v {
+        Some(n) => out.push_str(&n.to_string()),
+        None => out.push_str("null"),
+    }
 }
 
 /// The boundary decorator that stamps every line with a `yymmdd hh:mm:ss.sss`
@@ -811,5 +1038,205 @@ mod tests {
             lines[1],
             (LogStream::Stderr, b"260626 17:42:09.123 x\n".to_vec())
         );
+    }
+
+    use crate::trace::{TraceHandle, TraceNode};
+    use std::sync::atomic::AtomicUsize;
+
+    /// A shared `Write` factory that yields `SharedBuf` over `buf` on its one call and
+    /// tallies how many times it was asked to open — so a test can prove lazy open.
+    fn counting_factory(
+        buf: &Arc<Mutex<Vec<u8>>>,
+        calls: &Arc<AtomicUsize>,
+    ) -> Box<dyn FnOnce() -> Option<Box<dyn Write + Send>> + Send> {
+        let buf = Arc::clone(buf);
+        let calls = Arc::clone(calls);
+        Box::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(SharedBuf(buf)) as Box<dyn Write + Send>)
+        })
+    }
+
+    /// An installed sink renders one JSON line per event, in the fixed schema —
+    /// an `Opened` (kind, parent, label/detail, ASCII `at` stamp) and its `Closed`
+    /// (status, elapsed, tagged `out`, cost/turns/tokens), each terminated by `\n`.
+    #[test]
+    fn renders_opened_and_closed_lines() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+
+        sink.emit(TraceEvent::Opened {
+            node: TraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Cmd,
+                label: "echo hi".into(),
+                detail: String::new(),
+            },
+            at: fixed(),
+        });
+        sink.emit(TraceEvent::Closed {
+            id: 1,
+            status: NodeStatus::Ok,
+            elapsed_ms: 12,
+            out: Some(OutSize::Lines(2)),
+            cost: Some(0.05),
+            turns: Some(3),
+            tokens: Some(100),
+        });
+
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let mut lines = written.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"cmd\",\
+             \"label\":\"echo hi\",\"detail\":\"\",\"at\":\"260626 17:42:09.123\"}"
+        );
+        assert_eq!(
+            lines.next().unwrap(),
+            "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":12,\
+             \"out\":{\"lines\":2},\"cost\":0.05,\"turns\":3,\"tokens\":100}"
+        );
+        assert!(lines.next().is_none(), "exactly two lines");
+    }
+
+    /// A `Closed` with no measured output/usage renders the `null` sentinels, and a
+    /// child node carries its `parent` id — the shapes a container/leaf close takes.
+    #[test]
+    fn renders_null_out_and_a_parent_id() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+
+        sink.emit(TraceEvent::Opened {
+            node: TraceNode {
+                id: 2,
+                parent: Some(1),
+                kind: NodeKind::Parallel,
+                label: String::new(),
+                detail: String::new(),
+            },
+            at: fixed(),
+        });
+        sink.emit(TraceEvent::Closed {
+            id: 2,
+            status: NodeStatus::Failed,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert!(lines[0].contains("\"parent\":1"), "{}", lines[0]);
+        assert!(lines[0].contains("\"kind\":\"parallel\""), "{}", lines[0]);
+        assert_eq!(
+            lines[1],
+            "{\"ev\":\"closed\",\"id\":2,\"status\":\"failed\",\"elapsed_ms\":0,\
+             \"out\":null,\"cost\":null,\"turns\":null,\"tokens\":null}"
+        );
+    }
+
+    /// A fire that opens no node never calls the factory, so no (empty) file is
+    /// created — the lazy-open guarantee.
+    #[test]
+    fn lazy_open_no_event_no_file() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        // No emit; the run ends and the tee is cleared.
+        sink.clear();
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "the factory was never called"
+        );
+        assert!(buf.lock().unwrap().is_empty());
+    }
+
+    /// A factory that cannot create the file (an unwritable scratch dir) drops the
+    /// event and every later one this run — no panic, nothing written, no retry.
+    #[test]
+    fn unwritable_dir_drops_events_without_panicking() {
+        let sink = JsonlTraceSink::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        sink.install(Box::new(move || {
+            calls_c.fetch_add(1, Ordering::Relaxed);
+            None
+        }));
+        for _ in 0..3 {
+            sink.emit(TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Ok,
+                elapsed_ms: 0,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            });
+        }
+        // The factory ran once (on the first event); the failed open reverted to Idle, so
+        // the later events short-circuit and never retry.
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "no retry storm");
+    }
+
+    /// An idle sink (never installed, and after `clear`) drops every event — the
+    /// between-fires state writes nothing.
+    #[test]
+    fn idle_and_cleared_sinks_drop_events() {
+        let sink = JsonlTraceSink::new();
+        // Before any install.
+        sink.emit(TraceEvent::Closed {
+            id: 1,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        // After a clear the writer is detached; further events drop.
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        sink.clear();
+        sink.emit(TraceEvent::Closed {
+            id: 1,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(buf.lock().unwrap().is_empty());
+    }
+
+    /// The sink is a real `TraceSink`: a `TraceHandle` over it writes the node the handle
+    /// opens — the production wiring shape (a per-service handle over the JSONL sink).
+    #[test]
+    fn a_handle_over_the_sink_writes_its_nodes() {
+        let sink = Arc::new(JsonlTraceSink::new());
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+        let handle = TraceHandle::new(
+            Arc::clone(&sink) as Arc<dyn TraceSink>,
+            "worker",
+            Arc::new(FixedClock(fixed())),
+        );
+        let id = handle.opened(None, NodeKind::Cmd, "true".into(), String::new());
+        handle.closed(id, NodeStatus::Ok, 0, None, None, None, None);
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(written.contains("\"ev\":\"opened\""), "{written}");
+        assert!(written.contains("\"ev\":\"closed\""), "{written}");
     }
 }

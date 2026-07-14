@@ -1159,6 +1159,105 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
     );
 }
 
+/// A keyless `interval` fire writes its node tree to `trace.jsonl` beside the `run.log` in
+/// the SAME run dir; every line parses as one event object, every `opened` id has a
+/// matching `closed`, ids are unique across the fire (including the `in_parallel` block's
+/// children), and the observed tree carries the `cmd` and `parallel` nodes the body ran.
+/// Observed through the keyless [`run_observing`], which reaps the daemon before we read —
+/// so the files are flushed and closed.
+#[test]
+fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          on_trigger {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo hello-from-the-run"
+              in_parallel { run_cmd "echo branch-a"; run_cmd "echo branch-b" }
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    // At least one run dir holds BOTH `run.log` and `trace.jsonl`; every present
+    // `trace.jsonl` parses line-by-line into event objects.
+    let logs = run_logs(dir.path(), "worker");
+    assert!(!logs.is_empty(), "a real run left no `run.log`");
+
+    let mut both_files = false;
+    let mut work_tree: Option<Vec<serde_json::Value>> = None;
+    for log in &logs {
+        let run_dir = log.parent().expect("run.log sits inside a run dir");
+        let Ok(body) = std::fs::read_to_string(run_dir.join("trace.jsonl")) else {
+            continue;
+        };
+        both_files = true;
+        let events: Vec<serde_json::Value> = body
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value =
+                    serde_json::from_str(l).unwrap_or_else(|e| panic!("bad trace line {l:?}: {e}"));
+                assert!(v.get("ev").is_some(), "trace line has no `ev`: {v}");
+                v
+            })
+            .collect();
+        // The work-bearing fire is the one whose tree ran the guarded `echo` command.
+        if events
+            .iter()
+            .any(|v| v["label"] == "echo hello-from-the-run")
+        {
+            work_tree = Some(events);
+        }
+    }
+    assert!(
+        both_files,
+        "no run dir held both `run.log` and `trace.jsonl`"
+    );
+
+    let events = work_tree.expect("the guarded fire's `trace.jsonl` was captured");
+    // Every `opened` id has a matching `closed`.
+    let opened: Vec<u64> = events
+        .iter()
+        .filter(|v| v["ev"] == "opened")
+        .map(|v| v["id"].as_u64().expect("opened id is a number"))
+        .collect();
+    let closed: std::collections::HashSet<u64> = events
+        .iter()
+        .filter(|v| v["ev"] == "closed")
+        .map(|v| v["id"].as_u64().expect("closed id is a number"))
+        .collect();
+    for id in &opened {
+        assert!(
+            closed.contains(id),
+            "opened id {id} never closed: {events:?}"
+        );
+    }
+    // Opened ids are unique across the whole fire — including the in_parallel children.
+    let unique: std::collections::HashSet<u64> = opened.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        opened.len(),
+        "duplicate opened ids: {opened:?}"
+    );
+    // The observed tree carries the `cmd` node and the `parallel` container.
+    assert!(
+        events
+            .iter()
+            .any(|v| v["kind"] == "cmd" && v["label"] == "echo hello-from-the-run"),
+        "no cmd node for the echo: {events:?}"
+    );
+    assert!(
+        events.iter().any(|v| v["kind"] == "parallel"),
+        "no parallel node: {events:?}"
+    );
+}
+
 /// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree —
 /// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with the
 /// exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the

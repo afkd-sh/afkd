@@ -1640,6 +1640,28 @@ fn build_service(
         }
     };
 
+    // The per-service run-trace seam (ADR-0068), gated EXACTLY as `run.log` above: a real
+    // supervised run (`run_log.is_some()`) mints a `JsonlTraceSink` and a per-service
+    // `TraceHandle` over it; the hermetic `validate`/`doctor` build keeps the zero-cost
+    // no-op handle and no sink. The handle stamps `Opened.at` from the SAME `stamp_clock`
+    // the `run.log` tee stamps with, so a node's time and its transcript lines read one
+    // instant, and it mints one per-service monotonic id source (shared across
+    // `in_parallel` branch clones), as `supervisor.rs` promises. The sink itself is armed
+    // with each fire's `trace.jsonl` target by the runner's `PerRunSubdir` path (beside
+    // the `run.log` install), so a fire that writes a `run.log` writes a `trace.jsonl`.
+    let (trace_sink, trace) = match &run_log {
+        Some(_) => {
+            let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
+            let handle = afkd_engine::trace::TraceHandle::new(
+                Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+                &service.name,
+                Arc::clone(stamp_clock),
+            );
+            (Some(sink), handle)
+        }
+        None => (None, SupervisedService::noop_trace()),
+    };
+
     // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
     // service name the supervisor binds for fire events — so a trigger's own non-fire
     // diagnostics land on the right card without double-counting fires. The no-op handle
@@ -1858,7 +1880,11 @@ fn build_service(
         // instant), and the run path's tee the `PerRunSubdir` arm installs each fire's
         // `run.log` into (`None` only on the `validate`/`doctor` build).
         .with_naming_clock(Arc::clone(stamp_clock))
-        .with_run_log(run_log);
+        .with_run_log(run_log)
+        // Arm the run-trace seam under the same gate as `run.log` (ADR-0068): the keyless
+        // `PerRunSubdir` path opens each fire's `trace.jsonl` on this sink beside the
+        // `run.log`, lazily on the first node; `None` on the `validate`/`doctor` build.
+        .with_trace_sink(trace_sink);
 
     Ok(SupervisedService {
         name: service.name.clone(),
@@ -1874,11 +1900,12 @@ fn build_service(
         lifecycle_base,
         host_requirements,
         sink,
-        // The zero-cost no-op trace handle (ADR-0068): a run observes no trace until the
-        // frontend `JsonlTraceSink` wiring installs a real per-run handle here. That sink
-        // is separate; the seam and every `Cmd` node's line count land
-        // regardless, so this default keeps a run behaving exactly as before.
-        trace: SupervisedService::noop_trace(),
+        // The per-service run-trace handle (ADR-0068): a real handle over the
+        // `JsonlTraceSink` on any supervised run (so a fire's node tree is written to
+        // `trace.jsonl`), or the zero-cost no-op handle on the `validate`/`doctor` build
+        // (`run_log`/`trace_sink` are `None`). The supervisor's `ReportingRunner::stamp`
+        // puts this onto every fire/lifecycle context.
+        trace,
     })
 }
 

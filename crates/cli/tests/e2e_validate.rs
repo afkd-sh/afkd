@@ -518,10 +518,8 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
 
 #[test]
 fn validate_is_static_and_creates_no_run_artifacts() {
-    // ADR-0050 §4 (as amended): the per-run file-log tee rides the run path only. The
-    // `validate` build constructs each service's trigger to read its warnings and drops
-    // it without ever firing, so it stays `run_log: None` — and, more broadly, static:
-    // a successful `validate` over a real service must leave no `.afkd/runs` behind.
+    // ADR-0050 §4 (as amended) / ADR-0068: the per-run file-log tee AND the JSONL trace
+    // sink both ride the run path only.
     let dir = dir_with_config(
         "service worker { trigger interval { every 1s } run { run_cmd \"true\" } }\n",
     );

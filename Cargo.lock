@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afkd"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-app",
  "anyhow",
@@ -18,6 +18,7 @@ dependencies = [
  "lexopt",
  "libc",
  "predicates",
+ "serde_json",
  "tempfile",
  "termcolor",
  "vt100",
@@ -25,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-app"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-bwrap",
  "afkd-claude",
@@ -49,14 +50,14 @@ dependencies = [
 
 [[package]]
 name = "afkd-bwrap"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-sandbox",
 ]
 
 [[package]]
 name = "afkd-claude"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -69,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-config"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "proptest",
  "thiserror",
@@ -78,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-engine"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "thiserror",
@@ -86,14 +87,14 @@ dependencies = [
 
 [[package]]
 name = "afkd-forge"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-engine",
 ]
 
 [[package]]
 name = "afkd-gitea"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -106,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-github"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -119,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-gitlab"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -132,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-sandbox"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -140,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-system"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -155,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-trello"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -168,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-tui"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -1979,7 +1980,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
 name = "xtask"
-version = "0.1.154"
+version = "0.1.155"
 dependencies = [
  "tempfile",
 ]
