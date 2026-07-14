@@ -295,10 +295,10 @@ pub fn list_view(
                     runs: rollup.runs.to_string(),
                     fails: rollup.fails.to_string(),
                     fail_count: rollup.fails,
-                    // An empty ring (no alive members / no samples) ⇒ `sparkline` returns the
-                    // blank baseline a stopped service shows; `any_alive` gates the baseline
-                    // exactly as a service row gates on its own badge.
-                    activity: sparkline(&rollup.activity, style, activity_width, rollup.any_alive),
+                    // Group rows leave Activity blank; see the ADR-0066 amendment. An aggregate
+                    // sparkline is mean-scaled across members, so it belongs to no member and
+                    // traces to none — the per-service lines below already say everything true.
+                    activity: String::new(),
                     elapsed: rollup.oldest_in_flight_since.map_or(String::new(), |s| {
                         format_elapsed(now.saturating_duration_since(s))
                     }),
@@ -1018,37 +1018,31 @@ mod tests {
     }
 
     #[test]
-    fn group_row_activity_is_the_member_mean_not_pegged_full() {
-        // A single busy member's group sparkline reads BELOW its own row's line
-        // (mean-scaled, not summed to full), and a busy group differs from an all-idle
-        // group's baseline.
+    fn group_row_activity_is_blank_expanded_and_collapsed() {
+        // The group header carries no aggregate sparkline (ADR-0066 amendment): its Activity
+        // cell is blank whether the group is expanded or collapsed, even with a busy member.
+        // The busy member's own row keeps its line, proving the service path is unchanged.
         use crate::sparkline::BUSY_CEILING_MS;
         let mut m = grouped(); // web.conf = s1 + s2
         m.cards[0].ring.push(BUSY_CEILING_MS); // s1 busy at the ceiling
         m.cards[2].ring.push(0); // s2 idle
         let v = view(&m, m.started);
-        let group = v.rows[0].activity.clone(); // web.conf header
-        let member = v.rows[1].activity.clone(); // s1 (the busy member)
-        assert_ne!(
-            group, member,
-            "the group line is not the busy member's own line"
+        assert_eq!(
+            v.rows[0].activity, "",
+            "the group header Activity cell is blank"
         );
         assert!(
-            !group.contains('▇'),
-            "the group is not pegged full: {group:?}",
+            v.rows[1].activity.contains('▇'),
+            "the busy member's own line still reads full: {:?}",
+            v.rows[1].activity,
         );
-        assert!(
-            member.contains('▇'),
-            "the busy member's own line reads full: {member:?}",
-        );
-        // An all-idle group reads a different (baseline) line than the busy one.
-        let mut idle = grouped();
-        idle.cards[0].ring.push(0);
-        idle.cards[2].ring.push(0);
-        let vi = view(&idle, idle.started);
-        assert_ne!(
-            vi.rows[0].activity, group,
-            "a busy group differs from an idle baseline",
+        // Collapse the group: the header row's Activity cell stays blank.
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.rows[0].activity, "",
+            "a collapsed group's Activity cell is still blank",
         );
     }
 
