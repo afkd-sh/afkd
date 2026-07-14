@@ -43,6 +43,7 @@
 
 pub mod loopback;
 
+use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -59,6 +60,137 @@ pub const DONE: &str = "done.marker";
 /// The path to the freshly built `afkd` binary.
 pub fn bin_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
+}
+
+/// A spawned real `afkd` process that **kills and reaps itself on `Drop`** —
+/// including on unwind. **The rule this type exists to enforce: a test that spawns a
+/// real process owns its lifetime, and must tear it down in `Drop`.**
+///
+/// Rust's `std::process::Child` does *not* kill on drop (documented std behaviour, not
+/// an oversight), so a bare `Child` held by a **panicking** — or early-returning, or
+/// timed-out — test leaks a daemon that outlives the run. Where an afkd service runs
+/// `cargo test` inside afkd's own systemd cgroup, a leaked daemon wedges the unit's
+/// restart: systemd will not mark the unit inactive until its cgroup is empty, and
+/// `Restart=always` only fires after deactivation. This guard closes that hole — hold
+/// every real spawn in a `Daemon` and the child dies with the test. It is the same
+/// pattern [`loopback::Loopback`] already uses for its HTTP stub; do not add a second.
+///
+/// ## Tearing down the whole tree, not just the daemon
+///
+/// The daemon puts every child it spawns in that child's **own** process group and
+/// reaps them (`kill_all` — a `killpg` SIGKILL over each tracked group) only on the
+/// **forced** shutdown: the *second* interrupt during the drain. A lone `killpg` of the
+/// daemon's own group would therefore reach only the daemon and orphan its children one
+/// layer down (an agent worker, a sandboxed `bwrap`, a `run_cmd`). So `Drop`
+/// **escalates**: a first `SIGINT` for a graceful drain, then — if that does not land —
+/// a second `SIGINT` to force `kill_all` (reaping the child groups), and finally a
+/// `SIGKILL` floor so a wedged daemon can never linger. On the normal path the guard is
+/// already emptied by [`wait_or_kill`] (or [`into_child`](Self::into_child)), so `Drop`
+/// no-ops and none of this teardown cost is paid.
+pub struct Daemon(Option<Child>);
+
+/// How long `Drop` waits for the first `SIGINT`'s graceful drain before forcing, and
+/// then for the forced `kill_all` before the `SIGKILL` floor. Only ever paid on the
+/// leak path (panic / early return); the normal path consumes the guard first, so its
+/// `Drop` no-ops.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
+
+impl Daemon {
+    /// Wrap a freshly spawned child so it is killed and reaped on drop.
+    pub fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    /// Consume the guard, handing back the raw `Child` — for the reap helpers that take
+    /// ownership and wait on it themselves ([`wait_or_kill`]). The emptied guard's later
+    /// `Drop` is a no-op.
+    pub fn into_child(mut self) -> Child {
+        self.0.take().expect("Daemon child already taken")
+    }
+}
+
+impl Deref for Daemon {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("Daemon child already taken")
+    }
+}
+
+impl DerefMut for Daemon {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("Daemon child already taken")
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return; // consumed on the normal path (wait_or_kill / into_child)
+        };
+        // Already exited (e.g. a graceful reap that never consumed the guard)? Reap the
+        // zombie and we are done.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: `kill` with a live child pid and a valid signal number.
+        unsafe { libc::kill(pid, libc::SIGINT) }; // graceful drain
+        if reap_within(&mut child, DRAIN_GRACE) {
+            return;
+        }
+        // The daemon did not drain: a second SIGINT forces the quit, which runs
+        // `kill_all` over its tracked child groups (agent worker, `bwrap`, `run_cmd`).
+        unsafe { libc::kill(pid, libc::SIGINT) };
+        if reap_within(&mut child, DRAIN_GRACE) {
+            return;
+        }
+        // Floor: SIGKILL the daemon itself so it can never linger, then reap it so no
+        // zombie is left behind.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Poll `child.try_wait()` to `budget`, reaping and returning `true` as soon as it
+/// exits; `false` if the deadline passes first. No thread is spawned (this runs inside
+/// `Drop`), and a reaped child leaves no zombie behind.
+fn reap_within(child: &mut Child, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether a process by `pid` is still present — `kill(pid, 0)` succeeds. A guard that
+/// has **reaped** its child leaves `ESRCH` here (fully gone, not a zombie), so the
+/// leak-proof tests poll this to `false`. For a grandchild the test never reaps itself,
+/// prefer [`proc_live`] (a lingering zombie still answers `kill 0`).
+pub fn pid_present(pid: i32) -> bool {
+    // SAFETY: signal 0 performs error checking without sending a signal.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// Whether `pid` names a **live** (non-zombie) process, read from `/proc/<pid>/stat`. A
+/// missing entry or a `Z` state both count as gone: the daemon's orphaned grandchildren
+/// are reaped by init (a subreaper), not the test, so after their group is SIGKILLed
+/// they may briefly linger as zombies that still answer `kill(pid, 0)`. Linux-only,
+/// consistent with the rest of this Linux-only suite.
+pub fn proc_live(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false; // no entry → gone
+    };
+    // `stat` is `pid (comm) state …`; `comm` may hold spaces or parens, so the state
+    // field is the first token after the last `)`.
+    let after = stat
+        .rsplit_once(')')
+        .map_or(stat.as_str(), |(_, rest)| rest);
+    after.split_whitespace().next() != Some("Z")
 }
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
@@ -169,7 +301,10 @@ const CAPTURE_COLS: u16 = 100;
 /// [`wait_until`](Self::wait_until) the *rendered* screen satisfies a predicate — a
 /// redraw signal, never a fixed settle sleep.
 pub struct CapturedTui {
-    child: Child,
+    /// The `afkd top` client, guarded so a panicking capture test does not leak it (and
+    /// its blocked reader thread). Its `Drop` kills+reaps the client, which closes the
+    /// slave fds so the master read hits `EIO` and the `_reader` thread ends.
+    child: Daemon,
     /// The write end of the PTY master (keystrokes to the TUI).
     master: PtyMaster,
     /// The reconstructed screen, updated by the reader thread on every redraw.
@@ -307,7 +442,7 @@ pub fn spawn_captured_sized(
         }
     });
     CapturedTui {
-        child,
+        child: Daemon::new(child),
         master: PtyMaster { fd: master },
         parser,
         _reader: reader,
@@ -316,15 +451,17 @@ pub fn spawn_captured_sized(
 
 /// Run a one-shot subcommand-style spawn with piped stdio (no PTY) — the historic
 /// helper kept for callers that do not drive the interactive TUI.
-pub fn spawn_with_args(dir: &Path, args: &[&str]) -> Child {
-    Command::new(bin_path())
-        .current_dir(dir)
-        .env("HOME", dir)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd")
+pub fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
+    Daemon::new(
+        Command::new(bin_path())
+            .current_dir(dir)
+            .env("HOME", dir)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn afkd"),
+    )
 }
 
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
@@ -354,7 +491,7 @@ pub fn signal_child(child: &Child, signum: libc::c_int) {
 /// and `AFKD_HOME` cleared — the server/daemon path. stdin is null; stdout/stderr
 /// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
 /// [`signal_child`] and reaps via [`wait_or_kill`].
-pub fn spawn_headless(dir: &Path, args: &[&str]) -> Child {
+pub fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
     spawn_headless_with_env(dir, args, &[])
 }
 
@@ -364,18 +501,20 @@ pub fn spawn_headless(dir: &Path, args: &[&str]) -> Child {
 /// the binary's civil "now" at/just-before a boundary for a wall-clock trigger) and a
 /// stub-led `PATH` (resolve a fake `claude`). [`spawn_headless`] delegates here with an
 /// empty slice, so existing callers are byte-identical.
-pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Child {
-    Command::new(bin_path())
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env_remove("AFKD_HOME")
-        .envs(extra_env.iter().copied())
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd (headless)")
+pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Daemon {
+    Daemon::new(
+        Command::new(bin_path())
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env_remove("AFKD_HOME")
+            .envs(extra_env.iter().copied())
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn afkd (headless)"),
+    )
 }
 
 /// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
@@ -420,7 +559,8 @@ pub fn wait_for(path: &Path, budget: Duration) -> bool {
 /// Wait for `child` to exit within `budget`, collecting its output. If it does
 /// not, SIGKILL it and panic — so a stuck supervisor fails the test loudly
 /// instead of hanging the test binary forever.
-pub fn wait_or_kill(child: Child, budget: Duration) -> Output {
+pub fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
+    let child = child.into_child();
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

@@ -12,7 +12,10 @@
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
+mod common;
+
 use assert_cmd::Command;
+use common::Daemon;
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
@@ -193,17 +196,19 @@ fn version_short_flag_prints_bare_version_and_succeeds() {
 /// `-i`, no PTY). `HOME` is pinned to `home` and `AFKD_HOME` cleared; stdin is null,
 /// stdout/stderr piped. The caller drives shutdown with [`kill_with`] and reaps via
 /// [`reap`].
-fn spawn_bare(home: &TempDir, args: &[&str]) -> std::process::Child {
-    StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd")
+fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
+    Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env_remove("AFKD_HOME")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn afkd"),
+    )
 }
 
 /// Send `signum` to `child` — a best-effort `kill(2)` (e.g. `libc::SIGINT` /
@@ -231,7 +236,8 @@ fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
 
 /// Wait for `child` to exit within `budget`, collecting its output; SIGKILL + panic
 /// if it does not, so a stuck supervisor fails loudly instead of hanging the suite.
-fn reap(child: std::process::Child, budget: Duration) -> std::process::Output {
+fn reap(child: Daemon, budget: Duration) -> std::process::Output {
+    let child = child.into_child();
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -661,15 +667,17 @@ fn validate_returns_immediately_without_polling() {
     let home = home_with_config(
         r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
     );
-    let mut child = StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .arg("validate")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd validate");
+    let mut child = Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env_remove("AFKD_HOME")
+            .arg("validate")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn afkd validate"),
+    );
 
     // Poll for prompt exit; if it is still alive after the budget, it hung.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1124,15 +1132,17 @@ fn doctor_returns_immediately_without_polling() {
     let home = home_with_config(
         r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
     );
-    let mut child = StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .arg("doctor")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd doctor");
+    let mut child = Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env_remove("AFKD_HOME")
+            .arg("doctor")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn afkd doctor"),
+    );
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -1224,10 +1234,7 @@ fn piped_validate_card_is_byte_identical_with_and_without_term() {
 /// decided from their own handles. `NO_COLOR` is removed, then `env` is applied on top.
 /// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
 /// of the master reaches end-of-stream instead of blocking forever.
-fn spawn_validate_with_stderr_on_pty(
-    home: &TempDir,
-    env: &[(&str, &str)],
-) -> (std::process::Child, PtyMaster) {
+fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (Daemon, PtyMaster) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
     let rc = unsafe {
@@ -1253,7 +1260,7 @@ fn spawn_validate_with_stderr_on_pty(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(slave));
-    let child = cmd.spawn().expect("spawn afkd validate");
+    let child = Daemon::new(cmd.spawn().expect("spawn afkd validate"));
     // `cmd` still holds the slave fd it dup'd into the child; while any copy stays open
     // the master never sees end-of-stream. Drop it before anyone reads the master.
     drop(cmd);
@@ -1273,7 +1280,10 @@ fn a_tty_stderr_is_coloured_while_a_piped_stdout_stays_plain() {
     // answer would fail this whichever way it resolved.
     let home = home_with_invalid_config();
     let (child, master) = spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm")]);
-    let out = child.wait_with_output().expect("await validate");
+    let out = child
+        .into_child()
+        .wait_with_output()
+        .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
 
     let tty_stderr = master.read_all();
@@ -1296,7 +1306,10 @@ fn no_color_suppresses_colour_on_a_tty_stderr() {
     let home = home_with_invalid_config();
     let (child, master) =
         spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm"), ("NO_COLOR", "1")]);
-    let out = child.wait_with_output().expect("await validate");
+    let out = child
+        .into_child()
+        .wait_with_output()
+        .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
 
     let tty_stderr = master.read_all();
@@ -1635,15 +1648,17 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_empty_skills() {
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
     // Null the child's stdout/stderr — we only assert on the seeded files on disk, so
-    // discarding the child's output is correct here.
-    let mut child = StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn afkd");
+    // discarding the child's output is correct here. The `Daemon` guard reaps it on drop.
+    let _daemon = Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env_remove("AFKD_HOME")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn afkd"),
+    );
 
     // Poll for the seeded config (the bootstrap runs at the very top of the run, before
     // any config load or supervise).
@@ -1655,8 +1670,6 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_empty_skills() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
 
     assert!(seeded, "run seeded the config into a fresh home");
     assert!(skills.is_dir(), "the skills/ tier was ensured");
@@ -1678,14 +1691,16 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
     let skills = home.path().join(".afkd").join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
-    let mut child = StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("AFKD_HOME", home.path())
-        .env_remove("HOME")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn afkd");
+    let _daemon = Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("AFKD_HOME", home.path())
+            .env_remove("HOME")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn afkd"),
+    );
 
     let mut seeded = false;
     for _ in 0..50 {
@@ -1695,8 +1710,6 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
 
     assert!(
         seeded,
@@ -1762,14 +1775,16 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
     // negative: the "could not read main configuration file" fault that the pre-bootstrap
     // slice produced does NOT occur. Output is nulled; we kill after the seed appears.
     let home = empty_home();
-    let mut child = StdCommand::new(bin_path())
-        .current_dir(home.path())
-        .env("HOME", home.path())
-        .env_remove("AFKD_HOME")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn afkd");
+    let _daemon = Daemon::new(
+        StdCommand::new(bin_path())
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env_remove("AFKD_HOME")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn afkd"),
+    );
 
     // Give the bootstrap time to seed the default config (top of the run).
     let conf = home.path().join(".afkd").join("afkd.conf");
@@ -1781,8 +1796,6 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
     assert!(
         seeded,
         "run bootstrapped the default config rather than read-erroring on a fresh home"

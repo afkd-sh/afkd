@@ -754,7 +754,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
 /// and the daemon — a pure observer's quit never touches it — still drains cleanly on
 /// SIGINT (exit 0). Every render port ends here, mirroring the interactive suite's
 /// `q`-and-exit-0 tail split across the client/server boundary.
-fn detach_and_drain(tui: CapturedTui, daemon: std::process::Child) {
+fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
     tui.send(b"q");
     assert_eq!(
         tui.wait_exit(BUDGET).status.code(),

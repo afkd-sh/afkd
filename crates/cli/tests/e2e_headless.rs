@@ -7,6 +7,7 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use common::*;
@@ -177,22 +178,14 @@ fn a_run_agent_streams_its_output_to_the_headless_console() {
     perms.set_mode(0o755);
     std::fs::set_permissions(&claude, perms).expect("chmod stub");
 
-    // Spawn headless with the stub leading `PATH` so `claude` resolves to it.
+    // Spawn headless with the stub leading `PATH` so `claude` resolves to it — the guard
+    // (via `spawn_headless_with_env`) reaps the daemon even if an assertion below panics.
     let path = format!(
         "{}:{}",
         stub.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let child = std::process::Command::new(bin_path())
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env_remove("AFKD_HOME")
-        .env("PATH", path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn afkd");
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
 
     // The stub writes no on-disk marker; the agent line on the console IS the signal, so
     // give the fire a moment, then drain.
@@ -685,5 +678,96 @@ fn afkd_quit_drains_and_exits_zero() {
         Some(0),
         "afkd_quit drains then exits 0; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// --- the harness no longer leaks daemons: the `Daemon` guard reaps on Drop --------
+//
+// Every other test in this suite exercises it implicitly — `spawn_headless` hands
+// back a `Daemon`, so a panicking assertion anywhere already reaps its daemon on
+// unwind.
+
+#[test]
+fn a_panicking_test_reaps_its_daemon_no_orphan() {
+    // The criterion that matters. A test that spawns a daemon and then PANICS must
+    // still leave no orphan, because `Daemon`'s `Drop` runs on unwind — and a *failing*
+    // test is precisely the one that leaked before this guard existed. Spawn inside a
+    // `catch_unwind`, record the pid, wait for a fire (the daemon is truly up), then panic
+    // so the guard drops mid-unwind, and afterwards assert the pid is gone.
+    let dir = dir_with_config(&guarded_service("a"));
+    let pid_slot: Mutex<Option<u32>> = Mutex::new(None);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let child = spawn_headless(dir.path(), &[]);
+        *pid_slot.lock().unwrap() = Some(child.id());
+        assert!(
+            wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+            "the daemon must fire before we panic"
+        );
+        panic!("deliberate panic — exercises the guard's Drop on unwind");
+        // `child` (a `Daemon`) drops here during unwind → kill + reap.
+    }));
+    assert!(result.is_err(), "the closure panicked as intended");
+
+    let pid = pid_slot.lock().unwrap().expect("daemon pid recorded") as i32;
+    // The guard reaped it (a `wait`, not just a `kill`), so the pid is fully gone —
+    // `kill(pid, 0)` → ESRCH — within a short budget.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while pid_present(pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !pid_present(pid),
+        "the panicking test's daemon (pid {pid}) outlived the unwind — the guard did not reap it"
+    );
+}
+
+#[test]
+fn dropping_the_guard_takes_the_daemons_children_with_it() {
+    // A killed daemon takes its own children down too. A guarded fire records the
+    // shell's pid then `exec`s a long `sleep` that ignores the stop token, so it holds the
+    // graceful drain open and forces the guard's SECOND interrupt (→ `kill_all` over the
+    // child's own process group). We spawn, capture that grandchild pid, then DROP the
+    // guard (no manual signals) and assert the grandchild is gone.
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 200ms }
+          on_trigger {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "echo $$ > child.pid; exec sleep 300"
+            }
+          }
+        }
+        "#,
+    );
+    let child = spawn_headless(dir.path(), &[]);
+    let pidfile = dir.path().join("child.pid");
+    assert!(
+        wait_for(&pidfile, Duration::from_secs(10)),
+        "the in-flight child never recorded its pid"
+    );
+    let grandchild: i32 = read_trimmed(dir.path(), "child.pid")
+        .parse()
+        .expect("child.pid is a number");
+    assert!(
+        proc_live(grandchild),
+        "the grandchild should be alive before the drop"
+    );
+
+    // Drop the guard: its `Drop` escalates 1st→2nd SIGINT, driving the daemon's forced
+    // `kill_all` down through the child's process group.
+    drop(child);
+
+    // The grandchild is reparented to init and reaped there, so poll `/proc` for gone
+    // (missing or `Z`) rather than `kill(pid, 0)` (a lingering zombie still answers that).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while proc_live(grandchild) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !proc_live(grandchild),
+        "dropping the guard must tear down the daemon's in-flight child (pid {grandchild})"
     );
 }
