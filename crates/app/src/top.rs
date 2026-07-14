@@ -285,6 +285,11 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         }
         Target::Tcp { addr, password } => {
             let stream = TcpStream::connect(addr).map_err(|_| AttachError::unreachable(target))?;
+            // Arm TCP keepalive: the streaming reads below block with no timeout, so a
+            // half-open daemon (peer vanished mid-attach) would never error out and the
+            // "reconnecting" banner would never appear. Best-effort — a failed setsockopt
+            // just leaves the connection at today's no-keepalive behaviour.
+            let _ = crate::keepalive::arm_tcp_keepalive(&stream);
             (ClientStream::Tcp(stream), Some(password.clone()))
         }
     };
@@ -2006,6 +2011,40 @@ mod tests {
             err.message.contains("refused"),
             "the message names the refusal: {}",
             err.message
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn attach_over_tcp_arms_keepalive_on_the_streaming_socket() {
+        // The never-reconnecting side: the client blocks on `read` with no timeout after the
+        // handshake, so a vanished daemon must be surfaced by keepalive. Prove the connection
+        // it will block on carries SO_KEEPALIVE.
+        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
+        let target = Target::Tcp {
+            addr,
+            password: "hunter2".into(),
+        };
+        let attached = attach(&target).expect("the right password attaches");
+        let ClientStream::Tcp(stream) = attached.reader.get_ref() else {
+            panic!("a TCP target yields a TCP stream");
+        };
+        let mut value: i32 = -1;
+        let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+        // SAFETY: a live socket fd + valid integer out-params, per `getsockopt`'s contract.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                &mut value as *mut i32 as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "getsockopt: {}", io::Error::last_os_error());
+        assert_eq!(
+            value, 1,
+            "the client armed SO_KEEPALIVE on the streaming TCP socket"
         );
         drop(host);
     }

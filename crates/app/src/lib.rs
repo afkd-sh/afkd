@@ -96,6 +96,8 @@ pub use status::{now_ms, render_status, StatusHandle, StatusReport};
 mod claims;
 pub use claims::{set_claim_journal, FileClaimJournal};
 
+mod keepalive;
+
 mod host;
 
 mod top;

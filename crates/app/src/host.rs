@@ -164,7 +164,14 @@ impl AcceptStream for UnixListener {
 
 impl AcceptStream for TcpListener {
     fn accept_stream(&self) -> io::Result<ServerStream> {
-        self.accept().map(|(stream, _)| ServerStream::Tcp(stream))
+        self.accept().map(|(stream, _)| {
+            // Arm TCP keepalive so a half-open client (a slept laptop, a dropped NAT
+            // mapping) is eventually detected — the streaming loop clears its read
+            // timeout, so without this a dead peer leaks its mux/writer thread forever.
+            // Best-effort: a failed setsockopt must not refuse an otherwise-good client.
+            let _ = crate::keepalive::arm_tcp_keepalive(&stream);
+            ServerStream::Tcp(stream)
+        })
     }
 }
 
@@ -2385,5 +2392,58 @@ mod tests {
         assert!(!ct_eq(b"hunter2", b"hunter"));
         assert!(!ct_eq(b"", b"x"));
         assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn accept_stream_arms_keepalive_on_a_tcp_connection() {
+        // The leaked-mux-thread side: every accepted TCP connection carries keepalive, so a
+        // half-open client is eventually detected instead of parking its writer thread
+        // forever. Prove it at the seam — `<TcpListener as AcceptStream>::accept_stream`.
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).unwrap();
+
+        let accepted = listener
+            .accept_stream()
+            .expect("accepts the loopback connection");
+        let ServerStream::Tcp(stream) = &accepted else {
+            panic!("a TCP listener yields a TCP stream");
+        };
+        let mut value: i32 = -1;
+        let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+        // SAFETY: a live socket fd + valid integer out-params, per `getsockopt`'s contract.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                &mut value as *mut i32 as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "getsockopt: {}", io::Error::last_os_error());
+        assert_eq!(
+            value, 1,
+            "the host armed SO_KEEPALIVE on the accepted TCP socket"
+        );
+    }
+
+    #[test]
+    fn accept_stream_leaves_uds_connections_untouched() {
+        // The UDS arm must not be disturbed: a Unix-domain peer death is visible as an EOF,
+        // keepalive is meaningless there, and `accept_stream` returns a plain `Uds`.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let _client = UnixStream::connect(&path).unwrap();
+
+        let accepted = listener
+            .accept_stream()
+            .expect("accepts the UDS connection");
+        assert!(
+            matches!(accepted, ServerStream::Uds(_)),
+            "a UDS listener yields a UDS stream, unarmed",
+        );
     }
 }
