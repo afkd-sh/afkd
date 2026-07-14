@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven changes.";
 
 /// Where to send users for more than the built-in help can say.
-const DOCS_URL: &str = "https://github.com/afkd/afkd";
+const DOCS_URL: &str = "https://github.com/afkd-sh/afkd";
 
 /// Label-column width for the `COMMANDS`/`OPTIONS` two-column rows.
-const ITEM_WIDTH: usize = 15;
+const ITEM_WIDTH: usize = 17;
 
 /// Label-column width for the (wider) `EXAMPLES` invocations.
-const EXAMPLE_WIDTH: usize = 18;
+const EXAMPLE_WIDTH: usize = 24;
 
 /// Decide a stream's [`ColorChoice`] from whether that stream is a terminal.
 ///
@@ -166,8 +166,12 @@ fn header(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
 }
 
 /// One two-column row: a left-aligned `label` padded to `width`, then `desc`.
+///
+/// The gutter is at least two spaces, so a label that meets or exceeds `width`
+/// still separates from its description instead of gluing straight onto it.
 fn row(out: &mut dyn WriteColor, label: &str, desc: &str, width: usize) -> io::Result<()> {
-    writeln!(out, "  {label:<width$}{desc}")
+    let gap = width.saturating_sub(label.len()).max(2);
+    writeln!(out, "  {label}{blank:gap$}{desc}", blank = "")
 }
 
 /// Write `text` in bold (best effort), then reset.
@@ -1104,7 +1108,42 @@ mod tests {
         assert!(text.contains("-h, --help"));
         assert!(text.contains("Print the version."));
         assert!(text.contains("EXAMPLES"));
-        assert!(text.contains("See https://github.com/afkd/afkd for documentation."));
+        assert!(text.contains("See https://github.com/afkd-sh/afkd for documentation."));
+    }
+
+    #[test]
+    fn row_keeps_a_two_space_gutter_when_the_label_meets_or_exceeds_its_width() {
+        // The invariant, pinned independent of the concrete labels: a label as long
+        // as (or longer than) its column must still separate from the description by
+        // at least two spaces, never gluing. This fails under the old
+        // `{label:<width$}` formula, which yields a zero-width gutter here.
+        let mut buf = NoColor::new(Vec::new());
+        row(&mut buf, "a-label-that-is-way-too-long", "desc", 8).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        assert!(
+            text.contains("long  desc"),
+            "overrun label must gap ≥2: {text:?}"
+        );
+        assert!(!text.contains("longdesc"));
+    }
+
+    #[test]
+    fn row_pads_a_short_label_out_to_its_full_column() {
+        // The companion to the min-gutter floor: a label shorter than its column is
+        // still padded out to `width`, so a section's descriptions share one column.
+        let mut buf = NoColor::new(Vec::new());
+        row(&mut buf, "ab", "desc", 8).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        // "  " indent + "ab" + 6 spaces (padded to width 8) + "desc".
+        assert_eq!(text, "  ab      desc\n");
+    }
+
+    #[test]
+    fn the_three_wide_labels_separate_from_their_descriptions() {
+        let text = plain("0.1.0");
+        assert!(text.contains("validate [PATH]  Check"), "{text}");
+        assert!(text.contains("top [<ip:port>]  Attach"), "{text}");
+        assert!(text.contains("afkd top 10.0.0.4:8787  Attach"), "{text}");
     }
 
     #[test]
