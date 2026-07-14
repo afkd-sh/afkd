@@ -37,6 +37,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1518,6 +1519,27 @@ fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePre
     }
 }
 
+/// Where a fire's **verbatim** child output goes — the `run_agent` decoded stream and
+/// the `run_cmd` stdout/stderr drains (ADR-0059 firehose split). `to_stdout` ⇒ the tee
+/// itself (stdout + `run.log`): a by-hand foreground run whose stdout is a terminal,
+/// which must still print child output to that terminal. Otherwise ⇒ the tee's
+/// file-only branch ([`RunFileTee::file_sink`], `run.log` only): a daemon, whose stdout
+/// is a journald pipe, keeps the agent firehose out of the journal while afkd's own
+/// records keep riding the tee to it. Either way `run.log` stays byte-for-byte complete
+/// — both handles write the same `RunFile`. Pure, so the tty gate's two outcomes are
+/// unit-testable; only the one `is_terminal()` call at the wiring site is process-global
+/// (the treatment `run_headless` and `cli/render.rs` already give such tty facts).
+fn child_output_sink(
+    tee: &Arc<afkd_engine::log::RunFileTee>,
+    to_stdout: bool,
+) -> Arc<dyn afkd_engine::log::LogSink> {
+    if to_stdout {
+        Arc::clone(tee) as Arc<dyn afkd_engine::log::LogSink>
+    } else {
+        tee.file_sink()
+    }
+}
+
 /// Build one supervised service: look up + construct its trigger provider, then
 /// wrap it in a [`ServiceRunner`] over the shared router.
 fn build_service(
@@ -1638,6 +1660,19 @@ fn build_service(
                 (tapped, None)
             }
         }
+    };
+
+    // The **verbatim child-output** sink (ADR-0059 firehose split): the `run_agent`
+    // decoded stream and the `run_cmd` drains route here, while afkd's own records
+    // (narration, faults, trigger diagnostics) keep riding `sink` (the tee → stdout +
+    // `run.log`). Under a daemon (stdout is not a terminal) the child branch is the
+    // tee's file-only half, so the agent firehose lands in `run.log` ONLY and stays out
+    // of the journal; by hand (stdout IS a terminal) it stays the whole tee, so
+    // child output still prints to the terminal exactly as before. The tee-less
+    // `validate`/`doctor` build never fires, so it just reuses the base `sink`.
+    let child_sink: Arc<dyn afkd_engine::log::LogSink> = match &run_log {
+        Some(tee) => child_output_sink(tee, std::io::stdout().is_terminal()),
+        None => Arc::clone(&sink),
     };
 
     // The per-service run-trace seam (ADR-0068), gated EXACTLY as `run.log` above: a real
@@ -1772,16 +1807,18 @@ fn build_service(
     let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
-    // SAME `Arc` sink minted above plus the service's rendered prefix bytes, so an
-    // agent's decoded turn-by-turn output streams into the very ring the `run_cmd` path
-    // uses, byte-aligned. Built **unconditionally** (both branches, like `narration`
-    // below): the interactive front-end streams it into the TUI log view, and the
-    // console (`None`-sink) run streams it to the `[name]`-prefixed `StdioSink` — so a
-    // headless `run_agent` narrates its progress live instead of sitting silent from
-    // `[RUN]` to `[OK]` (ADR-0058). The hermetic `validate`/`doctor` build constructs
-    // and drops it without ever firing, so the unconditional `Some` is inert there.
+    // **child-output** sink (`child_sink`, the verbatim branch) plus the service's
+    // rendered prefix bytes, so an agent's decoded turn-by-turn output streams into the
+    // very ring the `run_cmd` drains use, byte-aligned. Built **unconditionally** (both
+    // branches, like `narration` below): the interactive front-end streams it into the
+    // TUI log view, and the console (`None`-sink) run streams it to `run.log` (and, by
+    // hand, the terminal) — so a headless `run_agent` narrates its progress live instead
+    // of sitting silent from `[RUN]` to `[OK]` (ADR-0058), but under a daemon the
+    // firehose stays off the journal (ADR-0059). The hermetic `validate`/`doctor` build
+    // constructs and drops it without ever firing, so the unconditional `Some` is inert
+    // there (its `child_sink` is just the base `sink`).
     let captured_output = Some(afkd_engine::log::CapturedOutput {
-        sink: Arc::clone(&sink),
+        sink: Arc::clone(&child_sink),
         prefix: Arc::from(prefix.as_bytes()),
     });
 
@@ -1857,6 +1894,11 @@ fn build_service(
     // inner `StdioSink` bytes are unchanged).
     let runner = runner
         .with_sink(Arc::clone(&sink))
+        // Divert the runner's **verbatim** `run_cmd` child drains to the child-output
+        // sink (ADR-0059): under a daemon that is the tee's file-only branch, so the
+        // firehose lands in `run.log` only while the `[RUN]`/`[OK]` narration keeps
+        // riding `sink` to the journal; by hand it is the whole tee (terminal + file).
+        .with_output_sink(Arc::clone(&child_sink))
         // Stamp the per-fire captured-output payload so a `run_agent` worker streams
         // its decoded output into the same scrollback/console stream as `run_cmd`
         // (ADR-0027/0058) — on both surfaces, so a headless agent run is not silent.
@@ -2419,6 +2461,76 @@ mod tests {
         assert_eq!(service_prefix(true, "svc", 8).as_bytes(), b"");
         // width 8 − name 3 = 5 pad spaces, plus the one field separator = 6 trailing.
         assert_eq!(service_prefix(false, "svc", 8).as_bytes(), b"[svc]      ");
+    }
+
+    /// A capturing primary sink: records every line the tee's stdout branch is handed,
+    /// so a test can assert whether the child branch reached the journal path.
+    struct SinkRecorder(std::sync::Mutex<Vec<Vec<u8>>>);
+    impl afkd_engine::log::LogSink for SinkRecorder {
+        fn write_line(&self, _stream: afkd_engine::log::LogStream, line: &[u8]) {
+            self.0.lock().unwrap().push(line.to_vec());
+        }
+    }
+
+    /// A `Write` over a shared buffer, standing in for a run's `run.log` file handle.
+    struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// ADR-0059: the pure tty gate on the child-output branch. Over one tee
+    /// (recording primary + installed run.log buffer), `to_stdout = true` (a by-hand
+    /// foreground run) routes child output to the primary — child still prints to the
+    /// terminal; `to_stdout = false` (a daemon) keeps the primary untouched, so the
+    /// child firehose lands in `run.log` only and never reaches the journal. Both
+    /// directions still fill `run.log`.
+    #[test]
+    fn child_output_sink_routes_by_tty() {
+        use afkd_engine::log::{LogStream, RunFileTee};
+
+        let make_tee = || {
+            let rec = Arc::new(SinkRecorder(std::sync::Mutex::new(Vec::new())));
+            let tee = Arc::new(RunFileTee::new(
+                Arc::new(SystemLogClock::new()),
+                Arc::clone(&rec) as Arc<dyn afkd_engine::log::LogSink>,
+            ));
+            let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+            tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+            (tee, rec, buf)
+        };
+
+        // By hand (stdout is a terminal): the child branch is the whole tee, so the
+        // primary (terminal) AND run.log both see the child line.
+        let (tee, rec, buf) = make_tee();
+        child_output_sink(&tee, true).write_line(LogStream::Stdout, b"[svc] child\n");
+        assert_eq!(
+            rec.0.lock().unwrap().len(),
+            1,
+            "by-hand: child reaches the terminal"
+        );
+        assert!(
+            !buf.lock().unwrap().is_empty(),
+            "by-hand: run.log still gets it"
+        );
+
+        // Under a daemon (stdout is not a terminal): the child branch is file-only, so
+        // the primary (journal) sees NOTHING while run.log still captures it.
+        let (tee, rec, buf) = make_tee();
+        child_output_sink(&tee, false).write_line(LogStream::Stdout, b"[svc] child\n");
+        assert!(
+            rec.0.lock().unwrap().is_empty(),
+            "daemon: child firehose stays off the journal",
+        );
+        assert!(
+            !buf.lock().unwrap().is_empty(),
+            "daemon: run.log still gets it"
+        );
     }
 
     /// One shipped example config and the contract it must honour. Keep in

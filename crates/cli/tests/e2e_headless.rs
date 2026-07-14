@@ -149,11 +149,13 @@ fn a_reload_command_over_the_socket_reconciles_config() {
 }
 
 #[test]
-fn a_run_agent_streams_its_output_to_the_headless_console() {
-    // The headless console streams a `run_agent`'s decoded turn-by-turn output — the
-    // same activity the TUI log view shows (ADR-0058) — so a long agent run narrates its
-    // progress instead of sitting silent between `[RUN]` and `[OK]`. A PATH stub stands
-    // in for `claude`, emitting one assistant line then the terminal result envelope.
+fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
+    // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a
+    // terminal — a `run_agent`'s decoded turn-by-turn output goes to that fire's
+    // `run.log` ONLY and is kept off the journal, while afkd's own `[RUN]`/`[OK]`
+    // narration still tees to the console. A PATH stub stands in for `claude`, emitting
+    // one assistant line then the terminal result envelope; we assert the agent line
+    // lands complete in `run.log` and never reaches the piped (daemon) console.
     let dir = dir_with_config(
         r#"agent fixer { worker claude }
            service demo {
@@ -187,16 +189,27 @@ fn a_run_agent_streams_its_output_to_the_headless_console() {
     );
     let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
 
-    // The stub writes no on-disk marker; the agent line on the console IS the signal, so
-    // give the fire a moment, then drain.
+    // The stub writes no on-disk marker; give the fire a moment, then drain.
     std::thread::sleep(Duration::from_secs(2));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // The verbatim agent output stays OFF the daemon console (the journal firehose)...
     assert!(
-        stdout.contains("STREAMED-AGENT-LINE"),
-        "the agent's streamed output must reach the headless console; stdout=\n{stdout}\nstderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
+        !stdout.contains("STREAMED-AGENT-LINE"),
+        "the agent's verbatim output must not reach the daemon console; stdout=\n{stdout}"
+    );
+    // ...and lands complete in this fire's `run.log` — the forensic record stays whole,
+    // carrying both afkd's `[RUN]` narration and the agent's verbatim line. (That afkd's
+    // narration still tees to the journal is proven by the run_cmd JSON test above and
+    // the `interpreter_narration_reaches_the_sink_on_every_trigger` unit test, without
+    // this rapid-fire scenario's stdout-flush race.)
+    let logs = run_logs(dir.path(), "demo");
+    assert!(
+        logs.iter().any(|p| std::fs::read_to_string(p)
+            .map(|s| s.contains("[RUN] run_agent") && s.contains("STREAMED-AGENT-LINE"))
+            .unwrap_or(false)),
+        "run.log carries both the narration and the verbatim agent line; logs={logs:?}"
     );
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
@@ -282,19 +295,34 @@ fn log_format_json_emits_one_json_object_per_line() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // The child echo is a JSON object on stream stdout with a ts and the demo service.
+    // ADR-0059: the verbatim child echo is NO LONGER on the daemon's json stream (the
+    // firehose is kept off the journal) — it lives in `run.log` instead.
+    assert!(
+        !stdout.contains(r#""message":"[echo] hello""#),
+        "child output must not reach the daemon json stream; stdout=\n{stdout}"
+    );
+    // afkd's own narration IS a JSON object on stderr with a ts and the demo service —
+    // the record path still honours `--log-format` and keeps the live tail.
     let json_line = stdout
         .lines()
-        .find(|l| l.starts_with('{') && l.contains(r#""message":"[echo] hello""#))
+        .find(|l| l.starts_with('{') && l.contains(r#""message":"[RUN] run_cmd: echo hello""#))
         .unwrap_or_else(|| {
             panic!(
-                "no echo JSON line; stdout ({} bytes)=\n{stdout}",
+                "no narration JSON line; stdout ({} bytes)=\n{stdout}",
                 stdout.len()
             )
         });
     assert!(json_line.contains(r#""service":"demo""#), "{json_line}");
-    assert!(json_line.contains(r#""stream":"stdout""#), "{json_line}");
+    assert!(json_line.contains(r#""stream":"stderr""#), "{json_line}");
     assert!(json_line.contains(r#""ts":""#), "{json_line}");
+    // The child echo is still complete in this fire's `run.log` (console-stamped, verbatim).
+    let logs = run_logs(dir.path(), "demo");
+    assert!(
+        logs.iter().any(|p| std::fs::read_to_string(p)
+            .map(|s| s.contains("[echo] hello"))
+            .unwrap_or(false)),
+        "the child echo lands verbatim in run.log; logs={logs:?}"
+    );
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");
 }
 
@@ -401,13 +429,14 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 }
 
 #[test]
-fn a_headless_daemon_fans_log_lines_to_afkd_top() {
-    // ADR-0063: a running daemon fans each service's child output line out over the
-    // control socket as a `log` frame, so `afkd top` renders a live log pane. A service
-    // echoes a marker line on an interval; a client attaches (Hello → Welcome →
-    // Snapshot) and reads the stream until it sees a `{"type":"log",…,"service":"a",…}`
-    // frame carrying that text. Drives the real binary, so the whole install_log_broadcast
-    // + tap_log_broadcast + BroadcastLogSink wiring is *observed*, not just asserted.
+fn a_headless_daemon_fans_narration_lines_to_afkd_top() {
+    // ADR-0063 + ADR-0059: a running daemon fans afkd's own NARRATION lines out over the
+    // control socket as `log` frames, so `afkd top` renders a live log pane — but the
+    // verbatim child firehose no longer rides that branch (it lives in `run.log`). A
+    // service echoes a marker line on an interval; a client attaches (Hello → Welcome →
+    // Snapshot) and reads the stream until it sees the narration `{"type":"log",…}` frame,
+    // and never a stdout-stream child frame. Drives the real binary, so the whole
+    // install_log_broadcast + tap_log_broadcast + BroadcastLogSink wiring is *observed*.
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -448,20 +477,27 @@ fn a_headless_daemon_fans_log_lines_to_afkd_top() {
         "a seed snapshot follows the welcome: {snapshot}"
     );
 
-    // The interval service fires and echoes; its stdout line crosses the wire as a `log`
-    // frame tagged with the service and stream.
-    let mut saw_log = false;
+    // The interval service fires; its `[RUN] run_cmd: echo …` NARRATION crosses the wire
+    // as a `log` frame (the broadcast tap sits on the record branch). ADR-0059: the
+    // verbatim child stdout — `[echo] LOG-ON-THE-WIRE` — now bypasses that branch and
+    // lives in `run.log` only, so it must NOT appear as a stdout-stream frame.
+    let mut saw_narration = false;
+    let mut saw_child_stdout = false;
     for _ in 0..200 {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
-        if line.contains(r#""type":"log""#)
-            && line.contains(r#""service":"a""#)
-            && line.contains(r#""stream":"stdout""#)
-            && line.contains("LOG-ON-THE-WIRE")
-        {
-            saw_log = true;
+        if !(line.contains(r#""type":"log""#) && line.contains(r#""service":"a""#)) {
+            continue;
+        }
+        if line.contains(r#""stream":"stderr""#) && line.contains("run_cmd: echo LOG-ON-THE-WIRE") {
+            saw_narration = true;
+        }
+        if line.contains(r#""stream":"stdout""#) && line.contains("[echo] LOG-ON-THE-WIRE") {
+            saw_child_stdout = true;
+        }
+        if saw_narration {
             break;
         }
     }
@@ -469,9 +505,13 @@ fn a_headless_daemon_fans_log_lines_to_afkd_top() {
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        saw_log,
-        "a child log line fans out to the attached client; stderr=\n{}",
+        saw_narration,
+        "a narration log line fans out to the attached client; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !saw_child_stdout,
+        "the verbatim child firehose must NOT fan out to afkd top (ADR-0059)"
     );
     assert_eq!(
         out.status.code(),

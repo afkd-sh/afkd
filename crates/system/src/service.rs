@@ -271,6 +271,16 @@ impl ServiceRunner {
         self
     }
 
+    /// Divert this service's **verbatim** `run_cmd` child output through `sink`, leaving
+    /// the runner's `[RUN]`/`[OK]` narration on the `with_sink` sink (ADR-0059 firehose
+    /// split). The daemon wiring passes a file-only sink onto this run's `run.log`, so the
+    /// child firehose stays out of the journal while narration keeps riding stdout. Left
+    /// unset elsewhere, so child output follows the `with_sink` sink unchanged.
+    pub fn with_output_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
+        self.commands.set_output_sink(sink);
+        self
+    }
+
     /// Set the per-fire captured-output payload stamped onto every fire's context so a
     /// `run_agent` worker streams its child stdout/stderr into the service's scrollback
     /// (ADR-0027) — the `run_agent` sibling of [`Self::with_sink`]. Left `None` headless,

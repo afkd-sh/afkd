@@ -1,6 +1,11 @@
 # Reference template. Copy to /etc/systemd/system/afkd.service, edit the marked
 # lines, then: systemctl daemon-reload && systemctl enable --now afkd
-# Reload config: systemctl reload afkd    Logs: journalctl -u afkd -f -o cat | jq .
+# Reload config: systemctl reload afkd
+# Logs: journalctl -u afkd -f -o cat | jq .   — under a daemon this is afkd's own
+#   step-by-step narration ([RUN]/[OK]/faults), the live tail of what each service
+#   is doing. Each fire's *verbatim* agent/command transcript is not on the journal
+#   (ADR-0059); it lives complete in that run's run.log, under the service's run dir.
+# Any already-installed copy of this unit needs this same header edit.
 
 [Unit]
 Description=afkd, self-running AI agent supervisor

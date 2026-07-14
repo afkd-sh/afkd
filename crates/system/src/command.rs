@@ -27,6 +27,14 @@ pub struct ShellCommandRunner {
     /// wiring installs a capturing sink so no line reaches the alternate-screen
     /// terminal. Shared (`Arc`) across this service's concurrent stdout/stderr drains.
     sink: Arc<dyn LogSink>,
+    /// Where the child's **verbatim** stdout/stderr goes, when it should diverge from
+    /// the narration `sink` (ADR-0059 firehose split). `None` — the default — means the
+    /// child drains follow `sink`, so a runner given `with_sink(X)` alone still routes
+    /// child output to `X`, byte-for-byte as before. Set only by the daemon wiring (via
+    /// [`with_output_sink`](Self::with_output_sink)) to a file-only sink, diverting the
+    /// child firehose to `run.log` while afkd's own narration keeps reaching stdout/the
+    /// journal on `sink`.
+    output_sink: Option<Arc<dyn LogSink>>,
 }
 
 impl ShellCommandRunner {
@@ -40,6 +48,7 @@ impl ShellCommandRunner {
             process_groups,
             prefix,
             sink: stdio_sink(),
+            output_sink: None,
         }
     }
 
@@ -57,6 +66,24 @@ impl ShellCommandRunner {
     /// holds the runner behind a field and so cannot consume + rebuild it.
     pub fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
         self.sink = sink;
+    }
+
+    /// Divert the child's **verbatim** stdout/stderr drains to `sink`, leaving the
+    /// runner's own `[RUN]`/`[OK]` narration on `sink` (the record path). Used by the
+    /// daemon wiring to send the agent firehose to a file-only sink (`run.log`) while
+    /// narration keeps reaching the journal (ADR-0059). The consuming form, mirroring
+    /// [`with_sink`](Self::with_sink); until it is called `output_sink` stays `None` and
+    /// the child drains follow `self.sink` unchanged.
+    pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.output_sink = Some(sink);
+        self
+    }
+
+    /// Set the child-output sink in place (ADR-0059) — the `&mut self` form used by
+    /// [`ServiceRunner::with_output_sink`](crate::service::ServiceRunner::with_output_sink),
+    /// mirroring [`set_sink`](Self::set_sink).
+    pub fn set_output_sink(&mut self, sink: Arc<dyn LogSink>) {
+        self.output_sink = Some(sink);
     }
 
     /// Narrate one bounded, **tagged** line into this service's per-service log (the
@@ -184,8 +211,13 @@ impl CommandRunner for ShellCommandRunner {
                         source_prefix(self.prefix.as_bytes(), source, LogStream::Stdout);
                     let err_prefix =
                         source_prefix(self.prefix.as_bytes(), source, LogStream::Stderr);
-                    let out_sink = Arc::clone(&self.sink);
-                    let err_sink = Arc::clone(&self.sink);
+                    // Child output follows `output_sink` when the daemon wiring has
+                    // diverted it (ADR-0059 firehose split), else the narration `sink` —
+                    // so a runner given `with_sink(X)` alone still drains the child to
+                    // `X`, unchanged.
+                    let child_sink = self.output_sink.as_ref().unwrap_or(&self.sink);
+                    let out_sink = Arc::clone(child_sink);
+                    let err_sink = Arc::clone(child_sink);
                     // Each drain returns its line count; a read error on the child pipe
                     // yields what we got (`unwrap_or(0)`), matching the prior `let _ =`
                     // best-effort read.
@@ -460,6 +492,56 @@ mod tests {
                 .iter()
                 .any(|(stream, l)| *stream == LogStream::Stderr && l.contains("oops")),
             "the in-place sink captured the prefixed stderr line: {lines:?}",
+        );
+    }
+
+    #[test]
+    fn child_drains_and_narration_split_across_two_sinks() {
+        // ADR-0059: `with_output_sink` diverts the child's verbatim stdout/stderr to a
+        // separate sink while the `[RUN]`/`[OK]` narration stays on the narrate sink —
+        // the firehose lands in `run.log` only while narration keeps reaching the journal.
+        let dir = TempDir::new().unwrap();
+        let narrate = Arc::new(Mutex::new(Vec::new()));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&narrate))))
+            .with_output_sink(Arc::new(CapturingSink(Arc::clone(&output))));
+        assert!(runner
+            .run("echo hello; echo boom 1>&2", &ctx_in(&dir))
+            .status
+            .succeeded());
+
+        let narrate = narrate.lock().unwrap_or_else(|p| p.into_inner());
+        let output = output.lock().unwrap_or_else(|p| p.into_inner());
+        // Child stdout AND stderr landed on the output sink...
+        assert!(
+            output
+                .iter()
+                .any(|(s, l)| *s == LogStream::Stdout && l.contains("hello")),
+            "child stdout on the output sink: {output:?}",
+        );
+        assert!(
+            output
+                .iter()
+                .any(|(s, l)| *s == LogStream::Stderr && l.contains("boom")),
+            "child stderr on the output sink: {output:?}",
+        );
+        // ...and NOT on the narrate sink, which carried the narration instead. Child
+        // lines are source-tagged (`[echo] …`); narration is not — so the `[echo]` tag
+        // distinguishes them from the narration's echo of the `run_cmd: echo …` command.
+        assert!(
+            !output.iter().any(|(_, l)| l.contains("[RUN]")),
+            "narration must not reach the output sink: {output:?}",
+        );
+        assert!(
+            !narrate.iter().any(|(_, l)| l.contains("[echo]")),
+            "child output must not reach the narrate sink: {narrate:?}",
+        );
+        assert!(
+            narrate
+                .iter()
+                .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd:")),
+            "the `[RUN]` narration stayed on the narrate sink: {narrate:?}",
         );
     }
 

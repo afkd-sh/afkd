@@ -548,8 +548,10 @@ pub struct RunFileTee {
     primary: Arc<dyn LogSink>,
     file: Arc<RunFile>,
     /// The file branch's stamping decorator over `file` — the only owner of the
-    /// `yymmdd hh:mm:ss.sss` prefix on this path.
-    stamped_file: StampingSink,
+    /// `yymmdd hh:mm:ss.sss` prefix on this path. Held as an `Arc<dyn LogSink>` so it
+    /// can be handed out by [`file_sink`](Self::file_sink) as a standalone file-only
+    /// sink onto *this* run's `run.log`.
+    stamped_file: Arc<dyn LogSink>,
 }
 
 impl RunFileTee {
@@ -561,9 +563,23 @@ impl RunFileTee {
         let file = Arc::new(RunFile(Mutex::new(None)));
         Self {
             primary,
-            stamped_file: StampingSink::new(clock, Arc::clone(&file) as Arc<dyn LogSink>),
+            stamped_file: Arc::new(StampingSink::new(
+                clock,
+                Arc::clone(&file) as Arc<dyn LogSink>,
+            )),
             file,
         }
+    }
+
+    /// A file-only handle onto **this run's** stamped `run.log`: the tee's own file
+    /// branch, shared, that writes to the same `RunFile` but **never** touches
+    /// `primary` (stdout/journald). The composition root hands this to the verbatim
+    /// child-output paths under a daemon so the agent firehose lands only in `run.log`
+    /// (ADR-0059) while afkd's own records keep riding the tee to the journal. Because
+    /// it is the very same `stamped_file`/`RunFile` the tee writes, record and child
+    /// lines still interleave byte-for-byte into the one `run.log`.
+    pub fn file_sink(&self) -> Arc<dyn LogSink> {
+        Arc::clone(&self.stamped_file)
     }
 
     /// Point the tee at this run's file `writer`, so every subsequent line is also
@@ -1010,6 +1026,61 @@ mod tests {
         );
         assert_eq!(rec.lines().len(), 1, "the primary sees the write once, raw");
         assert_eq!(rec.lines()[0].1, b"a\nb\n".to_vec());
+    }
+
+    /// ADR-0059: [`file_sink`] is a handle onto the SAME run file the tee writes, but it
+    /// skips `primary`. A line written through it lands stamped in the installed file
+    /// while the primary recorder sees NOTHING — the verbatim child branch bypasses
+    /// stdout/the journal under a daemon.
+    #[test]
+    fn file_sink_writes_only_to_the_installed_file() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let tee = tee_over(&rec);
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+
+        tee.file_sink()
+            .write_line(LogStream::Stdout, b"[svc] child\n");
+        assert_eq!(&*buf.lock().unwrap(), b"260626 17:42:09.123 [svc] child\n");
+        assert!(
+            rec.lines().is_empty(),
+            "child bytes never reach the primary"
+        );
+    }
+
+    /// ADR-0059: because `file_sink` and the tee share one `RunFile`, an afkd **record**
+    /// line (via the tee) and a **child** line (via `file_sink`) interleave into the one
+    /// `run.log` in write order — `run.log` stays the complete transcript even when the
+    /// child branch skips the primary.
+    #[test]
+    fn records_and_child_interleave_into_one_run_log() {
+        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let tee = tee_over(&rec);
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
+        let child = tee.file_sink();
+
+        tee.write_line(LogStream::Stderr, b"[svc] [RUN] step\n");
+        child.write_line(LogStream::Stdout, b"[svc] hello from child\n");
+        tee.write_line(LogStream::Stderr, b"[svc] [OK] step\n");
+
+        assert_eq!(
+            &*buf.lock().unwrap(),
+            b"260626 17:42:09.123 [svc] [RUN] step\n\
+              260626 17:42:09.123 [svc] hello from child\n\
+              260626 17:42:09.123 [svc] [OK] step\n"
+        );
+        // The primary (stdout/journal) saw the two records but NOT the child line.
+        assert_eq!(
+            rec.lines()
+                .iter()
+                .map(|(_, l)| l.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                b"[svc] [RUN] step\n".to_vec(),
+                b"[svc] [OK] step\n".to_vec()
+            ]
+        );
     }
 
     /// The tee with no file installed is a transparent pass-through to the primary —

@@ -249,6 +249,13 @@ generous stop timeout. Point `--log-format json` at journald and pipe through
 `jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
 the committed config.
 
+Under a daemon, `journalctl -u afkd -f -o cat` is the live tail of afkd's own
+narration — `[RUN]`/`[OK]` step lines and faults, what each service is *doing*.
+Each fire's *verbatim* agent and command transcript is deliberately kept off the
+journal (it is a firehose) and lives complete in that run's `run.log`, under the
+service's run tree in `runs_dir`. Running `afkd` **by hand** on a terminal still
+prints that transcript to your terminal as before.
+
 ### TUI keybindings
 
 | Key         | Action                                             |
