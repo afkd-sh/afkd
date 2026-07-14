@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, WaitOutcome};
-use crate::command::{CommandRunner, CommandStatus};
+use crate::command::{CommandOutcome, CommandRunner, CommandStatus};
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
@@ -231,7 +231,7 @@ impl FileSystem for MockFs {
 /// is `Sync` for the `in_parallel` scoped-thread fan-out (ADR-0009 §4).
 #[derive(Default)]
 pub struct MockCommands {
-    scripted: Mutex<VecDeque<CommandStatus>>,
+    scripted: Mutex<VecDeque<CommandOutcome>>,
     seen: Mutex<Vec<String>>,
     /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order.
     /// Records the **opaque attachment list** so a test can prove an `in_sandbox`
@@ -260,9 +260,20 @@ impl MockCommands {
         Self::default()
     }
 
-    /// Queue the status a later [`CommandRunner::run`] call returns.
+    /// Queue the status a later [`CommandRunner::run`] call returns, wrapped in a
+    /// neutral [`CommandOutcome`] (zero duration, no output) — so the ~80 existing
+    /// `push(CommandStatus::…)` call sites are unchanged after the seam widening.
     pub fn push(&self, status: CommandStatus) {
-        lock(&self.scripted).push_back(status);
+        lock(&self.scripted).push_back(CommandOutcome {
+            status,
+            ..CommandOutcome::ok()
+        });
+    }
+
+    /// Queue a full [`CommandOutcome`] a later [`CommandRunner::run`] call returns —
+    /// for the tests that script a specific measured duration or output line count.
+    pub fn push_outcome(&self, outcome: CommandOutcome) {
+        lock(&self.scripted).push_back(outcome);
     }
 
     /// The command lines run, in order (verbatim).
@@ -307,14 +318,14 @@ impl MockCommands {
 }
 
 impl CommandRunner for MockCommands {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandStatus {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
         lock(&self.seen).push(cmd.to_string());
         lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
         lock(&self.backing_stores).push(ctx.backing_store.clone());
         lock(&self.extra_envs).push(ctx.extra_env.clone());
         lock(&self.scripted)
             .pop_front()
-            .unwrap_or_else(CommandStatus::ok)
+            .unwrap_or_else(CommandOutcome::ok)
     }
 
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
@@ -1297,9 +1308,9 @@ mod tests {
         let cmds = MockCommands::new();
         cmds.push(CommandStatus::ok());
         let ctx = ctx();
-        assert!(cmds.run("echo hi", &ctx).succeeded());
+        assert!(cmds.run("echo hi", &ctx).status.succeeded());
         // Exhausted script defaults to success.
-        assert!(cmds.run("echo bye", &ctx).succeeded());
+        assert!(cmds.run("echo bye", &ctx).status.succeeded());
         assert_eq!(cmds.seen(), vec!["echo hi", "echo bye"]);
         // Two run calls each recorded the carried (empty) confinement state.
         assert_eq!(cmds.sandbox_stacks().len(), 2);

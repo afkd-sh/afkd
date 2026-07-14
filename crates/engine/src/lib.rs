@@ -29,6 +29,10 @@
 //!   capturing sink routes lines off the terminal into a scrollback buffer. Defined
 //!   here (not `system`) so the supervisor's fault diagnostics can route through it
 //!   too while the crate stays OS-free.
+//! - [`trace`] — the [`trace::TraceSink`] run-trace seam (leaf, ADR-0068): a third
+//!   sibling of [`report`] and [`log`] carrying [`trace::TraceEvent`] open/close node
+//!   events so an attached front-end can rebuild a fire's tree. Vendor-blind and
+//!   serializer-free; defaults to a zero-cost [`trace::NoopTraceSink`].
 //! - [`runname`] — the run-name grammar (leaf, ADR-0050 §5): the single builder
 //!   both run-minting seam families call so keyless, manual, and unit-driven names
 //!   never drift. Pure over a [`logclock::StampTime`] + an `exists` predicate.
@@ -113,6 +117,7 @@ pub mod skills;
 pub mod step;
 pub mod supervisor;
 pub mod sync;
+pub mod trace;
 pub mod trigger;
 pub mod wallclock;
 pub mod watch;

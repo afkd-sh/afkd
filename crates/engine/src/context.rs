@@ -24,6 +24,7 @@ use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::sync::StopToken;
+use crate::trace::TraceHandle;
 use crate::worktree::BackingStore;
 
 /// A unique token naming one run (used for the per-run worktree branch and for
@@ -159,6 +160,22 @@ pub struct RunContext {
     /// existing unit tests are unaffected; the per-service runner stamps it from the
     /// same sink it hands the command runner. Read only on the narration paths.
     pub narration: Option<CapturedOutput>,
+    /// The run's trace observer handle (ADR-0068), beside `report` as another leaf seam
+    /// carried in the context. It carries the per-service
+    /// [`TraceSink`](crate::trace::TraceSink), the shared per-service node-id allocator,
+    /// and the clock that stamps each node's open. Defaults to a zero-cost
+    /// [`TraceHandle::noop`]; the supervisor's
+    /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real,
+    /// service-bound handle onto the per-fire/per-body context, and the interpreter opens
+    /// and closes one node per instrumented step against it. With the no-op default no
+    /// node is observed, so behavior is unchanged.
+    pub trace: TraceHandle,
+    /// The **current** trace node's id — the parent for anything the next instrumented
+    /// step opens below (ADR-0068 decision 3). `None` at a run's root (a top-level step
+    /// opens a root node); the interpreter's open/close bracket stamps the freshly-opened
+    /// id here (via [`with_node`](Self::with_node)) before running the step's body, so a
+    /// nested step reads it as its parent.
+    pub trace_node: Option<u64>,
 }
 
 impl std::fmt::Debug for RunContext {
@@ -179,6 +196,8 @@ impl std::fmt::Debug for RunContext {
             .field("log", &"<log-sink>")
             .field("captured_output", &"<captured-output>")
             .field("narration", &"<narration>")
+            .field("trace", &self.trace)
+            .field("trace_node", &self.trace_node)
             .finish()
     }
 }
@@ -204,6 +223,8 @@ impl RunContext {
             log: stdio_sink(),
             captured_output: None,
             narration: None,
+            trace: TraceHandle::noop(),
+            trace_node: None,
         }
     }
 
@@ -247,6 +268,28 @@ impl RunContext {
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
+    }
+
+    /// A copy of this context carrying `trace` as the run's trace observer handle
+    /// (ADR-0068) — the trace sibling of [`with_report`](Self::with_report). The
+    /// supervisor's reporting decorator stamps the service-bound handle here onto the
+    /// per-fire/per-body context so the interpreter can open/close one node per
+    /// instrumented step. Left a no-op (no node observed) unless stamped.
+    pub fn with_trace(mut self, trace: TraceHandle) -> Self {
+        self.trace = trace;
+        self
+    }
+
+    /// A copy of this context with `id` as the **current** trace node (ADR-0068
+    /// decision 3): the interpreter's open/close bracket stamps a freshly-opened node's
+    /// id here before running the step's body, so every node opened inside that body
+    /// reads `id` as its parent. Uses the `..self.clone()` builder idiom, so it
+    /// propagates the trace handle (and every other field) forward unchanged.
+    pub fn with_node(&self, id: u64) -> Self {
+        Self {
+            trace_node: Some(id),
+            ..self.clone()
+        }
     }
 
     /// A copy of this context carrying `control` as the run's write-side control handle
@@ -464,6 +507,57 @@ mod tests {
             .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
         c.report.fire_started();
         assert_eq!(*rec.0.lock().unwrap(), vec!["svc".to_string()]);
+    }
+
+    #[test]
+    fn with_trace_and_node_survive_the_other_builders() {
+        // A stamped trace handle and the current node id propagate through the
+        // `..self.clone()` builders for free (ADR-0068 decision 3): a step deep inside an
+        // `in_sandbox` body still emits against the service's sink, and its opened nodes
+        // parent onto the carried `trace_node`.
+        use crate::trace::{NodeKind, TraceEvent, TraceHandle, TraceSink};
+        use std::sync::{Arc, Mutex};
+        struct Rec(Mutex<Vec<TraceEvent>>);
+        impl TraceSink for Rec {
+            fn emit(&self, ev: TraceEvent) {
+                self.0.lock().unwrap().push(ev);
+            }
+        }
+        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        let c = ctx()
+            .with_trace(TraceHandle::new(
+                Arc::clone(&rec) as Arc<dyn TraceSink>,
+                "svc",
+                Arc::new(crate::logclock::EpochLogClock),
+            ))
+            .with_node(7)
+            .with_stop(StopToken::new())
+            .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
+        assert_eq!(
+            c.trace_node,
+            Some(7),
+            "the current node survives the builders"
+        );
+        c.trace
+            .opened(c.trace_node, NodeKind::Cmd, "true".into(), String::new());
+        assert!(matches!(
+            &rec.0.lock().unwrap()[0],
+            TraceEvent::Opened { node, .. } if node.parent == Some(7)
+        ));
+    }
+
+    #[test]
+    fn new_context_carries_a_noop_trace_at_the_root() {
+        // The default trace handle is reachable and inert, the current node is `None` (a
+        // top-level step opens a root node), and the hand `Debug` prints both fields.
+        let c = ctx();
+        assert!(c.trace_node.is_none());
+        // A no-op: does not panic, records nothing.
+        c.trace
+            .opened(None, crate::trace::NodeKind::Cmd, "x".into(), String::new());
+        let shown = format!("{c:?}");
+        assert!(shown.contains("trace"), "{shown}");
+        assert!(shown.contains("trace_node"), "{shown}");
     }
 
     #[test]

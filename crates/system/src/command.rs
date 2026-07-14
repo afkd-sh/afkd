@@ -4,9 +4,10 @@
 use std::io::BufReader;
 use std::sync::Arc;
 
-use afkd_engine::command::{CommandRunner, CommandStatus};
+use afkd_engine::command::{CommandOutcome, CommandRunner, CommandStatus};
 use afkd_engine::context::RunContext;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream};
+use afkd_engine::trace::OutSize;
 
 use crate::prefix::{emit_line, pump_to_sink, source_prefix, LinePrefix};
 use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
@@ -114,7 +115,7 @@ fn granted_dirs(ctx: &RunContext) -> Vec<std::path::PathBuf> {
 }
 
 impl CommandRunner for ShellCommandRunner {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandStatus {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
         // The interpreter passes the command line through unchanged; we run the
         // line verbatim through a shell so command syntax (pipes, &&, globs)
         // works as written. The chokepoint builds the `Command` from this spec
@@ -153,10 +154,12 @@ impl CommandRunner for ShellCommandRunner {
         // Compute a single terminal status across every path (spawn failure, signal,
         // coded exit) plus the `Exit` describing it for narration, then narrate the
         // result once at the end so the completion line fires on success, non-zero,
-        // signalled, and host-failure alike. Carry the run's confinement stack to the
-        // chokepoint, where the adapter composes it and applies the launch plan before
-        // spawn (ADR-0011 §7).
-        let (status, exit) =
+        // signalled, and host-failure alike. `lines` rides out beside them: the
+        // stdout + stderr line count the drain threads already saw, summed once at
+        // their join (`0` on any failure path, where nothing was drained). Carry the
+        // run's confinement stack to the chokepoint, where the adapter composes it and
+        // applies the launch plan before spawn (ADR-0011 §7).
+        let (status, exit, lines) =
             match self
                 .process_groups
                 .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
@@ -183,51 +186,61 @@ impl CommandRunner for ShellCommandRunner {
                         source_prefix(self.prefix.as_bytes(), source, LogStream::Stderr);
                     let out_sink = Arc::clone(&self.sink);
                     let err_sink = Arc::clone(&self.sink);
-                    let out_drain = std::thread::spawn(move || {
-                        if let Some(out) = stdout {
-                            let _ = pump_to_sink(
+                    // Each drain returns its line count; a read error on the child pipe
+                    // yields what we got (`unwrap_or(0)`), matching the prior `let _ =`
+                    // best-effort read.
+                    let out_drain = std::thread::spawn(move || -> u64 {
+                        match stdout {
+                            Some(out) => pump_to_sink(
                                 BufReader::new(out),
                                 &out_prefix,
                                 out_sink.as_ref(),
                                 LogStream::Stdout,
-                            );
+                            )
+                            .unwrap_or(0),
+                            None => 0,
                         }
                     });
-                    let err_drain = std::thread::spawn(move || {
-                        if let Some(err) = stderr {
-                            let _ = pump_to_sink(
+                    let err_drain = std::thread::spawn(move || -> u64 {
+                        match stderr {
+                            Some(err) => pump_to_sink(
                                 BufReader::new(err),
                                 &err_prefix,
                                 err_sink.as_ref(),
                                 LogStream::Stderr,
-                            );
+                            )
+                            .unwrap_or(0),
+                            None => 0,
                         }
                     });
 
                     let status = child.wait();
                     // Join the drains before deregistering so every prefixed line is flushed
-                    // before this run is considered done.
-                    let _ = out_drain.join();
-                    let _ = err_drain.join();
+                    // before this run is considered done. Their two counts sum into the
+                    // node's output size; a joined-thread panic contributes `0` (matching
+                    // the prior silent `let _ = join()`).
+                    let out_lines = out_drain.join().unwrap_or(0);
+                    let err_lines = err_drain.join().unwrap_or(0);
                     self.process_groups.deregister(pgid);
+                    let lines = out_lines + err_lines;
 
                     match status {
                         // A signalled exit carries the **real** signal number from the
                         // wait status (`ExitStatusExt::signal`), so the narration names
                         // the actual signal rather than fabricating one.
                         Ok(status) => match status.code() {
-                            Some(code) => (CommandStatus::code(code), Exit::Coded(code)),
+                            Some(code) => (CommandStatus::code(code), Exit::Coded(code), lines),
                             None => {
                                 use std::os::unix::process::ExitStatusExt;
                                 let sig = status.signal().unwrap_or(0);
-                                (CommandStatus::signalled(), Exit::Signalled(sig))
+                                (CommandStatus::signalled(), Exit::Signalled(sig), lines)
                             }
                         },
                         // Waiting on the child failed: treat as a failed command rather than
                         // success.
                         // coverage: host-failure arm — the OS could not reap the child; not
                         // forceable portably.
-                        Err(_) => (CommandStatus::code(127), Exit::Coded(127)),
+                        Err(_) => (CommandStatus::code(127), Exit::Coded(127), lines),
                     }
                 }
                 // The shell itself could not be launched: treat as a failed command
@@ -235,7 +248,7 @@ impl CommandRunner for ShellCommandRunner {
                 // coverage: host-failure arm — the OS could not launch /bin/sh; not
                 // forceable portably (a missing *inner* command exits sh with 127 via
                 // the covered Some(127) arm above, a different path).
-                Err(_) => (CommandStatus::code(127), Exit::Coded(127)),
+                Err(_) => (CommandStatus::code(127), Exit::Coded(127), 0),
             };
 
         // Narrate the truthful result once, at the single exit site: a coded exit
@@ -263,7 +276,13 @@ impl CommandRunner for ShellCommandRunner {
                 );
             }
         }
-        status
+        // The same `dur` the narration line reported, plus the drained line count, ride
+        // out to the trace node (ADR-0068); the narration format above is unchanged.
+        CommandOutcome {
+            status,
+            elapsed: dur,
+            out: OutSize::Lines(lines),
+        }
     }
 
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
@@ -332,8 +351,8 @@ mod tests {
     fn zero_exit_succeeds_nonzero_fails() {
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
-        assert!(runner.run("exit 0", &ctx_in(&dir)).succeeded());
-        assert!(!runner.run("exit 3", &ctx_in(&dir)).succeeded());
+        assert!(runner.run("exit 0", &ctx_in(&dir)).status.succeeded());
+        assert!(!runner.run("exit 3", &ctx_in(&dir)).status.succeeded());
     }
 
     #[test]
@@ -343,12 +362,18 @@ mod tests {
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
 
         // Anchored to the working dir: the marker is found there.
-        assert!(runner.run("test -f marker", &ctx_in(&dir)).succeeded());
+        assert!(runner
+            .run("test -f marker", &ctx_in(&dir))
+            .status
+            .succeeded());
 
         // Extra env reaches the child.
         let mut ctx = ctx_in(&dir);
         ctx.extra_env = BTreeMap::from([("AFK_TEST".to_string(), "yes".to_string())]);
-        assert!(runner.run(r#"test "$AFK_TEST" = yes"#, &ctx).succeeded());
+        assert!(runner
+            .run(r#"test "$AFK_TEST" = yes"#, &ctx)
+            .status
+            .succeeded());
     }
 
     /// A confiner recording the composed policy it saw **and** returning a
@@ -407,7 +432,7 @@ mod tests {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
             .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
-        assert!(runner.run("echo hello", &ctx_in(&dir)).succeeded());
+        assert!(runner.run("echo hello", &ctx_in(&dir)).status.succeeded());
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
         assert!(
             lines
@@ -425,7 +450,10 @@ mod tests {
             ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
         runner.set_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
         // stderr is captured too (both drains share the one sink).
-        assert!(runner.run("echo oops 1>&2", &ctx_in(&dir)).succeeded());
+        assert!(runner
+            .run("echo oops 1>&2", &ctx_in(&dir))
+            .status
+            .succeeded());
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
         assert!(
             lines
@@ -433,6 +461,18 @@ mod tests {
                 .any(|(stream, l)| *stream == LogStream::Stderr && l.contains("oops")),
             "the in-place sink captured the prefixed stderr line: {lines:?}",
         );
+    }
+
+    #[test]
+    fn run_outcome_counts_stdout_and_stderr_lines_and_times_the_span() {
+        // An awaited `run_cmd` returns the stdout + stderr line count (one line on
+        // each stream ⇒ `Lines(2)`) and a measured span — the numbers a `Cmd` trace node
+        // closes with.
+        let dir = TempDir::new().unwrap();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
+        let outcome = runner.run("echo out; echo err 1>&2", &ctx_in(&dir));
+        assert!(outcome.status.succeeded());
+        assert_eq!(outcome.out, OutSize::Lines(2));
     }
 
     /// Drive `cmd` through a fresh runner with `prefix`, returning every captured
@@ -593,6 +633,7 @@ mod tests {
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
         assert!(!runner
             .run("this-command-does-not-exist-xyz", &ctx_in(&dir))
+            .status
             .succeeded());
     }
 
@@ -628,7 +669,7 @@ mod tests {
                 PathBuf::from("/repo/.git/config"),
             ],
         );
-        assert!(runner.run("true", &ctx).succeeded());
+        assert!(runner.run("true", &ctx).status.succeeded());
 
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(recorded.len(), 1);
@@ -682,7 +723,7 @@ mod tests {
         let scratch = PathBuf::from("/central/runs/svc/run-1");
         let mut ctx = RunContext::new(dir.path(), &scratch, RunToken::new("run-c"));
         ctx.sandbox = sandboxed_stack();
-        assert!(runner.run("true", &ctx).succeeded());
+        assert!(runner.run("true", &ctx).status.succeeded());
 
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(recorded.len(), 1);
@@ -735,7 +776,7 @@ mod tests {
             if attempt > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            runner.run("exit 0", &ctx).succeeded()
+            runner.run("exit 0", &ctx).status.succeeded()
         });
         assert!(launched, "run_cmd never launched (ETXTBSY race?)");
 
@@ -904,7 +945,10 @@ mod tests {
 
         // The negative-pgid kill via the pidfile, on the awaited path — the exact
         // `cleanup{}` pattern the docs show.
-        assert!(runner.run("kill -- -$(cat pid)", &ctx_in(&dir)).succeeded());
+        assert!(runner
+            .run("kill -- -$(cat pid)", &ctx_in(&dir))
+            .status
+            .succeeded());
         let _ = waitpid(Pid::from_raw(pgid), None);
         assert!(
             group_gone(pgid),

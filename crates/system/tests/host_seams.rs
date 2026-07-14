@@ -68,8 +68,8 @@ fn shell_command_runner_maps_exit_codes() {
     // mapping end-to-end (no sandbox, so it spawns unchanged).
     let dir = tempfile::tempdir().unwrap();
     let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
-    assert!(runner.run("true", &ctx_in(&dir)).succeeded());
-    assert!(!runner.run("false", &ctx_in(&dir)).succeeded());
+    assert!(runner.run("true", &ctx_in(&dir)).status.succeeded());
+    assert!(!runner.run("false", &ctx_in(&dir)).status.succeeded());
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn shell_runner_runs_in_the_context_working_dir() {
     let dir = tempfile::tempdir().unwrap();
     let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
 
-    let status = runner.run("echo hi > relative.txt", &ctx_in(&dir));
+    let status = runner.run("echo hi > relative.txt", &ctx_in(&dir)).status;
     assert!(status.succeeded());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("relative.txt")).unwrap(),
@@ -166,7 +166,9 @@ fn shell_runner_threads_extra_env_to_the_child() {
     ctx.extra_env
         .insert("AFKD_GREETING".to_string(), "hello".to_string());
 
-    let status = runner.run(r#"printf '%s' "$AFKD_GREETING" > env.txt"#, &ctx);
+    let status = runner
+        .run(r#"printf '%s' "$AFKD_GREETING" > env.txt"#, &ctx)
+        .status;
     assert!(status.succeeded());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("env.txt")).unwrap(),
@@ -183,7 +185,7 @@ fn shell_runner_maps_a_signalled_exit_to_failure() {
     let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
 
     // The shell sends itself SIGTERM: the child dies by signal, not a clean code.
-    let status = runner.run("kill -TERM $$", &ctx_in(&dir));
+    let status = runner.run("kill -TERM $$", &ctx_in(&dir)).status;
     assert!(
         !status.succeeded(),
         "a signalled exit is a non-success status"

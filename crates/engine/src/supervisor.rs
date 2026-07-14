@@ -37,6 +37,7 @@ use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
 use crate::sync::StopToken;
+use crate::trace::TraceHandle;
 use crate::trigger::Trigger;
 
 /// One service the supervisor drives: a trigger loop, the runner it fires, the
@@ -98,6 +99,13 @@ pub struct SupervisedService {
     /// never corrupts the alternate screen. Per-service so the supervisor routes each
     /// fault to the right service's scrollback without parsing the `[name]` prefix.
     pub sink: Arc<dyn LogSink>,
+    /// The service's trace observer handle (ADR-0068), stamped onto every fire/lifecycle
+    /// context by [`ReportingRunner::stamp`] beside the report handle. The default
+    /// zero-cost [`TraceHandle::noop`] (via [`SupervisedService::noop_trace`]) observes
+    /// nothing; the run wiring installs a per-service handle over a `JsonlTraceSink` so a
+    /// fire's node tree is written to `trace.jsonl`. Per-service so each fire's nodes are
+    /// allocated from one monotonic id source.
+    pub trace: TraceHandle,
 }
 
 impl SupervisedService {
@@ -107,6 +115,14 @@ impl SupervisedService {
     /// per-service capturing sink.
     pub fn stdio_sink() -> Arc<dyn LogSink> {
         stdio_sink()
+    }
+
+    /// The default no-op trace handle — for constructing a [`SupervisedService`] whose
+    /// runs observe no trace (headless `run` without the run-log wiring, and every
+    /// existing test). The run wiring overrides it with a per-service handle over a
+    /// `JsonlTraceSink`.
+    pub fn noop_trace() -> TraceHandle {
+        TraceHandle::noop()
     }
 }
 
@@ -149,6 +165,12 @@ pub struct ReportingRunner {
     /// The service's name, stamped as [`RunContext::service`] so a step can resolve `self`
     /// (ADR-0052 §6). The same name `handle` is bound to.
     service: String,
+    /// The service's trace observer handle (ADR-0068), stamped onto the per-fire/per-body
+    /// context's [`trace`](RunContext::trace) field beside the report handle, so the
+    /// interpreter opens/closes one node per instrumented step. The no-op default
+    /// observes nothing; the run wiring installs a per-service handle over a
+    /// `JsonlTraceSink`.
+    trace: TraceHandle,
 }
 
 impl ReportingRunner {
@@ -162,6 +184,7 @@ impl ReportingRunner {
         sink: Arc<dyn LogSink>,
         control: ControlHandle,
         service: String,
+        trace: TraceHandle,
     ) -> Self {
         Self {
             inner,
@@ -169,6 +192,7 @@ impl ReportingRunner {
             sink,
             control,
             service,
+            trace,
         }
     }
 
@@ -178,6 +202,7 @@ impl ReportingRunner {
     fn stamp(&self, base: &RunContext) -> RunContext {
         base.clone()
             .with_report(self.handle.clone())
+            .with_trace(self.trace.clone())
             .with_log(Arc::clone(&self.sink))
             .with_control(self.control.clone())
             .with_service(self.service.clone())
@@ -617,6 +642,7 @@ fn build_retained(
         // `doctor`-only build-time data; the run-time supervisor ignores it.
         host_requirements: _,
         sink,
+        trace,
     } = service;
     // The service's report handle (ADR-0024): bind the shared observer to this
     // service's name. Wrap the runner once so each fire/lifecycle body routes
@@ -630,6 +656,7 @@ fn build_retained(
         Arc::clone(&sink),
         ControlHandle::new(control.clone()),
         name.clone(),
+        trace,
     ));
     Arc::new(RetainedSpec {
         name,
@@ -1525,6 +1552,7 @@ mod tests {
             // The supervisor ignores readiness data (a `doctor`-only concern).
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -1587,6 +1615,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -1706,6 +1735,7 @@ mod tests {
             lifecycle_base,
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -1735,6 +1765,7 @@ mod tests {
             lifecycle_base,
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -2272,6 +2303,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -2420,6 +2452,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
@@ -2527,6 +2560,7 @@ mod tests {
             stdio_sink(),
             ControlHandle::new(control),
             "svc".to_string(),
+            TraceHandle::noop(),
         )
     }
 
@@ -2629,6 +2663,7 @@ mod tests {
             stdio_sink(),
             ControlHandle::new(control),
             "svc".to_string(),
+            TraceHandle::noop(),
         )
     }
 
@@ -2989,6 +3024,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -3682,6 +3718,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let (sender, inbox) = control_channel();
         let supervisor = Supervisor::new(vec![svc]).with_control(Some(inbox));
@@ -3760,6 +3797,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -3864,6 +3902,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         // B is `Running`: it arms, parks on UntilStop (no fire), and drains when the
         // graceful broadcast flips its token.
@@ -4042,6 +4081,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let b = recording_service(
             "B",
@@ -4145,6 +4185,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -4317,6 +4358,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -4534,6 +4576,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -4670,6 +4713,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -5119,6 +5163,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         }
     }
 
@@ -5211,6 +5256,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -5944,6 +5990,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -6017,6 +6064,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -6077,6 +6125,7 @@ mod tests {
             lifecycle_base: base(),
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
+            trace: SupervisedService::noop_trace(),
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();

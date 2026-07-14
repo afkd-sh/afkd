@@ -21,7 +21,7 @@ use std::time::Duration;
 use afkd_config::{Agent, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow};
 
 use crate::clock::Clock;
-use crate::command::{CommandRunner, CommandStatus};
+use crate::command::{CommandOutcome, CommandRunner, CommandStatus};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, ServiceControl};
 use crate::filesystem::FileSystem;
@@ -32,6 +32,7 @@ use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::{prepare_skills, SkillPrep};
 use crate::step::RunFacts;
+use crate::trace::{NodeKind, NodeStatus, OutSize};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::Worktrees;
 
@@ -128,6 +129,22 @@ struct Flow {
     cost: f64,
     turns: Option<u32>,
     tokens: Option<u64>,
+    /// The trace node status the step wants its [`TraceEvent::Closed`](crate::trace::TraceEvent::Closed)
+    /// to carry, when it is not derivable from [`signal`](Flow::signal). `None` ⇒ the
+    /// open/close bracket derives it (`Proceed`/`Break` ⇒ `Ok`, `Fault` ⇒ `Failed`);
+    /// `Some` overrides it — a `run_agent` `CutShort` closes `Killed`, a false `if` guard
+    /// closes `Skipped`.
+    node_status: Option<NodeStatus>,
+    /// The exact span a **self-timing** leaf already measured for its narration line
+    /// (ADR-0068: "feed the same value to `Closed`"), so the bracket reuses it rather than
+    /// reading the clock a second time. `None` ⇒ the bracket measures the span itself —
+    /// the containers and `run_cmd`, which do not time in the interpreter.
+    node_elapsed: Option<Duration>,
+    /// The output size a leaf measured for its [`TraceEvent::Closed`](crate::trace::TraceEvent::Closed)
+    /// `out` field, when it has one. Only the awaited `run_cmd` arm sets it (the
+    /// stdout+stderr line count from the [`CommandOutcome`]); every container and other
+    /// leaf leaves it `None`, so their node closes `out: None` (no output to report).
+    node_out: Option<OutSize>,
 }
 
 impl Flow {
@@ -138,6 +155,9 @@ impl Flow {
             cost: 0.0,
             turns: None,
             tokens: None,
+            node_status: None,
+            node_elapsed: None,
+            node_out: None,
         }
     }
 
@@ -148,8 +168,105 @@ impl Flow {
             cost: 0.0,
             turns: None,
             tokens: None,
+            node_status: None,
+            node_elapsed: None,
+            node_out: None,
         }
     }
+
+    /// Carry `dur` as this leaf's already-measured node span, so the open/close bracket
+    /// closes the node with the exact value the narration used (no second clock read).
+    fn timed(mut self, dur: Duration) -> Self {
+        self.node_elapsed = Some(dur);
+        self
+    }
+
+    /// Override the node status the bracket would otherwise derive from the signal — the
+    /// `Killed`/`Skipped` cases the signal alone cannot express.
+    fn status(mut self, status: NodeStatus) -> Self {
+        self.node_status = Some(status);
+        self
+    }
+
+    /// Carry `out` as this leaf's measured node output size, so the open/close bracket
+    /// closes the node with it (the awaited `run_cmd` line count) rather than `None`.
+    fn with_out(mut self, out: OutSize) -> Self {
+        self.node_out = Some(out);
+        self
+    }
+}
+
+/// The trace node status a step's terminal [`Signal`] implies, when the step does not
+/// override it (ADR-0068): a `Proceed`/`Break` succeeded, a `Fault` failed.
+fn status_of(signal: &Signal) -> NodeStatus {
+    match signal {
+        Signal::Proceed | Signal::Break => NodeStatus::Ok,
+        Signal::Fault(_) => NodeStatus::Failed,
+    }
+}
+
+/// Map a summed subtree cost to the `Closed` event's `Option<f64>`: a zero cost (no agent
+/// ran under this node) is `None`, so the tree's `OUT` column reads `─` rather than `$0`.
+fn opt_cost(cost: f64) -> Option<f64> {
+    if cost > 0.0 {
+        Some(cost)
+    } else {
+        None
+    }
+}
+
+/// The trace-node descriptor (`kind`, `label`, `detail`) for a step, derivable **before**
+/// it runs (ADR-0068 decision 2), or `None` for a step that opens no node — `break`,
+/// `afkd_quit`, `in_env` (its bindings carry secrets, so it narrates nothing), and the
+/// already-expanded `foreach`.
+fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
+    Some(match step {
+        Step::RunWorkflow { name } => (NodeKind::Workflow, name.clone(), String::new()),
+        Step::RunAgent { name, over } => (
+            NodeKind::Agent,
+            name.clone(),
+            prompt_token(&over.prompt).trim().to_string(),
+        ),
+        Step::RunCmd { cmd, .. } => (NodeKind::Cmd, cmd.clone(), String::new()),
+        Step::PathExists { .. }
+        | Step::IsFile { .. }
+        | Step::IsDir { .. }
+        | Step::DeleteFile { .. }
+        | Step::DeleteDir { .. }
+        | Step::CreateDir { .. } => (NodeKind::Fs, guard_display(step), String::new()),
+        Step::InSandbox { name, .. } => (NodeKind::Sandbox, name.clone(), String::new()),
+        Step::InWorktree { rev, .. } => (NodeKind::Worktree, rev.clone(), String::new()),
+        Step::If { guard, .. } => (NodeKind::Guard, guard_label(guard), String::new()),
+        Step::Repeat { times, .. } => (NodeKind::Repeat, format!("times {times}"), String::new()),
+        Step::Sleep { dur } => (
+            NodeKind::Sleep,
+            format!("sleep {}", narrate::format_duration(*dur)),
+            String::new(),
+        ),
+        Step::InParallel { .. } => (NodeKind::Parallel, "in_parallel".to_string(), String::new()),
+        Step::AfkdLifecycle { action, target, .. } => {
+            let tgt = match target {
+                LifecycleTarget::Named(name) => name.clone(),
+                LifecycleTarget::SelfService => "self".to_string(),
+            };
+            (
+                NodeKind::Lifecycle,
+                format!("{} {tgt}", action.keyword()),
+                String::new(),
+            )
+        }
+        // `fail` has no `NodeKind` of its own — it is an afkd control verb like the
+        // lifecycle actions, so it shares their kind; its label is the message it faults
+        // with (source location included).
+        Step::Fail { reason, line, file } => (
+            NodeKind::Lifecycle,
+            fail_message(reason.as_deref(), *line, file),
+            String::new(),
+        ),
+        Step::Break { .. } | Step::AfkdQuit { .. } | Step::InEnv { .. } | Step::ForEach { .. } => {
+            return None
+        }
+    })
 }
 
 /// A saturating add, so folding turns/tokens can never overflow on a runaway
@@ -406,6 +523,9 @@ impl<'a> Interpreter<'a> {
                         cost,
                         turns,
                         tokens,
+                        node_status: None,
+                        node_elapsed: None,
+                        node_out: None,
                     }
                 }
             }
@@ -415,6 +535,9 @@ impl<'a> Interpreter<'a> {
             cost,
             turns,
             tokens,
+            node_status: None,
+            node_elapsed: None,
+            node_out: None,
         }
     }
 
@@ -445,14 +568,61 @@ impl<'a> Interpreter<'a> {
     /// undecided.
     fn eval_guard(&self, guard: &Guard, ctx: &RunContext) -> bool {
         match guard {
-            Guard::Cmd(step) => matches!(self.step_flow(step, ctx).signal, Signal::Proceed),
+            // A guard leaf is the `if` node's own predicate evaluation, not a tree step:
+            // ADR-0068 renders the guard as a single `Guard` node with no child, so the
+            // predicate command runs through the **un-bracketed** `step_flow_inner` and
+            // opens no node of its own (a `Cmd`/`Fs` node per predicate leaf would be
+            // spurious, and AC#4's "no child node" would fail).
+            Guard::Cmd(step) => matches!(self.step_flow_inner(step, ctx).signal, Signal::Proceed),
             Guard::Not(inner) => !self.eval_guard(inner, ctx),
             Guard::And(lhs, rhs) => self.eval_guard(lhs, ctx) && self.eval_guard(rhs, ctx),
             Guard::Or(lhs, rhs) => self.eval_guard(lhs, ctx) || self.eval_guard(rhs, ctx),
         }
     }
 
+    /// Run one step, **bracketing** it with a trace node when ADR-0068 lists its kind:
+    /// [`opened`](crate::trace::TraceHandle::opened) before the body, one
+    /// [`closed`](crate::trace::TraceHandle::closed) after — the single close site, so
+    /// the many early returns inside [`Self::step_flow_inner`] (esp. `run_agent`'s five
+    /// arms) each need no `Closed` of their own. A step with no node kind
+    /// (`break`/`afkd_quit`/`in_env`/`foreach`) runs straight through, un-bracketed.
+    ///
+    /// The node's parent is the context's current node; the body runs under a child
+    /// context whose current node is the freshly-opened id, so anything it opens parents
+    /// onto this node. The span is the leaf's own measurement when it carried one
+    /// (`node_elapsed`), else the bracket's `Clock` span; the status is the leaf's
+    /// override (`node_status`) when set, else [`status_of`] the terminal signal.
     fn step_flow(&self, step: &Step, ctx: &RunContext) -> Flow {
+        let Some((kind, label, detail)) = trace_descriptor(step) else {
+            return self.step_flow_inner(step, ctx);
+        };
+        let id = ctx.trace.opened(ctx.trace_node, kind, label, detail);
+        let started = self.clock.now();
+        let flow = self.step_flow_inner(step, &ctx.with_node(id));
+        let elapsed = flow
+            .node_elapsed
+            .unwrap_or_else(|| self.clock.now().saturating_duration_since(started));
+        let status = flow.node_status.unwrap_or_else(|| status_of(&flow.signal));
+        // `out` rides `flow.node_out`: the awaited `run_cmd` arm sets it to the
+        // stdout+stderr line count (ADR-0068), and every container / other leaf leaves
+        // it `None` (no output of its own to report). The cost/turns/tokens come
+        // straight off the `Flow` accumulator the container arms already sum.
+        ctx.trace.closed(
+            id,
+            status,
+            elapsed.as_millis() as u64,
+            flow.node_out,
+            opt_cost(flow.cost),
+            flow.turns,
+            flow.tokens,
+        );
+        flow
+    }
+
+    /// The raw step dispatch: run one step and return its [`Flow`], with no trace node of
+    /// its own. [`Self::step_flow`] wraps this with the open/close bracket; only
+    /// [`Self::eval_guard`] calls it directly (a guard predicate is not a tree step).
+    fn step_flow_inner(&self, step: &Step, ctx: &RunContext) -> Flow {
         match step {
             Step::RunAgent { name, over } => {
                 // Breadcrumb for an attached observer (ADR-0024); a no-op handle
@@ -576,6 +746,12 @@ impl<'a> Interpreter<'a> {
                             // cost — no second read, no new measurement.
                             turns,
                             tokens,
+                            node_status: None,
+                            // The agent node closes with the same span the narration
+                            // reported — the measured `dur`, not a bracket re-read.
+                            node_elapsed: Some(dur),
+                            // Agent output rides cost/turns/tokens, not a line count.
+                            node_out: None,
                         }
                     }
                     Ok(RunOutcome::Unfinished) => {
@@ -587,6 +763,7 @@ impl<'a> Interpreter<'a> {
                         Flow::of(Signal::Fault(format!(
                             "agent '{name}' did not finish its run (Unfinished)"
                         )))
+                        .timed(dur)
                     }
                     Ok(RunOutcome::NoReply) => {
                         self.narrate(
@@ -597,6 +774,7 @@ impl<'a> Interpreter<'a> {
                         Flow::of(Signal::Fault(format!(
                             "agent '{name}' did not finish its run (NoReply)"
                         )))
+                        .timed(dur)
                     }
                     Ok(RunOutcome::CutShort) => {
                         // The deadline-reason rides a SEPARATE prior `[wf]` line at
@@ -621,6 +799,10 @@ impl<'a> Interpreter<'a> {
                         Flow::of(Signal::Fault(format!(
                             "agent '{name}' did not finish its run (CutShort)"
                         )))
+                        // afkd killed the child on its deadline — a `Killed` node, not a
+                        // plain `Failed` (AC#5).
+                        .timed(dur)
+                        .status(NodeStatus::Killed)
                     }
                     Err(err) => {
                         self.narrate(
@@ -631,6 +813,7 @@ impl<'a> Interpreter<'a> {
                         Flow::of(Signal::Fault(format!(
                             "agent '{name}' did not finish its run: {err}"
                         )))
+                        .timed(dur)
                     }
                 }
             }
@@ -685,6 +868,12 @@ impl<'a> Interpreter<'a> {
                     cost,
                     turns,
                     tokens,
+                    node_status: None,
+                    // The workflow node closes with its own bracketed span (`dur`), the
+                    // same value the `finished`/`failed at` line reported.
+                    node_elapsed: Some(dur),
+                    // A workflow's output is its subtree's, not a line count of its own.
+                    node_out: None,
                 }
             }
             Step::RunCmd {
@@ -702,18 +891,37 @@ impl<'a> Interpreter<'a> {
                     // without waiting — a spawn failure is the only observable
                     // fault. `detached` and `timeout` are mutually exclusive at
                     // load time, so a detached step always has `timeout == None`;
-                    // this path never touches the deadline race.
+                    // this path never touches the deadline race. A detached child's
+                    // pipes are never drained, so there is no exit code, duration, or
+                    // line count to report: the node closes `out: None`, left
+                    // so by `proceed()`/`of(..)` not calling `with_out`.
                     if self.commands.spawn_detached(cmd, ctx) {
                         Flow::proceed()
                     } else {
                         Flow::of(Signal::Fault(format!("command failed to launch: {cmd}")))
                     }
-                } else if self.run_cmd_within_deadline(cmd, ctx, *timeout).succeeded() {
+                } else {
                     // An opt-in `timeout` bounds the command through the same
                     // deadline → `kill_group` race an agent deadline drives (ADR-0037).
-                    Flow::proceed()
-                } else {
-                    Flow::of(Signal::Fault(format!("command failed: {cmd}")))
+                    // The outcome carries the terminal status, the adapter-measured
+                    // span, and the stdout+stderr line count — all fed to the node's
+                    // `Closed` (ADR-0068): a clean exit proceeds, a signalled one closes
+                    // `Killed` (a timeout or a self-signalling child), any other
+                    // non-zero closes `Failed`; every case still reports its count.
+                    let outcome = self.run_cmd_within_deadline(cmd, ctx, *timeout);
+                    let out = outcome.out;
+                    if outcome.status.succeeded() {
+                        Flow::proceed().timed(outcome.elapsed).with_out(out)
+                    } else if outcome.status.was_signalled() {
+                        Flow::of(Signal::Fault(format!("command failed: {cmd}")))
+                            .status(NodeStatus::Killed)
+                            .timed(outcome.elapsed)
+                            .with_out(out)
+                    } else {
+                        Flow::of(Signal::Fault(format!("command failed: {cmd}")))
+                            .timed(outcome.elapsed)
+                            .with_out(out)
+                    }
                 }
             }
             Step::PathExists { path } => self.predicate_flow(
@@ -769,20 +977,20 @@ impl<'a> Interpreter<'a> {
                                 narrate::format_duration(dur)
                             ),
                         );
-                        Flow::proceed()
+                        Flow::proceed().timed(dur)
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if force {
                             self.narrate(ctx, "OK", &format!("delete_file {path} (absent)"));
-                            Flow::proceed()
+                            Flow::proceed().timed(dur)
                         } else {
                             self.narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
-                            Flow::of(Signal::Fault(format!("file not found: {path}")))
+                            Flow::of(Signal::Fault(format!("file not found: {path}"))).timed(dur)
                         }
                     }
                     Err(e) => {
                         self.narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
-                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}")))
+                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
                     }
                 }
             }
@@ -824,11 +1032,11 @@ impl<'a> Interpreter<'a> {
                                 narrate::format_duration(dur)
                             ),
                         );
-                        Flow::proceed()
+                        Flow::proceed().timed(dur)
                     }
                     Err(e) => {
                         self.narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
-                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}")))
+                        Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
                     }
                 }
             }
@@ -857,11 +1065,11 @@ impl<'a> Interpreter<'a> {
                                 narrate::format_duration(dur)
                             ),
                         );
-                        Flow::proceed()
+                        Flow::proceed().timed(dur)
                     }
                     Err(e) => {
                         self.narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
-                        Flow::of(Signal::Fault(format!("could not create {path}: {e}")))
+                        Flow::of(Signal::Fault(format!("could not create {path}: {e}"))).timed(dur)
                     }
                 }
             }
@@ -1048,9 +1256,16 @@ impl<'a> Interpreter<'a> {
                 };
                 self.narrate(ctx, "if", &format!("{label} -> {arrow}"));
                 if take_then {
+                    // The guard held: the node's status derives from the body's outcome.
                     self.run_seq(body, ctx)
                 } else {
-                    self.run_seq(else_body, ctx)
+                    // The guard evaluated false: the `Guard` node closes `Skipped`
+                    // (ADR-0068) regardless of whether an `else` body runs. A running
+                    // `else` still opens its own child nodes (under this guard node) whose
+                    // status propagates independently; the empty-`else` case (AC#4) opens
+                    // no child at all. The returned signal is the body's, so a faulting
+                    // `else` still propagates up `run_seq`.
+                    self.run_seq(else_body, ctx).status(NodeStatus::Skipped)
                 }
             }
             Step::Repeat { times, body } => {
@@ -1073,6 +1288,9 @@ impl<'a> Interpreter<'a> {
                                 cost,
                                 turns,
                                 tokens,
+                                node_status: None,
+                                node_elapsed: None,
+                                node_out: None,
                             }
                         }
                     }
@@ -1082,6 +1300,9 @@ impl<'a> Interpreter<'a> {
                     cost,
                     turns,
                     tokens,
+                    node_status: None,
+                    node_elapsed: None,
+                    node_out: None,
                 }
             }
             Step::Sleep { dur } => {
@@ -1113,7 +1334,7 @@ impl<'a> Interpreter<'a> {
                         narrate::format_duration(measured)
                     ),
                 );
-                Flow::proceed()
+                Flow::proceed().timed(measured)
             }
             Step::InParallel { body } => self.run_in_parallel(body, ctx),
             Step::InEnv { bindings, body } => {
@@ -1231,6 +1452,9 @@ impl<'a> Interpreter<'a> {
                 cost,
                 turns,
                 tokens,
+                node_status: None,
+                node_elapsed: None,
+                node_out: None,
             }
         })
     }
@@ -1264,10 +1488,10 @@ impl<'a> Interpreter<'a> {
                 "OK",
                 &format!("{keyword} {path} ({})", narrate::format_duration(dur)),
             );
-            Flow::proceed()
+            Flow::proceed().timed(dur)
         } else {
             self.narrate(ctx, "ERR", &format!("{keyword} {path} ({miss})"));
-            Flow::of(Signal::Fault(fault))
+            Flow::of(Signal::Fault(fault)).timed(dur)
         }
     }
 
@@ -1279,15 +1503,20 @@ impl<'a> Interpreter<'a> {
     /// byte-for-byte today's behaviour. `Some(dur)` ⇒ the call is raced on a scoped
     /// thread exactly as [`Self::run_within_deadline`] races a worker: on expiry the
     /// run's process group is torn down through the [`ProcessGroups`] seam (keyed by
-    /// `run_token`) and the command is reported as [`CommandStatus::signalled`]
-    /// (terminated, not a clean exit), so the step faults. The scope joins the runner
-    /// thread on the way out, so the killed child is always reaped before return.
+    /// `run_token`) and the command is reported as a signalled
+    /// [`CommandStatus`](CommandStatus::signalled) (terminated, not a clean exit), so the
+    /// step faults. The scope joins the runner thread on the way out, so the killed child
+    /// is always reaped before return.
+    ///
+    /// Returns the runner's full [`CommandOutcome`] on the completed path (untimed or
+    /// within-deadline); on a timeout or a runner-thread panic it synthesises a signalled
+    /// outcome with no output (`Lines(0)`) and, for a timeout, the deadline as its span.
     fn run_cmd_within_deadline(
         &self,
         cmd: &str,
         ctx: &RunContext,
         timeout: Option<Duration>,
-    ) -> CommandStatus {
+    ) -> CommandOutcome {
         let Some(dur) = timeout else {
             return self.commands.run(cmd, ctx);
         };
@@ -1300,16 +1529,25 @@ impl<'a> Interpreter<'a> {
                 let _ = tx.send(commands.run(cmd, ctx));
             });
             match rx.recv_timeout(dur) {
-                Ok(status) => status,
+                Ok(outcome) => outcome,
                 Err(RecvTimeoutError::Timeout) => {
                     self.process.kill_group(ctx.run_token.as_str());
                     // The scope joins the runner thread on the way out, so the
-                    // group the kill targets is reaped before we return.
-                    CommandStatus::signalled()
+                    // group the kill targets is reaped before we return. The node
+                    // closes `Killed` with the deadline as its span and no output.
+                    CommandOutcome {
+                        status: CommandStatus::signalled(),
+                        elapsed: dur,
+                        out: OutSize::Lines(0),
+                    }
                 }
                 // The runner thread panicked, dropping its sender: treat as a
                 // failed (signalled) command rather than masking the fault.
-                Err(RecvTimeoutError::Disconnected) => CommandStatus::signalled(),
+                Err(RecvTimeoutError::Disconnected) => CommandOutcome {
+                    status: CommandStatus::signalled(),
+                    elapsed: Duration::ZERO,
+                    out: OutSize::Lines(0),
+                },
             }
         })
     }
@@ -1359,6 +1597,7 @@ mod tests {
     use crate::testutil::{
         agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, Tick,
     };
+    use crate::trace::{TraceEvent, TraceHandle, TraceSink};
     use crate::worker::MockWorker;
     use afkd_config::{AgentOverride, Prompt, SettingsEntry, SettingsTree, SettingsValue};
 
@@ -1539,6 +1778,44 @@ mod tests {
             let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
             lines.clone()
         }
+
+        /// Drive `steps` through the interpreter against a context carrying a recording
+        /// [`TraceSink`], returning every emitted [`TraceEvent`] — so a test can inspect
+        /// the `Closed` a step's node carries (its status/duration/output size).
+        fn traced(&self, steps: &[Step]) -> Vec<TraceEvent> {
+            let rec = std::sync::Arc::new(RecordingTrace(std::sync::Mutex::new(Vec::new())));
+            let c = ctx().with_trace(TraceHandle::new(
+                std::sync::Arc::clone(&rec) as std::sync::Arc<dyn TraceSink>,
+                "svc",
+                std::sync::Arc::new(crate::logclock::EpochLogClock),
+            ));
+            self.interp().run(steps, &c);
+            let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+            events.clone()
+        }
+    }
+
+    /// A recording [`TraceSink`] for the plumbing tests: every emitted event lands in a
+    /// shared `Vec` so a test can assert the `Cmd` node's `Closed` outcome.
+    struct RecordingTrace(std::sync::Mutex<Vec<TraceEvent>>);
+    impl TraceSink for RecordingTrace {
+        fn emit(&self, ev: TraceEvent) {
+            self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+        }
+    }
+
+    /// The single `Closed` event in `events` (the plumbing tests run one bracketed step),
+    /// destructured to its status and output size.
+    fn only_close(events: &[TraceEvent]) -> (NodeStatus, Option<OutSize>) {
+        let closes: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed { status, out, .. } => Some((*status, *out)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closes.len(), 1, "expected exactly one Closed: {events:?}");
+        closes[0]
     }
 
     /// A recording [`crate::log::LogSink`] for the narration tests: every framed line
@@ -1962,9 +2239,9 @@ mod tests {
         // success): the engine must cut it short, not wait it out.
         struct BlockingCommands;
         impl CommandRunner for BlockingCommands {
-            fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandStatus {
+            fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandOutcome {
                 std::thread::sleep(Duration::from_millis(200));
-                CommandStatus::ok()
+                CommandOutcome::ok()
             }
             fn spawn_detached(&self, _cmd: &str, _ctx: &RunContext) -> bool {
                 true
@@ -2058,6 +2335,88 @@ mod tests {
         assert_eq!(p.commands.detached_seen(), vec!["vite dev"]);
         // The fault ended the sequence: the following awaited step never ran.
         assert!(p.commands.seen().is_empty());
+    }
+
+    // ---- run_cmd trace close (ADR-0068 seam widening) ------------------------
+
+    /// A single awaited `run_cmd` step, no timeout — the shape the close-plumbing tests
+    /// bracket.
+    fn run_cmd(cmd: &str) -> Step {
+        Step::RunCmd {
+            cmd: cmd.into(),
+            timeout: None,
+            detached: false,
+        }
+    }
+
+    /// A successful `run_cmd` node closes `Ok`, carrying the runner's measured
+    /// output size (`Lines(5)`) verbatim — the value a `JsonlTraceSink` serialises as
+    /// `"out":{"Lines":5}`.
+    #[test]
+    fn run_cmd_node_closes_ok_with_the_runners_line_count() {
+        let p = Parts::new();
+        p.commands.push_outcome(CommandOutcome {
+            status: CommandStatus::ok(),
+            elapsed: Duration::from_millis(7),
+            out: OutSize::Lines(5),
+        });
+        let events = p.traced(&[run_cmd("build")]);
+        assert_eq!(
+            only_close(&events),
+            (NodeStatus::Ok, Some(OutSize::Lines(5)))
+        );
+        // The measured span rides through to the node too.
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TraceEvent::Closed { elapsed_ms, .. } if *elapsed_ms == 7
+        )));
+    }
+
+    /// A `run_cmd` that exits non-zero closes `Failed` and still reports its line
+    /// count — a failure does not discard the output size.
+    #[test]
+    fn failing_run_cmd_node_closes_failed_and_still_reports_its_count() {
+        let p = Parts::new();
+        p.commands.push_outcome(CommandOutcome {
+            status: CommandStatus::code(1),
+            elapsed: Duration::ZERO,
+            out: OutSize::Lines(2),
+        });
+        let events = p.traced(&[run_cmd("lint")]);
+        assert_eq!(
+            only_close(&events),
+            (NodeStatus::Failed, Some(OutSize::Lines(2)))
+        );
+    }
+
+    /// A signalled `run_cmd` closes `Killed` (not a plain `Failed`), still carrying
+    /// its count.
+    #[test]
+    fn signalled_run_cmd_node_closes_killed() {
+        let p = Parts::new();
+        p.commands.push_outcome(CommandOutcome {
+            status: CommandStatus::signalled(),
+            elapsed: Duration::ZERO,
+            out: OutSize::Lines(1),
+        });
+        let events = p.traced(&[run_cmd("wedged")]);
+        assert_eq!(
+            only_close(&events),
+            (NodeStatus::Killed, Some(OutSize::Lines(1)))
+        );
+    }
+
+    /// A detached `run_cmd` node closes `Ok` with `out: None` — its pipes are never
+    /// drained, so there is no count to report (`None` renders `─`, not a false `0`).
+    #[test]
+    fn detached_run_cmd_node_closes_ok_with_no_output() {
+        let p = Parts::new();
+        let events = p.traced(&[Step::RunCmd {
+            cmd: "vite dev".into(),
+            timeout: None,
+            detached: true,
+        }]);
+        assert_eq!(only_close(&events), (NodeStatus::Ok, None));
     }
 
     // ---- path_exists / is_file / is_dir / delete_file ------------------------

@@ -152,20 +152,27 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
 /// the TUI's scrollback. The sink is best-effort and never faults, so this loop never
 /// returns an error from a write — it only propagates a **read** error from the child
 /// pipe (the same `?` points as [`pump_prefixed`]).
+///
+/// Returns the **number of lines written** — the count is free here, since the loop
+/// already sees (and frames) every line, so a caller can surface a `run_cmd` node's
+/// output size with no second read (ADR-0068). A final line with no trailing newline
+/// still counts: `read_until` yields it as one non-empty read before EOF.
 pub fn pump_to_sink(
     mut reader: impl BufRead,
     prefix: &[u8],
     sink: &dyn LogSink,
     stream: LogStream,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     let mut chunk = Vec::new();
+    let mut lines = 0;
     loop {
         chunk.clear();
         let n = reader.read_until(b'\n', &mut chunk)?;
         if n == 0 {
-            return Ok(());
+            return Ok(lines);
         }
         sink.write_line(stream, &assemble(prefix, &chunk));
+        lines += 1;
     }
 }
 
@@ -288,6 +295,27 @@ mod tests {
                 (LogStream::Stderr, b"[x] a\n".to_vec()),
                 (LogStream::Stderr, b"[x] b\n".to_vec()),
             ],
+        );
+    }
+
+    #[test]
+    fn pump_to_sink_returns_the_line_count() {
+        // The count is free from the framing loop (ADR-0068): a 3-line stream reads
+        // 3, an empty stream reads 0, and a final line with no trailing newline still
+        // counts — `read_until` yields it as one non-empty read before EOF.
+        let sink = RecordingSink(Mutex::new(Vec::new()));
+        assert_eq!(
+            pump_to_sink(&b"a\nb\nc\n"[..], b"", &sink, LogStream::Stdout).unwrap(),
+            3,
+        );
+        assert_eq!(
+            pump_to_sink(&b"a\nb\nc"[..], b"", &sink, LogStream::Stdout).unwrap(),
+            3,
+            "a final line with no trailing newline still counts",
+        );
+        assert_eq!(
+            pump_to_sink(&b""[..], b"", &sink, LogStream::Stdout).unwrap(),
+            0,
         );
     }
 

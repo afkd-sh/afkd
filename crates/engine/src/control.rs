@@ -436,6 +436,7 @@ mod tests {
             lifecycle_base: base,
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
         })
     }
 

@@ -189,18 +189,21 @@ fn drain_decoding(mut reader: impl BufRead, capture: Option<(&dyn LogSink, &[u8]
             Ok(0) | Err(_) => return acc,
             Ok(_) => {
                 if let Some((sink, prefix)) = capture {
-                    let rendered = crate::stream::decode_event(&String::from_utf8_lossy(&chunk));
-                    // One decoded event may render to several physical lines (a
-                    // multi-line assistant body), and an embedded `\r` is a line break
-                    // too. Normalize CRs to LF first — the `\r\n`-before-`\r` order keeps
-                    // a CRLF pair from synthesizing a spurious empty — then frame each
-                    // physical line so every one wears the tag and is separately stamped.
-                    let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
-                    for physical in normalized.split('\n') {
-                        let mut line = Vec::with_capacity(physical.len() + 1);
-                        line.extend_from_slice(physical.as_bytes());
-                        line.push(b'\n');
-                        emit_line(sink, prefix, LogStream::Stdout, &line);
+                    // One event decodes to zero, one, or many rendered lines (a noise
+                    // frame emits none — that is the suppression). Each rendered line may
+                    // itself carry several physical lines (a multi-line `tool_result`
+                    // body), and an embedded `\r` is a line break too. Normalize CRs to
+                    // LF first — the `\r\n`-before-`\r` order keeps a CRLF pair from
+                    // synthesizing a spurious empty — then frame each physical line so
+                    // every one wears the tag and is separately stamped.
+                    for rendered in crate::stream::decode_event(&String::from_utf8_lossy(&chunk)) {
+                        let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
+                        for physical in normalized.split('\n') {
+                            let mut line = Vec::with_capacity(physical.len() + 1);
+                            line.extend_from_slice(physical.as_bytes());
+                            line.push(b'\n');
+                            emit_line(sink, prefix, LogStream::Stdout, &line);
+                        }
                     }
                 }
                 acc.extend_from_slice(&chunk);
@@ -684,7 +687,8 @@ mod tests {
 
     /// The `stream-json` stdout a streaming stub prints: a `system/init`, an assistant
     /// text turn, an assistant `tool_use`, then the terminal `result` envelope — one
-    /// JSON object per line, as the live CLI emits them.
+    /// JSON object per line, as the live CLI emits them. The `init` and `result` frames
+    /// are noise: they decode to zero lines and no longer stream (ADR-0035 amendment).
     const STREAM_INIT: &str = r#"{"type":"system","subtype":"init"}"#;
     const STREAM_TEXT: &str =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#;
@@ -721,7 +725,8 @@ mod tests {
 
         let seen = captured.lock().unwrap_or_else(|p| p.into_inner());
         // (a) the decoded stdout lines appear in order, each source-tagged with the agent
-        // name: the init/result lines fall back to raw, the text/tool lines decode.
+        // name: the init/result frames are noise and stream nothing, the text/tool lines
+        // decode.
         let stdout: Vec<String> = seen
             .iter()
             .filter(|(s, _)| *s == LogStream::Stdout)
@@ -730,7 +735,6 @@ mod tests {
         assert_eq!(
             stdout,
             vec![
-                format!("[svc] [selfdev_critic] {STREAM_INIT}\n"),
                 "[svc] [selfdev_critic] thinking\n".to_string(),
                 "[svc] [selfdev_critic] tool: Bash(cargo check)\n".to_string(),
                 // The multi-line tool_result body: the prefix on EVERY physical line,
@@ -738,9 +742,14 @@ mod tests {
                 "[svc] [selfdev_critic] tool result: 167-a\n".to_string(),
                 "[svc] [selfdev_critic] 168-b\n".to_string(),
                 "[svc] [selfdev_critic] 169-c\n".to_string(),
-                format!("[svc] [selfdev_critic] {SUCCESS_ENVELOPE}\n"),
             ],
             "each event decoded+tagged, one line per event, in order: {seen:?}"
+        );
+        assert!(
+            !stdout
+                .iter()
+                .any(|l| l.contains(r#"] {"type":"#) || l.trim_start().starts_with(r#"{"type":"#)),
+            "no raw JSON frame may stream to the log: {stdout:?}"
         );
         // (b) the stderr line WAS streamed raw with the `:err` source tag.
         assert!(

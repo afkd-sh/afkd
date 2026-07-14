@@ -1874,6 +1874,11 @@ fn build_service(
         lifecycle_base,
         host_requirements,
         sink,
+        // The zero-cost no-op trace handle (ADR-0068): a run observes no trace until the
+        // frontend `JsonlTraceSink` wiring installs a real per-run handle here. That sink
+        // is separate; the seam and every `Cmd` node's line count land
+        // regardless, so this default keeps a run behaving exactly as before.
+        trace: SupervisedService::noop_trace(),
     })
 }
 
