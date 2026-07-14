@@ -539,6 +539,11 @@ impl Supervisor {
             "Interrupt received: stopping after current work. \
              Press interrupt again to force quit.",
         );
+        // Announce the drain on the observer seam, once, at this single edge every
+        // interrupt (SIGINT/SIGTERM/`systemctl stop`/`afkd_quit`) crosses — so an attached
+        // `afkd top` reads `Quitting` for every drain, not only the `afkd_quit` one. The
+        // vacuous "all senders gone" path above returns before here, so it never fires.
+        self.reporter.draining();
 
         // Phase 2 — Drain: broadcast the graceful stop and race the join against a second
         // interrupt. Either way it ends the run — `Graceful` when every service settles,
@@ -3992,6 +3997,9 @@ mod tests {
                 .unwrap()
                 .push(format!("stopping:{service}"));
         }
+        fn draining(&self) {
+            self.events.lock().unwrap().push("draining".to_string());
+        }
         fn fire_started(&self, _service: &str) {}
         fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
         fn fire_ok(&self, _service: &str, _elapsed: std::time::Duration) {}
@@ -4104,6 +4112,14 @@ mod tests {
             seen.iter().filter(|e| **e == "stopping:A").count(),
             0,
             "an already-Stopping control-Stop must not emit service_stopping, got {seen:?}",
+        );
+        // The generic drain edge announces itself exactly once (fed to `afkd top` as
+        // `Meta::Quitting`) — at the interrupt→drain boundary, regardless of which signal
+        // raised it.
+        assert_eq!(
+            seen.iter().filter(|e| **e == "draining").count(),
+            1,
+            "the drain edge must emit `draining` exactly once, got {seen:?}",
         );
         assert!(!groups.killed(), "a graceful drain must not kill");
     }

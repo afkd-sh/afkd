@@ -13,7 +13,17 @@ use crate::model::ViewMode;
 /// overlay is the *fuller* counterpart to the always-on footer hint: it lists every key
 /// the current base mode binds, so help in the log view shows the log keys, help in the
 /// info view shows the info keys, and so on.
-pub fn help_lines(view: &ViewMode) -> Vec<&'static str> {
+///
+/// While `quitting` (a drain in flight) the legend collapses to just `[q] quit` /
+/// `[?] close help`: the drain frame owns the screen and every control key is gated
+/// (`top_command` refuses them, the footer advertises none), so the help must not promise
+/// keys the drain has taken away — unlike the always-on footer, which is already
+/// state-gated. The base `view` is [`List`](ViewMode::List) whenever quitting
+/// (`begin_quitting` forces it), so this early return leaves the Log/Info legends untouched.
+pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
+    if quitting {
+        return vec!["[q]  quit", "[?]  close help"];
+    }
     // Each pressable key is wrapped in `[…]` (the shell whitens the interior); the action
     // column is re-padded per mode to the widest bracketed key cell + a two-space gap, so
     // the labels stay aligned. The list-mode `!` orphan sigil row is NOT a key — it explains
@@ -66,7 +76,7 @@ mod tests {
         // legend names start/stop/restart and the new g/G + reload, the log legend names
         // the scroll/paging keys, the info legend the back/quit pair. The check is a
         // substring scan over the joined legend so the exact column spacing can drift.
-        let joined = |view: &ViewMode| help_lines(view).join("\n");
+        let joined = |view: &ViewMode| help_lines(view, false).join("\n");
 
         let list = joined(&ViewMode::List);
         for needle in [
@@ -102,7 +112,7 @@ mod tests {
         );
         // Every pressable key row is now bracketed, but the `!` sigil-legend row is not a
         // key, so it stays bare (no brackets — never whitened as an affordance).
-        for line in help_lines(&ViewMode::List) {
+        for line in help_lines(&ViewMode::List, false) {
             if line.starts_with('!') {
                 assert!(!line.contains('['), "sigil row stays bare: {line:?}");
             } else {
@@ -189,7 +199,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for line in help_lines(&view) {
+            for line in help_lines(&view, false) {
                 match line.split_once(']') {
                     // A key row: the key cell is `[…]` up to and including the first `]`.
                     Some((before, _)) if line.starts_with('[') => {
@@ -208,18 +218,51 @@ mod tests {
                 }
             }
         }
-        let list = help_lines(&ViewMode::List).join("\n");
+        let list = help_lines(&ViewMode::List, false).join("\n");
         assert!(
             list.contains("first / last"),
             "action wording survives: {list}"
         );
-        let log = help_lines(&ViewMode::Log {
-            service: "svc".into(),
-        })
+        let log = help_lines(
+            &ViewMode::Log {
+                service: "svc".into(),
+            },
+            false,
+        )
         .join("\n");
         assert!(
             log.contains("top / bottom"),
             "action wording survives: {log}"
+        );
+    }
+
+    #[test]
+    fn help_lines_while_quitting_drop_the_gated_control_keys() {
+        // While the daemon is draining, the legend must not promise keys the drain has
+        // taken away: none of the list control/nav rows survive — only detach (`q`) and
+        // closing the overlay stay live (the drain frame owns the screen). The base view is
+        // `List` when quitting, but the flag wins regardless of `view`.
+        let quitting = help_lines(&ViewMode::List, true).join("\n");
+        for gone in [
+            "start",
+            "stop",
+            "trigger",
+            "restart",
+            "ctrl-r",
+            "move selection",
+            "log view",
+            "info view",
+            "filter",
+        ] {
+            assert!(
+                !quitting.contains(gone),
+                "a drained legend must not advertise {gone:?}: {quitting}"
+            );
+        }
+        assert!(quitting.contains("quit"), "detach stays live: {quitting}");
+        assert!(
+            quitting.contains("close help"),
+            "closing the overlay stays live: {quitting}"
         );
     }
 }

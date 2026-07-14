@@ -1072,6 +1072,77 @@ fn top_log_view_opens_and_renders_the_service_log() {
     detach_and_drain(tui, daemon);
 }
 
+/// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`, inside
+/// `STOP_JOIN_GRACE`), so a single SIGTERM leaves the daemon draining with in-flight work for
+/// the whole test window. Once the sentinel proves the fire is in flight, SIGTERM drains the
+/// daemon — **no wire signal existed for this before** — and the first client attaches and
+/// reads `Quitting`. A second SIGTERM forces the wedged fire down so the daemon exits (130).
+#[test]
+fn top_reattach_mid_drain_still_reads_quitting() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 100ms }
+          on_trigger {
+            run_cmd "touch drain.sentinel"
+            run_cmd "sleep 300"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    // The fire is in flight (its first step touched the sentinel; the second blocks), so the
+    // drain below has in-flight work and lingers in Phase 2 for the whole window.
+    assert!(
+        wait_for(&dir.path().join("drain.sentinel"), BUDGET),
+        "the blocking fire never started"
+    );
+
+    // A single SIGTERM drains the daemon — the case that produced no wire signal today.
+    signal_child(&daemon, libc::SIGTERM);
+
+    // First attach, mid-drain: the header reads `Quitting`, not `Running`.
+    let first = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("Quitting")),
+        "an attach mid-drain never rendered Quitting; last screen:\n{}",
+        first.screen()
+    );
+    // Detach the first client (exit 0); the daemon keeps draining.
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0, leaving the daemon draining"
+    );
+
+    let second = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("Quitting")),
+        "a re-attach mid-drain never rendered Quitting (the reported bug); last screen:\n{}",
+        second.screen()
+    );
+    second.send(b"q");
+    assert_eq!(
+        second.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the second client detaches with exit 0"
+    );
+
+    // A second interrupt forces the wedged fire down so the daemon exits (forced → 130).
+    signal_child(&daemon, libc::SIGTERM);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(130),
+        "a second interrupt forces the drain and the daemon exits 130"
+    );
+}
+
 /// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_
 /// renders_the_service_detail`): `i` is a client-**local** `UiIntent::InfoToggle` that flips
 /// into the detail pane — the labelled rows (`Total run time`, `Diagnostics (swallowed)`)

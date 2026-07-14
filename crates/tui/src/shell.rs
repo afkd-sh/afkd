@@ -967,7 +967,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
     } else if model.is_help_open() {
         // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
         // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
-        let lines: Vec<Line> = help_lines(model.ui.view())
+        let lines: Vec<Line> = help_lines(model.ui.view(), model.is_quitting())
             .into_iter()
             .map(|l| Line::from(legend_spans(l, Style::default(), color)))
             .collect();
@@ -2071,7 +2071,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for line in help_lines(&view) {
+            for line in help_lines(&view, false) {
                 // The `!` orphan sigil row is not a key — it stays bare.
                 if line.starts_with('!') {
                     assert!(!line.contains('['), "sigil row stays bare: {line:?}");

@@ -227,11 +227,6 @@ pub enum Event {
         /// The crash message.
         reason: String,
     },
-    /// [`Reporter::quit_requested`](afkd_engine::report::Reporter::quit_requested).
-    QuitRequested {
-        /// The service whose body raised the daemon-wide quit intent.
-        service: String,
-    },
     /// [`Reporter::service_busy_started`](afkd_engine::report::Reporter::service_busy_started):
     /// a non-fire span (a long poll) opened — the in-flight start whose end is
     /// [`ServiceBusy`](Event::ServiceBusy). Carries no duration; it lets `afkd top`
@@ -294,9 +289,10 @@ pub enum Command {
 
 /// Handshake-adjacent metadata, internally tagged on the `meta` key (§3): the
 /// seed [`Snapshot`](Meta::Snapshot) the server replays on attach so a late
-/// client renders a full dashboard immediately, an out-of-band
-/// [`Error`](Meta::Error), and the [`Reloaded`](Meta::Reloaded) outcome the
-/// daemon broadcasts after a `reload` so `Ctrl-R` lands in the client footer.
+/// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
+/// drain announcement, an out-of-band [`Error`](Meta::Error), and the
+/// [`Reloaded`](Meta::Reloaded) outcome the daemon broadcasts after a `reload` so
+/// `Ctrl-R` lands in the client footer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
@@ -307,7 +303,20 @@ pub enum Meta {
     Snapshot {
         /// The attached daemon's services and their seed state.
         services: Vec<ServiceState>,
+        /// Whether the daemon is **draining** (a shutdown in flight) at attach time, so a
+        /// client attaching *after* the drain edge still seeds `Quitting` rather than
+        /// `Running` (the [`Quitting`](Meta::Quitting) broadcast is transient and never
+        /// replayed). `#[serde(default)]` for forward-compat: an older daemon omits it and
+        /// it decodes `false` — additive, no [`PROTO_VERSION`] bump.
+        #[serde(default)]
+        quitting: bool,
     },
+    /// The daemon crossed its drain edge (an interrupt arrived; it is stopping after
+    /// in-flight work), broadcast **once** to every attached client so `afkd top` reads
+    /// `Quitting` for every drain — SIGINT, SIGTERM, `systemctl stop`, and `afkd_quit`
+    /// alike, not only the last. Additive unit variant, so an older client decodes it to
+    /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    Quitting,
     /// An out-of-band error message the server sends to a client.
     Error {
         /// The error text.
@@ -509,7 +518,7 @@ mod tests {
 
     #[test]
     fn every_event_variant_round_trips() {
-        // The 1:1 map with the 13 `Reporter` methods — all carrying variants
+        // The 1:1 map with the per-service `Reporter` methods — all carrying variants
         // round-trip losslessly through `Frame::Event`, proving the vocabulary is
         // complete and self-consistent on the wire.
         let events = vec![
@@ -553,9 +562,6 @@ mod tests {
                 service: "a".into(),
                 reason: "init faulted".into(),
             },
-            Event::QuitRequested {
-                service: "a".into(),
-            },
             Event::ServiceBusyStarted {
                 service: "a".into(),
             },
@@ -564,24 +570,37 @@ mod tests {
                 elapsed_ms: 13,
             },
         ];
-        // All 13 Reporter methods have a carrying wire variant here.
-        assert_eq!(events.len(), 13);
+        // Every per-service `Reporter` method has a carrying wire variant here; the
+        // daemon-wide drain edge rides `Meta::Quitting`, not an `Event`.
+        assert_eq!(events.len(), 12);
         for ev in events {
             round_trip_event(ev);
         }
     }
 
     #[test]
-    fn quit_requested_wire_tag_is_quit_requested() {
-        // The whole no-PROTO_VERSION-bump justification rests on the snake_case
-        // derive spelling this tag `quit_requested` (not `restart_requested`), so
-        // lock it — a future accidental `#[serde(rename)]` would trip this.
-        let line = to_line(&Frame::Event(Event::QuitRequested {
-            service: "x".into(),
-        }));
-        assert!(
-            line.contains(r#""event":"quit_requested""#),
-            "quit intent must serialize as `quit_requested`, got: {line}"
+    fn meta_quitting_wire_tag_and_round_trips() {
+        // The drain announcement is a bare `Meta` unit variant tagged `quitting` — an
+        // additive frame an older client decodes to `Meta::Unknown` (so no PROTO_VERSION
+        // bump). Lock its exact spelling and its lossless round-trip.
+        let quitting = Frame::Meta(Meta::Quitting);
+        let line = to_line(&quitting);
+        assert_eq!(line, r#"{"type":"meta","meta":"quitting"}"#);
+        assert_eq!(from_line::<Frame>(&line).unwrap(), quitting);
+    }
+
+    #[test]
+    fn snapshot_defaults_quitting_false_on_an_older_daemon() {
+        // The attach snapshot's `quitting` flag is `#[serde(default)]`: a bare snapshot
+        // from a daemon that predates it (no `quitting` key) still decodes, defaulting to
+        // `false` — the additive forward-compat rule, missing-field direction.
+        let line = r#"{"type":"meta","meta":"snapshot","services":[]}"#;
+        assert_eq!(
+            from_line::<Frame>(line).unwrap(),
+            Frame::Meta(Meta::Snapshot {
+                services: Vec::new(),
+                quitting: false,
+            })
         );
     }
 
@@ -724,6 +743,7 @@ mod tests {
                     icon: String::new(),
                 },
             ],
+            quitting: false,
         });
         assert_eq!(from_line::<Frame>(&to_line(&snapshot)).unwrap(), snapshot);
         let err = Frame::Meta(Meta::Error {
@@ -810,10 +830,11 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🔹".into(),
             }],
+            quitting: false,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹"}]}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹"}],"quitting":false}"#
         );
     }
 
@@ -838,6 +859,7 @@ mod tests {
                     group: String::new(),
                     icon: String::new(),
                 }],
+                quitting: false,
             })
         );
     }

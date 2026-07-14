@@ -179,6 +179,9 @@ struct Attached {
     reader: BufReader<ClientStream>,
     write_half: ClientStream,
     services: Vec<ServiceState>,
+    /// Whether the daemon was already draining at attach time (the snapshot `quitting`
+    /// flag). Seeds the model into `Quitting` so a re-attach mid-drain still reads it.
+    quitting: bool,
     /// The daemon's version, carried off the `Welcome` handshake so the dashboard header
     /// names the daemon it watches rather than the client build. Re-read on every attach,
     /// so a self-updated daemon's new version replaces the old on re-seed.
@@ -259,11 +262,14 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
 }
 
 /// Classify the seed-snapshot frame, pure and testable. A `Snapshot` yields its service
-/// vector; any other frame is **fatal** (a protocol breach); a read fault is
-/// **retryable** (the daemon dropped mid-attach).
-fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Vec<ServiceState>, AttachError> {
+/// vector **and** its `quitting` flag (so a client attaching after the daemon's drain edge
+/// seeds `Quitting`, not `Running`); any other frame is **fatal** (a protocol breach); a
+/// read fault is **retryable** (the daemon dropped mid-attach).
+fn classify_snapshot(
+    reply: Result<Frame, io::Error>,
+) -> Result<(Vec<ServiceState>, bool), AttachError> {
     match reply {
-        Ok(Frame::Meta(Meta::Snapshot { services })) => Ok(services),
+        Ok(Frame::Meta(Meta::Snapshot { services, quitting })) => Ok((services, quitting)),
         Ok(_) => Err(AttachError::fatal("daemon did not send an attach snapshot")),
         Err(err) => Err(AttachError::retryable(format!(
             "cannot read the attach snapshot: {err}"
@@ -317,7 +323,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         )));
     }
     let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
-    let services = classify_snapshot(read_frame::<Frame>(&mut reader))?;
+    let (services, quitting) = classify_snapshot(read_frame::<Frame>(&mut reader))?;
 
     // Streaming reads block from here on (an idle daemon is silent for long stretches).
     let _ = reader.get_ref().set_read_timeout(None);
@@ -325,6 +331,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         reader,
         write_half,
         services,
+        quitting,
         daemon,
     })
 }
@@ -430,7 +437,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1 — the dashboard needs a real terminal.
-    let mut model = seed_from_snapshot(&first.services, &first.daemon, &target);
+    let mut model = seed_from_snapshot(&first.services, &first.daemon, &target, first.quitting);
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
         Ok(shell) => shell,
         Err(_) => {
@@ -511,7 +518,12 @@ fn run_session(
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
                     // Reseed from the fresh stream (fresh cards, banner cleared) and loop.
-                    *model = seed_from_snapshot(&attached.services, &attached.daemon, target);
+                    *model = seed_from_snapshot(
+                        &attached.services,
+                        &attached.daemon,
+                        target,
+                        attached.quitting,
+                    );
                     conn = attached;
                 }
             },
@@ -755,6 +767,9 @@ fn apply_frame<F>(
                 model.apply(ServiceEvent::Adopted { service }, now);
             }
         }
+        // The daemon crossed its drain edge: enter `Quitting` live (a client already
+        // attached at the edge). A late attacher instead seeds it from the snapshot flag.
+        Frame::Meta(Meta::Quitting) => model.begin_quitting(),
         Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown) | Frame::Command(_) | Frame::Unknown => {
         }
     }
@@ -818,6 +833,13 @@ fn top_command(
     control: &Control,
     model: &DashboardModel,
 ) -> Vec<(proto::Command, Option<ServiceEvent>)> {
+    // While the daemon is draining, refuse every operator verb — Start/Stop/Fire/Restart
+    // *and* the global Reload: a draining daemon has nothing useful to do with any of them,
+    // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The footer and
+    // `?` legend agree (they advertise no keys while quitting), so this is belt to that.
+    if model.is_quitting() {
+        return Vec::new();
+    }
     // Reload is the one global verb — no selected row required.
     if matches!(control, Control::Reload) {
         return vec![(Command::Reload, None)];
@@ -948,7 +970,18 @@ fn dispatch_top_control(
 /// [`SystemWallClock`], and the header version stamped to the
 /// `daemon`'s wire version so it names the daemon it watches. Called on the initial attach
 /// and every re-attach, so a self-updated daemon's new version re-seeds cleanly.
-fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) -> DashboardModel {
+///
+/// When `quitting` (the daemon was already draining at attach), the fresh model is moved
+/// straight into `Quitting` via [`begin_quitting`](DashboardModel::begin_quitting) — the
+/// post-seed setter that survives a re-attach mid-drain (the `Meta::Quitting` broadcast is
+/// transient, so a late client learns of the drain only from the snapshot). Its
+/// view/filter/help resets are no-ops on a just-built model, so only `run_state` moves.
+fn seed_from_snapshot(
+    services: &[ServiceState],
+    daemon: &str,
+    target: &Target,
+    quitting: bool,
+) -> DashboardModel {
     let started = Instant::now();
     let cards = services
         .iter()
@@ -983,6 +1016,11 @@ fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) 
     // Stamp the daemon's wire version so the header names the daemon it watches, not the
     // client build rendering it — re-read on every re-attach (a self-updated daemon).
     model.set_version(daemon);
+    // A daemon already draining at attach seeds `Quitting` — the re-attach path the
+    // transient `Meta::Quitting` broadcast cannot reach.
+    if quitting {
+        model.begin_quitting();
+    }
     model
 }
 
@@ -1048,7 +1086,6 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         },
         Event::ServiceError { service, reason } => ServiceEvent::Errored { service, reason },
         Event::ServiceCrashed { service, reason } => ServiceEvent::Crashed { service, reason },
-        Event::QuitRequested { service } => ServiceEvent::QuitRequested { service },
         Event::ServiceBusyStarted { service } => ServiceEvent::BusyStarted { service },
         Event::ServiceBusy {
             service,
@@ -1225,14 +1262,6 @@ mod tests {
             Some(ServiceEvent::Crashed {
                 service: "a".into(),
                 reason: "init faulted".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::QuitRequested {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::QuitRequested {
-                service: "a".into()
             })
         );
         assert_eq!(
@@ -1457,8 +1486,15 @@ mod tests {
                 icon: String::new(),
             },
         ];
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/afkd.sock".into()));
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/afkd.sock".into()),
+            false,
+        );
         assert_eq!(model.cards.len(), 2);
+        // A non-draining daemon seeds `Running`, not `Quitting`.
+        assert!(!model.is_quitting());
         assert_eq!(
             model.config_path, "/tmp/afkd.sock",
             "header labelled with the endpoint"
@@ -1503,6 +1539,30 @@ mod tests {
         assert!(
             !model.is_disconnected(),
             "a reseeded model is born connected, clearing the disconnected overlay"
+        );
+    }
+
+    #[test]
+    fn seed_from_snapshot_with_quitting_enters_quitting() {
+        let services = vec![ServiceState {
+            name: "web".into(),
+            state: "stopped".into(),
+            trigger_label: "interval 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+        }];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/afkd.sock".into()),
+            true,
+        );
+        assert!(
+            model.is_quitting(),
+            "a snapshot with quitting=true seeds the model into Quitting"
         );
     }
 
@@ -1595,6 +1655,29 @@ mod tests {
             top_command(&Control::Reload, &empty),
             vec![(Command::Reload, None)]
         );
+    }
+
+    #[test]
+    fn top_command_refuses_every_verb_while_quitting() {
+        // Once the daemon is draining, every operator verb — including the
+        // global Reload, and including a card that would otherwise be eligible (a `Stopped`
+        // card `can_start()`) — resolves to an empty `Vec`, so nothing reaches the wire.
+        let mut model = model_with(vec![card("a", Badge::Stopped)]);
+        model.begin_quitting();
+        assert!(model.is_quitting());
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::FireSelected,
+            Control::RestartSelected,
+            Control::Reload,
+        ] {
+            assert_eq!(
+                top_command(&control, &model),
+                vec![],
+                "{control:?} must be refused while quitting"
+            );
+        }
     }
 
     #[test]
@@ -1890,11 +1973,24 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
         }];
-        let ok = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+        let (ok, quitting) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
+            quitting: false,
         })))
         .expect("a snapshot yields its services");
         assert_eq!(ok, services);
+        assert!(
+            !quitting,
+            "a non-draining snapshot classifies quitting=false"
+        );
+
+        // A draining snapshot carries the quitting flag through the classifier.
+        let (_, draining) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+            services: services.clone(),
+            quitting: true,
+        })))
+        .expect("a snapshot yields its services");
+        assert!(draining, "a draining snapshot classifies quitting=true");
 
         // A non-snapshot frame is a protocol breach (fatal).
         let wrong = classify_snapshot(Ok(Frame::Unknown)).expect_err("a non-snapshot is rejected");

@@ -100,6 +100,17 @@ pub trait Reporter: Send + Sync {
         let _ = service;
     }
 
+    /// The run crossed the Phase-1 → Phase-2 **drain edge**: an interrupt arrived and
+    /// the supervisor is now stopping after in-flight work. Fired **once** per run, at
+    /// the single boundary every drain crosses — SIGINT, SIGTERM, `systemctl stop`, and
+    /// `afkd_quit` alike — so an attached front-end can announce the shutdown rather than
+    /// only inferring it from per-service `stopping` flips. Unlike every other method
+    /// this one is **daemon-wide**, not per-service (there is no bound name to stamp): the
+    /// drain is a process fact. Defaulted to a no-op so every existing `Reporter` (and
+    /// test-double) keeps compiling untouched — only the daemon host's `BroadcastReporter`
+    /// overrides it (to broadcast a `Meta::Quitting` and stamp the attach snapshot).
+    fn draining(&self) {}
+
     /// A unit of **non-fire service-thread work** is about to begin — the in-flight
     /// *start* whose end is [`service_busy`](Reporter::service_busy). A long poll (a
     /// provider claim sits ~10s inside one poll span) otherwise reads as a single
@@ -161,6 +172,7 @@ impl Reporter for NoopReporter {
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
     fn quit_requested(&self, _service: &str) {}
+    fn draining(&self) {}
     fn service_busy_started(&self, _service: &str) {}
     fn service_busy(&self, _service: &str, _elapsed: Duration) {}
 }
@@ -350,6 +362,9 @@ mod tests {
                 .unwrap()
                 .push(format!("crashed:{service}:{reason}"));
         }
+        fn draining(&self) {
+            self.0.lock().unwrap().push("draining".to_string());
+        }
         fn service_busy_started(&self, service: &str) {
             self.0
                 .lock()
@@ -412,6 +427,7 @@ mod tests {
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
+        reporter.draining();
         reporter.service_busy_started("svc");
         reporter.service_busy("svc", Duration::from_millis(13));
     }

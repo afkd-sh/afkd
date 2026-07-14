@@ -296,6 +296,11 @@ struct Inner {
     fire_started_at: HashMap<String, Instant>,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
+    /// Whether the daemon has crossed its drain edge (`BroadcastReporter::draining`). The
+    /// single source of truth for the shutdown: it stamps the attach snapshot (so a client
+    /// attaching *after* the drain still seeds `Quitting`) and gates the mux (a control
+    /// command arriving mid-drain is refused, not forwarded into a loop that drops it).
+    quitting: bool,
     /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
     /// handshake refusals, and control commands (with the sending client's id) are
     /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
@@ -365,6 +370,7 @@ impl SocketHost {
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
             next_id: 0,
+            quitting: false,
             daemon_log,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -761,14 +767,25 @@ impl Reporter for BroadcastReporter {
     }
 
     fn quit_requested(&self, service: &str) {
+        // Forward only — the inbox raise the daemon selects on. `afkd_quit` reaches the
+        // supervisor's drain edge like any other interrupt, and the drain announces itself
+        // once via `draining` → `Meta::Quitting`; a per-service quit event would be a
+        // redundant second trigger, so it is no longer put on the wire.
         self.inner.quit_requested(service);
-        self.emit(
-            service,
-            None,
-            Event::QuitRequested {
-                service: service.to_string(),
-            },
-        );
+    }
+
+    fn draining(&self) {
+        self.inner.draining();
+        // The daemon crossed its drain edge: stamp the shared fact (so a client attaching
+        // after this seeds `Quitting` from the snapshot) and broadcast the announcement
+        // once to every attached client, pruning any whose queue is full or gone — the same
+        // best-effort fan-out `emit` uses.
+        let line = format!("{}\n", proto::to_line(&Frame::Meta(Meta::Quitting)));
+        let mut inner = lock(&self.shared);
+        inner.quitting = true;
+        inner
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 
     fn service_busy_started(&self, service: &str) {
@@ -1033,6 +1050,9 @@ fn handle_connection(
         return; // the writer already went away — abandon this connection
     }
 
+    // A sender back to this client, set when it registers below — used only by the mux's
+    // drain refusal to reply `Meta::Error` on the very connection whose command it drops.
+    let refuse_tx: SyncSender<String>;
     let id = {
         let mut inner = lock(&shared);
         let now = Instant::now();
@@ -1049,15 +1069,21 @@ fn handle_connection(
                 }
             })
             .collect();
+        // Seed the drain state too: a client attaching after the drain edge must read
+        // `Quitting`, since the `Meta::Quitting` broadcast is transient and never replayed.
+        let quitting = inner.quitting;
         let snapshot = format!(
             "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Snapshot { services }))
+            proto::to_line(&Frame::Meta(Meta::Snapshot { services, quitting }))
         );
         if tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
         }
         let id = inner.next_id;
         inner.next_id += 1;
+        // Keep a sender to this client for the mux's drain refusal (below) — `tx` itself
+        // moves into the registry here, but a refused command must reach this same client.
+        refuse_tx = tx.clone();
         inner.clients.push(Client { id, tx });
         id
     };
@@ -1091,6 +1117,24 @@ fn handle_connection(
                         }
                     }
                     match command {
+                        // An unrecognised command was never acted on — ignore it (§3 skew),
+                        // draining or not.
+                        Command::Unknown => {}
+                        // While draining, refuse every operator command *and* `reload`
+                        // rather than forward it into a loop that would silently drop it (or
+                        // kick off a reconcile against a draining supervisor). Reply
+                        // `Meta::Error` so the client flashes a reason instead of failing
+                        // silently — the client's own gate is optimistic, so the daemon must
+                        // not depend on a well-behaved one.
+                        _ if lock(&shared).quitting => {
+                            let refusal = format!(
+                                "{}\n",
+                                proto::to_line(&Frame::Meta(Meta::Error {
+                                    message: "the daemon is shutting down".to_string(),
+                                }))
+                            );
+                            let _ = refuse_tx.try_send(refusal);
+                        }
                         Command::Reload => reload(),
                         other => {
                             if let Some(control_command) = to_service_control(other) {
@@ -1446,7 +1490,7 @@ mod tests {
         let _welcome: Handshake = client.read();
         let snapshot: Frame = client.read();
         match snapshot {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
                 assert!(names.contains(&"web"), "snapshot names web: {names:?}");
                 assert!(
@@ -1483,7 +1527,7 @@ mod tests {
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
         match client.read() {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 assert_eq!(services, seed, "the full seed round-trips over the socket");
             }
             other => panic!("expected a snapshot, got {other:?}"),
@@ -1517,7 +1561,7 @@ mod tests {
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
         match client.read() {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 assert_eq!(services.len(), 1);
                 let web = &services[0];
                 assert_eq!(web.state, "armed", "the event folded onto the state");
@@ -1628,7 +1672,7 @@ mod tests {
         b.hello(PROTO_VERSION);
         let _welcome: Handshake = b.read();
         match b.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let worker = services
                     .iter()
                     .find(|s| s.name == "worker")
@@ -1780,7 +1824,7 @@ mod tests {
         mid.hello(PROTO_VERSION);
         let _welcome: Handshake = mid.read();
         match mid.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let web = &services[0];
                 assert_eq!(web.state, "busy");
                 assert!(web.busy_ms < 60_000, "a freshly-started fire is bounded");
@@ -1793,7 +1837,7 @@ mod tests {
         after.hello(PROTO_VERSION);
         let _welcome: Handshake = after.read();
         match after.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { services }) => {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
                 let web = &services[0];
                 assert_eq!(web.state, "armed");
                 assert_eq!(web.busy_ms, 0, "a settled fire clears the elapsed");
@@ -1888,6 +1932,112 @@ mod tests {
             service: "web".into(),
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
+        drop(host);
+    }
+
+    #[test]
+    fn draining_broadcasts_quitting_and_stamps_the_attach_snapshot() {
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut live = TestClient::connect(&path);
+        live.attach();
+
+        observer.draining();
+        // A live client is told at once.
+        assert_eq!(live.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        // A client attaching after the drain edge seeds `quitting` from the snapshot.
+        let mut late = TestClient::connect(&path);
+        late.hello(PROTO_VERSION);
+        let _welcome: Handshake = late.read();
+        match late.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { quitting, .. }) => {
+                assert!(quitting, "a post-drain snapshot carries quitting=true");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_control_command_while_quitting_is_refused_with_an_error() {
+        // Once draining, an operator command is refused outright — it never reaches the
+        // control receiver (which would silently drop it), and the client is told why via
+        // `Meta::Error` rather than failing silently. Belt for the client's optimistic gate.
+        let (host, path, rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        // A hand-rolled client forces a Start onto the draining daemon.
+        client.send(&Frame::Command(Command::Start {
+            service: "web".into(),
+        }));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "the daemon is shutting down".into(),
+            })
+        );
+        // Nothing reached the control receiver — the command was refused, not forwarded.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a command refused while quitting must not mux into a ServiceControl"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_while_quitting_does_not_reconcile() {
+        // A mid-drain `Ctrl-R` must not kick off a reconcile against a draining
+        // supervisor — the reload seam is refused too, with the same `Meta::Error`.
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("afkd.sock");
+        let (sender, _rx) = control_channel();
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let trigger = {
+            let reloads = Arc::clone(&reloads);
+            Arc::new(move || {
+                reloads.fetch_add(1, Ordering::SeqCst);
+            }) as ReloadTrigger
+        };
+        let states = vec![ServiceState {
+            name: "web".into(),
+            state: "stopped".into(),
+            trigger_label: String::new(),
+            trigger_detail: String::new(),
+            confined: false,
+            busy_ms: 0,
+            group: String::new(),
+            icon: String::new(),
+        }];
+        let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+
+        client.send(&Frame::Command(Command::Reload));
+        // The refusal comes back...
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Error {
+                message: "the daemon is shutting down".into(),
+            })
+        );
+        // ...and the reload seam was never fired (no reconcile against a draining supervisor).
+        assert_eq!(
+            reloads.load(Ordering::SeqCst),
+            0,
+            "a mid-drain reload must not fire the reconcile seam"
+        );
         drop(host);
     }
 
@@ -2302,6 +2452,7 @@ mod tests {
             services: Vec::new(),
             fire_started_at: HashMap::new(),
             next_id: 1,
+            quitting: false,
             daemon_log: None,
         }));
 
