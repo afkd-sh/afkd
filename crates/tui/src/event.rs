@@ -198,6 +198,9 @@ pub enum ServiceEvent {
         confined: bool,
         /// The fresh dashboard group (ADR-0066) — moves the card to its new bucket.
         group: String,
+        /// The fresh service icon — repaints the service cell in place (a recolour is a
+        /// `Changed`, not an orphan+re-add, since the icon is cosmetic, not identity).
+        icon: String,
     },
     /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
     /// card orphan; its running badge is left untouched.

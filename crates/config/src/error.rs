@@ -41,6 +41,24 @@ pub enum GuardLead {
     Other,
 }
 
+/// Why an explicit `icon STRING` was rejected at load, so the wording layer can
+/// diagnose the specific fault (mirroring [`GuardLead`]):
+/// - [`IconFault::ControlChar`] — the value carries a control char (newline, tab,
+///   NUL, C0/C1);
+/// - [`IconFault::ZeroWidth`] — the value measures zero display cells (an empty
+///   `icon ""` or a zero-width-only string);
+/// - [`IconFault::TooWide`] — the value is wider than the icon cap, so it would
+///   crowd the name out of the Service column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconFault {
+    /// A control character in the value.
+    ControlChar,
+    /// A value measuring zero display cells.
+    ZeroWidth,
+    /// A value wider than the icon cap.
+    TooWide,
+}
+
 /// A fault detected while loading or validating a configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -429,6 +447,22 @@ pub enum ConfigError {
         /// The offending value as written (empty when none was given).
         value: String,
         /// Line on which the `instances` key appears.
+        line: usize,
+    },
+
+    /// An explicit `icon STRING` carried a value the layout can't safely render: a
+    /// control char, a zero-width value, or one wider than the cap
+    /// ([`crate::validate::MAX_ICON_WIDTH`] display cells). Icons are arbitrary user
+    /// text and the Service column budgets from the measured width, so a broken value
+    /// is rejected at load rather than silently clipping the name. A recoverable
+    /// semantic rejection carrying the offending value, the [`IconFault`], and the line.
+    #[error("invalid icon on service: `{value}` ({}) (line {line})", fault_word(*fault))]
+    InvalidIcon {
+        /// The offending value as written.
+        value: String,
+        /// Which shape rule the value broke, selecting the diagnostic.
+        fault: IconFault,
+        /// Line on which the `icon` key appears.
         line: usize,
     },
 
@@ -1032,6 +1066,7 @@ impl ConfigError {
             | ConfigError::ConflictingServiceKeys { line, .. }
             | ConfigError::InvalidServiceProp { line, .. }
             | ConfigError::InvalidInstances { line, .. }
+            | ConfigError::InvalidIcon { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
             | ConfigError::GuardNotCommand { line, .. }
             | ConfigError::GuardBagInCompound { line }
@@ -1201,6 +1236,9 @@ impl ConfigError {
                     "instances `{value}` must be a whole number from 1 to {}",
                     crate::validate::MAX_INSTANCES
                 )
+            }
+            ConfigError::InvalidIcon { value, fault, .. } => {
+                format!("icon `{value}` is {}", fault_word(*fault))
             }
             ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
                 format!("{step}: `{a}` and `{b}` conflict")
@@ -1396,6 +1434,10 @@ impl ConfigError {
             ConfigError::InvalidInstances { .. } => {
                 format!("set instances to 1–{}", crate::validate::MAX_INSTANCES)
             }
+            ConfigError::InvalidIcon { .. } => format!(
+                "use a short icon: 1–{} display cells, no control characters",
+                crate::validate::MAX_ICON_WIDTH
+            ),
             ConfigError::MutuallyExclusiveProps { b, .. } => {
                 format!("a detached step never waits; drop `{b}`")
             }
@@ -1502,6 +1544,16 @@ impl ConfigError {
                 "drop `timeout`, or wait on another service".to_string()
             }
         }
+    }
+}
+
+/// The per-fault clause naming why an [`ConfigError::InvalidIcon`] value was
+/// rejected — shared by the [`Display`] one-liner and [`ConfigError::card_message`].
+fn fault_word(fault: IconFault) -> &'static str {
+    match fault {
+        IconFault::ControlChar => "control character",
+        IconFault::ZeroWidth => "zero-width",
+        IconFault::TooWide => "too wide",
     }
 }
 
@@ -1766,6 +1818,11 @@ mod tests {
             },
             ConfigError::InvalidInstances {
                 value: "0".into(),
+                line: 1,
+            },
+            ConfigError::InvalidIcon {
+                value: String::new(),
+                fault: IconFault::ZeroWidth,
                 line: 1,
             },
             ConfigError::MutuallyExclusiveProps {

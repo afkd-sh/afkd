@@ -475,7 +475,7 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             stamp_fail_file(&mut svc.init, file);
             stamp_fail_file(&mut svc.on_trigger, file);
             stamp_fail_file(&mut svc.cleanup, file);
-            raw.services.push(svc);
+            raw.services.push(*svc);
         }
         Item::Agent(ag) => raw.agents.push(Located {
             file: file.to_path_buf(),

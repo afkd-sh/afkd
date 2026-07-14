@@ -31,6 +31,20 @@ use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs,
 /// [`crate::error::ConfigError::InvalidInstances`]'s message/hint too.
 pub(crate) const MAX_INSTANCES: usize = 10;
 
+/// The default service icon when no `icon STRING` is written — 🧩 (U+1F9E9), a
+/// single codepoint that is inherently emoji (no VS16) and unambiguously 2 cells.
+/// Mirrored as `DEFAULT_ICON` in the tui layout (no shared low-level crate makes one
+/// worth a dependency; the group 📁/📦 glyphs are likewise duplicated as literals).
+pub(crate) const DEFAULT_ICON: &str = "🧩";
+
+/// The inclusive upper bound on an explicit icon's measured display width. A value
+/// wider than this is a hard `InvalidIcon` fault: `service_col_width` clamps the
+/// Service column to `SERVICE_COL_MAX` (24), so a sprawling icon would silently clip
+/// the name out of the visible cell. `8` comfortably admits the legal `"🧩🧩🧩"` (6
+/// cells) with headroom for the name. Referenced by
+/// [`crate::error::ConfigError::InvalidIcon`]'s hint too.
+pub(crate) const MAX_ICON_WIDTH: usize = 8;
+
 /// The two env vars baked onto each expanded instance copy's `env` baseline
 /// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
 /// is the 1-based index matching the visible `(N)` name suffix; `AFKD_INSTANCE_COUNT`
@@ -560,6 +574,26 @@ fn lower_services(
         // `.conf` file. Read `svc.file` immutably here, before it is moved into the
         // `Located` wrapper below; an explicit `group NAME` wins verbatim.
         let group = svc.group.unwrap_or_else(|| basename_of(&svc.file));
+        // Default the icon to 🧩 when the service names none; an explicit `icon STRING`
+        // wins verbatim but is checked for the layout-hostile shapes (control chars,
+        // zero-width, wider than the cap) with the fault located at the service's origin
+        // file. Read `svc.file` immutably before it is moved into the `Located` wrapper.
+        let icon = match svc.icon {
+            Some(value) => {
+                if let Some(fault) = icon_fault(&value) {
+                    errors.push(Finding {
+                        file: svc.file.clone(),
+                        error: ConfigError::InvalidIcon {
+                            value: value.clone(),
+                            fault,
+                            line: svc.line,
+                        },
+                    });
+                }
+                value
+            }
+            None => DEFAULT_ICON.to_string(),
+        };
         // Carry the service's origin file forward on the `Located` wrapper so the
         // body-walk dispatchers can batch-wrap a service-body fault with it (the public
         // `Service` deliberately gains no `file`).
@@ -580,6 +614,7 @@ fn lower_services(
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
                 group,
+                icon,
             },
         });
     }
@@ -593,6 +628,30 @@ fn basename_of(p: &Path) -> String {
     p.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Judge an **explicit** service icon against the three layout-safety rules, returning
+/// the first [`IconFault`] it breaks (or `None` when it is renderable). A control char
+/// (newline/tab/NUL/C0/C1) is rejected first; then a value measuring zero display cells
+/// (empty or zero-width-only); then one wider than [`MAX_ICON_WIDTH`]. Width is measured
+/// with the pinned `unicode-width`, the same crate the layout budgets the Service column
+/// with, so `⚙️` (U+2699 w1 + U+FE0F w0) and ZWJ families pass while a lone U+FE0F is a
+/// `ZeroWidth`. The default 🧩 never reaches here.
+fn icon_fault(value: &str) -> Option<crate::error::IconFault> {
+    use crate::error::IconFault;
+    use unicode_width::UnicodeWidthStr;
+
+    if value.chars().any(char::is_control) {
+        return Some(IconFault::ControlChar);
+    }
+    let width = UnicodeWidthStr::width(value);
+    if width == 0 {
+        return Some(IconFault::ZeroWidth);
+    }
+    if width > MAX_ICON_WIDTH {
+        return Some(IconFault::TooWide);
+    }
+    None
 }
 
 /// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined

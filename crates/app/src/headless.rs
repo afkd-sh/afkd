@@ -597,21 +597,24 @@ fn service_state(
         confined: uses_in_sandbox(config, svc, registry),
         busy_ms: 0,
         group: svc.group.clone(),
+        icon: svc.icon.clone(),
     }
 }
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
 /// derived from config and not from the live run: the trigger label/detail, the sandbox
-/// flag, and the dashboard group. The reload's changed-set keys on these differing (not
-/// on `state`, which an autostart flip moves, nor `busy_ms`, which is per-fire), so a
-/// cosmetic-only drift still pushes and a state-only flip does not. Borrows to avoid a
-/// clone in the diff hot path.
-fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str) {
+/// flag, the dashboard group, and the icon. The reload's changed-set keys on these
+/// differing (not on `state`, which an autostart flip moves, nor `busy_ms`, which is
+/// per-fire), so a cosmetic-only drift — an icon recolour included — still pushes a
+/// `Changed`, and a state-only flip does not. Borrows to avoid a clone in the diff hot
+/// path.
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str) {
     (
         &ss.trigger_label,
         &ss.trigger_detail,
         ss.confined,
         &ss.group,
+        &ss.icon,
     )
 }
 
@@ -1062,6 +1065,44 @@ mod tests {
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         assert_eq!(trigger_detail(svc), "none");
         assert_eq!(trigger_label(svc), "none");
+    }
+
+    #[test]
+    fn wire_meta_treats_an_icon_recolour_as_a_drift() {
+        // An icon recolour is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
+        // carries `icon`, so two `ServiceState`s differing only in it compare unequal and the
+        // reload's changed-set picks the service up. Two states equal *including* icon stay
+        // equal (no phantom drift).
+        let base = ServiceState {
+            name: "s".into(),
+            state: "armed".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            confined: false,
+            busy_ms: 0,
+            group: "afkd.conf".into(),
+            icon: "🧩".into(),
+        };
+        let recoloured = ServiceState {
+            icon: "🚀".into(),
+            ..base.clone()
+        };
+        assert_ne!(
+            wire_meta(&base),
+            wire_meta(&recoloured),
+            "an icon recolour is a wire drift"
+        );
+        // Live-state churn that leaves the metadata alone is NOT a drift.
+        let busier = ServiceState {
+            state: "busy".into(),
+            busy_ms: 4200,
+            ..base.clone()
+        };
+        assert_eq!(
+            wire_meta(&base),
+            wire_meta(&busier),
+            "a state/busy_ms flip is not a metadata drift"
+        );
     }
 
     #[test]

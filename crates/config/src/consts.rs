@@ -935,6 +935,16 @@ fn substitute_tree(
             };
             subst_scalar(g, resolver, names, &site, errors);
         }
+        // The `icon STRING` is likewise an interpolable scalar, so an `icon "@{PREFIX}"`
+        // resolves its `@CONST` like any other value.
+        if let Some(i) = &mut svc.icon {
+            let site = Site {
+                file: file.clone(),
+                line: def_line,
+                order: Some(order),
+            };
+            subst_scalar(i, resolver, names, &site, errors);
+        }
         walk_steps(
             &mut svc.init,
             resolver,
@@ -1421,6 +1431,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.services[0].group, "prod-web");
+    }
+
+    #[test]
+    fn a_const_reference_substitutes_into_a_service_icon() {
+        // `icon` is an interpolable scalar walked by the const pass, so an `icon "@{X}"`
+        // resolves its `@CONST` like any other value rather than staying literal.
+        let cfg = load(
+            "const STAR ⭐\n\
+             service s { icon \"@{STAR}\"; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].icon, "⭐");
     }
 
     #[test]

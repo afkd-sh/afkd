@@ -472,6 +472,9 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             if let Some(g) = &mut svc.group {
                 interp(g, binding);
             }
+            if let Some(i) = &mut svc.icon {
+                interp(i, binding);
+            }
             subst_steps(&mut svc.init, binding);
             subst_steps(&mut svc.on_trigger, binding);
             subst_steps(&mut svc.cleanup, binding);
@@ -848,6 +851,25 @@ mod tests {
         .unwrap();
         assert_eq!(service(&cfg, "blog").group, "blog-svc");
         assert_eq!(service(&cfg, "api").group, "api-svc");
+    }
+
+    #[test]
+    fn foreach_substitutes_the_loop_variable_into_an_icon() {
+        // `icon` is walked by the loop pass, so an `icon "@{hook}"` inside a `foreach` body
+        // carries the expanded loop variable, not the literal.
+        let cfg = load(
+            "map repos {\n  blog 📝\n  api 🔌\n}\n\
+             foreach repo hook in repos {\n  \
+               service \"@{repo}\" {\n    \
+                 icon \"@{hook}\"\n    \
+                 trigger interval { every 1h }\n    \
+                 run { run_cmd \"true\" }\n  \
+               }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(service(&cfg, "blog").icon, "📝");
+        assert_eq!(service(&cfg, "api").icon, "🔌");
     }
 
     // --- §8/§13 templated name, sibling suffix, afkd_trigger target ------------

@@ -237,6 +237,10 @@ pub struct CardModel {
     /// the basename of the defining `.conf`. Empty until stamped by
     /// `seed_from_snapshot`; the collapsible tree view (a later slice) buckets on it.
     pub group: String,
+    /// The service's icon (ADR none — the service `icon` key), rendered `<icon> <name>`
+    /// in the service cell. Empty until stamped by `seed_from_snapshot` or a `Changed`;
+    /// the layout falls back to 🧩 at the render point for an empty value.
+    pub icon: String,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -364,6 +368,8 @@ impl CardModel {
             // Seeded empty; `seed_from_snapshot` stamps the real group post-seed
             // (like `trigger_detail`), keeping this constructor 3-arg.
             group: String::new(),
+            // Seeded empty; the render fallback covers it (🧩) until stamped.
+            icon: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,
@@ -1949,17 +1955,20 @@ impl DashboardModel {
                 trigger_detail,
                 confined,
                 group,
+                icon,
             } => {
                 if let Some(card) = self.card_mut(&service) {
                     // Overwrite only the config-derived metadata; a regroup moves the card
-                    // to its new bucket on the next render. The badge, ring, timing, and
-                    // in-flight marker are the *live* state and stay untouched. An absent
-                    // service is a no-op (mirrors `Orphaned`), so a `changed` for a card
-                    // this client never seeded folds to nothing.
+                    // to its new bucket on the next render and an icon recolour repaints in
+                    // place. The badge, ring, timing, and in-flight marker are the *live*
+                    // state and stay untouched. An absent service is a no-op (mirrors
+                    // `Orphaned`), so a `changed` for a card this client never seeded folds
+                    // to nothing.
                     card.trigger_label = trigger_label;
                     card.trigger_detail = trigger_detail;
                     card.confined = confined;
                     card.group = group;
+                    card.icon = icon;
                 }
             }
             ServiceEvent::Orphaned { service } => {
@@ -2611,12 +2620,14 @@ mod tests {
                 trigger_detail: "interval · every 2h".into(),
                 confined: true,
                 group: "new".into(),
+                icon: "🚀".into(),
             },
             t + Duration::from_secs(1),
         );
 
         let c = card(&m, "svc");
         assert_eq!(c.group, "new", "the card moved to its new group");
+        assert_eq!(c.icon, "🚀", "the recolour overwrote the icon in place");
         assert_eq!(c.trigger_label, "interval 2h", "the fresh label landed");
         assert_eq!(c.trigger_detail, "interval · every 2h");
         assert!(c.confined, "the fresh sandbox flag landed");
@@ -2639,6 +2650,7 @@ mod tests {
                 trigger_detail: "interval · every 2h".into(),
                 confined: true,
                 group: "new".into(),
+                icon: "🚀".into(),
             },
             m.started,
         );

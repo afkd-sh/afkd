@@ -33,7 +33,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{
-    group_display_name, group_icon, list_view, Column, ListView, Row, RowKind, COLUMN_ORDER,
+    card_icon, group_display_name, group_icon, list_view, Column, ListView, Row, RowKind,
+    COLUMN_ORDER,
 };
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
@@ -1199,8 +1200,9 @@ fn service_col_width(model: &DashboardModel) -> u16 {
     // bare name then — measure the same way the row will render.
     let quitting = model.is_quitting();
     // Measure over the whole tree (ADR-0066): a group header cell is `icon + space + name`,
-    // a service cell is the `├─ ` indent + name + the optional orphan sigil. Both are part
-    // of the same content-sized column, so the widest of *either* sets its width.
+    // a service cell is the `├─ ` indent + icon + space + name + the optional orphan sigil.
+    // Both are part of the same content-sized column, so the widest of *either* sets its
+    // width.
     let widest = model
         .visible_rows()
         .into_iter()
@@ -1215,7 +1217,13 @@ fn service_col_width(model: &DashboardModel) -> u16 {
                     + group_display_name(name).chars().count() as u16
             }
             VisibleRow::Service { card, .. } => {
-                let mut cells = SERVICE_INDENT_WIDTH + card.name.chars().count() as u16;
+                // The `<icon> ` prefix sits between the indent and the name, measured with
+                // `unicode-width` (the same measure `list_view` renders and `validate`
+                // caps against), so a multi-cell icon reserves exactly its rendered width.
+                let mut cells = SERVICE_INDENT_WIDTH
+                    + UnicodeWidthStr::width(card_icon(card)) as u16
+                    + 1
+                    + card.name.chars().count() as u16;
                 // One trailing `!` orphan sigil — a single cell.
                 if !quitting && card.orphan {
                     cells += 1;
@@ -1631,6 +1639,7 @@ mod tests {
     use super::*;
     // The default style the `list_view` unit tests below render with; the shell's
     // own `style` now comes from config (see `Shell::enter`), so this is test-only.
+    use crate::layout::DEFAULT_ICON;
     use crate::sparkline::DEFAULT_SPARK_STYLE;
 
     fn key(c: char) -> KeyEvent {
@@ -2625,13 +2634,15 @@ mod tests {
             whole.contains("2 services"),
             "the member count is painted: {whole:?}",
         );
+        // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
+        // after it — assert the connector + default icon prefix, not the name adjacency.
         assert!(
-            whole.contains("├─ deploy"),
-            "the first member's connector is painted: {whole:?}",
+            whole.contains("├─ 🧩"),
+            "the first member's connector + default icon is painted: {whole:?}",
         );
         assert!(
-            whole.contains("└─ nightly"),
-            "the last member's connector is painted: {whole:?}",
+            whole.contains("└─ 🧩"),
+            "the last member's connector + default icon is painted: {whole:?}",
         );
     }
 
@@ -2778,7 +2789,7 @@ mod tests {
             "the group name still renders at 80: {narrow_buf:?}",
         );
         assert!(
-            narrow_buf.contains("├─ deploy") || narrow_buf.contains("└─ nightly"),
+            narrow_buf.contains("├─ 🧩") || narrow_buf.contains("└─ 🧩"),
             "a member connector still renders at 80: {narrow_buf:?}",
         );
     }
@@ -3224,24 +3235,28 @@ mod tests {
         // The Service column is a pure function of the VISIBLE cards: it tracks the widest
         // rendered cell, padded, clamped to [SERVICE_COL_MIN, SERVICE_COL_MAX].
 
+        // The default icon 🧩 measures two cells; the rendered service cell is the 3-cell
+        // tree indent + the icon + a space + the name, so `service_col_width` reserves all of
+        // it (the same measurement `list_view` renders).
+        let icon_w = UnicodeWidthStr::width(DEFAULT_ICON) as u16;
+
         // No cards: the floor holds so the "Service" header never clips.
         assert_eq!(service_col_width(&width_model(&[])), SERVICE_COL_MIN);
 
-        // All-short names → the floor (8). Even with the 3-cell tree indent, `svc` measures
-        // `3 + 3 = 6`, under the floor, so content sizing still yields the narrow floor.
-        let short = width_model(&[("svc", false), ("db", false)]);
-        assert_eq!(service_col_width(&short), SERVICE_COL_MIN);
-        const _: () = assert!(
-            SERVICE_COL_MIN < 12,
-            "the floor is narrower than the old Min(12)"
+        // A very short name still measures indent + icon + space + name: `db` is
+        // `3 + 2 + 1 + 2 = 8`, exactly the floor once padded lands on it.
+        let short = width_model(&[("db", false)]);
+        assert_eq!(
+            service_col_width(&short),
+            (SERVICE_INDENT_WIDTH + icon_w + 1 + 2 + SERVICE_COL_PAD).max(SERVICE_COL_MIN)
         );
 
-        // A medium name (12 chars) tracks the longest visible service cell: the 3-cell tree
-        // indent + the name + PAD.
+        // A medium name (12 chars) tracks the longest visible service cell: the tree indent +
+        // icon + space + the name + PAD.
         let medium = width_model(&[("deploy_stage", false)]);
         assert_eq!(
             service_col_width(&medium),
-            SERVICE_INDENT_WIDTH + 12 + SERVICE_COL_PAD
+            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + SERVICE_COL_PAD
         );
 
         // A pathological 40-char name clamps to the ceiling, defeating single-name sprawl.
@@ -3272,17 +3287,70 @@ mod tests {
         // above the floor (`deploy_stage`, 12) is used so both the sigil-bearing width and
         // the quitting bare width clear SERVICE_COL_MIN and stay distinct: the test proves
         // the sigil adds one cell *and* that quitting removes it.
+        let icon_w = UnicodeWidthStr::width(DEFAULT_ICON) as u16;
         let mut orphan = width_model(&[("deploy_stage", true)]);
         assert_eq!(
             service_col_width(&orphan),
-            SERVICE_INDENT_WIDTH + 12 + 1 + SERVICE_COL_PAD
+            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + 1 + SERVICE_COL_PAD
         );
 
-        // Quitting drops the sigil → indent + bare name + PAD, one cell narrower.
+        // Quitting drops the sigil → indent + icon + space + bare name + PAD, one cell narrower.
         orphan.begin_quitting();
         assert_eq!(
             service_col_width(&orphan),
-            SERVICE_INDENT_WIDTH + 12 + SERVICE_COL_PAD
+            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + SERVICE_COL_PAD
+        );
+    }
+
+    #[test]
+    fn service_col_width_measures_a_pathological_wide_icon() {
+        // The one part of the card that can silently break other terminals: a custom icon is
+        // arbitrary user text, so the column must MEASURE it, never assume two cells. A
+        // 6-cell `🧩🧩🧩` on a short name reserves indent + its real measured width + a space
+        // + the name — proving the reservation tracks the icon, not a hardcoded 2.
+        let mut m = width_model(&[("svc", false)]);
+        let wide = "🧩🧩🧩";
+        let wide_w = UnicodeWidthStr::width(wide) as u16;
+        assert_eq!(wide_w, 6, "the pathological icon measures six cells");
+        for card in &mut m.cards {
+            card.icon = wide.to_string();
+        }
+        assert_eq!(
+            service_col_width(&m),
+            SERVICE_INDENT_WIDTH + wide_w + 1 + 3 + SERVICE_COL_PAD
+        );
+    }
+
+    #[test]
+    fn a_wide_icon_row_does_not_shift_the_other_columns() {
+        // AC: `"!"` and a multi-char icon render without shifting any other column. Within one
+        // table the Service column is a single shared width (the widest measured cell), so a
+        // plain-icon row (`"!"`, 1 cell) and a wide-icon row (`🧩🧩🧩`, 6 cells) both land
+        // their Trigger cell — and thus every column after it — at the SAME x. The wide icon
+        // widens the column for the whole table rather than overrunning its own row.
+        let (w, h) = (120u16, 8u16);
+        let mut m = width_model(&[("plainsvc", false), ("widesvc", false)]);
+        m.cards[0].icon = "!".to_string();
+        m.cards[1].icon = "🧩🧩🧩".to_string();
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        // The x where the `manual` Trigger cell begins on every service row.
+        let trigger_xs: Vec<u16> = (0..h)
+            .filter_map(|y| {
+                (0..w).find(|&x| {
+                    let read: String = (x..w).map(|c| glyph(buf, c, y)).collect();
+                    read.starts_with("manual")
+                })
+            })
+            .collect();
+        assert_eq!(
+            trigger_xs.len(),
+            2,
+            "both service rows render a Trigger cell"
+        );
+        assert_eq!(
+            trigger_xs[0], trigger_xs[1],
+            "the Trigger column aligns across the plain- and wide-icon rows",
         );
     }
 

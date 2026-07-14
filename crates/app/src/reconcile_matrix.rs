@@ -2881,6 +2881,7 @@ mod surface {
             on_trigger,
             cleanup,
             group,
+            icon,
         } = svc;
         let bodies = "the generator renders only `run`. `effective_def` walks `init`/`run`/\
              `cleanup` through one loop and snapshots the whole stripped `Service`, so an \
@@ -2897,6 +2898,12 @@ mod surface {
             by(autostart, &[ops::AUTOSTART]),
             by(sandbox, &[ops::SANDBOX_KEY]),
             by(group, &[ops::GROUP]),
+            excused(
+                icon,
+                "cosmetic, not identity: `StripSpans` zeroes it before comparison, so no op \
+                 makes it a reconcile drift axis — an icon recolour rides the `wire_meta` \
+                 `Changed` seam, not this stripped-config compare",
+            ),
             by(
                 on_trigger,
                 &[ops::SERVICE_BODY, ops::STEP_REORDERED, ops::STEP_DELETED],

@@ -747,6 +747,7 @@ fn apply_frame<F>(
                         trigger_detail: svc.trigger_detail,
                         confined: svc.confined,
                         group: svc.group,
+                        icon: svc.icon,
                     },
                     now,
                 );
@@ -966,6 +967,7 @@ fn seed_from_snapshot(services: &[ServiceState], daemon: &str, target: &Target) 
                 CardModel::seed(svc.name.clone(), svc.trigger_label.clone(), svc.confined);
             card.trigger_detail.clone_from(&svc.trigger_detail);
             card.group.clone_from(&svc.group);
+            card.icon.clone_from(&svc.icon);
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
             // its real start (`started − busy_ms`) so the activity graph shows the ongoing
@@ -1310,6 +1312,7 @@ mod tests {
                     confined: true,
                     busy_ms: 0,
                     group: "fresh.conf".into(),
+                    icon: String::new(),
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1319,6 +1322,7 @@ mod tests {
                     confined: true,
                     busy_ms: 0,
                     group: "new".into(),
+                    icon: "🎯".into(),
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1350,6 +1354,10 @@ mod tests {
         assert_eq!(
             web.group, "new",
             "the changed service moved to its new group"
+        );
+        assert_eq!(
+            web.icon, "🎯",
+            "the recoloured icon crossed the Changed seam"
         );
         assert_eq!(web.trigger_label, "interval 45m");
         assert_eq!(web.trigger_detail, "interval · every 45m");
@@ -1446,6 +1454,7 @@ mod tests {
                 confined: true,
                 busy_ms: 0,
                 group: "web.conf".into(),
+                icon: "🚀".into(),
             },
             ServiceState {
                 name: "worker".into(),
@@ -1455,6 +1464,7 @@ mod tests {
                 confined: false,
                 busy_ms: 5_000,
                 group: "workers.conf".into(),
+                icon: String::new(),
             },
         ];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/afkd.sock".into()));
@@ -1476,8 +1486,9 @@ mod tests {
         assert_eq!(web.trigger_label, "interval 30s");
         assert_eq!(web.trigger_detail, "interval · every 30s");
         assert!(web.confined);
-        // Each card lands stamped with its snapshot group (ADR-0066).
+        // Each card lands stamped with its snapshot group (ADR-0066) and icon.
         assert_eq!(web.group, "web.conf");
+        assert_eq!(web.icon, "🚀", "the snapshot icon is seeded onto the card");
         assert_eq!(web.badge, Badge::Stopped);
         // A non-firing card carries no in-flight marker.
         assert_eq!(web.in_flight_since, None);
@@ -1887,6 +1898,7 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: "afkd.conf".into(),
+            icon: String::new(),
         }];
         let ok = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2014,6 +2026,7 @@ mod tests {
             confined: false,
             busy_ms: 0,
             group: "afkd.conf".into(),
+            icon: String::new(),
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

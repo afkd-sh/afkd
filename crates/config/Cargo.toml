@@ -8,6 +8,7 @@ description = "afkd configuration: model types and the lexer -> grammar -> resol
 
 [dependencies]
 thiserror.workspace = true
+unicode-width = "0.2"
 
 [dev-dependencies]
 proptest = "1"

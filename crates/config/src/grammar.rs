@@ -181,6 +181,7 @@ const SERVICE_KEYS: &[&str] = &[
     "sandbox",
     "instances",
     "group",
+    "icon",
 ];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
@@ -356,7 +357,9 @@ pub(crate) enum Item {
     /// A workflow definition.
     Workflow(Workflow),
     /// A service definition, before its trigger is required (see [`RawService`]).
-    Service(RawService),
+    /// Boxed: `RawService` is by far the largest `Item` variant (it carries three
+    /// lifecycle bodies), so boxing it keeps the enum small (clippy `large_enum_variant`).
+    Service(Box<RawService>),
     /// An agent definition (the generic [`Agent`] shell).
     Agent(Agent),
     /// A named confinement-policy definition (the vendor-blind [`Sandbox`]).
@@ -535,6 +538,11 @@ pub(crate) struct RawService {
     /// of the defining `.conf` file. An optional interpolable scalar, the same posture
     /// as `sandbox`.
     pub group: Option<String>,
+    /// The service's `afkd top` icon (`icon STRING`), or `None` when the service names
+    /// none — lowering then defaults it to 🧩. A free interpolable scalar; unlike
+    /// `group` it is cosmetic, not identity. `validate` rejects control chars, an
+    /// empty/zero-width value, and one wider than 8 display cells.
+    pub icon: Option<String>,
     /// The body run once at service start (`init`, ADR-0012 §2); empty by default.
     pub init: Vec<Step>,
     /// The body run each time the trigger fires. Declared with the preferred key
@@ -862,7 +870,7 @@ impl<'t> Productions<'t> {
                 "service" => {
                     self.cur.bump();
                     self.parse_service_def(tok.line)
-                        .map(|svc| Some(Item::Service(svc)))
+                        .map(|svc| Some(Item::Service(Box::new(svc))))
                 }
                 "agent" => {
                     self.cur.bump();
@@ -1057,6 +1065,11 @@ impl<'t> Productions<'t> {
         // a duplicate service key, recorded like a repeated `sandbox`.
         let mut group: Option<String> = None;
         let mut saw_group: Option<usize> = None;
+        // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
+        // which lowering defaults to 🧩. A second `icon` line is a duplicate service
+        // key, recorded like a repeated `group`.
+        let mut icon: Option<String> = None;
+        let mut saw_icon: Option<usize> = None;
 
         // The preferred/deprecated key pairs are independent: `work_dir`↔`root` sets
         // the same `root` field, `run`↔`on_trigger` the same `on_trigger` body.
@@ -1285,6 +1298,32 @@ impl<'t> Productions<'t> {
                                 .record_duplicate("group", "service", &name, first_line, tok.line),
                         }
                     }
+                    // The whole-service `icon STRING` — a value read through
+                    // `read_opt_value`, so a bare or quoted operand is accepted; only a
+                    // truly-absent operand (newline/`;`/`}`/EOF) yields `None` and is
+                    // rejected as a hard `InvalidServiceProp`, mirroring the `group` arm
+                    // above. A second `icon` line is recorded as a duplicate, turned into
+                    // a `DuplicateBlock` by `validate`. The value's shape (width, control
+                    // chars) is `validate`'s job.
+                    "icon" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        let Some(value) = raw else {
+                            return Err(ConfigError::InvalidServiceProp {
+                                prop: "icon",
+                                value: String::new(),
+                                line: tok.line,
+                            });
+                        };
+                        match saw_icon {
+                            None => {
+                                icon = Some(value);
+                                saw_icon = Some(tok.line);
+                            }
+                            Some(first_line) => self
+                                .record_duplicate("icon", "service", &name, first_line, tok.line),
+                        }
+                    }
                     // ADR-0047: the instance count, a whole number read through
                     // `read_opt_value` (a bare or quoted value is accepted). A
                     // truly-absent operand (newline/`;`/`}`/EOF) yields `None`, and a
@@ -1345,6 +1384,7 @@ impl<'t> Productions<'t> {
             env,
             sandbox,
             group,
+            icon,
             init,
             on_trigger,
             cleanup,
@@ -1755,7 +1795,7 @@ impl<'t> Productions<'t> {
                     self.cur.bump();
                     let item = match w.as_str() {
                         "workflow" => Item::Workflow(self.parse_workflow_def(tok.line)?),
-                        "service" => Item::Service(self.parse_service_def(tok.line)?),
+                        "service" => Item::Service(Box::new(self.parse_service_def(tok.line)?)),
                         "agent" => Item::Agent(self.parse_agent_def(tok.line)?),
                         "sandbox" => Item::Sandbox(self.parse_sandbox_def(tok.line)?),
                         // `DEFINITION_KINDS` has exactly these four members.
@@ -6749,6 +6789,78 @@ workflow w { in_sandbox s { break } }"#,
         assert!(matches!(
             load("service s { trigger interval { } group }").unwrap_err(),
             ConfigError::InvalidServiceProp { .. }
+        ));
+    }
+
+    /// The service-level `icon STRING` property mirrors `group`'s scalar idiom — a known
+    /// key that lowers a bare or quoted value, `None` when absent (then defaulted to 🧩 by
+    /// `validate`), a missing value is a malformed scalar prop, and a second `icon` line is
+    /// a `DuplicateBlock`. The value is any string, not just an emoji.
+    #[test]
+    fn service_icon_property() {
+        // A bare emoji lexes as a single word and lowers verbatim.
+        let cfg = load("service s { trigger interval { } icon 🧩 }").unwrap();
+        assert_eq!(cfg.services[0].icon, "🧩");
+
+        // A quoted non-emoji value is equivalent — any string is legal.
+        let cfg = load("service s { trigger interval { } icon \"!\" }").unwrap();
+        assert_eq!(cfg.services[0].icon, "!");
+
+        // A multi-char icon is legal (6 cells, within the cap).
+        let cfg = load("service s { trigger interval { } icon \"🧩🧩🧩\" }").unwrap();
+        assert_eq!(cfg.services[0].icon, "🧩🧩🧩");
+
+        // Absent ⇒ the default 🧩.
+        let cfg = load("service s { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].icon, "🧩");
+
+        // A second `icon` line is a duplicate service key (like a repeated `group`).
+        assert!(matches!(
+            load("service s { trigger interval { } icon a; icon b }").unwrap_err(),
+            ConfigError::DuplicateBlock { .. }
+        ));
+
+        // A missing value is a malformed scalar prop.
+        assert!(matches!(
+            load("service s { trigger interval { } icon }").unwrap_err(),
+            ConfigError::InvalidServiceProp { .. }
+        ));
+    }
+
+    /// `validate` rejects the layout-hostile icon shapes with an `InvalidIcon` carrying the
+    /// specific [`IconFault`] and the service's line — an empty/zero-width value, a control
+    /// char, and one wider than the cap. The default 🧩 is always accepted.
+    #[test]
+    fn service_icon_rejects_broken_values() {
+        use crate::error::IconFault;
+
+        // An empty icon measures zero cells.
+        assert!(matches!(
+            load("service s { trigger interval { } icon \"\" }").unwrap_err(),
+            ConfigError::InvalidIcon {
+                fault: IconFault::ZeroWidth,
+                line: 1,
+                ..
+            }
+        ));
+
+        // A control char (a tab, escaped in the quoted value) is rejected.
+        assert!(matches!(
+            load("service s { trigger interval { } icon \"\\t\" }").unwrap_err(),
+            ConfigError::InvalidIcon {
+                fault: IconFault::ControlChar,
+                ..
+            }
+        ));
+
+        // A sprawling icon (12 cells, over the cap of 8) is rejected before it can clip the
+        // name out of the Service column.
+        assert!(matches!(
+            load("service s { trigger interval { } icon \"🧩🧩🧩🧩🧩🧩\" }").unwrap_err(),
+            ConfigError::InvalidIcon {
+                fault: IconFault::TooWide,
+                ..
+            }
         ));
     }
 

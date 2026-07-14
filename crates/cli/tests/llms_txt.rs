@@ -83,6 +83,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "sandbox",
             "instances",
             "group",
+            "icon",
             "root",
             "on_trigger",
         ],

@@ -184,8 +184,14 @@ impl StripSpans for Service {
             // Not a span: `group` is semantic identity (ADR-0066). A regrouped running
             // service is genuinely stale, so it is left intact — kept, not zeroed.
             group: _,
+            // A span-equivalent: unlike `group`, `icon` is **cosmetic, not identity**. A
+            // recoloured running service is the same definition, not a stale one, so it is
+            // zeroed — a changed icon then rides a `Changed` metadata drift (via
+            // `wire_meta`), never an orphan+re-add.
+            icon,
         } = self;
         *line = 0;
+        *icon = String::new();
         trigger.strip_spans();
         env.strip_spans();
         // Not a span: env binding order is not semantic. The runtime resolves bindings

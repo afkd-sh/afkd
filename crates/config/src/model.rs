@@ -679,6 +679,12 @@ pub struct Service {
     /// **semantic identity**, not a span — a regrouped running service is genuinely
     /// stale on reload (see [`crate::semantic::StripSpans`]).
     pub group: String,
+    /// The service's `afkd top` icon, rendered as `<icon> <name>` in the service cell.
+    /// Defaults to 🧩 (U+1F9E9) when the service names none. Unlike [`Self::group`] this
+    /// is **cosmetic, not identity** — a recoloured running service is the same
+    /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it (a
+    /// changed icon rides a `Changed` metadata drift, never an orphan+re-add).
+    pub icon: String,
 }
 
 /// A named, reusable confinement policy (ADR-0008 §3) — the fourth top-level

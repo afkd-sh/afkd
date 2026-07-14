@@ -92,8 +92,14 @@ impl Column {
 /// it, with no duplicated strings to drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// The service name (a group header leads it with the collapse chevron + icon).
+    /// The service cell: `<icon> <name>` prefixed by the tree connector (a group header
+    /// leads it with the collapse chevron + [`group_icon`]).
     pub service: String,
+    /// The **bare** service name, carried alongside [`service`](Self::service) so the
+    /// footer can name the service without splitting the connector + variable-width icon
+    /// back off the cell. Empty for a group header (whose footer reads the whole
+    /// [`service`](Self::service) cell instead).
+    pub name: String,
     /// The trigger·cadence label.
     pub trigger: String,
     /// The run-total cell (e.g. `142`) — the bare count of fires.
@@ -285,6 +291,8 @@ pub fn list_view(
                         group_icon(name),
                         group_display_name(name)
                     ),
+                    // A group header's footer reads the whole `service` cell, not this.
+                    name: String::new(),
                     trigger: format!("{members} {svc_word}"),
                     // The Runs/Errors totals ride the same Runs/Errors columns a service row
                     // uses, so on a narrow terminal (≤ NARROW_MAX_WIDTH) they vanish **with**
@@ -346,7 +354,8 @@ pub fn list_view(
                     TREE_CONNECTOR_MID
                 };
                 Row {
-                    service: format!("{connector}{}", card.name),
+                    service: format!("{connector}{} {}", card_icon(card), card.name),
+                    name: card.name.clone(),
                     trigger: card.trigger_label.clone(),
                     runs,
                     fails,
@@ -396,6 +405,25 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.in_flight_since {
         Some(since) => format_elapsed(now.saturating_duration_since(since)),
         None => String::new(),
+    }
+}
+
+/// The default service icon when a card carries none — 🧩 (U+1F9E9). Mirrors the config
+/// layer's `DEFAULT_ICON` in `afkd-config`'s `validate` (no shared low-level crate makes
+/// one worth a dependency; the 📁/📦 group glyphs above are likewise duplicated as
+/// literals). An empty `card.icon` funnels through here at the single measure/render
+/// point, so an older daemon's blank wire value (`#[serde(default)]` ⇒ `""`) and a bare
+/// seed both still show an icon.
+pub(crate) const DEFAULT_ICON: &str = "🧩";
+
+/// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
+/// place the default is applied, shared by the service-cell construction and
+/// `service_col_width` so the rendered cell and the reserved column measure the same text.
+pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
+    if card.icon.is_empty() {
+        DEFAULT_ICON
+    } else {
+        &card.icon
     }
 }
 
@@ -597,18 +625,14 @@ fn footer(
                 "[?] help",
                 "[q] quit",
             ]);
-            // The footer names the bare service, not its tree-connector-prefixed cell —
-            // strip the `├─ `/`└─ ` the Service cell carries. Spell the config-state out
-            // (the row's compact `!` sigil has no room for a word). Lowercase tag.
-            let bare = row
-                .service
-                .strip_prefix(TREE_CONNECTOR_MID)
-                .or_else(|| row.service.strip_prefix(TREE_CONNECTOR_LAST))
-                .unwrap_or(&row.service);
+            // The footer names the bare service, carried on the row alongside the
+            // connector + icon + name cell (splitting a variable-width icon back off the
+            // cell would be fragile). Spell the config-state out (the row's compact `!`
+            // sigil has no room for a word). Lowercase tag.
             let name = if orphan {
-                format!("{bare} (orphan)")
+                format!("{} (orphan)", row.name)
             } else {
-                bare.to_string()
+                row.name.clone()
             };
             let footer = format!(
                 "▸ {} · {} · {}{affordance}",
@@ -877,9 +901,9 @@ mod tests {
         // rows: the header then the two connector-indented services.
         assert_eq!(v.rows.len(), 3);
         let sr = service_rows(&v);
-        assert_eq!(sr[0].service, "├─ deploy_stage");
+        assert_eq!(sr[0].service, "├─ 🧩 deploy_stage");
         assert_eq!(sr[0].trigger, "manual");
-        assert_eq!(sr[1].service, "└─ nightly_docs");
+        assert_eq!(sr[1].service, "└─ 🧩 nightly_docs");
         assert_eq!(sr[1].trigger, "interval·1h");
     }
 
@@ -920,13 +944,38 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].service, "├─ s1");
-        assert_eq!(v.rows[2].service, "└─ s2");
+        assert_eq!(v.rows[1].service, "├─ 🧩 s1");
+        assert_eq!(v.rows[2].service, "└─ 🧩 s2");
 
         // workers.conf header + its lone member (singular "service").
         assert_eq!(v.rows[3].service, "⊟ 📁 workers.conf");
         assert_eq!(v.rows[3].trigger, "1 service");
-        assert_eq!(v.rows[4].service, "└─ s3");
+        assert_eq!(v.rows[4].service, "└─ 🧩 s3");
+    }
+
+    #[test]
+    fn a_member_name_sits_right_of_its_group_name() {
+        // The bug this whole card fixes: without a service icon the connector's indent is
+        // exactly cancelled by the group's icon, so member and group names share a column and
+        // the tree reads flat. The service icon pushes the member name past the group name.
+        // Group cell `⊟ 📁 web.conf`: chevron+space (2) + 📁 (2) + space (1) ⇒ name at col 5.
+        // Member cell `└─ 🧩 s1`: connector `└─ ` (3) + 🧩 (2) + space (1) ⇒ name at col 6.
+        use unicode_width::UnicodeWidthStr;
+        let m = grouped();
+        let v = view(&m, m.started);
+        // The display column each name begins at = the width of everything before it.
+        let name_col = |cell: &str, name: &str| {
+            let prefix = cell.strip_suffix(name).expect("cell ends with the name");
+            UnicodeWidthStr::width(prefix)
+        };
+        let group_name_col = name_col(&v.rows[0].service, "web.conf");
+        let member_name_col = name_col(&v.rows[1].service, "s1");
+        assert_eq!(group_name_col, 5, "group name lands at col 5");
+        assert_eq!(member_name_col, 6, "member name lands at col 6");
+        assert!(
+            member_name_col > group_name_col,
+            "the member name sits right of its group's name (the tree indents)",
+        );
     }
 
     #[test]
@@ -998,7 +1047,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].service, "└─ s1");
+        assert_eq!(v.rows[1].service, "└─ 🧩 s1");
     }
 
     #[test]
@@ -1460,7 +1509,7 @@ mod tests {
         assert_eq!(v.rows.len(), 2);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 1);
-        assert_eq!(sr[0].service, "└─ nightly_docs");
+        assert_eq!(sr[0].service, "└─ 🧩 nightly_docs");
         // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
         // remaining service row (row 1, under the header).
         assert_eq!(v.selected, Some(1));

@@ -412,6 +412,12 @@ pub struct ServiceState {
     /// still decodes to `""` (§3 forward-compat).
     #[serde(default)]
     pub group: String,
+    /// The service's `afkd top` icon, rendered as `<icon> <name>`. `#[serde(default)]`
+    /// so an older daemon's snapshot (no field) still decodes to `""` (§3 forward-compat);
+    /// the tui falls back to 🧩 at the render point for an empty value. Additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub icon: String,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -702,6 +708,7 @@ mod tests {
                     confined: true,
                     busy_ms: 0,
                     group: "web.conf".into(),
+                    icon: String::new(),
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -711,6 +718,7 @@ mod tests {
                     confined: false,
                     busy_ms: 4200,
                     group: "workers.conf".into(),
+                    icon: String::new(),
                 },
             ],
         });
@@ -743,6 +751,7 @@ mod tests {
                 confined: true,
                 busy_ms: 0,
                 group: "web.conf".into(),
+                icon: String::new(),
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -752,6 +761,7 @@ mod tests {
                 confined: false,
                 busy_ms: 0,
                 group: "new".into(),
+                icon: String::new(),
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -784,8 +794,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`) — which a client seeds its dashboard from —
-        // cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`) — which a client seeds its dashboard
+        // from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -795,11 +805,12 @@ mod tests {
                 confined: true,
                 busy_ms: 4200,
                 group: "web.conf".into(),
+                icon: "🧩".into(),
             }],
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf"}]}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🧩"}]}"#
         );
     }
 
@@ -822,6 +833,7 @@ mod tests {
                     confined: false,
                     busy_ms: 0,
                     group: String::new(),
+                    icon: String::new(),
                 }],
             })
         );
