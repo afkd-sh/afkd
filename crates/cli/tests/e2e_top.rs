@@ -1154,8 +1154,10 @@ fn top_reattach_mid_drain_still_reads_quitting() {
 /// Before this change the supervisor abandoned `worker`'s join after a 300-second grace,
 /// marking it `Stopped` while its thread ran on, logging that it had abandoned the join, and
 /// resolving the waiter `Undelivered` early. Now: while the fire is in flight `worker` keeps
-/// running (a DSL-issued stop emits no `Stopping` badge — that is drain-only — so `afkd top`
-/// reads it `Busy`, and never `Stopped`), `stopper.returned` does **not** exist, and no run
+/// running — `afkd top` reads it `Busy`, then `Stopping` once the `afkd_stop` dispatches (the
+/// engine announces its own `Running → Stopping` on the DSL stop; there is no client keypress
+/// to paint an optimistic badge), and never `Stopped` until the fire ends. `stopper.returned`
+/// does **not** exist, and no run
 /// log records an abandoned join; the fire outlives the observation window with no escalation.
 /// Only once
 /// `RELEASE` lets the fire finish does `worker` settle `Stopped` (proving the stop reached the
@@ -1216,8 +1218,16 @@ fn top_stop_from_another_services_dsl_waits_for_the_fire() {
         !dir.path().join("stopper.returned").exists(),
         "the waiting stop returned before the fire finished"
     );
+    // The core of it: the DSL `afkd_stop` (no keypress, no client optimistic edge)
+    // announces its own `Running → Stopping`, so `afkd top` renders `worker` `Stopping` while
+    // its fire is still blocked on `RELEASE` — the transition that was silent before this fix.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Stopping")),
+        "worker never rendered Stopping while its DSL-issued stop was in flight; last screen:\n{}",
+        tui.screen()
+    );
     // And the client never shows `worker` `Stopped` while its thread is still running — the
-    // exact lie the deleted escalation told at 300s.
+    // exact lie the deleted escalation told at 300s (`Stopping` does not contain `Stopped`).
     assert!(
         !tui.screen().contains("Stopped"),
         "worker rendered Stopped while its fire was still in flight; screen:\n{}",
@@ -1243,6 +1253,64 @@ fn top_stop_from_another_services_dsl_waits_for_the_fire() {
     assert!(
         wait_for(&dir.path().join("stopper.returned"), BUDGET),
         "the waiting stop never returned after the fire finished"
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// `worker`'s fire blocks on a `RELEASE` sentinel, so the stop has a real drain window (unlike
+/// the instant-fire round-trip test, which snaps straight to `Stopped`). The client attaches
+/// and renders `worker` `Busy`; pressing `x` folds **both** the client's optimistic `Stopping`
+/// edge (minted at the keypress) and the engine's `service_stopping` (announced at the token
+/// flip) — idempotently, the row stays `Stopping`. Only once `RELEASE` lets the fire finish
+/// does the join land and the row settle `Stopped`.
+#[test]
+fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
+    let dir = dir_with_config(
+        r#"
+        service worker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f worker.firing" {
+              run_cmd "touch worker.firing"
+              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
+            }
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // The client attaches and folds `worker`'s blocked fire: it renders `Busy`.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Busy")),
+        "worker never rendered Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` sends a wire `Stop`; the client paints an optimistic `Stopping` and the engine
+    // announces its own `service_stopping` at the token flip — both fold to the same badge.
+    // With the fire still blocked on `RELEASE`, the row shows `Stopping`, not yet `Stopped`.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Stopping")),
+        "worker never rendered Stopping after `x`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Release the fire: the join lands and the row settles `Stopped` — the double-emit on the
+    // keypress path changed nothing observable beyond the honest `Stopping` window.
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create RELEASE sentinel");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Stopped")),
+        "worker never settled Stopped after its fire was released; last screen:\n{}",
+        tui.screen()
     );
 
     detach_and_drain(tui, daemon);

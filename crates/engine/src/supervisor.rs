@@ -1075,6 +1075,13 @@ fn dispatch_control(
                     // deliberately NOT emitted here — only after the thread (and its
                     // cleanup) has finished. The waiter parks until that same edge.
                     stop.stop();
+                    // The token flip is the real `Running → Stopping` transition — announce it
+                    // exactly as the graceful drain announces its own (`drain_or_force`). The DSL
+                    // `afkd_stop` path has no client to paint an optimistic `Stopping` badge, so
+                    // the engine is the sole source; on the operator path this folds idempotently
+                    // onto the client's optimistic edge. Emitted at the flip, before the join is
+                    // off-loaded, so the badge shows for the whole drain window.
+                    service.spec.report.service_stopping();
                     spawn_join_notifier(format!("supervisor-stop-{name}"), handle, name, tx);
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
@@ -1097,6 +1104,10 @@ fn dispatch_control(
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
                     };
+                    // Downgrading the pending re-arm to `Stopping` lands the same observable
+                    // `→ Stopping` edge; the `Restart` `Running` arm emitted nothing, so this
+                    // is the first and only announcement on that path — no double-emit.
+                    service.spec.report.service_stopping();
                 }
                 // Already Stopped: restore the state and ack `NoOp` (no live stop to join),
                 // but still emit `service_paused(true)` so a front-end that applied the
@@ -3886,15 +3897,19 @@ mod tests {
 
     #[test]
     fn drain_emits_service_stopping_for_each_running_not_for_control_stop() {
-        // `drain_or_force` emits `service_stopping` exactly once for each service it
-        // flips `Running → Stopping` at the token-flip, and NOT for a service already in
-        // `ServiceState::Stopping` (a control-`Stop` in flight — it carries its `Stopping`
-        // from dispatch). Modelled on `graceful_drain_waits_for_running_and_stopping...`:
+        // The no-double-emit rule: `drain_or_force` emits `service_stopping` exactly once
+        // for each service it flips `Running → Stopping` at the token-flip, and NOT for a
+        // service that is *already* `Stopping` when the drain reaches it — that service
+        // carries its `Stopping` from an earlier edge and must not be re-announced.
+        // Modelled on `graceful_drain_waits_for_running_and_stopping...`:
         //
-        // A: a `Stopping` service whose control-Stop join hangs on a closed gate — provably
-        //    `Stopping` (via `await_stop_flip`) before the drain runs, so the negative
-        //    (`stopping:A == 0`) cannot race.
-        // B: a `Running` service that drains on the single graceful `q`.
+        // A: control-`Stop`ped while `Running`, its join hung on a closed gate — provably
+        //    `Stopping` (via `await_stop_flip`) before the drain runs. The control-`Stop`
+        //    `Running` arm announces once at that flip (`stopping:A == 1`); the drain then
+        //    finds A already `Stopping` and its `Stopping` arm contributes NOTHING — so the
+        //    single count proves the drain did not re-emit, not that the edge went silent.
+        // B: a `Running` service that drains on the single graceful `q` — the drain's own
+        //    `Running` arm announces it once (`stopping:B == 1`).
         let runner_a = GatedFireRunner::new();
         let entered_a = runner_a.entered_signal();
         let gate_a = runner_a.gate();
@@ -3976,11 +3991,14 @@ mod tests {
             1,
             "the drained Running service B must emit service_stopping exactly once, got {seen:?}",
         );
-        // A was already `Stopping` (control-Stop in flight) → the `Stopping` arm never emits.
+        // A was `Running` when its control-`Stop` arrived → the Stop `Running` arm announced
+        // once at the token flip. The drain later found A already `Stopping` (join pending)
+        // and its `Stopping` arm did NOT re-emit. So exactly one `stopping:A`, contributed by
+        // the dispatch — the drain contributed zero. That is the preserved no-double rule.
         assert_eq!(
             seen.iter().filter(|e| **e == "stopping:A").count(),
-            0,
-            "an already-Stopping control-Stop must not emit service_stopping, got {seen:?}",
+            1,
+            "the control-Stop announces A once at the flip and the drain must not re-emit, got {seen:?}",
         );
         // The generic drain edge announces itself exactly once (fed to `afkd top` as
         // `Meta::Quitting`) — at the interrupt→drain boundary, regardless of which signal
@@ -3991,6 +4009,255 @@ mod tests {
             "the drain edge must emit `draining` exactly once, got {seen:?}",
         );
         assert!(!groups.killed(), "a graceful drain must not kill");
+    }
+
+    #[test]
+    fn control_stop_on_running_announces_stopping_at_the_flip() {
+        // A control-`Stop` on a `Running` service emits `service_stopping` exactly
+        // once, at the token flip — before the off-loaded join completes. We gate the fire
+        // closed, send `Stop`, and observe `stopping:svc` WITHOUT releasing the gate: the
+        // announcement lands at the flip, not on the join. Then release, settle `paused`.
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+        };
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // A fire is in flight and stuck on the gate.
+        wait_flag(&entered);
+        sender.send(ServiceControl::Stop("svc".into()));
+
+        // The emit lands at the token flip — the gate is still closed, so the join has NOT
+        // completed. Observing `stopping:svc` here proves the announcement precedes the join.
+        wait_for(&events, "stopping:svc");
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "stopping:svc")
+                .count(),
+            1,
+            "the control-Stop on a Running service must announce exactly once; saw {:?}",
+            *events.lock().unwrap(),
+        );
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e == "paused:svc:true"),
+            "the announcement precedes the join, so no paused yet; saw {:?}",
+            *events.lock().unwrap(),
+        );
+
+        // Release the gate: the fire returns, the drive sees the flipped stop, cleanup runs,
+        // the thread joins, and the off-loaded joiner posts Event::Stopped → paused:true.
+        set_flag(&gate);
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+        // The drain found the service already `Stopped` — no second `stopping:svc`.
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "stopping:svc")
+                .count(),
+            1,
+            "still exactly one stopping across the whole run; saw {:?}",
+            *events.lock().unwrap(),
+        );
+    }
+
+    #[test]
+    fn control_stop_while_stopping_does_not_re_announce() {
+        // A second control-`Stop` that arrives while the service is already `Stopping`
+        // (its off-loaded join pending on a gated fire) hits the `Stopping` arm and emits
+        // NOTHING — no double-announce. Two Stops back-to-back while gated: the first flips
+        // `Running → Stopping` and announces, the second is silent. Deterministic — by
+        // run-end both controls are processed (mirrors `second_stop_while_draining_is_a_noop`),
+        // and whichever arm the second lands on (`Stopping` or already-`Stopped`) emits no
+        // `service_stopping`, so the count stays 1 regardless of ordering.
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+        };
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // A fire is in flight and stuck on the gate.
+        wait_flag(&entered);
+        // First Stop flips the token (`Running → Stopping`) and announces; second Stop
+        // arrives while still draining and must be silent.
+        sender.send(ServiceControl::Stop("svc".into()));
+        sender.send(ServiceControl::Stop("svc".into()));
+
+        // Release the gate so the fire returns, the thread joins, and paused:true settles.
+        set_flag(&gate);
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+        // Exactly one announcement — the second Stop while `Stopping` re-announced nothing.
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "stopping:svc")
+                .count(),
+            1,
+            "a second Stop while draining must not re-announce; saw {:?}",
+            *events.lock().unwrap(),
+        );
+    }
+
+    #[test]
+    fn control_stop_on_restarting_announces_stopping() {
+        // A control-`Stop` that finds the service `Restarting` downgrades it to
+        // `Stopping` to cancel the pending re-arm — the same observable `→ Stopping` edge,
+        // and it announces. The `Restart` `Running` arm emits no `service_stopping`, so this
+        // is the first and only announcement on the path (no double-emit). We `Restart` a
+        // service with a gated fire (→ `Restarting`, join pending, silent), await the token
+        // flip so the Stop is guaranteed to find `Restarting`, then `Stop` (→ downgrade +
+        // announce), and finally release so it parks `Stopped` (no re-arm).
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let loop_stop = runner.loop_stop();
+        let svc = SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            runner: Arc::new(runner),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+        };
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // A fire is in flight and stuck on the gate; Restart flips the token and off-loads
+        // the join → state is `Restarting`, and its `Running` arm announces nothing.
+        wait_flag(&entered);
+        let stop = loop_stop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("the in-flight fire publishes its loop stop before signalling entered");
+        sender.send(ServiceControl::Restart { name: "svc".into() });
+        assert!(
+            await_stop_flip(&stop),
+            "the Restart must be dispatched (token flipped) before the Stop is sent",
+        );
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "stopping:svc")
+                .count(),
+            0,
+            "the Restart Running arm must not announce; saw {:?}",
+            *events.lock().unwrap(),
+        );
+
+        // Stop now finds `Restarting` → downgrades to `Stopping` and announces once.
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "stopping:svc");
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "stopping:svc")
+                .count(),
+            1,
+            "the Stop that downgrades a Restarting service announces exactly once; saw {:?}",
+            *events.lock().unwrap(),
+        );
+
+        // Release the gate: the fire returns, the thread joins, and the surviving `Stopping`
+        // parks `Stopped` (the downgrade cancelled the re-arm) → paused:true.
+        set_flag(&gate);
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
     }
 
     #[test]
