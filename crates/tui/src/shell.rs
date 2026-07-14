@@ -1206,7 +1206,7 @@ fn service_col_width(model: &DashboardModel) -> u16 {
         .into_iter()
         .map(|row| match row {
             VisibleRow::Group { name, .. } => {
-                // A group cell leads with the collapse chevron (`▾`/`▸`, both BMP width-1)
+                // A group cell leads with the collapse chevron (`⊟`/`⊞`, both BMP width-1)
                 // plus its space — `+ 2` — then 📁/📦 (two cells, measured with
                 // `unicode-width`, not hardcoded, so a future per-group custom icon has a
                 // safe path), a space, and the name.
@@ -2612,9 +2612,9 @@ mod tests {
             "the folder icon is painted: {whole:?}"
         );
         // The collapse chevron now leads the Service cell, in front of the folder icon (the
-        // `#` column that used to hold it is gone) — `▾ 📁`.
+        // `#` column that used to hold it is gone) — `⊟ 📁`.
         assert!(
-            whole.contains("▾ 📁"),
+            whole.contains("⊟ 📁"),
             "the chevron leads the folder icon: {whole:?}"
         );
         assert!(

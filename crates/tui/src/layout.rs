@@ -266,11 +266,20 @@ pub fn list_view(
                 // name (VisibleRow::Group carries only the member count), matching
                 // `visible_rows`'s recompute posture.
                 let rollup = model.group_rollup(name);
-                let chevron = if collapsed { "▸" } else { "▾" };
+                // Squared plus/minus (`⊞`/`⊟`), not triangles, for the collapse glyph.
+                // The collapsed `▸` (U+25B8) is a scaled `▶` (U+25B6) — the busy/running
+                // **state** glyph — and a collapsed group must not share a silhouette with
+                // a running service. The codebase already made this call for the selection
+                // marker (`SELECTION_MARKER`, shell.rs). Keeping the triangle family for
+                // *state* leaves the *tree* its own, universally-read file-tree vocabulary.
+                // Both are EAW=Neutral/width 1 (same cell budget as the triangles under the
+                // pinned `unicode-width` 0.2.0), so no layout change — the test below pins
+                // that width so a future "nicer" wide glyph can't silently break the column.
+                let chevron = if collapsed { "⊞" } else { "⊟" };
                 let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
-                    // `#` column that used to hold it is gone) — `▾ 📁 web.conf`.
+                    // `#` column that used to hold it is gone) — `⊟ 📁 web.conf`.
                     service: format!(
                         "{chevron} {} {}",
                         group_icon(name),
@@ -902,7 +911,7 @@ mod tests {
         assert_eq!(v.rows.len(), 5);
 
         // web.conf header + its two members.
-        assert_eq!(v.rows[0].service, "▾ 📁 web.conf");
+        assert_eq!(v.rows[0].service, "⊟ 📁 web.conf");
         assert_eq!(v.rows[0].trigger, "2 services");
         assert!(matches!(
             v.rows[0].kind,
@@ -915,7 +924,7 @@ mod tests {
         assert_eq!(v.rows[2].service, "└─ s2");
 
         // workers.conf header + its lone member (singular "service").
-        assert_eq!(v.rows[3].service, "▾ 📁 workers.conf");
+        assert_eq!(v.rows[3].service, "⊟ 📁 workers.conf");
         assert_eq!(v.rows[3].trigger, "1 service");
         assert_eq!(v.rows[4].service, "└─ s3");
     }
@@ -936,18 +945,23 @@ mod tests {
             .collect();
         assert_eq!(
             group_cells,
-            ["▾ 📁 web.conf", "▾ 📦 selfdev", "▾ 📦 (ungrouped)"]
+            ["⊟ 📁 web.conf", "⊟ 📦 selfdev", "⊟ 📦 (ungrouped)"]
         );
     }
 
     #[test]
     fn a_collapsed_group_hides_its_members_and_flips_the_chevron() {
-        // The chevron reads `▸` when collapsed and the member rows are gone from the view.
+        // The chevron reads `⊞` when collapsed and the member rows are gone from the view.
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
-        assert!(v.rows[0].service.starts_with("▸"));
+        assert!(v.rows[0].service.starts_with("⊞"));
+        // Both collapse glyphs must measure width 1 — the cell budget the column math
+        // assumes. Pinned here so a future "nicer" wide glyph can't silently break it.
+        use unicode_width::UnicodeWidthChar;
+        assert_eq!(UnicodeWidthChar::width('⊞'), Some(1));
+        assert_eq!(UnicodeWidthChar::width('⊟'), Some(1));
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -964,7 +978,7 @@ mod tests {
     #[test]
     fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
         // ADR-0064: a needle matching a member inside a collapsed group renders the group
-        // expanded (chevron `▾`, member shown) for display only; the other group is gone.
+        // expanded (chevron `⊟`, member shown) for display only; the other group is gone.
         // Observes the tree the shell actually paints, not just the model.
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
@@ -975,8 +989,8 @@ mod tests {
         }
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
-        assert!(v.rows[0].service.starts_with("▾"), "force-expanded chevron");
-        assert_eq!(v.rows[0].service, "▾ 📁 web.conf");
+        assert!(v.rows[0].service.starts_with("⊟"), "force-expanded chevron");
+        assert_eq!(v.rows[0].service, "⊟ 📁 web.conf");
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
