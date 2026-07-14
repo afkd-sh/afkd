@@ -1072,6 +1072,65 @@ fn top_log_view_opens_and_renders_the_service_log() {
     detach_and_drain(tui, daemon);
 }
 
+/// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
+/// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
+/// over the control wire. `e` ("events") is a client-**local** `UiIntent::TreeOpen` that
+/// flips the dashboard into the collapsible run tree; the painted screen then carries the
+/// `└─` connector, the `⊟`/`⊞` chevron, and the failing node's `✗` status glyph — chrome
+/// no other view shows. The tree fills forward (live-only attach), so the short interval +
+/// `wait_until` covers the attach-before-fire race.
+#[test]
+fn top_tree_view_opens_and_renders_the_run_tree() {
+    let dir = dir_with_config(
+        r#"
+        workflow greet {
+          run_cmd "false"
+        }
+        service svc {
+          trigger interval { every 200ms }
+          on_trigger { run_workflow greet }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Wait for the svc row so `e` lands on a rendered, boot-selected service.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `e` opens the run-tree view; a real fire folds `wf greet → ⚙ false(Failed)` over the
+    // wire, so the tree redraws with the connector, a chevron, and the failing `✗`.
+    tui.send(b"e");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("└─")
+            && (s.contains('⊟') || s.contains('⊞'))
+            && s.contains('✗')),
+        "the run-tree view never rendered its connector + chevron + `✗`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `Esc` returns to the list — the `Service` column header comes back.
+    tui.send(b"\x1b");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")
+            && !s.contains("[esc] back")),
+        "the tree view never returned to the list; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`), so a
 /// single SIGTERM leaves the daemon draining with in-flight work for the whole test window.
 /// Once the sentinel proves the fire is in flight, SIGTERM drains the daemon — **no wire signal

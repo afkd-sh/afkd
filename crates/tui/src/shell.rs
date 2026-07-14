@@ -21,7 +21,7 @@ use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::crossterm::{cursor, execute};
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -34,11 +34,14 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{
     card_icon, group_display_name, group_icon, list_view, Column, ListView, Row, RowKind,
-    COLUMN_ORDER,
+    COLUMN_ORDER, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
+    TREE_CONNECTOR_MID, TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
 };
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
+use crate::tracetree::NodeStatus;
+use crate::treeview::{self, kind_glyph, status_glyph, Connector, TreeRow, TreeView};
 
 /// A control the user asked of the shell, handed back to the app.
 ///
@@ -440,6 +443,9 @@ impl Shell {
         if model.is_info_view() {
             return self.draw_info(model, now);
         }
+        if model.is_tree_view() {
+            return self.draw_tree(model, now);
+        }
         if model.is_log_view() {
             return self.draw_log(model, now);
         }
@@ -546,9 +552,34 @@ impl Shell {
         Ok(())
     }
 
+    /// Redraw the per-service run-tree view (ADR-0068). Measures the body geometry from
+    /// the terminal size, stamps that viewport height onto the model (so the cursor
+    /// re-clamp math clamps right), then lays out and renders the neutral [`TreeView`].
+    /// Mirrors [`draw_log`](Self::draw_log) — the footer height comes from the same pure
+    /// `footer_rows` the render uses, so the stamped viewport and the drawn body agree —
+    /// but has no scrollbar gutter (the cursor-anchored window keeps navigation usable).
+    fn draw_tree(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        let size = self.terminal.size()?;
+        let footer_h = footer_rows(&treeview::footer(), size.width, size.height).len() as u16;
+        let body_h = log_body_height(size.height, footer_h);
+        model.set_tree_viewport(body_h);
+        // If the tree's service vanished (cannot happen with a stable seed) fall back to
+        // the list rather than drawing nothing, exactly as `draw_log` does.
+        let Some(view) = treeview::tree_view(model, body_h) else {
+            return self.draw_list(model, now);
+        };
+        let color = self.color;
+        let overlay: &DashboardModel = model;
+        self.terminal.draw(|frame| {
+            render_tree(frame, &view, color);
+            render_overlays(frame, overlay, color);
+        })?;
+        Ok(())
+    }
+
     /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
     /// flags all come from the model (`is_help_open`/`is_filter_typing`/`is_log_view`/
-    /// `is_info_view`) — the single source of truth for which surface owns the keys; the
+    /// `is_info_view`/`is_tree_view`) — the single source of truth for which surface owns the keys; the
     /// shell holds no parallel flag. The capturing help overlay (`is_help`) takes
     /// precedence over the base views. `/` begins filter typing; while typing, characters
     /// feed the filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired
@@ -560,12 +591,15 @@ impl Shell {
         is_typing: bool,
         is_log: bool,
         is_info: bool,
+        is_tree: bool,
     ) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
         match event::read()? {
-            Event::Key(key) => Ok(translate_key(is_help, is_typing, is_log, is_info, key)),
+            Event::Key(key) => Ok(translate_key(
+                is_help, is_typing, is_log, is_info, is_tree, key,
+            )),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
             _ => Ok(Control::Continue),
         }
@@ -943,6 +977,96 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
 
     let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+/// Render the neutral [`TreeView`] into the frame (ADR-0068): a pinned title line, the
+/// visible run-tree rows as `guides connector chevron icon label` lines with a
+/// right-flushed status glyph, and a pinned footer of tree-view keys. Mirrors
+/// [`render_log`]'s pinning discipline (title/footer `Constraint::Length`, body flexing
+/// via `Constraint::Min(0)`), but its right gutter is a 2-col **status** column, not a
+/// scrollbar: the label column (`Min(0)`) and the status column (`Length(2)`) are two
+/// `Paragraph`s, so a status glyph is never clipped by a long label. The label line is
+/// styled by [`row_style`] (the cursor row bolds), the status glyph by [`status_style`].
+fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
+    let area = frame.area();
+    let footer = footer_rows(&view.footer, area.width, area.height);
+
+    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(footer.len() as u16),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(format!("{} ", view.title))),
+        chunks[0],
+    );
+    let body = chunks[1];
+
+    // Split the body into the label column and a 2-col right status column.
+    let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(2)]).split(body);
+    let label_area = cols[0];
+    let status_area = cols[1];
+
+    let labels: Vec<Line> = view
+        .rows
+        .iter()
+        .map(|row| tree_label_line(row, color))
+        .collect();
+    frame.render_widget(Paragraph::new(labels), label_area);
+
+    let statuses: Vec<Line> = view
+        .rows
+        .iter()
+        .map(|row| {
+            Line::from(Span::styled(
+                status_glyph(row.status, row.recovered).to_string(),
+                status_style(row.status, row.recovered, color),
+            ))
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(statuses).alignment(Alignment::Right),
+        status_area,
+    );
+
+    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+/// Assemble one run-tree row's **label** line (ADR-0068): the ancestor guides
+/// (`│  `/`   `), this node's connector (`├─`/`└─`/none for a root), the collapse chevron
+/// (`⊞`/`⊟`, only when the node has children — a leaf's icon sits where the chevron would),
+/// the kind icon, and the label. Styled whole by [`row_style`] (the cursor row bolds), so
+/// the tree columns share the list view's selected/dim vocabulary. The shell owns every
+/// glyph; the neutral [`TreeRow`] carried only the facts.
+fn tree_label_line(row: &TreeRow, color: bool) -> Line<'static> {
+    let mut s = String::new();
+    for &bar in &row.guides {
+        s.push_str(if bar {
+            TREE_GUIDE_BAR
+        } else {
+            TREE_GUIDE_BLANK
+        });
+    }
+    s.push_str(match row.connector {
+        Connector::Mid => TREE_CONNECTOR_MID,
+        Connector::Last => TREE_CONNECTOR_LAST,
+        Connector::None => "",
+    });
+    if let Some(collapsed) = row.chevron {
+        s.push_str(if collapsed {
+            TREE_CHEVRON_COLLAPSED
+        } else {
+            TREE_CHEVRON_EXPANDED
+        });
+        s.push(' ');
+    }
+    s.push_str(kind_glyph(row.kind));
+    s.push(' ');
+    s.push_str(&row.label);
+    Line::from(s).style(row_style(row.selected, color))
 }
 
 /// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
@@ -1341,6 +1465,33 @@ fn fails_style(fail_count: u64, color: bool) -> Style {
     }
 }
 
+/// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`]
+/// and [`fails_style`]. The bold/dim **baseline** carries the signal with color off — a
+/// failure (`✗`) or a recovered marker (`↻`) **bolds**, every quieter status **dims** — so
+/// the `NO_COLOR` render still reads. When `color`, the hue layers on additively: `Ok`
+/// green, `Failed`/`Killed` red, recovered yellow, and `Skipped`/`Running`/`Unknown` a
+/// dim gray. All `Color` decisions live here, never on the neutral [`TreeRow`]. **Pure** —
+/// unit-tested without a terminal.
+fn status_style(status: NodeStatus, recovered: bool, color: bool) -> Style {
+    let loud = recovered || matches!(status, NodeStatus::Failed | NodeStatus::Killed);
+    let base = if loud {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
+    };
+    if !color {
+        return base;
+    }
+    if recovered {
+        return base.fg(Color::Yellow);
+    }
+    match status {
+        NodeStatus::Ok => base.fg(Color::Green),
+        NodeStatus::Failed | NodeStatus::Killed => base.fg(Color::Red),
+        NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => base.fg(Color::DarkGray),
+    }
+}
+
 /// The floored-second bucket `now` falls in, measured from the session `anchor`: how
 /// many whole `cadence` intervals have elapsed since enter. A **pure** function of `now`
 /// (never of the last sample instant), so interleaved change-driven paints never shift a
@@ -1382,6 +1533,7 @@ fn translate_key(
     is_typing: bool,
     is_log: bool,
     is_info: bool,
+    is_tree: bool,
     key: KeyEvent,
 ) -> Control {
     if is_help {
@@ -1395,6 +1547,10 @@ fn translate_key(
         // The info view likewise owns its key surface while open (ADR-0030); it is a
         // list-only affordance, so `is_typing` cannot be set here either.
         translate_info_key(key)
+    } else if is_tree {
+        // The run-tree view owns its key surface while open (ADR-0068); like log/info it
+        // is a list-only affordance, so `is_typing` cannot be set here either.
+        translate_tree_key(key)
     } else if is_typing {
         translate_filter_key(key)
     } else {
@@ -1427,6 +1583,34 @@ fn translate_info_key(key: KeyEvent) -> Control {
         // Back to the list: both the toggle key and Esc.
         KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
         KeyCode::Esc => Control::Intent(UiIntent::InfoExit),
+        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        _ => Control::Continue,
+    }
+}
+
+/// Run-tree-view keys (ADR-0068): `Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
+/// reload, `k`/`↑` and `j`/`↓` move the cursor, `Enter`/`Space` toggle collapse, `h`/`←`
+/// collapse (else step to parent), `l`/`→` expand (else step to first child), `g`/`G`
+/// top/bottom, `E`/`A` expand-all/collapse-all, `?` help. Everything else is inert. The
+/// open key (`e`) lives in [`translate_list_key`]; inside the tree it is inert (`Esc` is
+/// the only way back). Emits pure [`UiIntent`]s the caller applies to the model.
+fn translate_tree_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-R reloads the config globally, live in every base view.
+        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
+        KeyCode::Char('q') => Control::Quit,
+        KeyCode::Esc => Control::Intent(UiIntent::TreeExit),
+        KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::TreeCursorUp),
+        KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::TreeCursorDown),
+        KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::TreeToggleCollapse),
+        KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::TreeCollapse),
+        KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::TreeExpand),
+        KeyCode::Char('g') => Control::Intent(UiIntent::TreeFirst),
+        KeyCode::Char('G') => Control::Intent(UiIntent::TreeLast),
+        // Expand-all / collapse-all (`E`/`A`, ADR-0068 divergence from the ADR's `L`/`H`).
+        KeyCode::Char('E') => Control::Intent(UiIntent::TreeExpandAll),
+        KeyCode::Char('A') => Control::Intent(UiIntent::TreeCollapseAll),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
         _ => Control::Continue,
     }
@@ -1501,6 +1685,8 @@ fn translate_list_key(key: KeyEvent) -> Control {
         KeyCode::Char('o') => Control::Intent(UiIntent::LogToggle),
         // i = open the selected service's info/detail view (ADR-0030).
         KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
+        // e = open the selected service's run-tree view ("events", ADR-0068).
+        KeyCode::Char('e') => Control::Intent(UiIntent::TreeOpen),
         KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
         KeyCode::Down | KeyCode::Char('j') => Control::Intent(UiIntent::SelectDown),
         // g/G jump to the first/last visible row.
@@ -1563,29 +1749,34 @@ mod tests {
     }
 
     /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info view.
+    /// log/info/tree view.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, key)
+        translate_key(false, false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, key)
+        translate_key(false, true, false, false, false, key)
     }
 
     /// Translate while the log view is open (ADR-0027).
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, key)
+        translate_key(false, false, true, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, key)
+        translate_key(false, false, false, true, false, key)
+    }
+
+    /// Translate while the run-tree view is open (ADR-0068).
+    fn treeview(key: KeyEvent) -> Control {
+        translate_key(false, false, false, false, true, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface.
     fn help(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, key)
+        translate_key(true, false, false, false, false, key)
     }
 
     #[test]
@@ -1888,6 +2079,70 @@ mod tests {
             list(code(KeyCode::Esc)),
             Control::Intent(UiIntent::FilterClear)
         );
+    }
+
+    #[test]
+    fn e_opens_the_tree_view_from_the_list_and_is_inert_inside_it() {
+        // ADR-0068: `e` ("events") opens the run-tree view from the list; inside the
+        // tree it is inert — `Esc` is the only way back (`e` is not a toggle-back like `o`).
+        assert_eq!(list(key('e')), Control::Intent(UiIntent::TreeOpen));
+        assert_eq!(treeview(key('e')), Control::Continue);
+        // `Esc` returns to the list.
+        assert_eq!(
+            treeview(code(KeyCode::Esc)),
+            Control::Intent(UiIntent::TreeExit)
+        );
+    }
+
+    #[test]
+    fn tree_keys_map_to_their_intents() {
+        // ADR-0068: every key in the tree table is bound. Movement, toggle, the
+        // directional collapse/expand, first/last, expand-all/collapse-all, help, and the
+        // global quit/reload that stay live in every base view.
+        assert_eq!(treeview(key('k')), Control::Intent(UiIntent::TreeCursorUp));
+        assert_eq!(
+            treeview(code(KeyCode::Up)),
+            Control::Intent(UiIntent::TreeCursorUp)
+        );
+        assert_eq!(
+            treeview(key('j')),
+            Control::Intent(UiIntent::TreeCursorDown)
+        );
+        assert_eq!(
+            treeview(code(KeyCode::Down)),
+            Control::Intent(UiIntent::TreeCursorDown)
+        );
+        assert_eq!(
+            treeview(code(KeyCode::Enter)),
+            Control::Intent(UiIntent::TreeToggleCollapse)
+        );
+        assert_eq!(
+            treeview(key(' ')),
+            Control::Intent(UiIntent::TreeToggleCollapse)
+        );
+        assert_eq!(treeview(key('h')), Control::Intent(UiIntent::TreeCollapse));
+        assert_eq!(
+            treeview(code(KeyCode::Left)),
+            Control::Intent(UiIntent::TreeCollapse)
+        );
+        assert_eq!(treeview(key('l')), Control::Intent(UiIntent::TreeExpand));
+        assert_eq!(
+            treeview(code(KeyCode::Right)),
+            Control::Intent(UiIntent::TreeExpand)
+        );
+        assert_eq!(treeview(key('g')), Control::Intent(UiIntent::TreeFirst));
+        assert_eq!(treeview(key('G')), Control::Intent(UiIntent::TreeLast));
+        assert_eq!(treeview(key('E')), Control::Intent(UiIntent::TreeExpandAll));
+        assert_eq!(
+            treeview(key('A')),
+            Control::Intent(UiIntent::TreeCollapseAll)
+        );
+        assert_eq!(treeview(key('?')), Control::Intent(UiIntent::HelpToggle));
+        assert_eq!(treeview(key('q')), Control::Quit);
+        assert_eq!(treeview(ctrl('c')), Control::Quit);
+        assert_eq!(treeview(ctrl('r')), Control::Reload);
+        // An unbound key is inert (never falls through to the list).
+        assert_eq!(treeview(key('z')), Control::Continue);
     }
 
     #[test]
@@ -4128,6 +4383,94 @@ mod tests {
             .draw(|frame| render_list(frame, &view, w, service_w, state, RunState::Running, color))
             .unwrap();
         terminal
+    }
+
+    #[test]
+    fn render_tree_paints_connectors_chevrons_and_the_failure_glyph() {
+        // A real run-tree renders the shared `⊟` chevron (the same
+        // const `list_view` uses), a `└─` connector under the root, the `wf` kind icon, and
+        // the failing command's `✗` status glyph — with the pinned title + footer legend.
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{
+            NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode,
+        };
+        use ratatui::backend::TestBackend;
+
+        let stamp = StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp,
+        };
+        // A `wf greet` root with one failing `false` command child.
+        m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
+        m.apply_trace("svc", open(2, Some(1), NodeKind::Cmd, "false"));
+        m.apply_trace(
+            "svc",
+            TraceEvent::Closed {
+                id: 2,
+                status: EngineNodeStatus::Failed,
+                elapsed_ms: 1,
+                out: Some(OutSize::Lines(0)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+        // Open the tree view (svc is boot-selected at row 0).
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.is_tree_view(), "`e` opened the run-tree view");
+
+        let view = treeview::tree_view(&m, 20).expect("a tree view in the tree mode");
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        terminal
+            .draw(|frame| render_tree(frame, &view, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let screen = whole_buf(buf, 60, 24);
+        assert!(
+            screen.contains('⊟'),
+            "an expanded chevron renders: {screen}"
+        );
+        assert!(
+            screen.contains("wf"),
+            "the workflow kind icon renders: {screen}"
+        );
+        assert!(
+            screen.contains("└─"),
+            "the last-child connector renders: {screen}"
+        );
+        assert!(
+            screen.contains('✗'),
+            "the failing node's status glyph renders: {screen}"
+        );
+        assert!(
+            screen.contains("afkd › svc"),
+            "the pinned title renders: {screen}"
+        );
+        assert!(
+            screen.contains("[esc] back"),
+            "the footer legend renders: {screen}"
+        );
     }
 
     /// Like [`render_list_buf`] but renders at a caller-chosen `now` (rather than

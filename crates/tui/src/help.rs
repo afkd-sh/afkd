@@ -63,6 +63,17 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
             "[q]      quit",
             "[?]      close help",
         ],
+        ViewMode::Tree { .. } => vec![
+            "[k/↑  j/↓]   move cursor",
+            "[enter/spc]  toggle collapse",
+            "[h/←]        collapse / to parent",
+            "[l/→]        expand / to child",
+            "[E/A]        expand all / collapse all",
+            "[g/G]        top / bottom",
+            "[esc]        back to list",
+            "[q]          quit",
+            "[?]          close help",
+        ],
     }
 }
 
@@ -180,6 +191,54 @@ mod tests {
         }
         // The one semantic capital — `G` (top/bottom) — stays.
         assert!(list.contains("g/G"), "list legend keeps g/G: {list}");
+    }
+
+    #[test]
+    fn help_lines_tree_mode_names_the_tree_keys() {
+        // ADR-0068: the run-tree help legend advertises the tree's own keys — cursor
+        // movement, the collapse toggle, the directional collapse/expand, expand/collapse
+        // all, top/bottom, and back — and omits the list-only affordances.
+        let tree = help_lines(
+            &ViewMode::Tree {
+                service: "svc".into(),
+            },
+            false,
+        )
+        .join("\n");
+        for needle in [
+            "move cursor",
+            "toggle collapse",
+            "collapse / to parent",
+            "expand / to child",
+            "expand all / collapse all",
+            "top / bottom",
+            "back to list",
+            "quit",
+            "?",
+        ] {
+            assert!(
+                tree.contains(needle),
+                "tree legend names {needle:?}: {tree}"
+            );
+        }
+        // The list-only sigil legend and control keys never appear in the tree legend.
+        assert!(
+            !tree.contains("orphan"),
+            "tree legend omits the orphan sigil: {tree}"
+        );
+        assert!(
+            !tree.contains("restart"),
+            "tree legend omits list-only keys: {tree}"
+        );
+        // Every row is a bracketed key cell (the tree legend has no bare sigil rows).
+        for line in help_lines(
+            &ViewMode::Tree {
+                service: "svc".into(),
+            },
+            false,
+        ) {
+            assert!(line.contains('['), "key row is bracketed: {line:?}");
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub mod ring;
 pub mod shell;
 pub mod sparkline;
 pub mod tracetree;
+pub mod treeview;
 
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -57,6 +58,7 @@ pub use model::{
 pub use shell::{Control, Shell};
 pub use sparkline::{sparkline, SparkStyle, DEFAULT_SPARK_STYLE};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
+pub use treeview::{tree_view, Connector, TreeRow, TreeView};
 
 /// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the
 /// app attaches to the [`Supervisor`](afkd_engine::supervisor::Supervisor) (via

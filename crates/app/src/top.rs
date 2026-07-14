@@ -592,6 +592,7 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
                 model.is_filter_typing(),
                 model.is_log_view(),
                 model.is_info_view(),
+                model.is_tree_view(),
             )
             .map_err(|_| ());
         // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
@@ -688,6 +689,7 @@ where
                 model.is_filter_typing(),
                 model.is_log_view(),
                 model.is_info_view(),
+                model.is_tree_view(),
             )
             .map_err(|_| ());
         let d = dispatch_top_control(polled, model, writer, now);

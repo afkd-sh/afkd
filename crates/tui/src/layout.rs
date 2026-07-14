@@ -63,6 +63,27 @@ pub(crate) const TREE_CONNECTOR_MID: &str = "├─ ";
 /// ADR-0066) — three display cells, part of the measured Service cell.
 pub(crate) const TREE_CONNECTOR_LAST: &str = "└─ ";
 
+/// The chevron marking a **collapsed** tree row (`⊞`, ADR-0066): its subtree hidden.
+/// Shared by the list view's group headers and the run-tree view (ADR-0068) so the two
+/// trees can never drift. A squared plus/minus (not a triangle) — see the `list_view`
+/// note at the use site: the collapsed `▸` would collide with the `▶` running-state glyph.
+/// EAW=Neutral/width 1 under the pinned `unicode-width` 0.2.0.
+pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
+
+/// The chevron marking an **expanded** tree row (`⊟`, ADR-0066): its subtree shown. The
+/// sibling of [`TREE_CHEVRON_COLLAPSED`], shared by both trees.
+pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
+
+/// A nested-guide **bar** prefixing a run-tree row whose ancestor still has a sibling
+/// below it (`│  `, ADR-0068) — three display cells, matching a connector's width so the
+/// columns line up.
+pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
+
+/// A nested-guide **blank** prefixing a run-tree row whose ancestor was the last of its
+/// siblings (three spaces, ADR-0068) — three display cells, the sibling of
+/// [`TREE_GUIDE_BAR`].
+pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
+
 impl Column {
     /// The header label for this column. The shell aligns the body cells under these.
     ///
@@ -274,7 +295,11 @@ pub fn list_view(
                 // Both are EAW=Neutral/width 1 (same cell budget as the triangles under the
                 // pinned `unicode-width` 0.2.0), so no layout change — the test below pins
                 // that width so a future "nicer" wide glyph can't silently break the column.
-                let chevron = if collapsed { "⊞" } else { "⊟" };
+                let chevron = if collapsed {
+                    TREE_CHEVRON_COLLAPSED
+                } else {
+                    TREE_CHEVRON_EXPANDED
+                };
                 let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
@@ -988,7 +1013,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
-        assert!(v.rows[0].service.starts_with("⊞"));
+        assert!(v.rows[0].service.starts_with(TREE_CHEVRON_COLLAPSED));
         // Both collapse glyphs must measure width 1 — the cell budget the column math
         // assumes. Pinned here so a future "nicer" wide glyph can't silently break it.
         use unicode_width::UnicodeWidthChar;
@@ -1021,7 +1046,10 @@ mod tests {
         }
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 2, "web.conf header + s1 only");
-        assert!(v.rows[0].service.starts_with("⊟"), "force-expanded chevron");
+        assert!(
+            v.rows[0].service.starts_with(TREE_CHEVRON_EXPANDED),
+            "force-expanded chevron"
+        );
         assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
         assert!(matches!(
             v.rows[0].kind,

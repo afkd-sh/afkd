@@ -14,6 +14,7 @@ use crate::logring::{LogEntry, LogRing};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
 use crate::tracetree::TraceTree;
+use crate::treeview::{self, TreeRow};
 
 /// The **minimum** sparkline window — what a very narrow terminal keeps (ADR-0036). The
 /// per-card ring is now sized to the Activity column (deep enough that a full ring fills
@@ -499,6 +500,36 @@ pub enum UiIntent {
     /// [`GroupCollapse`](UiIntent::GroupCollapse). On a service row it moves the selection
     /// onto the (already-expanded) parent header rather than acting as a silent no-op.
     GroupExpand,
+    /// Open the run-tree view for the **selected** service (`e`, ADR-0068): enter
+    /// `Tree{name}` from the list. A no-op when no service is selected (mirrors
+    /// [`LogToggle`](UiIntent::LogToggle)).
+    TreeOpen,
+    /// Leave the run-tree view back to the list (`Esc` in the tree view); a no-op
+    /// elsewhere (ADR-0068).
+    TreeExit,
+    /// Move the run-tree cursor one visible row up (`k`/`↑`); a no-op outside the tree.
+    TreeCursorUp,
+    /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
+    TreeCursorDown,
+    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a no-op on
+    /// a leaf (only nodes with children collapse). A no-op outside the tree.
+    TreeToggleCollapse,
+    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, else
+    /// step the cursor to its parent. A no-op outside the tree.
+    TreeCollapse,
+    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, else step
+    /// the cursor to its first child. A no-op outside the tree.
+    TreeExpand,
+    /// Jump the run-tree cursor to the first visible row (`g`); a no-op outside the tree.
+    TreeFirst,
+    /// Jump the run-tree cursor to the last visible row (`G`); a no-op outside the tree.
+    TreeLast,
+    /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set. A no-op outside
+    /// the tree.
+    TreeExpandAll,
+    /// Collapse every run-tree parent (`A`, ADR-0068): collapse every node with children.
+    /// A no-op outside the tree.
+    TreeCollapseAll,
 }
 
 /// One row of the collapsible tree view (ADR-0066): either a **group header** or a
@@ -649,6 +680,12 @@ pub enum ViewMode {
         /// The service whose detail is shown.
         service: String,
     },
+    /// A single service's collapsible **run tree** (ADR-0068): the folded
+    /// [`TraceTree`](crate::tracetree::TraceTree) as a navigable, collapsible row list.
+    Tree {
+        /// The service whose run tree is shown.
+        service: String,
+    },
 }
 
 impl ViewMode {
@@ -656,7 +693,7 @@ impl ViewMode {
     pub fn log_service(&self) -> Option<&str> {
         match self {
             ViewMode::Log { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Info { .. } => None,
+            ViewMode::List | ViewMode::Info { .. } | ViewMode::Tree { .. } => None,
         }
     }
 
@@ -669,13 +706,26 @@ impl ViewMode {
     pub fn info_service(&self) -> Option<&str> {
         match self {
             ViewMode::Info { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Log { .. } => None,
+            ViewMode::List | ViewMode::Log { .. } | ViewMode::Tree { .. } => None,
         }
     }
 
     /// Whether the info view is active (ADR-0030).
     pub fn is_info(&self) -> bool {
         matches!(self, ViewMode::Info { .. })
+    }
+
+    /// The service whose run tree is shown, if in the tree view (ADR-0068).
+    pub fn tree_service(&self) -> Option<&str> {
+        match self {
+            ViewMode::Tree { service } => Some(service.as_str()),
+            ViewMode::List | ViewMode::Log { .. } | ViewMode::Info { .. } => None,
+        }
+    }
+
+    /// Whether the run-tree view is active (ADR-0068).
+    pub fn is_tree(&self) -> bool {
+        matches!(self, ViewMode::Tree { .. })
     }
 }
 
@@ -861,6 +911,26 @@ pub struct UiState {
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
     collapsed: BTreeSet<String>,
+    /// The set of **collapsed** node ids in the run-tree view (ADR-0068): the
+    /// node-id-keyed twin of [`collapsed`](Self::collapsed) (which keys the list view's
+    /// groups by name). A node **absent** from the set is expanded, so a fresh state (an
+    /// empty set) is fully expanded. Per-session and client-side; cleared each time the
+    /// tree view is (re)entered ([`enter_tree_view`](DashboardModel::enter_tree_view)), so
+    /// it never bleeds one service's node ids onto another's tree (ids are per-service).
+    tree_collapsed: BTreeSet<u64>,
+    /// The run-tree cursor (ADR-0068): the **node id** the selection sits on, so it stays
+    /// on the same node when rows are inserted above it (never a row index). `None` when
+    /// the tree is empty or no node is selected.
+    tree_cursor: Option<u64>,
+    /// The run-tree view's top visible row (0-based), the tree twin of the log view's
+    /// scroll — re-clamped by [`window`](crate::treeview::window) so the cursor stays on
+    /// screen. Reset to `0` on (re)enter.
+    tree_scroll_top: usize,
+    /// The most recent run-tree viewport height (visible rows), stamped by the shell each
+    /// frame via [`set_tree_viewport`](DashboardModel::set_tree_viewport) so the cursor
+    /// re-clamp math has the height without the shell owning scroll state (mirrors
+    /// [`log_viewport`](Self::log_viewport)). `0`/unknown is treated as one row.
+    tree_viewport: usize,
 }
 
 impl UiState {
@@ -1426,6 +1496,38 @@ impl DashboardModel {
         self.cards.iter().find(|c| c.name == service)
     }
 
+    /// Whether the dashboard is currently showing a service's run-tree view (ADR-0068).
+    /// The shell reads this to choose the tree renderable + key table.
+    pub fn is_tree_view(&self) -> bool {
+        self.ui.view.is_tree()
+    }
+
+    /// The card whose run tree is currently shown, if in the tree view (ADR-0068).
+    pub fn tree_card(&self) -> Option<&CardModel> {
+        let service = self.ui.view.tree_service()?;
+        self.cards.iter().find(|c| c.name == service)
+    }
+
+    /// Empty outside the tree view / for an unknown service.
+    pub fn tree_rows(&self) -> Vec<TreeRow> {
+        self.tree_card().map_or_else(Vec::new, |card| {
+            treeview::flatten(&card.trace, &self.ui.tree_collapsed, self.ui.tree_cursor)
+        })
+    }
+
+    /// The run-tree view's top visible row (ADR-0068), read by
+    /// [`treeview::tree_view`](crate::treeview::tree_view) as the clamp-on-read anchor.
+    pub fn tree_scroll_top(&self) -> usize {
+        self.ui.tree_scroll_top
+    }
+
+    /// Stamp the run-tree view's viewport height (visible rows), called by the shell each
+    /// frame so the cursor re-clamp math has the real height (ADR-0068) — the tree twin of
+    /// [`set_log_viewport`](Self::set_log_viewport).
+    pub fn set_tree_viewport(&mut self, height: usize) {
+        self.ui.tree_viewport = height;
+    }
+
     /// How many **physical rows** the log view's service currently renders to (its
     /// expanded [`LogRing`](crate::logring::LogRing): day markers + wrapped lines at the
     /// stamped width), or `0` outside the log view / for an unknown service. The count
@@ -1521,6 +1623,53 @@ impl DashboardModel {
             UiIntent::ToggleCollapse => self.toggle_selected_collapse(),
             UiIntent::GroupCollapse => self.collapse_selected_group(),
             UiIntent::GroupExpand => self.expand_selected_group(),
+            UiIntent::TreeOpen => self.enter_tree_view(),
+            UiIntent::TreeExit => self.exit_tree_view(),
+            UiIntent::TreeCursorUp => {
+                if self.ui.view.is_tree() {
+                    self.move_tree_cursor(|cur, _| cur.saturating_sub(1));
+                }
+            }
+            UiIntent::TreeCursorDown => {
+                if self.ui.view.is_tree() {
+                    self.move_tree_cursor(|cur, n| (cur + 1).min(n - 1));
+                }
+            }
+            UiIntent::TreeFirst => {
+                if self.ui.view.is_tree() {
+                    self.move_tree_cursor(|_, _| 0);
+                }
+            }
+            UiIntent::TreeLast => {
+                if self.ui.view.is_tree() {
+                    self.move_tree_cursor(|_, n| n - 1);
+                }
+            }
+            UiIntent::TreeToggleCollapse => {
+                if self.ui.view.is_tree() {
+                    self.tree_toggle_collapse();
+                }
+            }
+            UiIntent::TreeCollapse => {
+                if self.ui.view.is_tree() {
+                    self.tree_collapse();
+                }
+            }
+            UiIntent::TreeExpand => {
+                if self.ui.view.is_tree() {
+                    self.tree_expand();
+                }
+            }
+            UiIntent::TreeExpandAll => {
+                if self.ui.view.is_tree() {
+                    self.tree_expand_all();
+                }
+            }
+            UiIntent::TreeCollapseAll => {
+                if self.ui.view.is_tree() {
+                    self.tree_collapse_all();
+                }
+            }
         }
     }
 
@@ -1611,6 +1760,174 @@ impl DashboardModel {
             self.ui.select_to(row);
             self.ui.set_collapsed(name, false);
         }
+    }
+
+    /// Open the run-tree view for the **selected** service (`e`, ADR-0068): enter
+    /// `Tree{selected}`, reset the collapse set + scroll, and land the cursor on the first
+    /// root. A no-op when nothing is selected (mirrors [`toggle_log_view`](Self::toggle_log_view)).
+    /// The collapse set is cleared on every (re)enter so one service's node ids never bleed
+    /// onto another's tree (ids are per-service).
+    fn enter_tree_view(&mut self) {
+        if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
+            self.ui.view = ViewMode::Tree { service: name };
+            self.ui.tree_collapsed.clear();
+            self.ui.tree_scroll_top = 0;
+            self.ui.tree_cursor = self
+                .tree_card()
+                .and_then(|card| card.trace.roots().first().copied());
+        }
+    }
+
+    /// Return to the list view (`Esc` in the tree view, ADR-0068); a no-op when already in
+    /// the list.
+    fn exit_tree_view(&mut self) {
+        self.ui.view = ViewMode::List;
+    }
+
+    /// Move the run-tree cursor to a new visible row (ADR-0068): `pick(cur, total)` chooses
+    /// the destination index (clamped in range), the cursor is stored as that row's **node
+    /// id** (so a later insert-above keeps it), and the scroll re-clamps so it stays on
+    /// screen. A no-op on an empty tree.
+    fn move_tree_cursor(&mut self, pick: impl Fn(usize, usize) -> usize) {
+        let rows = self.tree_rows();
+        if rows.is_empty() {
+            self.ui.tree_cursor = None;
+            return;
+        }
+        let cur = rows
+            .iter()
+            .position(|r| Some(r.id) == self.ui.tree_cursor)
+            .unwrap_or(0);
+        let idx = pick(cur, rows.len()).min(rows.len() - 1);
+        self.ui.tree_cursor = Some(rows[idx].id);
+        self.reclamp_tree_scroll(rows.len(), idx);
+    }
+
+    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068), only when
+    /// it has children; then re-settle the cursor + scroll (the row count changed).
+    fn tree_toggle_collapse(&mut self) {
+        let Some(id) = self.ui.tree_cursor else {
+            return;
+        };
+        let has_children = self
+            .tree_card()
+            .and_then(|card| card.trace.get(id))
+            .is_some_and(|node| !node.children.is_empty());
+        if !has_children {
+            return;
+        }
+        if !self.ui.tree_collapsed.remove(&id) {
+            self.ui.tree_collapsed.insert(id);
+        }
+        self.resettle_tree_cursor();
+    }
+
+    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, else
+    /// step the cursor onto its parent (selection-follows-collapse, the shape of
+    /// [`collapse_selected_group`](Self::collapse_selected_group)). Re-settles after.
+    fn tree_collapse(&mut self) {
+        let Some(id) = self.ui.tree_cursor else {
+            return;
+        };
+        let Some((has_children, parent)) = self
+            .tree_card()
+            .and_then(|card| card.trace.get(id))
+            .map(|node| (!node.children.is_empty(), node.parent))
+        else {
+            return;
+        };
+        if has_children && !self.ui.tree_collapsed.contains(&id) {
+            self.ui.tree_collapsed.insert(id);
+        } else if let Some(parent) = parent {
+            self.ui.tree_cursor = Some(parent);
+        }
+        self.resettle_tree_cursor();
+    }
+
+    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, else step
+    /// the cursor onto its first child — the mirror of [`tree_collapse`](Self::tree_collapse).
+    /// Re-settles after.
+    fn tree_expand(&mut self) {
+        let Some(id) = self.ui.tree_cursor else {
+            return;
+        };
+        let Some((first_child, is_collapsed)) = self
+            .tree_card()
+            .and_then(|card| card.trace.get(id))
+            .map(|node| {
+                (
+                    node.children.first().copied(),
+                    self.ui.tree_collapsed.contains(&id),
+                )
+            })
+        else {
+            return;
+        };
+        if is_collapsed {
+            self.ui.tree_collapsed.remove(&id);
+        } else if let Some(child) = first_child {
+            self.ui.tree_cursor = Some(child);
+        }
+        self.resettle_tree_cursor();
+    }
+
+    /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set, then re-settle.
+    fn tree_expand_all(&mut self) {
+        self.ui.tree_collapsed.clear();
+        self.resettle_tree_cursor();
+    }
+
+    /// Collapse every run-tree parent (`A`, ADR-0068): insert every node id that has
+    /// children (walked from the roots), then re-settle the cursor onto the nearest visible
+    /// row (a deep cursor is now hidden under a collapsed ancestor).
+    fn tree_collapse_all(&mut self) {
+        let Some(card) = self.tree_card() else {
+            return;
+        };
+        let mut stack: Vec<u64> = card.trace.roots().to_vec();
+        let mut with_children = Vec::new();
+        while let Some(id) = stack.pop() {
+            if let Some(node) = card.trace.get(id) {
+                if !node.children.is_empty() {
+                    with_children.push(id);
+                    stack.extend(node.children.iter().copied());
+                }
+            }
+        }
+        self.ui.tree_collapsed.extend(with_children);
+        self.resettle_tree_cursor();
+    }
+
+    /// Re-settle the run-tree cursor + scroll after a collapse mutation (ADR-0068): if the
+    /// cursor node is no longer visible (hidden under a newly-collapsed ancestor, or the
+    /// tree emptied) it falls back to the first visible row, and the scroll re-clamps so the
+    /// cursor stays on screen — so the cursor is never left dangling on a hidden node.
+    fn resettle_tree_cursor(&mut self) {
+        let rows = self.tree_rows();
+        if rows.is_empty() {
+            self.ui.tree_cursor = None;
+            self.ui.tree_scroll_top = 0;
+            return;
+        }
+        // The cursor's row, or the first visible row when it fell out of view.
+        let idx = rows
+            .iter()
+            .position(|r| Some(r.id) == self.ui.tree_cursor)
+            .unwrap_or(0);
+        self.ui.tree_cursor = Some(rows[idx].id);
+        self.reclamp_tree_scroll(rows.len(), idx);
+    }
+
+    /// Re-clamp the run-tree scroll top so `cursor_row` stays inside the viewport
+    /// (ADR-0068), via the pure [`window`](crate::treeview::window) — the tree twin of the
+    /// log view's clamp-on-move.
+    fn reclamp_tree_scroll(&mut self, total: usize, cursor_row: usize) {
+        self.ui.tree_scroll_top = treeview::window(
+            total,
+            cursor_row,
+            self.ui.tree_viewport.max(1),
+            self.ui.tree_scroll_top,
+        );
     }
 
     /// Find a card by service name (mutable).
@@ -2048,6 +2365,220 @@ mod tests {
 
     fn card<'a>(m: &'a DashboardModel, name: &str) -> &'a CardModel {
         m.cards.iter().find(|c| c.name == name).unwrap()
+    }
+
+    // ---- ADR-0068 run-tree view -------------------------------------------------
+
+    /// A fixed civil stamp for the run-tree fold tests.
+    fn tstamp() -> afkd_engine::logclock::StampTime {
+        afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        }
+    }
+
+    /// Fold an `Opened` for `service`'s run tree (a `Cmd` node `id` under `parent`).
+    fn topen(m: &mut DashboardModel, service: &str, id: u64, parent: Option<u64>, label: &str) {
+        m.apply_trace(
+            service,
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id,
+                    parent,
+                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+    }
+
+    #[test]
+    fn e_enters_and_esc_exits_the_tree_view() {
+        // `TreeOpen` enters `Tree{svc}` with the cursor on the first root; `TreeExit`
+        // returns to the list.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.is_tree_view());
+        assert!(matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"));
+        assert_eq!(m.ui.tree_cursor, Some(1), "cursor lands on the first root");
+        m.apply_intent(UiIntent::TreeExit);
+        assert!(!m.is_tree_view());
+        assert!(matches!(m.ui.view(), ViewMode::List));
+    }
+
+    #[test]
+    fn tree_open_is_a_noop_without_a_selected_service() {
+        // Mirrors `toggle_log_view`: no service to open a tree for → no view change.
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(!m.is_tree_view());
+    }
+
+    #[test]
+    fn a_collapsed_subtree_is_one_row_and_the_clamp_matches_the_render() {
+        // Collapsing a subtree folds it to one row, and the count the scroll clamp
+        // reads (`tree_rows().len()`) equals the count the renderer produces (one walk).
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "child");
+        topen(&mut m, "svc", 3, Some(2), "grandchild");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(m.tree_rows().len(), 3, "fully expanded: three rows");
+        // The cursor sits on the root; collapse it.
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        assert_eq!(m.tree_rows().len(), 1, "the whole subtree folds to one row");
+        // The clamp source and the render source are the one flatten — counts are equal.
+        let render = crate::treeview::flatten(
+            &card(&m, "svc").trace,
+            &m.ui.tree_collapsed,
+            m.ui.tree_cursor,
+        );
+        assert_eq!(
+            m.tree_rows().len(),
+            render.len(),
+            "the clamp count equals the render count"
+        );
+    }
+
+    #[test]
+    fn collapse_survives_new_children_arriving() {
+        // A node opening under a collapsed parent does not force it open.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "child");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeToggleCollapse); // collapse the root
+        assert_eq!(m.tree_rows().len(), 1);
+        // A fresh child folds in under the collapsed root while the view is open.
+        topen(&mut m, "svc", 3, Some(1), "late-child");
+        assert!(m.ui.tree_collapsed.contains(&1), "the node stays collapsed");
+        assert_eq!(m.tree_rows().len(), 1, "the new child stays hidden");
+    }
+
+    #[test]
+    fn cursor_stays_on_the_same_node_when_rows_insert_above() {
+        // The cursor tracks the node id, not the row index — a burst of children under
+        // an earlier root inserts rows above the cursor, and it stays put on its node.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "fire-one");
+        topen(&mut m, "svc", 2, None, "fire-two");
+        m.apply_intent(UiIntent::TreeOpen); // cursor on root 1
+        m.apply_intent(UiIntent::TreeCursorDown); // → root 2 (row 1)
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        // Children open under the first root — rows insert above the cursor.
+        topen(&mut m, "svc", 3, Some(1), "a");
+        topen(&mut m, "svc", 4, Some(1), "b");
+        assert_eq!(m.ui.tree_cursor, Some(2), "the cursor is the same node id");
+        let rows = m.tree_rows();
+        let idx = rows.iter().position(|r| r.selected).unwrap();
+        assert_eq!(rows[idx].id, 2);
+        assert!(
+            idx > 1,
+            "the cursor's row moved down as rows inserted above it"
+        );
+    }
+
+    #[test]
+    fn h_and_l_collapse_expand_and_step_through_the_tree() {
+        // `l` on an expanded parent steps to its first child; `h`
+        // on a leaf steps to its parent; `h`/`l` on a parent collapse/expand it in place.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "child");
+        m.apply_intent(UiIntent::TreeOpen); // cursor root 1, expanded
+        m.apply_intent(UiIntent::TreeExpand);
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(2),
+            "l on an expanded parent → first child"
+        );
+        m.apply_intent(UiIntent::TreeCollapse);
+        assert_eq!(m.ui.tree_cursor, Some(1), "h on a leaf → parent");
+        m.apply_intent(UiIntent::TreeCollapse);
+        assert!(
+            m.ui.tree_collapsed.contains(&1),
+            "h on the expanded parent collapses it"
+        );
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(1),
+            "the cursor stays on the collapsed node"
+        );
+        m.apply_intent(UiIntent::TreeExpand);
+        assert!(
+            !m.ui.tree_collapsed.contains(&1),
+            "l on the collapsed parent expands it"
+        );
+    }
+
+    #[test]
+    fn expand_all_and_collapse_all_fold_the_whole_tree() {
+        // Collapse-all folds every parent (only the root row survives),
+        // expand-all clears the set, and a hidden cursor re-settles onto the first row.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "child");
+        topen(&mut m, "svc", 3, Some(2), "grandchild");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCollapseAll);
+        assert!(m.ui.tree_collapsed.contains(&1) && m.ui.tree_collapsed.contains(&2));
+        assert_eq!(m.tree_rows().len(), 1, "collapse-all shows only the root");
+        m.apply_intent(UiIntent::TreeExpandAll);
+        assert!(m.ui.tree_collapsed.is_empty());
+        assert_eq!(m.tree_rows().len(), 3, "expand-all restores every row");
+        // A deep cursor hidden by a collapse-all falls back to the first visible row.
+        m.ui.tree_cursor = Some(3);
+        m.apply_intent(UiIntent::TreeCollapseAll);
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(1),
+            "a hidden cursor re-settles onto the first visible row"
+        );
+    }
+
+    #[test]
+    fn tree_cursor_moves_clamp_at_the_ends() {
+        // The cursor steps between rows and clamps at both ends;
+        // `g`/`G` jump to the first/last.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "a");
+        topen(&mut m, "svc", 3, Some(1), "b");
+        m.apply_intent(UiIntent::TreeOpen); // rows: 1, 2, 3; cursor on 1
+        m.apply_intent(UiIntent::TreeCursorUp);
+        assert_eq!(m.ui.tree_cursor, Some(1), "up clamps at the top");
+        m.apply_intent(UiIntent::TreeLast);
+        assert_eq!(m.ui.tree_cursor, Some(3), "G jumps to the last row");
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.ui.tree_cursor, Some(3), "down clamps at the bottom");
+        m.apply_intent(UiIntent::TreeFirst);
+        assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
+    }
+
+    #[test]
+    fn entering_the_tree_view_clears_a_prior_collapse_set() {
+        // The collapse set is node-id-keyed and per-service; re-entering the tree clears it
+        // so one service's ids never bleed onto another's tree.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        topen(&mut m, "svc", 2, Some(1), "child");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        assert!(m.ui.tree_collapsed.contains(&1));
+        m.apply_intent(UiIntent::TreeExit);
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(
+            m.ui.tree_collapsed.is_empty(),
+            "re-entering resets the collapse set"
+        );
     }
 
     #[test]
