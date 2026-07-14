@@ -134,7 +134,7 @@ pub fn run_headless(
     };
 
     // The interrupt inbox is the supervisor's `SignalSource` (the SAME device the TUI
-    // uses): a real SIGINT/SIGTERM forwards into it, and `restart_requested` raises it
+    // uses): a real SIGINT/SIGTERM forwards into it, and `quit_requested` raises it
     // too — one shutdown mechanism, not several. Forward interrupts on a detached
     // thread (the process outlives it only on exit).
     let inbox = Arc::new(InterruptInbox::new());
@@ -931,7 +931,7 @@ impl Reporter for HeadlessReporter {
         }
     }
 
-    fn restart_requested(&self, _service: &str) {
+    fn quit_requested(&self, _service: &str) {
         // Raise the inbox so the supervisor drains; the run loop maps the graceful drain
         // to `Outcome::Success` (exit 0) and the process manager relaunches us (ADR-0049,
         // headless).

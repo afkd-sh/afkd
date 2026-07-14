@@ -1116,10 +1116,10 @@ impl Reporter for RecordingReporter {
     fn service_crashed(&self, service: &str, reason: &str) {
         lock(&self.events).push(format!("crashed:{service}:{reason}"));
     }
-    fn restart_requested(&self, service: &str) {
+    fn quit_requested(&self, service: &str) {
         // Fires only on the `afkd_quit` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
-        lock(&self.events).push(format!("restart_requested:{service}"));
+        lock(&self.events).push(format!("quit_requested:{service}"));
     }
     fn service_busy(&self, _service: &str, _elapsed: Duration) {
         // Inert here: a non-empty `init`/`cleanup` body emits this on every lifecycle

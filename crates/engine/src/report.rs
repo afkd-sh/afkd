@@ -96,7 +96,7 @@ pub trait Reporter: Send + Sync {
     /// bound-name idiom; the intent is process-wide, not per-service. Defaulted to
     /// a no-op so every existing `Reporter` (and test-double) keeps compiling
     /// untouched — only the observing `ChannelReporter` overrides it.
-    fn restart_requested(&self, service: &str) {
+    fn quit_requested(&self, service: &str) {
         let _ = service;
     }
 
@@ -160,7 +160,7 @@ impl Reporter for NoopReporter {
     }
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
-    fn restart_requested(&self, _service: &str) {}
+    fn quit_requested(&self, _service: &str) {}
     fn service_busy_started(&self, _service: &str) {}
     fn service_busy(&self, _service: &str, _elapsed: Duration) {}
 }
@@ -262,9 +262,9 @@ impl ReportHandle {
         self.reporter.service_crashed(&self.service, reason);
     }
 
-    /// Forward [`Reporter::restart_requested`] for the bound service.
-    pub fn restart_requested(&self) {
-        self.reporter.restart_requested(&self.service);
+    /// Forward [`Reporter::quit_requested`] for the bound service.
+    pub fn quit_requested(&self) {
+        self.reporter.quit_requested(&self.service);
     }
 
     /// Forward [`Reporter::service_busy_started`] for the bound service.

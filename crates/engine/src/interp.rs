@@ -874,7 +874,7 @@ impl<'a> Interpreter<'a> {
                 // drive loop folds the observer event onto the same interrupt/StopToken
                 // path `q` uses. The daemon drains and exits 0; the process manager
                 // (`Restart=always`) relaunches it into the freshly-installed binary.
-                ctx.report.restart_requested();
+                ctx.report.quit_requested();
                 Flow::proceed()
             }
             Step::AfkdLifecycle {
@@ -2422,11 +2422,11 @@ mod tests {
             &c,
         );
         assert_eq!(signal, Signal::Proceed);
-        // Exactly one restart_requested breadcrumb, and the step did not stop the
+        // Exactly one quit_requested breadcrumb, and the step did not stop the
         // sequence — the following command still ran.
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["restart_requested:svc".to_string()],
+            vec!["quit_requested:svc".to_string()],
         );
         assert_eq!(p.commands.seen(), vec!["after"]);
     }

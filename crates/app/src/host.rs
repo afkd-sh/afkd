@@ -760,12 +760,12 @@ impl Reporter for BroadcastReporter {
         );
     }
 
-    fn restart_requested(&self, service: &str) {
-        self.inner.restart_requested(service);
+    fn quit_requested(&self, service: &str) {
+        self.inner.quit_requested(service);
         self.emit(
             service,
             None,
-            Event::RestartRequested {
+            Event::QuitRequested {
                 service: service.to_string(),
             },
         );

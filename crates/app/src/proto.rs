@@ -227,9 +227,9 @@ pub enum Event {
         /// The crash message.
         reason: String,
     },
-    /// [`Reporter::restart_requested`](afkd_engine::report::Reporter::restart_requested).
-    RestartRequested {
-        /// The service whose body raised the daemon-wide restart intent.
+    /// [`Reporter::quit_requested`](afkd_engine::report::Reporter::quit_requested).
+    QuitRequested {
+        /// The service whose body raised the daemon-wide quit intent.
         service: String,
     },
     /// [`Reporter::service_busy_started`](afkd_engine::report::Reporter::service_busy_started):
@@ -555,7 +555,7 @@ mod tests {
                 service: "a".into(),
                 reason: "init faulted".into(),
             },
-            Event::RestartRequested {
+            Event::QuitRequested {
                 service: "a".into(),
             },
             Event::ServiceBusyStarted {
@@ -571,6 +571,20 @@ mod tests {
         for ev in events {
             round_trip_event(ev);
         }
+    }
+
+    #[test]
+    fn quit_requested_wire_tag_is_quit_requested() {
+        // The whole no-PROTO_VERSION-bump justification rests on the snake_case
+        // derive spelling this tag `quit_requested` (not `restart_requested`), so
+        // lock it — a future accidental `#[serde(rename)]` would trip this.
+        let line = to_line(&Frame::Event(Event::QuitRequested {
+            service: "x".into(),
+        }));
+        assert!(
+            line.contains(r#""event":"quit_requested""#),
+            "quit intent must serialize as `quit_requested`, got: {line}"
+        );
     }
 
     #[test]
