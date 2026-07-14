@@ -2551,9 +2551,19 @@ mod tests {
                 "the {label} header shows at 120: {wide_buf:?}",
             );
         }
+        // Search the group row, not the whole buffer: the header status line carries the
+        // version (`afkd 0.1.157`), which can alias a bare count needle like `157`.
+        let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
+            let buf = t.backend().buffer();
+            (0..h)
+                .find(|&y| row_text(buf, y, w).contains("web.conf"))
+                .map(|y| row_text(buf, y, w))
+                .expect("the group header row renders")
+        };
         assert!(
-            wide_buf.contains("157"),
-            "the summed runs count shows at 120: {wide_buf:?}",
+            group_row(&wide, 120).contains("157"),
+            "the summed runs count shows at 120: {:?}",
+            group_row(&wide, 120),
         );
 
         let narrow = render_list_buf(&m, 80, h, false);
@@ -2565,8 +2575,9 @@ mod tests {
             );
         }
         assert!(
-            !narrow_buf.contains("157"),
-            "the summed count vanishes with its column at 80: {narrow_buf:?}",
+            !group_row(&narrow, 80).contains("157"),
+            "the summed count vanishes with its column at 80: {:?}",
+            group_row(&narrow, 80),
         );
         // The group row still aligns: the icon, name, and a member connector all render.
         assert!(

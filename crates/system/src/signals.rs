@@ -140,11 +140,29 @@ mod tests {
     use nix::sys::signal::{raise, Signal};
     use std::time::{Duration, Instant};
 
+    /// Serialises the signal tests **against each other**. Signal delivery is
+    /// process-global: `raise()` and the installed `signal-hook` handler are not scoped to
+    /// the test that installed a listener, so a sibling test's raised signal fans out to
+    /// *every* live listener in the process. Run in parallel, a sibling's SIGINT could
+    /// satisfy `observer_names_each_signal`'s `next_interrupt` wait before its own signal
+    /// was observed, letting it race ahead and assert a name not yet recorded. There is no
+    /// per-test isolation for a process-global signal (no `$HOME`/port equivalent), so the
+    /// cause fix is to hold this guard for the body of each test that raises a signal —
+    /// only one test's raises are ever in flight. Do **not** parallelise these back.
+    static SIGNAL_TESTS: Mutex<()> = Mutex::new(());
+
+    /// Take the [`SIGNAL_TESTS`] guard, recovering it if a prior test panicked while
+    /// holding it (the repo's standard poison-recovery idiom).
+    fn signal_guard() -> std::sync::MutexGuard<'static, ()> {
+        SIGNAL_TESTS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Installing the listener and raising one SIGINT delivers exactly one
     /// interrupt. (`signal-hook` overrides the default-terminate disposition,
     /// so raising the signal is safe inside the test process.)
     #[test]
     fn raised_sigint_is_delivered_as_an_interrupt() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         raise(Signal::SIGINT).expect("raise SIGINT");
         // Blocks only until the forwarding thread relays the signal.
@@ -156,6 +174,7 @@ mod tests {
     /// installed listener owns SIGTERM's disposition, so raising it is safe.
     #[test]
     fn raised_sigterm_is_delivered_as_an_interrupt() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         raise(Signal::SIGTERM).expect("raise SIGTERM");
         let _ = listener.next_interrupt();
@@ -170,6 +189,7 @@ mod tests {
     /// names to the record — which does not weaken "each of the three is distinguishable".
     #[test]
     fn observer_names_each_signal() {
+        let _guard = signal_guard();
         let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
         let listener = {
             let seen = Arc::clone(&seen);
@@ -197,6 +217,7 @@ mod tests {
     /// headless daemon reloads its config on `kill -HUP` instead of terminating.
     #[test]
     fn raised_sighup_is_delivered_as_a_reload() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         raise(Signal::SIGHUP).expect("raise SIGHUP");
         // Blocks only until the forwarding thread relays the reload.
@@ -208,6 +229,7 @@ mod tests {
     /// wire command routes into (ADR-0060 §2).
     #[test]
     fn request_reload_delivers_a_reload() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         listener.request_reload();
         assert_eq!(listener.next_reload(), Reload);
@@ -221,6 +243,7 @@ mod tests {
     /// SIGINT disposition until its registration is torn down).
     #[test]
     fn dropped_receiver_lets_the_forwarding_thread_break() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         // Drain any spurious interrupt then drop, closing the channel.
         drop(listener);
@@ -244,6 +267,7 @@ mod tests {
     /// prove the recovered receiver still yields the interrupt.
     #[test]
     fn a_poisoned_lock_is_recovered_when_reading() {
+        let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         // Poison the mutex by panicking while it is held.
         let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

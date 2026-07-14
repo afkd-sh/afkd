@@ -155,6 +155,16 @@ impl WebhookRegistry {
         held.as_ref().and_then(|o| o.clone())
     }
 
+    /// Install a server built over a listener the test holds live, filling the same
+    /// `server` slot [`arm`](Self::arm) fills — so a later `next_delivery → arm` sees it
+    /// present and reuses it (no rebind). Lets a test arm *synchronously* from a socket it
+    /// never dropped, closing the bind-and-drop and sleep-and-hope windows at once.
+    #[cfg(test)]
+    fn arm_on(&self, listener: std::net::TcpListener) {
+        let server = WebhookServer::from_listener(listener, Arc::clone(&self.routes));
+        *lock(&self.server) = Some(Some(Arc::new(server)));
+    }
+
     /// Stop the shared accept thread (flip its flag and join it). Idempotent — a registry
     /// that never armed has no server to stop. Called by the app layer **after** the
     /// supervisor thread joins, mirroring the child-process-group teardown.
@@ -226,16 +236,34 @@ impl WebhookServer {
     /// registry can report it through the sink and drain (never crash the supervisor).
     fn bind(addr: SocketAddr, routes: Routes) -> Result<Self, String> {
         let server = Server::http(addr).map_err(|e| e.to_string())?;
+        Ok(Self::serve(server, routes))
+    }
+
+    /// Spawn the accept thread over an already-bound `server`, routing authenticated
+    /// requests into `routes`. Split out of [`bind`](Self::bind) so a test can hand the
+    /// *same* accept path a listener it already holds open (avoiding the bind-and-drop
+    /// port race), with no change to the production bind.
+    fn serve(server: Server, routes: Routes) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name("afkd-webhook".into())
             .spawn(move || accept_loop(server, &routes, &thread_stop))
             .ok();
-        Ok(Self {
+        Self {
             stop,
             handle: Mutex::new(handle),
-        })
+        }
+    }
+
+    /// Build a server over a listener the test already bound and holds live, so the
+    /// accept path takes over a socket that is never dropped between probe and arm.
+    #[cfg(test)]
+    fn from_listener(listener: std::net::TcpListener, routes: Routes) -> Self {
+        Self::serve(
+            Server::from_listener(listener, None).expect("from_listener on a bound socket"),
+            routes,
+        )
     }
 
     /// Stop the accept loop (flip the flag, then join the thread). Idempotent.
@@ -344,9 +372,15 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
-    /// A bound registry on an ephemeral loopback port, armed, with `ids` registered.
-    /// Returns the registry, the bound address, and the per-id sources. Binds `127.0.0.1:0`
-    /// so the OS assigns a free port (like a minimal, dependency-free test stub).
+    /// A bound registry on an ephemeral loopback port, **already armed** over the very
+    /// listener that grabbed the port, with `ids` registered. Returns the registry, the
+    /// bound address, and the per-id sources.
+    ///
+    /// The listener is bound once and moved *live* into the accept path (`arm_on`) — it is
+    /// never dropped and re-bound. That closes two races the old probe-and-drop shape had:
+    /// a sibling test could not steal the freed port before the registry re-bound it
+    /// (bind-and-drop), and a POST can no longer race an unbound socket, since the socket
+    /// is listening the moment `bound` returns (no `sleep`-and-hope for a background arm).
     fn bound(
         ids: &[&str],
     ) -> (
@@ -354,12 +388,13 @@ mod tests {
         SocketAddr,
         Vec<Box<dyn WebhookSource + Send + Sync>>,
     ) {
-        // Bind a probe listener to grab a free port, then drop it and reuse the number.
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
         let registry = WebhookRegistry::new(addr, stdio_sink());
         let sources: Vec<_> = ids.iter().map(|id| registry.register(id)).collect();
+        // Arm synchronously over the held listener: the port is bound throughout, so a
+        // later `next_delivery → arm` reuses this server and never rebinds.
+        registry.arm_on(listener);
         (registry, addr, sources)
     }
 
@@ -406,13 +441,12 @@ mod tests {
         let alpha = sources.remove(0);
         let stop = StopToken::new();
 
-        // Arm + block on alpha's source on a background thread, then POST its id.
+        // The registry is already armed over its held listener, so block on alpha's
+        // source on a background thread and POST its id — no wait for a background bind.
         let a = std::thread::spawn({
             let stop = stop.clone();
             move || drain_for_fire(alpha.as_ref(), &stop)
         });
-        // Give the source a beat to arm the server before the request.
-        std::thread::sleep(Duration::from_millis(80));
         let status = post(addr, "/hook/alpha-long-secret");
         assert!(status.contains("200"), "matching id → 200, got {status:?}");
         assert!(a.join().unwrap(), "the matching id's source fired");
@@ -427,16 +461,15 @@ mod tests {
         let known = sources.remove(0);
         let stop = StopToken::new();
 
-        // Arm the server (a first next_delivery in a short-lived thread), then probe.
+        // The registry is armed over its held listener; keep a source blocked (it will
+        // not fire on a wrong id) while we probe, then drain it on stop.
         let armer = std::thread::spawn({
             let stop = stop.clone();
             let known = known;
             move || {
-                // One bounded poll: it will not fire (we send a wrong id), then drains.
                 let _ = known.next_delivery(&stop);
             }
         });
-        std::thread::sleep(Duration::from_millis(80));
         let status = post(addr, "/hook/wrong-secret");
         assert!(status.contains("404"), "unknown id → 404, got {status:?}");
         // Also a wrong method / malformed path is 404.
@@ -451,7 +484,8 @@ mod tests {
     fn an_oversize_body_is_rejected_413() {
         let (registry, addr, _sources) = bound(&["some-long-secret"]);
         let stop = StopToken::new();
-        // Arm the server by driving one source in the background.
+        // The registry is armed over its held listener; keep a source blocked while we
+        // probe the oversize-body path.
         let armer = {
             let s = registry.register("armer-id-long-secret");
             let stop = stop.clone();
@@ -459,7 +493,6 @@ mod tests {
                 let _ = s.next_delivery(&stop);
             })
         };
-        std::thread::sleep(Duration::from_millis(80));
         // A Content-Length beyond the cap is rejected before the id is matched.
         let status = raw_request(
             addr,
@@ -489,7 +522,9 @@ mod tests {
                     .push(String::from_utf8_lossy(line).into_owned());
             }
         }
-        // Occupy a port, then point a registry at the same address so its bind fails.
+        // Occupy a port and *hold it open*, then point a registry at the same address so
+        // its real `arm` bind fails — this deliberately keeps the listener live (no
+        // bind-and-drop race: the failure is the point).
         let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = occupied.local_addr().unwrap();
         let capture = Arc::new(Capture::default());
@@ -522,7 +557,9 @@ mod tests {
 
     #[test]
     fn shutdown_joins_cleanly_without_arming() {
-        // A registry that never armed has no accept thread — shutdown is a no-op.
+        // A registry that never armed has no accept thread — shutdown is a no-op. The
+        // probe is dropped only to mint a plausible address; nobody ever binds it, so
+        // there is no bind-and-drop race to lose.
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = probe.local_addr().unwrap();
         drop(probe);
