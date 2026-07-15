@@ -331,6 +331,29 @@ impl CapturedTui {
             .contents()
     }
 
+    /// The distinct screen **columns** any cell of glyph `g` occupies, ascending. Lets a
+    /// width-dependent-layout test assert column *alignment* directly against the vt100
+    /// grid — e.g. a right-flushed rail's status glyph landing on one column at every tree
+    /// depth — which the trailing-blank-trimmed [`screen`](Self::screen) string cannot show.
+    pub fn glyph_columns(&self, g: char) -> Vec<u16> {
+        let target = g.to_string();
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (rows, cols) = screen.size();
+        let mut set = std::collections::BTreeSet::new();
+        for r in 0..rows {
+            for c in 0..cols {
+                if screen
+                    .cell(r, c)
+                    .is_some_and(|cell| cell.contents() == target)
+                {
+                    set.insert(c);
+                }
+            }
+        }
+        set.into_iter().collect()
+    }
+
     /// Bounded-deadline poll: return `true` as soon as the **rendered** screen satisfies
     /// `pred`, or `false` when `budget` elapses. The reader thread keeps the screen
     /// current independently, so the decision to proceed is driven by *what has

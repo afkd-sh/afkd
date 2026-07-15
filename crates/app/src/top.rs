@@ -444,7 +444,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1 — the dashboard needs a real terminal.
     let mut model = seed_from_snapshot(&first.services, &first.daemon, &target, first.quitting);
-    let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE) {
+    let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE, Arc::new(SystemLogClock::new())) {
         Ok(shell) => shell,
         Err(_) => {
             eprintln!("afkd top requires a terminal");

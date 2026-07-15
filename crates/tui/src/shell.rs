@@ -14,14 +14,16 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Stdout};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use afkd_engine::logclock::LogClock;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::crossterm::{cursor, execute};
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -34,14 +36,13 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{
     card_icon, group_display_name, group_icon, list_view, Column, ListView, Row, RowKind,
-    COLUMN_ORDER, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
-    TREE_CONNECTOR_MID, TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
+    COLUMN_ORDER,
 };
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
 use crate::tracetree::NodeStatus;
-use crate::treeview::{self, kind_glyph, status_glyph, Connector, TreeRow, TreeView};
+use crate::treeview::{self, gutter, status_glyph, TreeRow, TreeView};
 
 /// A control the user asked of the shell, handed back to the app.
 ///
@@ -232,6 +233,13 @@ pub struct Shell {
     /// can never fall out of phase. The model stays clock-free (it receives `now` as
     /// data); the cadence decision lives here, in the lone effectful module.
     sampled_bucket: u64,
+    /// The **civil** clock the run-tree view's *ticking* TOOK is measured against (ADR-0068):
+    /// a running node's live elapsed is `now_local() − node.at`, both local civil stamps.
+    /// Read once per [`draw_tree`](Shell::draw_tree) and threaded into
+    /// [`tree_view`](crate::treeview::tree_view) as data, so the pure layer stays clock-free.
+    /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
+    /// same seam the log-line stamping reads.
+    clock: Arc<dyn LogClock>,
 }
 
 /// How often the shell samples activity onto every card's sparkline ring (point 4): a
@@ -393,8 +401,9 @@ const SERVICE_INDENT_WIDTH: u16 = 3;
 impl Shell {
     /// Enter raw mode and the alternate screen, restoring on drop. Renders its
     /// sparklines in `style` — the config-selected (or defaulted) glyph style the
-    /// caller resolved (ADR-0036).
-    pub fn enter(style: SparkStyle) -> io::Result<Self> {
+    /// caller resolved (ADR-0036). `clock` is the civil clock the run-tree's ticking
+    /// TOOK is measured against (production passes the real `SystemLogClock`).
+    pub fn enter(style: SparkStyle, clock: Arc<dyn LogClock>) -> io::Result<Self> {
         // Install the panic hook before raw mode, so even a panic during `Terminal`
         // construction below restores the terminal and prints visibly.
         let panic_guard = PanicGuard::install();
@@ -409,6 +418,7 @@ impl Shell {
             table_state: TableState::default(),
             anchor: Instant::now(),
             sampled_bucket: 0,
+            clock,
         })
     }
 
@@ -563,9 +573,13 @@ impl Shell {
         let footer_h = footer_rows(&treeview::footer(), size.width, size.height).len() as u16;
         let body_h = log_body_height(size.height, footer_h);
         model.set_tree_viewport(body_h);
+        // The civil clock the ticking TOOK is measured against, read once (like the list's
+        // `now: Instant`), and the render width the rail is laid out to — both threaded into
+        // the pure layer as data so it stays clock-free.
+        let tree_now = self.clock.now_local();
         // If the tree's service vanished (cannot happen with a stable seed) fall back to
         // the list rather than drawing nothing, exactly as `draw_log` does.
-        let Some(view) = treeview::tree_view(model, body_h) else {
+        let Some(view) = treeview::tree_view(model, body_h, tree_now, size.width as usize) else {
             return self.draw_list(model, now);
         };
         let color = self.color;
@@ -980,13 +994,13 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
 }
 
 /// Render the neutral [`TreeView`] into the frame (ADR-0068): a pinned title line, the
-/// visible run-tree rows as `guides connector chevron icon label` lines with a
-/// right-flushed status glyph, and a pinned footer of tree-view keys. Mirrors
-/// [`render_log`]'s pinning discipline (title/footer `Constraint::Length`, body flexing
-/// via `Constraint::Min(0)`), but its right gutter is a 2-col **status** column, not a
-/// scrollbar: the label column (`Min(0)`) and the status column (`Length(2)`) are two
-/// `Paragraph`s, so a status glyph is never clipped by a long label. The label line is
-/// styled by [`row_style`] (the cursor row bolds), the status glyph by [`status_style`].
+/// visible run-tree rows — each a **single** full-width line of `gutter label … OUT TOOK
+/// ST` spans (the OUT/TOOK/ST metadata rail right-flushed after a pad) — and a pinned
+/// footer of tree-view keys. Mirrors [`render_log`]'s pinning discipline (title/footer
+/// `Constraint::Length`, body flexing via `Constraint::Min(0)`). Unlike the old two-column
+/// split, the whole row is one `Paragraph` so the rail can sit flush-right *after* the
+/// budget-truncated label the pure layer produced; per-cell hues (`ST` the only colour)
+/// come from [`status_style`]/[`out_style`]/[`took_style`].
 fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
@@ -1003,70 +1017,77 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
         chunks[0],
     );
     let body = chunks[1];
+    let pane_w = body.width as usize;
 
-    // Split the body into the label column and a 2-col right status column.
-    let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(2)]).split(body);
-    let label_area = cols[0];
-    let status_area = cols[1];
-
-    let labels: Vec<Line> = view
+    let rows: Vec<Line> = view
         .rows
         .iter()
-        .map(|row| tree_label_line(row, color))
+        .map(|row| tree_row_line(row, pane_w, color))
         .collect();
-    frame.render_widget(Paragraph::new(labels), label_area);
-
-    let statuses: Vec<Line> = view
-        .rows
-        .iter()
-        .map(|row| {
-            Line::from(Span::styled(
-                status_glyph(row.status, row.recovered).to_string(),
-                status_style(row.status, row.recovered, color),
-            ))
-        })
-        .collect();
-    frame.render_widget(
-        Paragraph::new(statuses).alignment(Alignment::Right),
-        status_area,
-    );
+    frame.render_widget(Paragraph::new(rows), body);
 
     let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
-/// Assemble one run-tree row's **label** line (ADR-0068): the ancestor guides
-/// (`│  `/`   `), this node's connector (`├─`/`└─`/none for a root), the collapse chevron
-/// (`⊞`/`⊟`, only when the node has children — a leaf's icon sits where the chevron would),
-/// the kind icon, and the label. Styled whole by [`row_style`] (the cursor row bolds), so
-/// the tree columns share the list view's selected/dim vocabulary. The shell owns every
-/// glyph; the neutral [`TreeRow`] carried only the facts.
-fn tree_label_line(row: &TreeRow, color: bool) -> Line<'static> {
-    let mut s = String::new();
-    for &bar in &row.guides {
-        s.push_str(if bar {
-            TREE_GUIDE_BAR
-        } else {
-            TREE_GUIDE_BLANK
-        });
+/// Assemble one run-tree row (ADR-0068) as a single full-width [`Line`]: the dim
+/// [`gutter`](crate::treeview::gutter) (guides/connector/chevron/icon), the label
+/// ([`tree_label_style`] — normal, bold+white when selected — the pure layer already
+/// budget-truncated it), a pad span, then the right-flushed rail cells (`OUT`/`TOOK` dim,
+/// `ST` the only hue). The rail is measured from the very spans that draw it and the pad
+/// fills `pane_w − gutter − label − rail`, so `ST` lands on the fixed right column and the
+/// label can never overwrite the rail (the budget floored it short).
+fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
+    let gutter = gutter(row);
+    let gutter_w = UnicodeWidthStr::width(gutter.as_str());
+    let label_w = UnicodeWidthStr::width(row.label.as_str());
+    let rail = tree_rail_spans(row, color);
+    let rail_w: usize = rail
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
+    let mut spans = vec![
+        Span::styled(gutter, gutter_style(color)),
+        Span::styled(row.label.clone(), tree_label_style(row.selected, color)),
+        Span::raw(" ".repeat(pad)),
+    ];
+    spans.extend(rail);
+    Line::from(spans)
+}
+
+/// The rail spans for a row (ADR-0068): the present `OUT`/`TOOK` cells (empty when the
+/// narrow pane shed them) and the always-present `ST` cell, joined by two-space gaps —
+/// exactly the layout the pure [`rail_width`](crate::treeview) measured. `OUT`/`TOOK` are
+/// dim; `ST` carries the one row hue via [`status_cell`].
+fn tree_rail_spans(row: &TreeRow, color: bool) -> Vec<Span<'static>> {
+    let mut cells: Vec<Span<'static>> = Vec::new();
+    if !row.out_cell.is_empty() {
+        cells.push(Span::styled(row.out_cell.clone(), out_style(color)));
     }
-    s.push_str(match row.connector {
-        Connector::Mid => TREE_CONNECTOR_MID,
-        Connector::Last => TREE_CONNECTOR_LAST,
-        Connector::None => "",
-    });
-    if let Some(collapsed) = row.chevron {
-        s.push_str(if collapsed {
-            TREE_CHEVRON_COLLAPSED
-        } else {
-            TREE_CHEVRON_EXPANDED
-        });
-        s.push(' ');
+    if !row.took_cell.is_empty() {
+        cells.push(Span::styled(row.took_cell.clone(), took_style(color)));
     }
-    s.push_str(kind_glyph(row.kind));
-    s.push(' ');
-    s.push_str(&row.label);
-    Line::from(s).style(row_style(row.selected, color))
+    cells.push(status_cell(row.status, row.recovered, color));
+    // Join the present cells with the two-space rail gap.
+    let mut spans = Vec::with_capacity(cells.len() * 2);
+    for (i, cell) in cells.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(cell);
+    }
+    spans
+}
+
+/// The `ST` cell for a row: the [`status_glyph`] styled by [`status_style`] (green/red/
+/// yellow, degrading to bold/dim under `NO_COLOR`) — the only coloured cell on the row, so
+/// the failing `✗` is the thing the eye lands on (ADR-0068).
+fn status_cell(status: NodeStatus, recovered: bool, color: bool) -> Span<'static> {
+    Span::styled(
+        status_glyph(status, recovered).to_string(),
+        status_style(status, recovered, color),
+    )
 }
 
 /// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
@@ -1489,6 +1510,41 @@ fn status_style(status: NodeStatus, recovered: bool, color: bool) -> Style {
         NodeStatus::Ok => base.fg(Color::Green),
         NodeStatus::Failed | NodeStatus::Killed => base.fg(Color::Red),
         NodeStatus::Skipped | NodeStatus::Running | NodeStatus::Unknown => base.fg(Color::DarkGray),
+    }
+}
+
+/// The style for a run-tree row's `OUT` rail cell (ADR-0068): **dim**, no hue, regardless
+/// of `color` — the rail's cost/size is quiet metadata; `ST` is the only coloured cell on
+/// the row (§4), so the failing status is what the eye lands on. Beside [`took_style`].
+fn out_style(_color: bool) -> Style {
+    Style::default().add_modifier(Modifier::DIM)
+}
+
+/// The style for a run-tree row's `TOOK` rail cell (ADR-0068): **dim**, no hue, regardless
+/// of `color` — the twin of [`out_style`] (`ST` owns the row's only hue).
+fn took_style(_color: bool) -> Style {
+    Style::default().add_modifier(Modifier::DIM)
+}
+
+/// The style for a run-tree row's **gutter** (guides/connector/chevron/icon, ADR-0068):
+/// **dim**, no hue — the connectors are structural scaffolding, quieter than the label.
+fn gutter_style(_color: bool) -> Style {
+    Style::default().add_modifier(Modifier::DIM)
+}
+
+/// The style for a run-tree row's **label** (ADR-0068 §4): **normal** unselected (so it
+/// reads at full weight against the dim gutter/rail), and **bold** — plus `White` when
+/// `color` — under the cursor, so the selection stays visible without the whole-row DIM the
+/// list uses. Distinct from [`row_style`], which dims *un*selected rows.
+fn tree_label_style(selected: bool, color: bool) -> Style {
+    if !selected {
+        return Style::default();
+    }
+    let base = Style::default().add_modifier(Modifier::BOLD);
+    if color {
+        base.fg(Color::White)
+    } else {
+        base
     }
 }
 
@@ -4440,7 +4496,7 @@ mod tests {
         m.apply_intent(UiIntent::TreeOpen);
         assert!(m.is_tree_view(), "`e` opened the run-tree view");
 
-        let view = treeview::tree_view(&m, 20).expect("a tree view in the tree mode");
+        let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view in the tree mode");
         let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
         terminal
             .draw(|frame| render_tree(frame, &view, true))
@@ -4470,6 +4526,208 @@ mod tests {
         assert!(
             screen.contains("[esc] back"),
             "the footer legend renders: {screen}"
+        );
+    }
+
+    /// A fixed civil `now` for the run-tree rail render tests.
+    fn tree_stamp() -> afkd_engine::logclock::StampTime {
+        afkd_engine::logclock::StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 0,
+        }
+    }
+
+    /// Seed a one-service model, fold each `(kind, id, parent, label)` node as an `Opened`
+    /// then a `Closed` (`Ok`, `elapsed_ms`, `Lines`/cost per kind), and open the run-tree
+    /// view — the shared fixture for the metadata-rail render tests.
+    fn tree_model(
+        nodes: &[(afkd_engine::trace::NodeKind, u64, Option<u64>, &str)],
+    ) -> DashboardModel {
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::trace::{NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        for &(kind, id, parent, label) in nodes {
+            m.apply_trace(
+                "svc",
+                TraceEvent::Opened {
+                    node: TraceNode {
+                        id,
+                        parent,
+                        kind,
+                        label: label.into(),
+                        detail: String::new(),
+                    },
+                    at: tree_stamp(),
+                },
+            );
+        }
+        // Close deepest-id first so a parent closes after its children (Ok all round).
+        for &(kind, id, _, _) in nodes.iter().rev() {
+            let (out, cost) = match kind {
+                afkd_engine::trace::NodeKind::Workflow | afkd_engine::trace::NodeKind::Agent => {
+                    (None, Some(0.73))
+                }
+                _ => (Some(OutSize::Lines(16)), None),
+            };
+            m.apply_trace(
+                "svc",
+                TraceEvent::Closed {
+                    id,
+                    status: EngineNodeStatus::Ok,
+                    elapsed_ms: 47_200,
+                    out,
+                    cost,
+                    turns: None,
+                    tokens: None,
+                },
+            );
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m
+    }
+
+    /// Render the run-tree view of `m` to a `TestBackend` of `w`×`h` at the fixed
+    /// [`tree_stamp`] `now`, mirroring [`Shell::draw_tree`]'s hand-off into `tree_view`.
+    fn render_tree_buf(
+        m: &crate::model::DashboardModel,
+        w: u16,
+        h: u16,
+        color: bool,
+    ) -> Terminal<ratatui::backend::TestBackend> {
+        use ratatui::backend::TestBackend;
+        let view =
+            treeview::tree_view(m, h as usize, tree_stamp(), w as usize).expect("a tree view");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_tree(frame, &view, color))
+            .unwrap();
+        terminal
+    }
+
+    /// The rightmost column of row `y` holding `g`, or `None` — used to prove the rail's
+    /// `ST` glyph lands on the same screen column at every depth.
+    fn glyph_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, g: &str) -> Option<u16> {
+        (0..w).rev().find(|&x| glyph(buf, x, y) == g)
+    }
+
+    #[test]
+    fn the_rail_st_lands_on_one_column_at_every_depth() {
+        // A depth-5 chain plus a depth-1 sibling — the `ST` glyph (`✓`) lands on the
+        // same screen column on the depth-1 and the depth-5 row (the rail is right-flushed).
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let m = tree_model(&[
+            (Workflow, 1, None, "root"),
+            (Cmd, 2, Some(1), "d1"),
+            (Cmd, 3, Some(2), "d2"),
+            (Cmd, 4, Some(3), "d3"),
+            (Cmd, 5, Some(4), "d4"),
+            (Cmd, 6, Some(5), "d5"),
+            (Cmd, 7, Some(1), "d1-sibling"),
+        ]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        // Body rows start at y=1 (after the pinned title). Pre-order: 1,2,3,4,5,6,7 →
+        // node 2 (depth 1) at y=2, node 6 (depth 5) at y=6.
+        let d1 = glyph_col(buf, 2, w, "✓").expect("a status glyph on the depth-1 row");
+        let d5 = glyph_col(buf, 6, w, "✓").expect("a status glyph on the depth-5 row");
+        assert_eq!(d1, d5, "ST lands on the same column at depth 1 and depth 5");
+        assert_eq!(d1, w - 1, "the rail is right-flushed to the pane edge");
+    }
+
+    #[test]
+    fn a_long_label_elides_and_never_overwrites_the_rail() {
+        // A 200-char label on a depth-5 node elides with `…`, and the rail cells
+        // (a `16 ln` OUT, a `47.2s` TOOK, the `✓` ST) still render at their right-flushed
+        // columns — the label never overran them.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let long = "x".repeat(200);
+        let m = tree_model(&[
+            (Workflow, 1, None, "root"),
+            (Cmd, 2, Some(1), "d1"),
+            (Cmd, 3, Some(2), "d2"),
+            (Cmd, 4, Some(3), "d3"),
+            (Cmd, 5, Some(4), "d4"),
+            (Cmd, 6, Some(5), &long),
+        ]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        let row = (0..w).map(|x| glyph(buf, x, 6)).collect::<String>();
+        assert!(row.contains('…'), "the long label elides: {row:?}");
+        // The rail survived: its OUT/TOOK/ST cells still render on this row.
+        assert!(
+            row.contains("16 ln"),
+            "the OUT cell survives the long label: {row:?}"
+        );
+        assert!(row.contains("47.2s"), "the TOOK cell survives: {row:?}");
+        assert_eq!(
+            glyph_col(buf, 6, w, "✓"),
+            Some(w - 1),
+            "the ST glyph is right-flushed, unmoved by the long label"
+        );
+    }
+
+    #[test]
+    fn the_rail_sheds_out_then_took_but_never_st_across_widths() {
+        // At a wide pane the `$` cost renders; narrowing sheds OUT (no
+        // `$`) then TOOK, but the `✓` ST survives at every width.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        for (w, want_cost, want_took) in
+            [(80u16, true, true), (54, false, true), (34, false, false)]
+        {
+            let term = render_tree_buf(&m, w, 24, true);
+            let buf = term.backend().buffer();
+            let screen = whole_buf(buf, w, 24);
+            assert_eq!(
+                screen.contains('$'),
+                want_cost,
+                "OUT (cost) visibility at width {w}: {screen}"
+            );
+            assert_eq!(
+                screen.contains('s') && screen.contains("47.2"),
+                want_took,
+                "TOOK visibility at width {w}: {screen}"
+            );
+            assert!(
+                screen.contains('✓'),
+                "ST is never shed (width {w}): {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rail_cells_are_dim_and_only_st_carries_a_hue() {
+        // OUT/TOOK are dim with no fg for either color value; ST is the only cell that
+        // takes a fg, and only when color is on — under NO_COLOR it degrades to bold/dim.
+        for color in [false, true] {
+            assert_eq!(out_style(color).fg, None, "OUT never sets a fg");
+            assert_eq!(took_style(color).fg, None, "TOOK never sets a fg");
+            assert!(out_style(color).add_modifier.contains(Modifier::DIM));
+            assert!(took_style(color).add_modifier.contains(Modifier::DIM));
+        }
+        // ST: a fg only under color; a failure still bolds under NO_COLOR (distinguishable).
+        assert_eq!(status_style(NodeStatus::Ok, false, false).fg, None);
+        assert_eq!(
+            status_style(NodeStatus::Ok, false, true).fg,
+            Some(Color::Green),
+            "ST is the one coloured cell"
+        );
+        assert!(
+            status_style(NodeStatus::Failed, false, false)
+                .add_modifier
+                .contains(Modifier::BOLD),
+            "a failure stays distinguishable under NO_COLOR"
         );
     }
 

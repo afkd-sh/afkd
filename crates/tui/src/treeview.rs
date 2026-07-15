@@ -2,13 +2,16 @@
 //! (plus the viewport height, passed as data) → a neutral [`TreeView`] of collapsible
 //! [`TreeRow`]s the shell turns into styled terminal widgets.
 //!
-//! No TTY, no clock, and **no rendering-toolkit types** (the pure-core boundary the whole
+//! No TTY and **no rendering-toolkit types** (the pure-core boundary the whole
 //! module upholds, ADR-0025): the flatten, the collapse rollup, the
-//! per-kind icon and per-status glyph maps, and the cursor-anchored viewport window are
-//! plain data over a service's [`TraceTree`](crate::tracetree::TraceTree) and the
+//! per-kind icon and per-status glyph maps, the OUT/TOOK/ST metadata rail (ADR-0068), and
+//! the cursor-anchored viewport window are plain data over a service's
+//! [`TraceTree`](crate::tracetree::TraceTree) and the
 //! [`UiState`](crate::model::UiState)'s node-id collapse set + cursor, so the whole thing
 //! is unit-tested without a terminal (mirroring [`crate::logview`] for the log view and
-//! [`crate::layout`] for the list view). The shell maps each neutral [`TreeRow`] to a
+//! [`crate::layout`] for the list view). The civil `now` the *ticking* TOOK of a running
+//! node is measured against is threaded in as **data** (like `now: Instant` for the list),
+//! never read from a live clock here. The shell maps each neutral [`TreeRow`] to a
 //! styled line — the connectors/guides/chevrons/icons to glyphs, the status to a hue — so
 //! the pure/effectful boundary (ADR-0025) holds exactly as it does for the list.
 //!
@@ -20,11 +23,34 @@
 //! failed but the run itself came back green.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-use afkd_engine::trace::NodeKind;
+use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::{NodeKind, OutSize};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::layout::{
+    TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
+    TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
+};
 use crate::model::DashboardModel;
 use crate::tracetree::{Node, NodeStatus, TraceTree};
+
+/// The rail's fixed cell widths (ADR-0068): the format `{out:>7}  {took:>6}  {st:1}` is
+/// **18** rendered cells (7 + 2 + 6 + 2 + 1).
+const RAIL_OUT_W: usize = 7;
+const RAIL_TOOK_W: usize = 6;
+const RAIL_ST_W: usize = 1;
+/// The two-space gap between adjacent rail cells.
+const RAIL_GAP: usize = 2;
+
+/// The minimum pane width at which the full rail (`OUT` + `TOOK` + `ST`) shows — the
+/// 18-cell rail plus a useful label. Below it `OUT` is shed first (the narrow-pane policy,
+/// ADR-0068: shed `OUT`, then `TOOK`, never `ST`).
+const TREE_RAIL_SHOW_OUT: usize = 64;
+/// The minimum pane width at which `TOOK` still shows (below it only `ST` remains): the
+/// 9-cell `TOOK`+`ST` rail plus a minimal label. `ST` is never shed.
+const TREE_RAIL_SHOW_TOOK: usize = 44;
 
 /// The box-drawing connector a row draws in front of its own glyphs: `├─ ` for a
 /// non-last sibling, `└─ ` for the last, and none for a root (which has no parent line
@@ -62,7 +88,27 @@ pub struct TreeRow {
     /// The node's step kind — the shell maps it to an icon glyph.
     pub kind: NodeKind,
     /// The node's label: its headline, plus `· detail` when the node carries one.
+    /// [`tree_view`] rewrites this to the **width-budgeted** (possibly `…`-elided) label,
+    /// so the shell renders it verbatim into the label region without re-measuring.
     pub label: String,
+    /// The subtree's agent cost in USD (from the `Closed`), or `None` — the raw fact the
+    /// `OUT` cell renders `$x.xx` from on a `Workflow`/`Agent` row.
+    pub cost: Option<f64>,
+    /// The node's output size (from the `Closed`), or `None` — the raw fact the `OUT` cell
+    /// renders `N ln` / `+N −N` from on a `Cmd`/`Tool`/`Fs` row.
+    pub out: Option<OutSize>,
+    /// The engine-measured span the node took, in milliseconds (0 until closed) — the raw
+    /// fact a **closed** node's `TOOK` cell renders.
+    pub elapsed_ms: u64,
+    /// The civil time the node opened — the anchor a **running** node's *ticking* `TOOK`
+    /// (`now − at`) is measured against.
+    pub at: StampTime,
+    /// The rendered `OUT` cell (right-justified to [`RAIL_OUT_W`], or empty when the narrow
+    /// pane shed the column), filled by [`tree_view`]. The shell styles it dim.
+    pub out_cell: String,
+    /// The rendered `TOOK` cell (right-justified to [`RAIL_TOOK_W`], or empty when shed),
+    /// filled by [`tree_view`]. The shell styles it dim.
+    pub took_cell: String,
     /// The **display** status: a leaf/expanded node shows its own status; a collapsed
     /// node shows the worst of its (hidden) subtree, so a failure is never buried.
     pub status: NodeStatus,
@@ -131,6 +177,14 @@ pub fn flatten(tree: &TraceTree, collapsed: &BTreeSet<u64>, cursor: Option<u64>)
             chevron: has_children.then_some(is_collapsed),
             kind: node.kind,
             label,
+            cost: node.cost,
+            out: node.out,
+            elapsed_ms: node.elapsed_ms,
+            at: node.at,
+            // The display cells are filled per-visible-row by `tree_view` (which knows the
+            // pane width); `flatten` carries only the raw facts.
+            out_cell: String::new(),
+            took_cell: String::new(),
             status,
             recovered,
             selected: cursor == Some(frame.id),
@@ -240,11 +294,24 @@ pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize)
 }
 
 /// Lay the run-tree view out into a neutral [`TreeView`] (ADR-0068). `viewport` is the
-/// visible body height (rows) the window is sliced to. Returns `None` when the model is
-/// not in the tree view or the service is unknown. The visible window is re-clamped here
-/// (clamp-on-read), so a tree that grew below the cursor — or inserted rows above it —
-/// keeps the cursor on screen without a keypress.
-pub fn tree_view(model: &DashboardModel, viewport: usize) -> Option<TreeView> {
+/// visible body height (rows) the window is sliced to; `now` is the client's civil clock
+/// (threaded as data, so the core stays a deterministic fold) a running node's *ticking*
+/// TOOK is measured against; `pane_w` is the render width the rail is laid out to. Returns
+/// `None` when the model is not in the tree view or the service is unknown. The visible
+/// window is re-clamped here (clamp-on-read), so a tree that grew below the cursor — or
+/// inserted rows above it — keeps the cursor on screen without a keypress.
+///
+/// Per visible row it fills the fixed-width OUT/TOOK cells (honouring the narrow-pane shed
+/// policy) and budget-truncates the label so the rail can right-flush without the label
+/// ever overwriting it — the deepest rows (the widest gutters, the smallest budgets) elide
+/// first (ADR-0068). The rail's internal cell widths are uniform across rows, so `ST` lands
+/// on one fixed screen column at every depth.
+pub fn tree_view(
+    model: &DashboardModel,
+    viewport: usize,
+    now: StampTime,
+    pane_w: usize,
+) -> Option<TreeView> {
     let card = model.tree_card()?;
     let rows = model.tree_rows();
     let total = rows.len();
@@ -253,13 +320,208 @@ pub fn tree_view(model: &DashboardModel, viewport: usize) -> Option<TreeView> {
     // when the cursor is gone (fell out of the visible set).
     let cursor_row = rows.iter().position(|r| r.selected).unwrap_or(0);
     let top = window(total, cursor_row, viewport, model.tree_scroll_top());
-    let visible = rows[top..(top + viewport).min(total)].to_vec();
+    let mut visible = rows[top..(top + viewport).min(total)].to_vec();
+    let (show_out, show_took) = tree_columns(pane_w);
+    for row in &mut visible {
+        row.out_cell = if show_out {
+            format!("{:>RAIL_OUT_W$}", out_content(row))
+        } else {
+            String::new()
+        };
+        row.took_cell = if show_took {
+            format!("{:>RAIL_TOOK_W$}", took_content(row, now))
+        } else {
+            String::new()
+        };
+        // The label's remaining room is the pane minus the drawn gutter minus the rail
+        // (right-flushed). Both the budget here and the shell's drawn gutter read the one
+        // `gutter(row)` string, so the two can never drift.
+        let rail_w = rail_width(&row.out_cell, &row.took_cell);
+        let gutter_w = UnicodeWidthStr::width(gutter(row).as_str());
+        let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
+        row.label = truncate_width(&row.label, budget);
+    }
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
     Some(TreeView {
         title,
         rows: visible,
         footer: footer(),
     })
+}
+
+/// Which rail columns show at `pane_w` (ADR-0068 narrow-pane policy): `OUT` is shed first,
+/// then `TOOK`; `ST` is never shed (status is the last thing given up). Returns
+/// `(show_out, show_took)`.
+pub(crate) fn tree_columns(pane_w: usize) -> (bool, bool) {
+    (pane_w >= TREE_RAIL_SHOW_OUT, pane_w >= TREE_RAIL_SHOW_TOOK)
+}
+
+/// The rendered width of the rail given its present cells: the non-empty OUT/TOOK cells
+/// plus the always-present ST cell, joined by [`RAIL_GAP`] gaps. Uniform across rows at a
+/// given `pane_w`, so `ST` lands on one screen column.
+fn rail_width(out_cell: &str, took_cell: &str) -> usize {
+    let mut widths: Vec<usize> = Vec::new();
+    if !out_cell.is_empty() {
+        widths.push(UnicodeWidthStr::width(out_cell));
+    }
+    if !took_cell.is_empty() {
+        widths.push(UnicodeWidthStr::width(took_cell));
+    }
+    widths.push(RAIL_ST_W);
+    widths.iter().sum::<usize>() + RAIL_GAP * (widths.len() - 1)
+}
+
+/// The `OUT` cell **content** for a row (unpadded, ADR-0068): a running node has no known
+/// output yet (empty); otherwise by kind — `Workflow`/`Agent` show `$x.xx` cost (`─` when
+/// unmeasured), `Cmd`/`Tool` show `N ln`/`N B`, an `Fs` edit shows its `+N −N` diff (a
+/// U+2212 minus, matching the mock), everything else `─`.
+pub(crate) fn out_content(row: &TreeRow) -> String {
+    if row.status == NodeStatus::Running {
+        return String::new();
+    }
+    match row.kind {
+        NodeKind::Workflow | NodeKind::Agent => row
+            .cost
+            .map(|c| format!("${c:.2}"))
+            .unwrap_or_else(|| "─".to_string()),
+        NodeKind::Cmd | NodeKind::Tool => match row.out {
+            Some(OutSize::Lines(n)) => format!("{n} ln"),
+            Some(OutSize::Bytes(n)) => format!("{n} B"),
+            _ => "─".to_string(),
+        },
+        NodeKind::Fs => match row.out {
+            Some(OutSize::Diff { added, removed }) => format!("+{added} −{removed}"),
+            _ => "─".to_string(),
+        },
+        _ => "─".to_string(),
+    }
+}
+
+/// The `TOOK` cell **content** for a row (unpadded, ADR-0068). A **running** node ticks:
+/// its span is `now − at` (never negative — [`civil_delta_ms`] saturates), so a redraw
+/// advances it. A closed `Workflow`/`Agent`/`Cmd`/`Tool` shows its engine-measured
+/// `elapsed_ms`. An `Unknown` node (abandoned by loss — never closed, `elapsed_ms == 0`)
+/// reads `─` rather than a false `0.0s`; every other case is `─`.
+pub(crate) fn took_content(row: &TreeRow, now: StampTime) -> String {
+    match row.status {
+        NodeStatus::Running => format_took(Duration::from_millis(civil_delta_ms(now, row.at))),
+        NodeStatus::Unknown => "─".to_string(),
+        _ => match row.kind {
+            NodeKind::Workflow | NodeKind::Agent | NodeKind::Cmd | NodeKind::Tool => {
+                format_took(Duration::from_millis(row.elapsed_ms))
+            }
+            _ => "─".to_string(),
+        },
+    }
+}
+
+/// The rail's duration formatter (ADR-0068) — a **fourth**, deliberately distinct from the
+/// three that already diverge (`logview::format_elapsed` clock-form `MM:SS`,
+/// `layout::format_elapsed` word-form, `narrate::format_duration` two-decimal): none emits
+/// the mock's zero-padded, one-decimal shape, so collapsing them would break a caller.
+/// Under a minute → `{:.1}s` (`0.0s`, `47.2s`); under an hour → `{m}m{s:02}s` (`2m04s`,
+/// `12m22s`); an hour or more → `{h}h{m:02}m`, the minimal tier that keeps the `:>6` column
+/// from overflowing on a multi-hour run.
+pub(crate) fn format_took(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    } else if secs < 3600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Milliseconds from `at` to `now` on the civil calendar, saturating at 0 so a running
+/// node's ticking TOOK is never negative (ADR-0068). Both stamps are read as **local**
+/// civil time: for the common same-host `afkd top` over the UDS `now` (the client's clock)
+/// and `at` (the daemon's) are one clock, so the estimate is exact; a remote TCP daemon or
+/// a DST boundary can perturb a *running* node's live estimate, which is acceptable for a
+/// live estimate (a closed node always uses the authoritative `elapsed_ms`).
+pub(crate) fn civil_delta_ms(now: StampTime, at: StampTime) -> u64 {
+    (epoch_ms(now) - epoch_ms(at)).max(0) as u64
+}
+
+/// Milliseconds since the civil epoch for a [`StampTime`] (local, zone-naive — the delta
+/// of two same-zone stamps is what [`civil_delta_ms`] needs).
+fn epoch_ms(t: StampTime) -> i64 {
+    days_from_civil(t.year as i64, t.month as i64, t.day as i64) * 86_400_000
+        + t.hour as i64 * 3_600_000
+        + t.minute as i64 * 60_000
+        + t.second as i64 * 1_000
+        + t.millis as i64
+}
+
+/// Days since 1970-01-01 for a civil `y-m-d` (Howard Hinnant's `days_from_civil`), so a
+/// stamp is reduced to a single integer for the saturating delta. Valid across the whole
+/// proleptic Gregorian range.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The row's gutter — the guides + connector + chevron + kind icon + trailing space the
+/// shell draws *before* the label.
+pub(crate) fn gutter(row: &TreeRow) -> String {
+    let mut s = String::new();
+    for &bar in &row.guides {
+        s.push_str(if bar {
+            TREE_GUIDE_BAR
+        } else {
+            TREE_GUIDE_BLANK
+        });
+    }
+    s.push_str(match row.connector {
+        Connector::Mid => TREE_CONNECTOR_MID,
+        Connector::Last => TREE_CONNECTOR_LAST,
+        Connector::None => "",
+    });
+    if let Some(collapsed) = row.chevron {
+        s.push_str(if collapsed {
+            TREE_CHEVRON_COLLAPSED
+        } else {
+            TREE_CHEVRON_EXPANDED
+        });
+        s.push(' ');
+    }
+    s.push_str(kind_glyph(row.kind));
+    s.push(' ');
+    s
+}
+
+/// Display-width-aware truncation to `budget` cells, eliding with a trailing `…` (U+2026)
+/// when the string overruns (ADR-0068). Returns the string unchanged when it fits; floors
+/// `budget` to 1. This is the shared truncation helper the tree needs and the codebase
+/// otherwise lacks (the list gets truncation for free from the render toolkit's fixed-width
+/// column constraint, which clips *without* an ellipsis). **Deliberately the opposite of the
+/// log view**, which
+/// wraps and never elides (`logview` pins that for the *log* surface); both stay true to
+/// their own surface — a tree row is one node on one row, so a long command must elide, and
+/// a log line must wrap so no character is ever lost.
+pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
+    if UnicodeWidthStr::width(s) <= budget {
+        return s.to_string();
+    }
+    let budget = budget.max(1);
+    // One cell is reserved for the ellipsis.
+    let target = budget - 1;
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > target {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
 }
 
 /// The run-tree footer legend (ADR-0068): every key bracketed so
@@ -568,5 +830,172 @@ mod tests {
         }
         // The two-space hint join is load-bearing (`footer_tokens` splits on it).
         assert!(f.contains("  "), "hints are two-space joined: {f}");
+    }
+
+    // --- The OUT / TOOK / ST metadata rail (ADR-0068) ---
+
+    /// A bare `TreeRow` of `kind`/`status` at depth 0, no rail facts — the pure rail
+    /// helpers read only `kind`/`status`/`cost`/`out`/`elapsed_ms`/`at`, so a test tweaks
+    /// exactly the field it exercises.
+    fn row(kind: NodeKind, status: NodeStatus) -> TreeRow {
+        TreeRow {
+            id: 1,
+            guides: Vec::new(),
+            connector: Connector::None,
+            chevron: None,
+            kind,
+            label: String::new(),
+            cost: None,
+            out: None,
+            elapsed_ms: 0,
+            at: stamp(),
+            out_cell: String::new(),
+            took_cell: String::new(),
+            status,
+            recovered: false,
+            selected: false,
+        }
+    }
+
+    /// `stamp()` plus `secs` seconds — a civil "now" for the ticking-TOOK tests.
+    fn plus_secs(secs: u32) -> StampTime {
+        let s = stamp();
+        StampTime {
+            second: s.second + (secs % 60) as u8,
+            minute: s.minute + (secs / 60) as u8,
+            ..s
+        }
+    }
+
+    #[test]
+    fn out_cell_reads_cost_size_or_diff_by_kind() {
+        // One assertion per kind — cost on Workflow/Agent, `N ln` on Cmd/Tool, `+N −N`
+        // on an Fs edit, and `─` for a kind the rail has no size for.
+        let mut wf = row(NodeKind::Workflow, NodeStatus::Ok);
+        wf.cost = Some(0.73);
+        assert_eq!(out_content(&wf), "$0.73");
+
+        let mut agent = row(NodeKind::Agent, NodeStatus::Ok);
+        agent.cost = Some(3.234);
+        assert_eq!(out_content(&agent), "$3.23", "cost rounds to two decimals");
+
+        let mut cmd = row(NodeKind::Cmd, NodeStatus::Ok);
+        cmd.out = Some(OutSize::Lines(16));
+        assert_eq!(out_content(&cmd), "16 ln");
+
+        let mut fs = row(NodeKind::Fs, NodeStatus::Ok);
+        fs.out = Some(OutSize::Diff {
+            added: 1,
+            removed: 1,
+        });
+        assert_eq!(
+            out_content(&fs),
+            "+1 −1",
+            "a U+2212 minus, matching the mock"
+        );
+
+        // A kind with no rail size reads the em-dash placeholder.
+        assert_eq!(out_content(&row(NodeKind::Sandbox, NodeStatus::Ok)), "─");
+        // An unmeasured cost / missing size also falls back to `─`.
+        assert_eq!(out_content(&row(NodeKind::Agent, NodeStatus::Ok)), "─");
+        assert_eq!(out_content(&row(NodeKind::Cmd, NodeStatus::Ok)), "─");
+    }
+
+    #[test]
+    fn a_running_node_ticks_took_and_hides_out() {
+        // A Running Cmd (no `out` yet) shows an empty OUT and a *ticking* TOOK driven
+        // by `now − at`, and never a fabricated line count.
+        let running = row(NodeKind::Cmd, NodeStatus::Running);
+        assert_eq!(out_content(&running), "", "a running node has no OUT yet");
+        assert_eq!(took_content(&running, plus_secs(5)), "5.0s");
+        assert_eq!(
+            took_content(&running, plus_secs(65)),
+            "1m05s",
+            "the ticking TOOK is elapsed-driven, not a frozen value"
+        );
+        // No fabricated `ln` leaks into the OUT while running.
+        assert!(!out_content(&running).contains("ln"));
+    }
+
+    #[test]
+    fn an_unknown_node_reads_dashes_not_a_false_zero() {
+        // A loss-abandoned `Unknown` node never closed
+        // (`elapsed_ms == 0`, `out == None`), so it reads `─`/`─`, not a false `0.0s`.
+        let unknown = row(NodeKind::Cmd, NodeStatus::Unknown);
+        assert_eq!(out_content(&unknown), "─");
+        assert_eq!(took_content(&unknown, stamp()), "─");
+    }
+
+    #[test]
+    fn a_closed_node_shows_its_measured_took() {
+        // A closed Cmd shows its engine-measured span (never the ticking `now − at`).
+        let mut cmd = row(NodeKind::Cmd, NodeStatus::Ok);
+        cmd.elapsed_ms = 47_200;
+        assert_eq!(took_content(&cmd, plus_secs(9999)), "47.2s");
+    }
+
+    #[test]
+    fn format_took_switches_shape_at_a_minute_and_an_hour() {
+        // Under a minute → one decimal; under an hour → zero-padded `MmSSs`; an hour or more
+        // → `HhMMm` — the three tiers, all fitting the `:>6` column.
+        assert_eq!(format_took(Duration::from_millis(0)), "0.0s");
+        assert_eq!(format_took(Duration::from_millis(47_200)), "47.2s");
+        assert_eq!(format_took(Duration::from_secs(124)), "2m04s");
+        assert_eq!(format_took(Duration::from_secs(742)), "12m22s");
+        assert_eq!(format_took(Duration::from_secs(3_600)), "1h00m");
+        assert_eq!(format_took(Duration::from_secs(3_900)), "1h05m");
+    }
+
+    #[test]
+    fn civil_delta_saturates_and_crosses_a_day_boundary() {
+        // The delta is exact within a day and saturates to 0 when `now` precedes `at` (a
+        // remote clock skew) rather than showing a negative TOOK.
+        assert_eq!(civil_delta_ms(plus_secs(5), stamp()), 5_000);
+        assert_eq!(civil_delta_ms(stamp(), plus_secs(5)), 0, "never negative");
+        // Cross midnight: 2026-07-14 09:30:15.250 → 2026-07-15 09:30:15.250 is exactly a day.
+        let next_day = StampTime { day: 15, ..stamp() };
+        assert_eq!(civil_delta_ms(next_day, stamp()), 86_400_000);
+    }
+
+    #[test]
+    fn tree_columns_sheds_out_then_took_never_st() {
+        // At three widths OUT sheds first, then TOOK; ST is never a column here (it is
+        // always drawn). 80 → both, 54 → TOOK only, 34 → neither.
+        assert_eq!(tree_columns(80), (true, true));
+        assert_eq!(tree_columns(54), (false, true));
+        assert_eq!(tree_columns(34), (false, false));
+    }
+
+    #[test]
+    fn truncate_width_elides_and_never_wraps() {
+        // A string wider than the budget elides with a single trailing `…`
+        // and fits the budget; a string that fits is returned verbatim; the result never
+        // contains a newline (one node, one row — the deliberate opposite of the log view).
+        let s = "cargo update --workspace";
+        let out = truncate_width(s, 10);
+        assert!(out.ends_with('…'), "elided with an ellipsis: {out:?}");
+        assert!(
+            UnicodeWidthStr::width(out.as_str()) <= 10,
+            "fits the budget"
+        );
+        assert!(!out.contains('\n'), "never wraps");
+        assert_eq!(truncate_width(s, 100), s, "a fitting label is verbatim");
+        // Budget floors to 1: the ellipsis alone.
+        assert_eq!(truncate_width(s, 0), "…");
+    }
+
+    #[test]
+    fn a_two_hundred_char_label_still_flattens_to_one_row_per_node() {
+        // Truncation never adds rows — flatten emits exactly one row per node however
+        // long the labels are (the tree never wraps).
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, &"x".repeat(200)));
+        tree.apply(opened(2, Some(1), &"y".repeat(200)));
+        let rows = flatten(&tree, &none(), None);
+        assert_eq!(
+            rows.len(),
+            2,
+            "two nodes, two rows, regardless of label length"
+        );
     }
 }

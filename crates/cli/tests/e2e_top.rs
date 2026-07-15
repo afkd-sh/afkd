@@ -1555,3 +1555,92 @@ fn top_folds_a_run_tree_from_the_wire() {
         "the daemon drains cleanly (exit 0), unaffected by the observer"
     );
 }
+
+/// Write an executable `claude` shell stub into a fresh tempdir that answers `--version`
+/// (the readiness probe) and then prints a terminal `stream-json` success envelope carrying
+/// `total_cost_usd` — enough for `classify` → `Finished` **and** for a real agent cost to
+/// fold onto the run tree. The interpreter rolls the agent's cost up onto the enclosing
+/// `run_workflow` node, so a workflow row shows a `$`-prefixed cost end to end.
+fn stub_claude_cost_dir(cost: f64) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().expect("tempdir for a stub claude");
+    let claude = dir.path().join("claude");
+    let envelope = format!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1,"total_cost_usd":{cost}}}"#
+    );
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n\
+         printf '%s\\n' '{envelope}'\n"
+    );
+    std::fs::write(&claude, script).expect("write stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    dir
+}
+
+/// **Observed end-to-end** (ADR-0068): the OUT/TOOK/ST metadata rail
+/// rendered over a real PTY client against a real daemon. A service fires a workflow whose
+/// one `run_agent` invokes a PATH-stubbed `claude` that reports `total_cost_usd`; the engine
+/// rolls that cost onto the enclosing workflow node, so once the client opens the run tree
+/// (`e`) the painted screen carries a `$`-prefixed cost on the workflow row. The rail is
+/// right-flushed, so the `ST` glyph (`✓`) of every closed row lands on **one** screen
+/// column — asserted directly against the vt100 grid, the alignment the trimmed screen text
+/// cannot show. The `TestBackend` unit tests cover the width/shed/elide cases; this proves
+/// the whole chain paints.
+#[test]
+fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
+    let dir = dir_with_config(
+        r#"
+        agent poster { worker claude { } }
+        workflow wf { run_agent poster }
+        service svc {
+          trigger interval { every 300ms }
+          run { run_workflow wf }
+        }
+        "#,
+    );
+
+    // Lead the daemon's child PATH with a stub `claude` that reports a cost, keeping the
+    // inherited tail so the workflow's own `sh`/`printf` still resolve.
+    let stub = stub_claude_cost_dir(0.42);
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{host_path}", stub.path().display());
+    let daemon = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Wait for the svc row so `e` lands on a rendered, boot-selected service.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `e` opens the run tree; a real fire folds `wf → 🤖 poster` over the wire with the
+    // agent's rolled-up cost, so the tree redraws with a `$`-prefixed OUT cell.
+    tui.send(b"e");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("$0.")),
+        "the run tree never rendered a `$`-prefixed cost on the rail; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The rail is right-flushed: every closed row's `ST` glyph lands on one screen column.
+    let cols = tui.glyph_columns('✓');
+    assert!(
+        !cols.is_empty(),
+        "no closed status glyph rendered on the rail; last screen:\n{}",
+        tui.screen()
+    );
+    assert_eq!(
+        cols.len(),
+        1,
+        "the rail's ST glyph must land on ONE column at every depth, got {cols:?}; screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
