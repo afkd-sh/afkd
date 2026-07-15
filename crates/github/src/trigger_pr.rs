@@ -400,36 +400,43 @@ impl Trigger for GithubPrReviewTrigger {
         // a poll that ran a unit to a clean finish re-polls immediately, an empty poll or
         // an exhausted failure takes the jittered interval. A native tick and an operator
         // `[t]` force-fire both poll now (a forced fire is an immediate poll).
-        drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
-            if me.is_none() {
-                me = self.resolve_me();
-            }
-            // Claim identity not resolved yet: take the interval and retry next beat.
-            let Some(me) = me.clone() else {
-                return false;
-            };
-            // Release a crashed previous run's leftover claims once, before the first
-            // real poll, so they are retried (ADR-0059). The journal's frozen victim
-            // snapshot means this never touches a live claim.
-            if !reaped {
-                self.reap_stale_claims(&me);
-                reaped = true;
-            }
-            // Report the poll round-trip (PR list/fetch + the claim and its `on_claim`
-            // actions) as non-fire service-thread work so a polling tick feeds the
-            // activity sparkline. The fire and terminal lifecycle are timed separately
-            // inside `run_unit`, so this brackets around, not over, them — no double-count.
-            let started = std::time::Instant::now();
-            // Open the in-flight span before the (slow, claiming) poll so the sparkline
-            // animates while it runs, not only when its `service_busy` completion lands.
-            self.report.service_busy_started();
-            let unit = self.poll(&me);
-            self.report.service_busy(started.elapsed());
-            match unit {
-                Some(unit) => self.run_unit(runner, stop, &unit, &me),
-                None => false,
-            }
-        });
+        drive_poll_loop(
+            &self.gate,
+            clock,
+            stop,
+            &self.poll_interval,
+            &self.report,
+            || {
+                if me.is_none() {
+                    me = self.resolve_me();
+                }
+                // Claim identity not resolved yet: take the interval and retry next beat.
+                let Some(me) = me.clone() else {
+                    return false;
+                };
+                // Release a crashed previous run's leftover claims once, before the first
+                // real poll, so they are retried (ADR-0059). The journal's frozen victim
+                // snapshot means this never touches a live claim.
+                if !reaped {
+                    self.reap_stale_claims(&me);
+                    reaped = true;
+                }
+                // Report the poll round-trip (PR list/fetch + the claim and its `on_claim`
+                // actions) as non-fire service-thread work so a polling tick feeds the
+                // activity sparkline. The fire and terminal lifecycle are timed separately
+                // inside `run_unit`, so this brackets around, not over, them — no double-count.
+                let started = std::time::Instant::now();
+                // Open the in-flight span before the (slow, claiming) poll so the sparkline
+                // animates while it runs, not only when its `service_busy` completion lands.
+                self.report.service_busy_started();
+                let unit = self.poll(&me);
+                self.report.service_busy(started.elapsed());
+                match unit {
+                    Some(unit) => self.run_unit(runner, stop, &unit, &me),
+                    None => false,
+                }
+            },
+        );
     }
 
     fn fire(&self) {

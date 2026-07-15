@@ -159,6 +159,22 @@ pub trait Reporter: Send + Sync {
     fn service_busy(&self, service: &str, elapsed: Duration) {
         let _ = (service, elapsed);
     }
+
+    /// The service's **next firing/poll instant** moved, carried as the `remaining`
+    /// [`Duration`] the front-end counts down (ADR-0070 §1/§2). A scheduler
+    /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next fire;
+    /// a poller reports the remaining to its next *check*. `None` clears it — the
+    /// service is stopped, crashed, in-flight, or event-driven (`watch`/`webhook`/`none`
+    /// never call this, so their cell stays blank by construction). Emitted from the
+    /// drive loop each beat, so a late attach reads a live countdown rather than a
+    /// boot-time freeze; the value is a **remaining duration**, not an absolute instant,
+    /// so `afkd top <ip:port>` never imports a foreign clock's skew (ADR-0070 §2).
+    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
+    /// compiling untouched — only the daemon host's `BroadcastReporter` overrides it (to
+    /// store the deadline the attach snapshot stamps).
+    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+        let _ = (service, remaining);
+    }
 }
 
 /// The default no-op observer: every method is empty, so attaching it costs
@@ -188,6 +204,7 @@ impl Reporter for NoopReporter {
     fn draining(&self) {}
     fn service_busy_started(&self, _service: &str) {}
     fn service_busy(&self, _service: &str, _elapsed: Duration) {}
+    fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared
@@ -306,6 +323,11 @@ impl ReportHandle {
     pub fn service_busy(&self, elapsed: Duration) {
         self.reporter.service_busy(&self.service, elapsed);
     }
+
+    /// Forward [`Reporter::service_next_fire`] for the bound service.
+    pub fn next_fire(&self, remaining: Option<Duration>) {
+        self.reporter.service_next_fire(&self.service, remaining);
+    }
 }
 
 impl Default for ReportHandle {
@@ -395,6 +417,12 @@ mod tests {
                 .unwrap()
                 .push(format!("busy:{service}:{}", elapsed.as_millis()));
         }
+        fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+            self.0.lock().unwrap().push(format!(
+                "next_fire:{service}:{:?}",
+                remaining.map(|d| d.as_millis())
+            ));
+        }
     }
 
     #[test]
@@ -411,6 +439,8 @@ mod tests {
         handle.service_error("board unreachable");
         handle.service_busy_started();
         handle.service_busy(Duration::from_millis(13));
+        handle.next_fire(Some(Duration::from_millis(1800)));
+        handle.next_fire(None);
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![
@@ -427,6 +457,9 @@ mod tests {
                 // The non-fire busy span's start/end pair forwards through the handle.
                 "busy_started:svc",
                 "busy:svc:13",
+                // The next-fire countdown forwards through the handle, `Some` and `None`.
+                "next_fire:svc:Some(1800)",
+                "next_fire:svc:None",
             ],
         );
     }
@@ -448,6 +481,8 @@ mod tests {
         reporter.draining();
         reporter.service_busy_started("svc");
         reporter.service_busy("svc", Duration::from_millis(13));
+        reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
+        reporter.service_next_fire("svc", None);
     }
 
     #[test]

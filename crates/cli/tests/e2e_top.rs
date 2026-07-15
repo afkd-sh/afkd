@@ -2214,6 +2214,113 @@ fn top_folds_a_run_tree_from_the_wire() {
     );
 }
 
+/// ADR-0070: the whole engine → host → wire next-fire path, proven over a real
+/// spawned daemon and the real control socket. The daemon runs an autostart
+/// `interval { every 1h }` service `armed` (which arms and never fires again for an hour)
+/// and a non-autostart `parked` service. A raw wire client reads the attach snapshot and
+/// asserts `armed` carries a `next_ms` ≈ 1h (a live countdown, not a boot freeze) while
+/// `parked` — never armed — carries **none** (absent, never a fabricated `0`).
+///
+/// Nothing renders `next_ms` in this change (the `Next` column is a sibling), so the value is
+/// read off the raw snapshot rather than a `CapturedTui` screen — the established cli-e2e
+/// idiom (`top_folds_a_run_tree_from_the_wire` above reads the same wire the same way).
+#[test]
+fn top_snapshot_carries_a_next_fire_for_an_armed_interval_but_not_a_parked_one() {
+    let dir = dir_with_config(
+        r#"
+        service armed {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service parked {
+          autostart no
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // The armed service reports its deadline at the top of its drive loop, which can lag
+    // the very first attach snapshot by a beat — reconnect (a fresh snapshot each time)
+    // until the countdown lands. An `every 1h` service never fires once armed, so the
+    // countdown, once present, stays put; `parked` never arms, so it never gains one.
+    let deadline = std::time::Instant::now() + BUDGET;
+    let mut armed_next = None;
+    let mut parked_next = Some(0); // a sentinel that must be overwritten with the real read
+    while std::time::Instant::now() < deadline {
+        let (a, p) = read_snapshot_next_ms(&socket_path(dir.path()));
+        parked_next = p;
+        if let Some(n) = a {
+            armed_next = Some(n);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Tear the daemon down before asserting, so a failure never leaks a process.
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+
+    let armed_next =
+        armed_next.expect("the armed service's snapshot never carried a next-fire countdown");
+    assert!(
+        (3_540_000..=3_600_000).contains(&armed_next),
+        "the armed interval's next-fire is a live ~1h remaining (not a boot freeze or a \
+         fabricated 0); got {armed_next}ms"
+    );
+    assert_eq!(
+        parked_next, None,
+        "a parked (never-armed) service carries no next-fire — absent, never `0`"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn read_snapshot_next_ms(socket: &std::path::Path) -> (Option<u64>, Option<u64>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    use afkd_app::proto::{from_line, Frame, Meta};
+
+    let stream = UnixStream::connect(socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    match from_line::<Frame>(snapshot.trim_end()) {
+        Ok(Frame::Meta(Meta::Snapshot { services, .. })) => {
+            let next_of = |name: &str| {
+                services
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap_or_else(|| panic!("service `{name}` in the snapshot: {snapshot}"))
+                    .next_ms
+            };
+            (next_of("armed"), next_of("parked"))
+        }
+        other => panic!("expected a snapshot, got {other:?} from {snapshot}"),
+    }
+}
+
 /// Write an executable `claude` shell stub into a fresh tempdir that answers `--version`
 /// (the readiness probe) and then prints a terminal `stream-json` success envelope carrying
 /// `total_cost_usd` — enough for `classify` → `Finished` **and** for a real agent cost to

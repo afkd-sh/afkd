@@ -141,11 +141,31 @@ impl DailySchedule {
     /// defensively — when no slot is found in the horizon.
     pub fn next_gap(&self, now: &CivilTime) -> NextFire {
         next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.targets
-                .iter()
-                .copied()
-                .find(|&t| if same_day { t > day_minutes } else { true })
+            self.day_pick(day_minutes, same_day)
         })
+    }
+
+    /// The **uncapped** remaining to the next firing instant, or `None` when no slot is
+    /// reachable in the horizon (a degenerate empty-day set). Shares the same forward
+    /// search and `day_pick` predicate as [`Self::next_gap`], so the two never disagree
+    /// about *when* — `next_gap` merely caps the same slot at [`MAX_WAIT`] for the drive
+    /// loop's drift-recheck, while this returns the true 4h-out target the dashboard
+    /// counts down (ADR-0070 §1).
+    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+        next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
+            self.day_pick(day_minutes, same_day)
+        })
+        .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
+    }
+
+    /// The soonest firing minute-of-day on a candidate day: strictly after the current
+    /// minute on the same day, any target on a later day. The single predicate
+    /// [`Self::next_gap`] and [`Self::next_in`] share so they cannot drift.
+    fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
+        self.targets
+            .iter()
+            .copied()
+            .find(|&t| if same_day { t > day_minutes } else { true })
     }
 }
 
@@ -183,10 +203,28 @@ impl HourlySchedule {
     /// than the current one.
     pub fn next_gap(&self, now: &CivilTime) -> NextFire {
         next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
-            self.day_targets()
-                .into_iter()
-                .find(|&t| if same_day { t > day_minutes } else { true })
+            self.day_pick(day_minutes, same_day)
         })
+    }
+
+    /// The **uncapped** remaining to the next firing instant, or `None` when no slot is
+    /// reachable in the horizon. Shares the same search and `day_pick` predicate as
+    /// [`Self::next_gap`] (see [`DailySchedule::next_in`]).
+    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+        next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
+            self.day_pick(day_minutes, same_day)
+        })
+        .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
+    }
+
+    /// The soonest firing minute-of-day on a candidate day, drawn from the per-hour
+    /// minutes expanded across the day and window-filtered: strictly after the current
+    /// minute on the same day, any target on a later day. The single predicate
+    /// [`Self::next_gap`] and [`Self::next_in`] share so they cannot drift.
+    fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
+        self.day_targets()
+            .into_iter()
+            .find(|&t| if same_day { t > day_minutes } else { true })
     }
 
     /// The full set of firing minutes-of-day for one day: each `at` minute expanded
@@ -307,6 +345,31 @@ impl MonthlySchedule {
     /// (ADR-0048). Returns a capped, non-reaching step when the true gap exceeds
     /// [`MAX_WAIT`] or — defensively — when no day is reachable in the horizon.
     pub fn next_gap(&self, now: &CivilTime) -> NextFire {
+        match self.next_minutes(now) {
+            Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
+            // No reachable day inside the horizon (a degenerate all-overshoot set with no
+            // `last`): wait one capped step and re-evaluate rather than loop forever.
+            None => NextFire {
+                gap: MAX_WAIT,
+                reached: false,
+            },
+        }
+    }
+
+    /// The **uncapped** remaining to the next firing instant, or `None` when no day is
+    /// reachable in the [`SEARCH_MONTHS`] horizon. Shares the calendar month-walk of
+    /// [`Self::next_gap`] via [`Self::next_minutes`], so the capped drive wait and this
+    /// uncapped target agree on the same instant (ADR-0070 §1).
+    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+        self.next_minutes(now)
+            .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
+    }
+
+    /// The whole-minute gap from `now` to the soonest firing instant, or `None` when no
+    /// day is reachable in the horizon. The shared calendar walk both [`Self::next_gap`]
+    /// (which caps it) and [`Self::next_in`] (which converts it uncapped) call, so the
+    /// two cannot disagree about *when*.
+    fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
         let now_serial = days_from_civil(now.year, now.month, now.day);
         let now_minutes = i64::from(now.minutes_of_day());
         for offset in 0..SEARCH_MONTHS {
@@ -319,17 +382,12 @@ impl MonthlySchedule {
                     // gap is the soonest firing instant.
                     let gap = (target_serial - now_serial) * 1440 + i64::from(at) - now_minutes;
                     if gap > 0 {
-                        return gap_to_minute_boundary(gap as u32, now.seconds_into_minute());
+                        return Some(gap as u32);
                     }
                 }
             }
         }
-        // No reachable day inside the horizon (a degenerate all-overshoot set with no
-        // `last`): wait one capped step and re-evaluate rather than loop forever.
-        NextFire {
-            gap: MAX_WAIT,
-            reached: false,
-        }
+        None
     }
 
     /// The **union** of this schedule's firing days in `(year, month)`, ascending and
@@ -469,6 +527,33 @@ fn next_gap_over_days(
     horizon: u32,
     pick: impl Fn(u32, bool) -> Option<u32>,
 ) -> NextFire {
+    match next_minutes_over_days(now, days, horizon, pick) {
+        Some(whole_minutes) => gap_to_minute_boundary(whole_minutes, now.seconds_into_minute()),
+        // No slot inside the horizon (e.g. a degenerate empty-day set): wait one capped
+        // step and re-evaluate rather than spin or block forever — never reaching.
+        None => NextFire {
+            gap: MAX_WAIT,
+            reached: false,
+        },
+    }
+}
+
+/// The whole-minute gap from `now` to the next allowed-day slot the shared day-stepping
+/// search finds, or `None` when no slot falls inside `horizon` days. The uncapped core
+/// [`next_gap_over_days`] (which caps it into a [`NextFire`]) and the schedules'
+/// `next_in` (which converts it to an uncapped [`Duration`]) both call, so the drive
+/// loop's capped wait and the dashboard's uncapped target derive *when* from one place.
+///
+/// `pick(day_minutes, same_day)` yields the soonest firing minute-of-day on a candidate
+/// day; see [`next_gap_over_days`] for the same_day semantics. The returned gap is always
+/// `>= 1` whole minute (the same-day pick is strictly after `now`), so a caller's
+/// seconds-into-minute subtraction never underflows.
+fn next_minutes_over_days(
+    now: &CivilTime,
+    days: &[Weekday],
+    horizon: u32,
+    pick: impl Fn(u32, bool) -> Option<u32>,
+) -> Option<u32> {
     let now_minutes = now.minutes_of_day();
     let mut weekday = now.weekday;
     for offset in 0..horizon {
@@ -480,18 +565,22 @@ fn next_gap_over_days(
                 // measure from midnight; on the same day, target > now_minutes.
                 let target_abs = offset * MINUTES_PER_DAY + target;
                 let now_abs = now_minutes;
-                let whole_minutes = target_abs.saturating_sub(now_abs);
-                return gap_to_minute_boundary(whole_minutes, now.seconds_into_minute());
+                return Some(target_abs.saturating_sub(now_abs));
             }
         }
         weekday = weekday.succ();
     }
-    // No slot inside the horizon (e.g. a degenerate empty-day set): wait one capped
-    // step and re-evaluate rather than spin or block forever — never reaching.
-    NextFire {
-        gap: MAX_WAIT,
-        reached: false,
-    }
+    None
+}
+
+/// The **uncapped** remaining [`Duration`] to a firing instant `whole_minutes` whole
+/// minutes past the start of `now`'s minute, netting out the `seconds_into_minute`
+/// already elapsed. Callers pass a `whole_minutes >= 1` (every schedule search skips the
+/// current minute), so `whole_minutes * 60 > seconds_into_minute` and the result is at
+/// least one second — never zero, never an underflow. This is the dashboard's true target
+/// (ADR-0070 §2), the uncapped sibling of [`gap_to_minute_boundary`]'s capped `NextFire`.
+fn whole_minutes_to_duration(whole_minutes: u32, seconds_into_minute: u32) -> Duration {
+    Duration::from_secs(u64::from(whole_minutes) * 60 - u64::from(seconds_into_minute))
 }
 
 /// Turn a whole-minute gap plus the seconds already elapsed into the current minute
@@ -1248,6 +1337,90 @@ mod tests {
         // Exactly MAX_WAIT (60s = 1 whole minute, 0 seconds in) reaches the target —
         // the boundary case that distinguishes a true target from a drift step.
         assert_eq!(gap_to_minute_boundary(1, 0), reaching(60));
+    }
+
+    // --- the uncapped next-fire target (ADR-0070 §1, the `Next` column seam) -------
+
+    #[test]
+    fn daily_next_in_is_the_uncapped_target_where_next_gap_only_caps() {
+        // A `daily 03:00` at 22:29:00. `next_gap` is a
+        // capped 60s drift step (the drive loop re-reads the clock, does not fire), while
+        // `next_in` is the true 4h31m out — 16260s. The two derive *when* from the same
+        // search, so a capped wait and an uncapped target never disagree about the instant.
+        let sched = DailySchedule::new(vec![180], all_days(), String::new()); // 03:00
+        let now = civ(Weekday::Mon, 22, 29, 0);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(16_260)));
+    }
+
+    #[test]
+    fn daily_next_in_equals_next_gap_when_the_target_is_sub_cap() {
+        // When the wait reaches (sub-cap), the capped `next_gap.gap` and the uncapped
+        // `next_in` are the *same* remaining — the shared search guarantees agreement at
+        // the boundary, not just far out. 12:59:15 → 13:00 is 45s (seconds subtracted).
+        let sched = DailySchedule::new(vec![780], all_days(), String::new());
+        let now = civ(Weekday::Mon, 12, 59, 15);
+        let next = sched.next_gap(&now);
+        assert!(next.reached);
+        assert_eq!(sched.next_in(&now), Some(next.gap));
+    }
+
+    #[test]
+    fn hourly_next_in_is_the_uncapped_target() {
+        // :15, now 10:10:30 → the capped `next_gap` is a 60s drift step, `next_in` is the
+        // true 4m30s (270s) to 10:15.
+        let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
+        let now = civ(Weekday::Mon, 10, 10, 30);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(270)));
+    }
+
+    #[test]
+    fn monthly_next_in_is_the_uncapped_cross_month_target() {
+        // day 31 at 09:00; now Feb 28 08:59:30 → day 31 skips Feb, next is Mar 31 09:00.
+        // `next_gap` caps at 60s; `next_in` is the full multi-day remaining. Feb 28→Mar 31
+        // is 31 days minus the 08:59:30-to-09:00 remainder within the day: assert it equals
+        // the shared minute-gap, so the cross-month walk agrees with `next_minutes`.
+        let sched = MonthlySchedule::new(vec![540], vec![31], false, Vec::new(), String::new());
+        let now = civ_on(2026, 2, 28, 8, 59, 30);
+        assert_eq!(sched.next_gap(&now), capped());
+        let minutes = sched.next_minutes(&now).expect("Mar 31 is reachable");
+        assert_eq!(
+            sched.next_in(&now),
+            Some(Duration::from_secs(minutes as u64 * 60 - 30))
+        );
+        // Concretely: Feb 28 → Mar 31 spans 31 days (28→28 is 0, +31 to Mar 31), at 09:00,
+        // from 08:59:30 → 31*1440 + 540 - (539*... ) — pin the whole-minute count instead.
+        assert_eq!(minutes, 31 * 1440 + 1); // 09:00 is one minute past 08:59
+    }
+
+    #[test]
+    fn next_in_is_none_when_no_slot_is_reachable() {
+        // The degenerate cases `next_gap` degrades to a capped re-poll on also yield a
+        // `None` target — never a fabricated `0` (ADR-0070 §4). A monthly with an empty
+        // day set and no `last`, and an empty allowed-days daily search.
+        let degenerate =
+            MonthlySchedule::new(vec![540], Vec::new(), false, Vec::new(), String::new());
+        assert_eq!(
+            degenerate.next_gap(&civ_on(2026, 1, 15, 10, 0, 0)),
+            capped()
+        );
+        assert_eq!(degenerate.next_in(&civ_on(2026, 1, 15, 10, 0, 0)), None);
+
+        assert_eq!(
+            next_minutes_over_days(&civ(Weekday::Mon, 10, 0, 0), &[], SEARCH_DAYS, |_, _| Some(
+                0
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn whole_minutes_to_duration_nets_out_the_elapsed_seconds() {
+        // One whole minute with 15s already elapsed is 45s remaining; the boundary case
+        // (0s elapsed) is the full minute.
+        assert_eq!(whole_minutes_to_duration(1, 15), Duration::from_secs(45));
+        assert_eq!(whole_minutes_to_duration(2, 0), Duration::from_secs(120));
     }
 
     #[test]

@@ -300,6 +300,14 @@ struct Inner {
     /// client seeds the fire at its real start (a drain keeps the marker — a stopping
     /// service may still be firing).
     fire_started_at: HashMap<String, Instant>,
+    /// Each armed service's next-fire/next-check **deadline** on the daemon's monotonic
+    /// clock (ADR-0070), keyed by name — set from the `service_next_fire(Some(remaining))`
+    /// the drive loop reports each beat (`Instant::now() + remaining`), cleared on
+    /// `None`/busy/stopped/crashed. The snapshot reads it to stamp each armed service's
+    /// remaining `next_ms` fresh at attach time, so a late client sees a live countdown
+    /// rather than a boot-time value. Storing the absolute `Instant` (not the remaining)
+    /// is what keeps the stamped countdown current between reports.
+    next_fire_at: HashMap<String, Instant>,
     /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
     /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
     /// **duration** (`uptime_ms`) so the client can anchor the header `up` to the daemon's
@@ -380,6 +388,7 @@ impl SocketHost {
             clients: Vec::new(),
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
+            next_fire_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 0,
             quitting: false,
@@ -653,6 +662,7 @@ impl BroadcastReporter {
                     group: String::new(),
                     icon: String::new(),
                     orphan: false,
+                    next_ms: None,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -667,6 +677,17 @@ impl BroadcastReporter {
                 }
                 "armed" | "stopped" | "crashed" => {
                     inner.fire_started_at.remove(service);
+                }
+                _ => {}
+            }
+            // Manage the next-fire deadline in lock-step (ADR-0070 §5 "exactly one timing
+            // cell live"): a fire in flight (`busy`) has no next fire, and a stopped or
+            // crashed service is not armed — clear all three. `armed` leaves it alone: the
+            // drive loop re-reports the fresh deadline via `service_next_fire` on its next
+            // beat, and `stopping` (a drain, the daemon exiting) is a harmless transient.
+            match state {
+                "busy" | "stopped" | "crashed" => {
+                    inner.next_fire_at.remove(service);
                 }
                 _ => {}
             }
@@ -858,6 +879,25 @@ impl Reporter for BroadcastReporter {
                 elapsed_ms: elapsed.as_millis() as u64,
             },
         );
+    }
+
+    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+        self.inner.service_next_fire(service, remaining);
+        // Store the deadline (not the remaining) so the attach snapshot can recompute a
+        // fresh countdown at any later instant (ADR-0070 §2). No wire frame: nothing
+        // consumes the live value in this change — the value crosses only on the snapshot
+        // (the plumbed-but-unread seam, the shape `RunFacts` shipped with).
+        let mut inner = lock(&self.shared);
+        match remaining {
+            Some(d) => {
+                inner
+                    .next_fire_at
+                    .insert(service.to_string(), Instant::now() + d);
+            }
+            None => {
+                inner.next_fire_at.remove(service);
+            }
+        }
     }
 }
 
@@ -1290,8 +1330,17 @@ fn handle_connection(
                 let busy_ms = inner.fire_started_at.get(&s.name).map_or(0, |start| {
                     now.saturating_duration_since(*start).as_millis() as u64
                 });
+                // Recompute the remaining to the next fire fresh from the stored deadline
+                // (ADR-0070 §2), so the countdown is current at attach time, not frozen at
+                // its last report. A deadline already in the past reads `0` (due any moment);
+                // an unarmed / no-schedule service has no entry → `None`.
+                let next_ms = inner
+                    .next_fire_at
+                    .get(&s.name)
+                    .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
                 ServiceState {
                     busy_ms,
+                    next_ms,
                     ..s.clone()
                 }
             })
@@ -1504,6 +1553,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1539,6 +1589,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1759,6 +1810,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1790,6 +1842,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1888,6 +1941,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -1945,6 +1999,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             });
         }
         let full = ServiceState {
@@ -1957,6 +2012,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2012,6 +2068,7 @@ mod tests {
             group: "new".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2072,6 +2129,7 @@ mod tests {
                 group: "ghost.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             });
         }
 
@@ -2199,6 +2257,77 @@ mod tests {
             other => panic!("expected a snapshot, got {other:?}"),
         }
         drop(host);
+    }
+
+    #[test]
+    fn a_snapshot_stamps_the_next_fire_countdown_and_clears_it_per_state() {
+        // A service that
+        // never reports a next fire snapshots `next_ms == None` (no fabricated `0`); once
+        // the drive loop reports `service_next_fire(Some(30m))` it snapshots a fresh
+        // remaining ≈ 30m; a fire in flight (`fire_started` → `busy`) clears it (ADR-0070
+        // §5 "exactly one timing cell"); a control stop (`service_paused(true)`) and a
+        // crash both clear it too (not armed ⇒ no next fire).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+
+        // No report yet: the armed-but-unreported service carries no countdown.
+        assert_eq!(snapshot_next_ms(&path, "web"), None);
+
+        // The drive loop reports its deadline: the snapshot stamps a fresh remaining.
+        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        let next = snapshot_next_ms(&path, "web").expect("an armed service carries a countdown");
+        assert!(
+            (1_740_000..=1_800_000).contains(&next),
+            "the countdown is a fresh ~30m remaining; got {next}"
+        );
+
+        // A fire in flight has no next fire — the busy state clears the deadline.
+        observer.fire_started("web");
+        assert_eq!(
+            snapshot_next_ms(&path, "web"),
+            None,
+            "an in-flight fire clears the countdown"
+        );
+
+        // Re-report after the fire settles, then a control stop clears it (not armed).
+        observer.fire_ok("web", Duration::from_millis(5));
+        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        assert!(snapshot_next_ms(&path, "web").is_some());
+        observer.service_paused("web", true);
+        assert_eq!(
+            snapshot_next_ms(&path, "web"),
+            None,
+            "a stopped service clears the countdown"
+        );
+
+        // A crash likewise clears it.
+        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        assert!(snapshot_next_ms(&path, "web").is_some());
+        observer.service_crashed("web", "boom");
+        assert_eq!(
+            snapshot_next_ms(&path, "web"),
+            None,
+            "a crashed service clears the countdown"
+        );
+        drop(host);
+    }
+
+    /// Connect a fresh client, read its attach snapshot, and return the named service's
+    /// `next_ms` — the per-state assertion helper for the countdown test above.
+    fn snapshot_next_ms(path: &Path, service: &str) -> Option<u64> {
+        let mut client = TestClient::connect(path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                services
+                    .iter()
+                    .find(|s| s.name == service)
+                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
+                    .next_ms
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2392,6 +2521,7 @@ mod tests {
             group: String::new(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -2880,6 +3010,7 @@ mod tests {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
             fire_started_at: HashMap::new(),
+            next_fire_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,
@@ -3012,6 +3143,7 @@ mod tests {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
             fire_started_at: HashMap::new(),
+            next_fire_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,

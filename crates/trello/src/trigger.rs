@@ -900,31 +900,38 @@ impl Trigger for TrelloTrigger {
         // rides the first poll tick (not startup) so the frozen victim snapshot never
         // touches a live claim, exactly as the forge triggers place it.
         let mut reaped = false;
-        drive_poll_loop(&self.gate, clock, stop, &self.poll_interval, || {
-            // Release a crashed previous run's leftover claims once, before the first
-            // real poll, so a stranded card is pruned and moved back to `pick_from` and
-            // re-claimed. No `me`/network resolve is needed — the claim is identified by
-            // the journaled `claim_id` and the move target is the static `pick_from`.
-            if !reaped {
-                self.reap_stale_claims();
-                reaped = true;
-            }
-            // Report the poll round-trip (board list/fetch + the claim and its
-            // `on_claim` actions) as non-fire service-thread work so a polling tick
-            // feeds the activity sparkline. The fire and the terminal lifecycle are
-            // timed separately inside `run_unit`, so this brackets around, not over,
-            // them — no double-count.
-            let started = std::time::Instant::now();
-            // Open the in-flight span before the (slow, claiming) poll so the sparkline
-            // animates while it runs, not only when its `service_busy` completion lands.
-            self.report.service_busy_started();
-            let unit = self.poll(clock, stop);
-            self.report.service_busy(started.elapsed());
-            match unit {
-                Some(unit) => self.run_unit(runner, stop, &unit),
-                None => false,
-            }
-        });
+        drive_poll_loop(
+            &self.gate,
+            clock,
+            stop,
+            &self.poll_interval,
+            &self.report,
+            || {
+                // Release a crashed previous run's leftover claims once, before the first
+                // real poll, so a stranded card is pruned and moved back to `pick_from` and
+                // re-claimed. No `me`/network resolve is needed — the claim is identified by
+                // the journaled `claim_id` and the move target is the static `pick_from`.
+                if !reaped {
+                    self.reap_stale_claims();
+                    reaped = true;
+                }
+                // Report the poll round-trip (board list/fetch + the claim and its
+                // `on_claim` actions) as non-fire service-thread work so a polling tick
+                // feeds the activity sparkline. The fire and the terminal lifecycle are
+                // timed separately inside `run_unit`, so this brackets around, not over,
+                // them — no double-count.
+                let started = std::time::Instant::now();
+                // Open the in-flight span before the (slow, claiming) poll so the sparkline
+                // animates while it runs, not only when its `service_busy` completion lands.
+                self.report.service_busy_started();
+                let unit = self.poll(clock, stop);
+                self.report.service_busy(started.elapsed());
+                match unit {
+                    Some(unit) => self.run_unit(runner, stop, &unit),
+                    None => false,
+                }
+            },
+        );
     }
 
     fn fire(&self) {

@@ -17,6 +17,7 @@ use afkd_config::DurationSpec;
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fire::{FireGate, FireSlot};
+use crate::report::ReportHandle;
 use crate::schedule::{DailySchedule, HourlySchedule, MonthlySchedule};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
@@ -107,6 +108,9 @@ pub struct IntervalTrigger {
     base: RunContext,
     /// The operator force-fire gate (`[t]`): a `request` wakes the wait to insert a run.
     gate: FireGate,
+    /// The observer the drive loop reports the next-fire countdown to each beat
+    /// (ADR-0070). Defaults to the no-op handle, so a bare trigger reports nothing.
+    report: ReportHandle,
 }
 
 impl IntervalTrigger {
@@ -121,7 +125,15 @@ impl IntervalTrigger {
             every,
             base,
             gate: FireGate::new(),
+            report: ReportHandle::noop(),
         }
+    }
+
+    /// Attach the observer the drive loop reports its next-fire countdown to (ADR-0070),
+    /// mirroring the vendor triggers' `with_report`. Left at the no-op handle otherwise.
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
     }
 
     /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
@@ -139,6 +151,10 @@ impl Trigger for IntervalTrigger {
         let mut deadline = clock.now() + crate::jitter::sample(&self.every);
         loop {
             let gap = deadline.saturating_duration_since(clock.now());
+            // Report the pending deadline as the next-fire countdown (ADR-0070). A `Fired`
+            // beat leaves `deadline` untouched, so the next iteration re-reports the same
+            // un-moved instant — a `[t]` force-fire never shifts the countdown.
+            self.report.next_fire(Some(gap));
             match wait_or_fire(&self.gate, clock, gap, stop) {
                 // Stop arrived during the wait: end the loop, no further run.
                 FireWait::Interrupted => return,
@@ -183,6 +199,9 @@ pub struct DailyTrigger {
     /// The operator force-fire gate (`[t]`): a `request` forces one run without
     /// touching the civil schedule (see [`drive_wall_clock`]).
     gate: FireGate,
+    /// The observer the drive loop reports the uncapped next-fire countdown to each beat
+    /// (ADR-0070). Defaults to the no-op handle.
+    report: ReportHandle,
 }
 
 impl DailyTrigger {
@@ -198,17 +217,36 @@ impl DailyTrigger {
             wall,
             base,
             gate: FireGate::new(),
+            report: ReportHandle::noop(),
         }
+    }
+
+    /// Attach the observer the drive loop reports its next-fire countdown to (ADR-0070).
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
     }
 }
 
 impl Trigger for DailyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
-            let now = self.wall.civil_now(self.schedule.tz());
-            let next = self.schedule.next_gap(&now);
-            (next, crate::schedule::fire_instant(&now, &next))
-        });
+        drive_wall_clock(
+            runner,
+            clock,
+            stop,
+            &self.base,
+            &self.gate,
+            &self.report,
+            || {
+                let now = self.wall.civil_now(self.schedule.tz());
+                let next = self.schedule.next_gap(&now);
+                (
+                    next,
+                    crate::schedule::fire_instant(&now, &next),
+                    self.schedule.next_in(&now),
+                )
+            },
+        );
     }
 
     fn fire(&self) {
@@ -225,6 +263,9 @@ pub struct HourlyTrigger {
     base: RunContext,
     /// The operator force-fire gate (`[t]`): forces one run off-schedule.
     gate: FireGate,
+    /// The observer the drive loop reports the uncapped next-fire countdown to each beat
+    /// (ADR-0070). Defaults to the no-op handle.
+    report: ReportHandle,
 }
 
 impl HourlyTrigger {
@@ -240,17 +281,36 @@ impl HourlyTrigger {
             wall,
             base,
             gate: FireGate::new(),
+            report: ReportHandle::noop(),
         }
+    }
+
+    /// Attach the observer the drive loop reports its next-fire countdown to (ADR-0070).
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
     }
 }
 
 impl Trigger for HourlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
-            let now = self.wall.civil_now(self.schedule.tz());
-            let next = self.schedule.next_gap(&now);
-            (next, crate::schedule::fire_instant(&now, &next))
-        });
+        drive_wall_clock(
+            runner,
+            clock,
+            stop,
+            &self.base,
+            &self.gate,
+            &self.report,
+            || {
+                let now = self.wall.civil_now(self.schedule.tz());
+                let next = self.schedule.next_gap(&now);
+                (
+                    next,
+                    crate::schedule::fire_instant(&now, &next),
+                    self.schedule.next_in(&now),
+                )
+            },
+        );
     }
 
     fn fire(&self) {
@@ -269,6 +329,9 @@ pub struct MonthlyTrigger {
     base: RunContext,
     /// The operator force-fire gate (`[t]`): forces one run off-schedule.
     gate: FireGate,
+    /// The observer the drive loop reports the uncapped next-fire countdown to each beat
+    /// (ADR-0070). Defaults to the no-op handle.
+    report: ReportHandle,
 }
 
 impl MonthlyTrigger {
@@ -284,17 +347,36 @@ impl MonthlyTrigger {
             wall,
             base,
             gate: FireGate::new(),
+            report: ReportHandle::noop(),
         }
+    }
+
+    /// Attach the observer the drive loop reports its next-fire countdown to (ADR-0070).
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.report = report;
+        self
     }
 }
 
 impl Trigger for MonthlyTrigger {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        drive_wall_clock(runner, clock, stop, &self.base, &self.gate, || {
-            let now = self.wall.civil_now(self.schedule.tz());
-            let next = self.schedule.next_gap(&now);
-            (next, crate::schedule::fire_instant(&now, &next))
-        });
+        drive_wall_clock(
+            runner,
+            clock,
+            stop,
+            &self.base,
+            &self.gate,
+            &self.report,
+            || {
+                let now = self.wall.civil_now(self.schedule.tz());
+                let next = self.schedule.next_gap(&now);
+                (
+                    next,
+                    crate::schedule::fire_instant(&now, &next),
+                    self.schedule.next_in(&now),
+                )
+            },
+        );
     }
 
     fn fire(&self) {
@@ -318,8 +400,12 @@ impl Trigger for MonthlyTrigger {
 /// catch-up. The single-slot [`FireSlot`] is the shared coalescing vocabulary
 /// (ADR-0016 §4); here, with a synchronous loop, at most one fire is ever pending.
 ///
-/// `next_fire` returns the [`NextFire`] **and** the absolute minute-serial the reaching
-/// wait would land on ([`crate::schedule::fire_instant`]). A loop-local monotonic
+/// `next_fire` returns the [`NextFire`], the absolute minute-serial the reaching wait
+/// would land on ([`crate::schedule::fire_instant`]), **and** the uncapped remaining to
+/// the true firing instant ([`crate::schedule::DailySchedule::next_in`], `None` when no
+/// slot is reachable). The loop reports that uncapped remaining to `report` each beat as
+/// the dashboard's next-fire countdown (ADR-0070) — decoupled from the capped `gap` the
+/// wait uses, so the drift-recheck cadence is untouched. A loop-local monotonic
 /// ratchet over that serial makes the edge-skip robust to a **backward** wall-clock
 /// jump (NTP correction / manual clock set): the loop refuses to fire an instant not
 /// strictly greater than the last it fired, so a rewind that re-selects an already-
@@ -338,7 +424,8 @@ fn drive_wall_clock(
     stop: &StopToken,
     base: &RunContext,
     gate: &FireGate,
-    next_fire: impl Fn() -> (crate::schedule::NextFire, i64),
+    report: &ReportHandle,
+    next_fire: impl Fn() -> (crate::schedule::NextFire, i64, Option<Duration>),
 ) {
     // A single pending slot (ADR-0016 §4): in this synchronous loop a fire is taken
     // immediately, so the slot never holds more than one. No-overlap here comes from
@@ -352,7 +439,10 @@ fn drive_wall_clock(
     // since this is loop-local).
     let mut last_fired: Option<i64> = None;
     loop {
-        let (next, fired_instant) = next_fire();
+        let (next, fired_instant, until) = next_fire();
+        // Report the uncapped remaining as the dashboard countdown (ADR-0070) — the true
+        // target, not the capped drift-recheck `gap` the wait below uses.
+        report.next_fire(until);
         match wait_or_fire(gate, clock, next.gap, stop) {
             // Stop arrived during the wait: end the loop, no further run.
             FireWait::Interrupted => return,
@@ -411,12 +501,17 @@ pub fn drive_poll_loop(
     clock: &dyn Clock,
     stop: &StopToken,
     interval: &DurationSpec,
+    report: &ReportHandle,
     mut tick: impl FnMut() -> bool,
 ) {
     // The first beat waits a sampled interval (unchanged first-poll behaviour); an idle
     // beat re-samples (unchanged jitter); only a working beat collapses to zero.
     let mut next = crate::jitter::sample(interval);
     loop {
+        // Report the next **check** as the dashboard countdown (ADR-0070 §1 pollers): a
+        // jittered interval, or the `ZERO` immediate re-poll after a working beat. It is
+        // a poll, not a promised fire — the client marks it with the `~` sigil.
+        report.next_fire(Some(next));
         match wait_or_fire(gate, clock, next, stop) {
             // Stop arrived during the wait: end the loop, no further poll.
             FireWait::Interrupted => return,
@@ -1180,9 +1275,14 @@ mod tests {
         let interval = DurationSpec::Fixed(Duration::from_secs(180));
         let mut did = std::collections::VecDeque::from([true, false, true]);
 
-        drive_poll_loop(&gate, &clock, &stop, &interval, || {
-            did.pop_front().unwrap_or(false)
-        });
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &ReportHandle::noop(),
+            || did.pop_front().unwrap_or(false),
+        );
 
         // First wait is the sampled interval; then ZERO (worked), interval (idle),
         // ZERO (worked). Each ZERO is the immediate re-poll after a working beat.
@@ -1208,17 +1308,163 @@ mod tests {
         let interval = DurationSpec::Fixed(Duration::from_secs(180));
         let mut ticks = 0u32;
 
-        drive_poll_loop(&gate, &clock, &stop, &interval, || {
-            ticks += 1;
-            stop.stop();
-            true
-        });
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                ticks += 1;
+                stop.stop();
+                true
+            },
+        );
 
         // One working beat (the sampled interval), then its ZERO re-poll sees the stop.
         assert_eq!(ticks, 1);
         assert_eq!(
             clock.waits(),
             vec![Duration::from_secs(180), Duration::ZERO]
+        );
+    }
+
+    // --- the next-fire countdown export (ADR-0070) -------------------------
+
+    /// A [`Reporter`](crate::report::Reporter) double recording every
+    /// [`service_next_fire`](crate::report::Reporter::service_next_fire) remaining, so a
+    /// test can read the countdown the drive loop exported each beat.
+    #[derive(Default)]
+    struct NextFireRecorder(std::sync::Mutex<Vec<Option<Duration>>>);
+
+    impl NextFireRecorder {
+        fn reports(&self) -> Vec<Option<Duration>> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::report::Reporter for NextFireRecorder {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {}
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+        fn service_next_fire(&self, _service: &str, remaining: Option<Duration>) {
+            self.0.lock().unwrap().push(remaining);
+        }
+    }
+
+    /// Bind a recorder as a bound [`ReportHandle`] for the service `"svc"`.
+    fn recording_handle(recorder: &Arc<NextFireRecorder>) -> ReportHandle {
+        ReportHandle::new(
+            Arc::clone(recorder) as Arc<dyn crate::report::Reporter>,
+            "svc",
+        )
+    }
+
+    #[test]
+    fn interval_force_fire_does_not_move_the_reported_deadline() {
+        // An interval service exports its pending deadline as the next-fire
+        // countdown, and a `[t]` force-fire does NOT move it — the whole point of the
+        // deadline-based loop. A `Range` re-samples the deadline on a native `Elapsed`
+        // but not on a `Fired`, so the report *before* the forced beat equalling the one
+        // *after* it is decisive: the deadline held. Pre-`fire()`; the first `UntilStop`
+        // beat is woken by that fire (a forced run, deadline untouched), then native
+        // `Elapsed` beats each re-anchor.
+        let recorder = Arc::new(NextFireRecorder::default());
+        let trigger = IntervalTrigger::new(
+            DurationSpec::Range {
+                lo: Duration::from_secs(120),
+                hi: Duration::from_secs(180),
+            },
+            base(),
+        )
+        .with_report(recording_handle(&recorder));
+        trigger.fire(); // operator pressed `t` before the loop parks
+        let runner = CountingRunner::new();
+        let mut ticks = vec![Tick::UntilStop];
+        ticks.extend(std::iter::repeat_n(Tick::Elapsed, 16));
+        ticks.push(Tick::Interrupted);
+        trigger.drive(&runner, &FakeClock::new(ticks), &StopToken::new());
+
+        let reports = recorder.reports();
+        // The report before the Fired beat (iteration 1) equals the one after it
+        // (iteration 2): the forced fire left the deadline where it was.
+        assert_eq!(
+            reports[0], reports[1],
+            "a forced fire must not move the reported deadline: {reports:?}"
+        );
+        // The native `Elapsed` beats re-anchor a fresh `Range` sample each cycle, so the
+        // countdown varies across them — the deadline is live, not frozen.
+        let distinct = reports
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        assert!(
+            distinct > 1,
+            "a native tick re-anchors the deadline: {reports:?}"
+        );
+    }
+
+    #[test]
+    fn daily_reports_the_uncapped_next_fire_countdown() {
+        // The wall-clock drive loop exports the *uncapped* target as the countdown, not
+        // the capped drift `gap`. civil_now 22:29 with a 03:00 target → the wait is a
+        // capped 60s drift step, but the reported countdown is the true 4h31m (16260s)
+        // out (ADR-0070 §1), so `afkd top` shows the real next fire, not "60s".
+        let recorder = Arc::new(NextFireRecorder::default());
+        let sched = DailySchedule::new(vec![180], all_days(), String::new()); // 03:00
+        let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 22, 29, 0)]));
+        let trigger =
+            DailyTrigger::new(sched, wall, base()).with_report(recording_handle(&recorder));
+        trigger.drive(
+            &CountingRunner::new(),
+            &FakeClock::new([Tick::Interrupted]),
+            &StopToken::new(),
+        );
+        assert_eq!(recorder.reports(), vec![Some(Duration::from_secs(16_260))]);
+    }
+
+    #[test]
+    fn poll_loop_reports_the_next_check_countdown() {
+        // A poller exports its next **check** as the countdown (ADR-0070 §1 pollers): the
+        // first beat reports the sampled interval, a working beat's immediate re-poll
+        // reports `ZERO`. Same `[true, false]` script as the cadence test, read back as
+        // reported countdowns rather than recorded waits.
+        let recorder = Arc::new(NextFireRecorder::default());
+        let gate = FireGate::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut did = std::collections::VecDeque::from([true, false]);
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &recording_handle(&recorder),
+            || did.pop_front().unwrap_or(false),
+        );
+        // interval (first beat) → ZERO (worked) → interval (idle beat, before the stop).
+        assert_eq!(
+            recorder.reports(),
+            vec![
+                Some(Duration::from_secs(180)),
+                Some(Duration::ZERO),
+                Some(Duration::from_secs(180)),
+            ],
         );
     }
 

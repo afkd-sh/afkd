@@ -353,7 +353,7 @@ fn interval_trigger_factory(
         .map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
-        trigger: Arc::new(IntervalTrigger::new(every, base)),
+        trigger: Arc::new(IntervalTrigger::new(every, base).with_report(ctx.report.clone())),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -375,11 +375,10 @@ fn daily_trigger_factory(
     let schedule = DailySchedule::new(cfg.at, days_to_weekdays(&cfg.days), cfg.timezone);
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
-        trigger: Arc::new(DailyTrigger::new(
-            schedule,
-            Box::new(SystemWallClock::new()),
-            base,
-        )),
+        trigger: Arc::new(
+            DailyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+                .with_report(ctx.report.clone()),
+        ),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -404,11 +403,10 @@ fn hourly_trigger_factory(
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     Ok(BuiltTrigger {
-        trigger: Arc::new(HourlyTrigger::new(
-            schedule,
-            Box::new(SystemWallClock::new()),
-            base,
-        )),
+        trigger: Arc::new(
+            HourlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+                .with_report(ctx.report.clone()),
+        ),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -455,11 +453,10 @@ fn monthly_trigger_factory(
         });
     }
     Ok(BuiltTrigger {
-        trigger: Arc::new(MonthlyTrigger::new(
-            schedule,
-            Box::new(SystemWallClock::new()),
-            base,
-        )),
+        trigger: Arc::new(
+            MonthlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+                .with_report(ctx.report.clone()),
+        ),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,

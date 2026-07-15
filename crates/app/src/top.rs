@@ -1533,6 +1533,7 @@ mod tests {
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
                     orphan: false,
+                    next_ms: None,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1544,6 +1545,7 @@ mod tests {
                     group: "new".into(),
                     icon: "🎯".into(),
                     orphan: false,
+                    next_ms: None,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1789,6 +1791,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1816,6 +1819,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🚀".into(),
                 orphan: false,
+                next_ms: None,
             },
             ServiceState {
                 name: "worker".into(),
@@ -1827,6 +1831,7 @@ mod tests {
                 group: "workers.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             },
         ];
         let model = seed_from_snapshot(
@@ -1903,6 +1908,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 orphan: true,
+                next_ms: None,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -1914,6 +1920,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             },
         ];
         let model = seed_from_snapshot(
@@ -1945,6 +1952,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1971,6 +1979,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }
     }
 
@@ -2474,6 +2483,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2622,6 +2632,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             orphan: false,
+            next_ms: None,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

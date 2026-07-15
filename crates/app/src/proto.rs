@@ -457,6 +457,17 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub orphan: bool,
+    /// The **remaining milliseconds** to this service's next fire (a scheduler) or next
+    /// check (a poller), recomputed fresh at snapshot time so a late attach reads a live
+    /// countdown, not a boot-time freeze (ADR-0070 §1/§2). `None` — omitted from the wire
+    /// — for a service with no schedule (`watch`/`webhook`/`none`) or one that is stopped,
+    /// crashed, or in-flight; **never** a fabricated `0`. Carried as a remaining duration,
+    /// not an absolute instant, so `afkd top <ip:port>` never imports the daemon's clock
+    /// skew; the client counts down locally and re-anchors on each snapshot. `#[serde(default,
+    /// skip_serializing_if)]` so it is absent when `None` and an older daemon's snapshot
+    /// (no field) still decodes; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<u64>,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -958,6 +969,7 @@ mod tests {
                     group: "web.conf".into(),
                     icon: String::new(),
                     orphan: false,
+                    next_ms: None,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -969,6 +981,7 @@ mod tests {
                     group: "workers.conf".into(),
                     icon: String::new(),
                     orphan: true,
+                    next_ms: None,
                 },
             ],
             quitting: false,
@@ -1005,6 +1018,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -1016,6 +1030,7 @@ mod tests {
                 group: "new".into(),
                 icon: String::new(),
                 orphan: false,
+                next_ms: None,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1067,6 +1082,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🔹".into(),
                 orphan: true,
+                next_ms: None,
             }],
             quitting: false,
             uptime_ms: 3_600_000,
@@ -1086,6 +1102,41 @@ mod tests {
             !line.contains("started_ms") && !line.contains("started_at"),
             "no wall-clock start timestamp crosses the wire; got {line}"
         );
+        // A `None` next-fire is omitted (`skip_serializing_if`), so a no-schedule /
+        // stopped / in-flight service adds no key — the pinned shape above is unchanged.
+        assert!(
+            !line.contains("next_ms"),
+            "an absent next-fire adds no key; got {line}"
+        );
+    }
+
+    #[test]
+    fn a_present_next_ms_serializes_and_round_trips() {
+        // An armed service's next-fire countdown crosses as `"next_ms":<n>` (remaining
+        // milliseconds, ADR-0070 §2) and decodes back to the same `Some`. The `None` case
+        // (omitted key) is pinned by `snapshot_wire_shape_is_pinned` above.
+        let snapshot = Frame::Meta(Meta::Snapshot {
+            services: vec![ServiceState {
+                name: "web".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "web.conf".into(),
+                icon: String::new(),
+                orphan: false,
+                next_ms: Some(3_600_000),
+            }],
+            quitting: false,
+            uptime_ms: 0,
+        });
+        let line = to_line(&snapshot);
+        assert!(
+            line.contains(r#""next_ms":3600000"#),
+            "a present next-fire crosses as milliseconds; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
     }
 
     #[test]
@@ -1111,6 +1162,7 @@ mod tests {
                     group: String::new(),
                     icon: String::new(),
                     orphan: false,
+                    next_ms: None,
                 }],
                 quitting: false,
                 uptime_ms: 0,

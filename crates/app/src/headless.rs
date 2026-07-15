@@ -644,6 +644,9 @@ fn service_state(
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,
+        // The next-fire countdown is live state, not a config seed: the drive loop reports
+        // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
+        next_ms: None,
     }
 }
 
@@ -1195,6 +1198,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: "🔹".into(),
             orphan: false,
+            next_ms: None,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),
@@ -1205,16 +1209,18 @@ mod tests {
             wire_meta(&recoloured),
             "an icon recolour is a wire drift"
         );
-        // Live-state churn that leaves the metadata alone is NOT a drift.
+        // Live-state churn that leaves the metadata alone is NOT a drift — including a
+        // re-armed service's fresh `next_ms` countdown (ADR-0070: live state, not config).
         let busier = ServiceState {
             state: "busy".into(),
             busy_ms: 4200,
+            next_ms: Some(1_800_000),
             ..base.clone()
         };
         assert_eq!(
             wire_meta(&base),
             wire_meta(&busier),
-            "a state/busy_ms flip is not a metadata drift"
+            "a state/busy_ms/next_ms flip is not a metadata drift"
         );
     }
 
