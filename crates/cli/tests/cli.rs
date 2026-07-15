@@ -1090,6 +1090,53 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
 }
 
 #[test]
+fn trace_renders_a_past_runs_tree_offline_from_a_fixture() {
+    // ADR-0068 decision 5 through the WHOLE binary: `afkd trace <trace.jsonl>` reads a
+    // committed fixture and renders the run's tree to stdout — NO daemon, NO socket, NO
+    // `$HOME` (a file path is resolved directly, and `cmd_in` pins both home anchors off).
+    // The nested `nightly ▸ echo hi / false` structure prints, the failing leaf carries `✗`,
+    // and exit is 0 (the render succeeded; a run's own failures are not the tool's).
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("trace")
+        .join("trace.jsonl");
+    cmd_in(&empty_dir())
+        .arg("trace")
+        .arg(&fixture)
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("nightly"))
+        .stdout(predicate::str::contains("echo hi"))
+        .stdout(predicate::str::contains("false"))
+        .stdout(predicate::str::contains('✗'));
+}
+
+#[test]
+fn trace_with_no_run_prints_usage_and_exits_2() {
+    // A bare `afkd trace` needs to be told which run; it prints a usage line to stderr and
+    // exits 2 (usage), like a surplus-positional refusal.
+    cmd_in(&empty_dir())
+        .arg("trace")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("trace needs a run"));
+}
+
+#[test]
+fn trace_on_a_missing_run_exits_1() {
+    // A `<service>/<run>` that resolves to no `trace.jsonl` is a not-found fault (exit 1),
+    // rendered to stderr — not a panic. `$HOME` is a controlled empty home so the default
+    // `~/.afkd/runs` base is deterministic.
+    cmd_with_home(&empty_home())
+        .arg("trace")
+        .arg("no_such_service/260101-000000")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("no trace found"));
+}
+
+#[test]
 fn doctor_invalid_config_exits_1_without_probing() {
     // An invalid config short-circuits to the aligned findings card (exit 1) and is
     // NEVER probed — even with a PATH that would fail a probe, the readiness block

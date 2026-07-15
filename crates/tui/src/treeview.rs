@@ -558,6 +558,79 @@ pub fn tree_view(
     })
 }
 
+/// Render a **completed** run's tree offline to plain text lines (the `afkd trace`
+/// read-back, ADR-0068 decision 5): flatten `tree` under the **default** collapse policy
+/// (an empty override map — so the output is byte-identical to a fresh `afkd top` open:
+/// agents fold, a failing agent auto-expands), fill each row's OUT/TOOK cells at `pane_w`,
+/// and assemble each node row to one `String`. It is the text counterpart of the shell's
+/// span assembler (`tree_row_line`): it reuses the very same [`flatten`], [`gutter`],
+/// [`out_content`]/[`took_content`], [`rail_width`], [`truncate_width`], and
+/// [`status_glyph`] helpers — only the final row → text join is new, because the shell's
+/// assembler emits styled spans and a text surface needs plain bytes.
+///
+/// `now` is the civil clock a still-**open** node's ticking TOOK measures against. A
+/// completed run has all nodes closed (TOOK reads `elapsed_ms`), so it is immaterial there;
+/// the offline reader passes the file's max `at` so a truncated/killed file's leftover
+/// `Running`/`Unknown` node reads ~`0.0s`, not a bogus multi-year span.
+///
+/// **No body rows.** A leaf's own output text lives in the live log ring, which
+/// `trace.jsonl` never persists — so the offline tree is the node rows only (nesting +
+/// OUT/TOOK/ST), never a leaf's body lines.
+pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<String> {
+    let rows = flatten(tree, &BTreeMap::new(), None);
+    let (show_out, show_took) = tree_columns(pane_w);
+    rows.iter()
+        .map(|row| offline_row(row, pane_w, show_out, show_took, now))
+        .collect()
+}
+
+/// Assemble one flattened [`TreeRow`] into a plain-text line for [`render_offline`],
+/// mirroring the shell's `tree_row_line` layout: the [`gutter`], the width-budgeted
+/// label, a pad, then the right-flushed rail cells (`OUT`/`TOOK` — empty when the narrow
+/// pane shed them — and the always-present `ST` glyph) joined by [`RAIL_GAP`] gaps. The
+/// label budget and pad read the same `gutter`/[`rail_width`] the shell does, so the text
+/// dump aligns exactly as the styled view.
+fn offline_row(
+    row: &TreeRow,
+    pane_w: usize,
+    show_out: bool,
+    show_took: bool,
+    now: StampTime,
+) -> String {
+    let out_cell = if show_out {
+        format!("{:>RAIL_OUT_W$}", out_content(row))
+    } else {
+        String::new()
+    };
+    let took_cell = if show_took {
+        format!("{:>RAIL_TOOK_W$}", took_content(row, now))
+    } else {
+        String::new()
+    };
+    let rail_w = rail_width(&out_cell, &took_cell);
+    let gutter = gutter(row);
+    let gutter_w = UnicodeWidthStr::width(gutter.as_str());
+    let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
+    let label = truncate_width(&row.label, budget);
+    let label_w = UnicodeWidthStr::width(label.as_str());
+    let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
+    // The present rail cells, in OUT ▸ TOOK ▸ ST order, joined by the two-space gap — the
+    // same layout `rail_width` measured, so `ST` lands on the fixed right column.
+    let mut cells: Vec<String> = Vec::new();
+    if !out_cell.is_empty() {
+        cells.push(out_cell);
+    }
+    if !took_cell.is_empty() {
+        cells.push(took_cell);
+    }
+    cells.push(status_glyph(row.status, row.recovered).to_string());
+    format!(
+        "{gutter}{label}{}{}",
+        " ".repeat(pad),
+        cells.join(&" ".repeat(RAIL_GAP))
+    )
+}
+
 /// Which rail columns show at `pane_w` (ADR-0068 narrow-pane policy): `OUT` is shed first,
 /// then `TOOK`; `ST` is never shed (status is the last thing given up). Returns
 /// `(show_out, show_took)`.
@@ -1193,6 +1266,36 @@ mod tests {
             "disengaged: {}",
             footer(false)
         );
+    }
+
+    #[test]
+    fn render_offline_emits_one_text_row_per_node_with_the_rail() {
+        // The offline read-back (ADR-0068 decision 5): a folded chain renders one plain-text
+        // line per node, each carrying its kind icon, label, and the right-flushed ST glyph —
+        // the same layout the shell's span assembler draws, in text.
+        let tree = chain();
+        let lines = render_offline(&tree, 100, stamp());
+        assert_eq!(lines.len(), 3, "root + child + grandchild: {lines:?}");
+        assert!(lines[0].contains("root"), "{}", lines[0]);
+        assert!(lines[2].contains("grandchild"), "{}", lines[2]);
+        for line in &lines {
+            assert!(line.ends_with("✓\u{fe0e}"), "ST is flush-right: {line:?}");
+            assert!(line.contains("0.0s"), "closed TOOK shows: {line:?}");
+        }
+    }
+
+    #[test]
+    fn render_offline_uses_the_default_collapse_policy() {
+        // Byte-identical to a fresh `afkd top` open: an agent folds by default, so its tool
+        // child is hidden — the offline dump is not a fully-expanded variant.
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Agent, "builder"));
+        tree.apply(opened_kind(3, Some(2), NodeKind::Tool, "Bash"));
+        let lines = render_offline(&tree, 100, stamp());
+        assert_eq!(lines.len(), 2, "the agent's tool subtree folds: {lines:?}");
+        assert!(lines.iter().any(|l| l.contains("builder")));
+        assert!(!lines.iter().any(|l| l.contains("Bash")), "{lines:?}");
     }
 
     // --- The OUT / TOOK / ST metadata rail (ADR-0068) ---

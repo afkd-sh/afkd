@@ -1,0 +1,6 @@
+{"ev":"opened","id":1,"parent":null,"kind":"workflow","label":"nightly","detail":"","at":"260714 09:30:15.250"}
+{"ev":"opened","id":2,"parent":1,"kind":"cmd","label":"echo hi","detail":"","at":"260714 09:30:15.260"}
+{"ev":"closed","id":2,"status":"ok","elapsed_ms":12,"out":{"lines":1},"cost":null,"turns":null,"tokens":null}
+{"ev":"opened","id":3,"parent":1,"kind":"cmd","label":"false","detail":"","at":"260714 09:30:15.270"}
+{"ev":"closed","id":3,"status":"failed","elapsed_ms":5,"out":{"lines":0},"cost":null,"turns":null,"tokens":null}
+{"ev":"closed","id":1,"status":"failed","elapsed_ms":30,"out":null,"cost":null,"turns":null,"tokens":null}

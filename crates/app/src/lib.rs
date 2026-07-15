@@ -106,6 +106,9 @@ mod host;
 mod top;
 pub use top::{run_top, trace_to_engine};
 
+mod tracefile;
+pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
+
 pub mod proto;
 
 pub use afkd_config;

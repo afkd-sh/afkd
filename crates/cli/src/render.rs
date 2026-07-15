@@ -5,7 +5,8 @@
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, DefaultConfigPathError, ProbeFinding, ProbeOutcome, ReadinessReport,
-    ServiceDescription, StatusReport, UnpackReport, UnpackSkillsError, ValidationReport,
+    ServiceDescription, StatusReport, TraceReadError, UnpackReport, UnpackSkillsError,
+    ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 
@@ -108,6 +109,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Unpack the bundled skills into ~/.afkd/skills to inspect or modify them.",
         ITEM_WIDTH,
     )?;
+    row(
+        out,
+        "trace [PATH]",
+        "Render a past run's tree from its trace.jsonl (offline; no daemon).",
+        ITEM_WIDTH,
+    )?;
     writeln!(out)?;
 
     header(out, "OPTIONS")?;
@@ -150,6 +157,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd top 10.0.0.4:8787",
         "Attach to a remote daemon's TCP bind endpoint.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd trace svc/260714-...",
+        "Render a completed run's tree from its trace.jsonl.",
         EXAMPLE_WIDTH,
     )?;
     row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;
@@ -215,6 +228,20 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
 /// (which names the offending path). Plain `afkd: <message>`, matching the
 /// unrecognized-input refusal idiom; the caller exits 1.
 pub(crate) fn unpack_skills_error(err: &UnpackSkillsError) {
+    eprintln!("afkd: {err}");
+}
+
+/// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —
+/// `trace` needs to be told *which* run. Plain `afkd: <message>`, matching the
+/// unrecognized-input refusal idiom; the caller exits 2 (usage).
+pub(crate) fn trace_usage() {
+    eprintln!("afkd: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
+}
+
+/// Render an `afkd trace` failure to stderr (ADR-0068): a HOME-unset / not-found / I/O
+/// fault, worded by the error's own `Display` (which names the offending path). Plain
+/// `afkd: <message>`, the unpack-skills refusal idiom; the caller exits 1.
+pub(crate) fn trace_error(err: &TraceReadError) {
     eprintln!("afkd: {err}");
 }
 

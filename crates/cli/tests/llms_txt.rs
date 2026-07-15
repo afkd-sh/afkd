@@ -323,6 +323,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "validate",
     "doctor",
     "status", // `afkd status` — a read-only diagnostic subcommand
+    "trace",  // `afkd trace <svc>/<run>` — offline run-tree read-back (ADR-0068)
     // `--log-format` values (`crates/cli/src/args.rs`); `json` never lexes as a
     // lowercase span in the prose, `console` does.
     "console",

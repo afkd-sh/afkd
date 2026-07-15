@@ -84,6 +84,33 @@ fn run() -> Result<Outcome> {
         Route::Status => status_mode(),
         Route::Top { endpoint } => top_mode(endpoint),
         Route::UnpackSkills => unpack_skills_mode(),
+        Route::Trace(arg) => trace_mode(arg),
+    }
+}
+
+/// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its
+/// persisted `trace.jsonl`, **offline** — no daemon, no socket. All the resolve/read/fold/
+/// render logic lives in `afkd-app::render_run_tree`; the CLI only routes here and prints.
+///
+/// A missing positional is a usage refusal (exit 2): `trace` needs to be told *which* run.
+/// Given one, a well-formed (or gracefully-degraded) trace prints its tree to stdout and
+/// exits 0; an unresolvable/unreadable target renders the error to stderr and exits 1.
+fn trace_mode(arg: Option<String>) -> Result<Outcome> {
+    let Some(arg) = arg else {
+        render::trace_usage();
+        return Ok(Outcome::Usage);
+    };
+    match afkd_app::render_run_tree(&arg, afkd_app::TRACE_RENDER_WIDTH) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            Ok(Outcome::Success)
+        }
+        Err(err) => {
+            render::trace_error(&err);
+            Ok(Outcome::Failure)
+        }
     }
 }
 

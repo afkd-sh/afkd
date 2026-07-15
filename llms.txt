@@ -36,6 +36,7 @@ afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this home, per-service
 afkd unpack-skills     write every bundled skill into <afkd-home>/.afkd/skills
+afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
 afkd --version
 afkd --help
 ```
@@ -51,7 +52,7 @@ the executable bit set the config runs directly (`./afkd.conf`).
 The daemon tees its own transcript to `<afkd-home>/.afkd/daemon.log`, rotated on
 each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the
-flag is run-only (`validate`/`doctor`/`status`/`top`/`unpack-skills` reject it).
+flag is run-only (`validate`/`doctor`/`status`/`top`/`unpack-skills`/`trace` reject it).
 
 When `PATH` is omitted, afkd reads `~/.afkd/afkd.conf` — resolved under
 `$AFKD_HOME` when that is set, else `$HOME`. The run path creates and seeds that

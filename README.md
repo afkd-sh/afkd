@@ -125,6 +125,15 @@ Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon
 afkd top         # live TUI: per-service status, logs, start/stop, reload
 ```
 
+`afkd top` is **live-only** — a fresh attach opens on an empty run tree. To see a
+**completed** run's tree after the fact, render it offline from the `trace.jsonl`
+every fire persists beside its `run.log` (no daemon needed):
+
+```sh
+afkd trace <service>/<run>          # e.g. afkd trace nightly/260714-093015
+afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
+```
+
 Check a config before you depend on it — `validate` loads and constructs it
 offline (no network, no agents), and `doctor` adds a host-readiness probe:
 
@@ -228,8 +237,9 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 
 `afkd [PATH]` supervises (the default, and the only mode that bootstraps
 `~/.afkd/`); `afkd top` attaches the live TUI to a running daemon; `afkd validate
-[PATH]` and `afkd doctor [PATH]` check a config offline. When `PATH` is omitted, afkd uses
-`~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
+[PATH]` and `afkd doctor [PATH]` check a config offline; `afkd trace <service>/<run>`
+(or a path) renders a completed run's tree offline from its `trace.jsonl`. When `PATH`
+is omitted, afkd uses `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`).
 
 **Exit codes:** `0` success (a clean drain, including an `afkd_quit` self-update —
 the process manager relaunches it) · `1` failure (config, bootstrap, or runtime) ·

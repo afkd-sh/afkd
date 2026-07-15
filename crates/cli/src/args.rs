@@ -60,6 +60,12 @@ pub(crate) enum Route {
     /// amendment). A flat single-word command like `status`: takes no positional and
     /// no `--log-format`; a surplus positional or unknown flag refuses.
     UnpackSkills,
+    /// Render a completed run's tree from its persisted `trace.jsonl`, **offline** (no
+    /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
+    /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under `~/.afkd/runs`;
+    /// `None` prints a usage line and exits 2. Takes no `--log-format` (run-only) and
+    /// refuses a surplus second positional, like `validate`.
+    Trace(Option<String>),
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders.
     Unrecognized(Vec<String>),
@@ -80,6 +86,8 @@ enum Command {
     /// Bulk-unpack the bundled skills into `~/.afkd/skills` (`unpack-skills`, ADR-0062
     /// amendment).
     UnpackSkills,
+    /// Render a past run's tree from its `trace.jsonl` offline (`trace`, ADR-0068).
+    Trace,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -140,6 +148,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         "status" => command = Some(Command::Status),
                         "top" => command = Some(Command::Top),
                         "unpack-skills" => command = Some(Command::UnpackSkills),
+                        "trace" => command = Some(Command::Trace),
                         _ => positional = Some(word),
                     }
                 } else if positional.is_none() {
@@ -166,6 +175,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Status
                 | Command::Top
                 | Command::UnpackSkills
+                | Command::Trace
         )
     ) {
         // `--log-format` is run-only; with a read-only diagnostic, the `top` client, or
@@ -211,6 +221,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }),
         // `unpack-skills` carries no positional (surplus already refused above).
         Some(Command::UnpackSkills) => Ok(Route::UnpackSkills),
+        // `trace` takes one optional positional (a `trace.jsonl` path / run dir /
+        // `<service>/<run>`), like `validate`; a surplus second positional refused above.
+        Some(Command::Trace) => Ok(Route::Trace(positional)),
     }
 }
 
@@ -409,6 +422,40 @@ mod tests {
         assert_eq!(
             route(&["unpack-skills", "--bogus"]),
             Route::Unrecognized(vec!["--bogus".into()])
+        );
+    }
+
+    #[test]
+    fn trace_word_with_a_path_carries_it() {
+        // ADR-0068: `afkd trace <path>` renders a past run's tree offline from its
+        // `trace.jsonl` — one optional positional, like `validate`.
+        assert_eq!(
+            route(&["trace", "run/trace.jsonl"]),
+            Route::Trace(Some("run/trace.jsonl".into()))
+        );
+    }
+
+    #[test]
+    fn trace_word_with_no_path_is_none() {
+        // A bare `afkd trace` carries no positional; `main` prints a usage line (exit 2).
+        assert_eq!(route(&["trace"]), Route::Trace(None));
+    }
+
+    #[test]
+    fn trace_with_two_positionals_is_unrecognized() {
+        // At most one positional; a surplus refuses, like `validate`.
+        assert_eq!(
+            route(&["trace", "a", "b"]),
+            Route::Unrecognized(vec!["b".into()])
+        );
+    }
+
+    #[test]
+    fn trace_rejects_the_run_only_log_format_flag() {
+        // `--log-format` is run-only; with `trace` it is unrecognized input.
+        assert_eq!(
+            route(&["trace", "--log-format=json"]),
+            Route::Unrecognized(vec!["--log-format".into()])
         );
     }
 

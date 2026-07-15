@@ -1,0 +1,575 @@
+//! Offline read-back of a completed run's tree from its persisted `trace.jsonl`
+//! (ADR-0068 decision 5, the on-disk counterpart of the live-only attach).
+//!
+//! Every supervised fire writes its full node tree to `trace.jsonl` beside `run.log`
+//! (`JsonlTraceSink`, `crate::engine::log`); the daemon keeps **no** ring, so a completed
+//! run's tree is otherwise unrecoverable in the tool. This module is the **inverse of the
+//! wire fold**, off the hot path: it parses each `trace.jsonl` line into an engine
+//! [`TraceEvent`], folds the stream through the **same** [`TraceTree`] the live client
+//! runs, and renders it through the **same** ratatui-free [`render_offline`] the run tree
+//! uses — so the offline tree equals the live one, and the fold's four
+//! loss-reconciliation rules give a truncated/killed file graceful degradation for free
+//! once a malformed *line* is dropped at parse.
+//!
+//! **The deserializer lives here, not in the engine.** The engine is serializer-free by
+//! invariant (ADR-0006 §3/§5, ADR-0059) — its hand-rolled `render_event` writer avoids one
+//! deliberately — so the matching *reader* belongs in `app`, which already owns the
+//! wire↔engine trace map ([`crate::trace_to_engine`]) and depends on `serde_json`. The
+//! write schema (`log.rs::render_event`) is the read contract: these mirror structs decode
+//! the *same* JSON shape, a new reader, not a second shape.
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use afkd_engine::logclock::StampTime;
+use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
+use afkd_tui::{render_offline, TraceTree};
+use serde::Deserialize;
+
+use crate::{home_dir, RUNS_SUBDIR};
+
+/// The fixed per-run trace filename (ADR-0068), mirroring `afkd_system::service`'s reserved
+/// name — the sibling of `run.log` inside each run's scratch dir.
+const TRACE_FILE: &str = "trace.jsonl";
+
+/// The render width the offline tree is laid out to. A fixed constant (not the terminal
+/// size) so both the OUT and TOOK rail columns show and the dump is deterministic — an
+/// offline inspector, not a reflowing live view.
+pub const TRACE_RENDER_WIDTH: usize = 100;
+
+/// Why an offline `trace.jsonl` read could not be turned into a tree.
+#[derive(Debug)]
+pub enum TraceReadError {
+    /// A `<service>/<run>` argument was given but no home anchor is set (`$AFKD_HOME` /
+    /// `$HOME`), so the default `~/.afkd/runs` base cannot be formed.
+    HomeUnset,
+    /// The resolved `trace.jsonl` does not exist (no such run, or the fire opened no node
+    /// so left no file).
+    NotFound(PathBuf),
+    /// The file exists but could not be read.
+    Io(io::Error),
+}
+
+impl fmt::Display for TraceReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TraceReadError::HomeUnset => write!(
+                f,
+                "neither $AFKD_HOME nor $HOME is set to a non-empty path; cannot resolve a \
+                 run under the default ~/.afkd/runs (pass a path to the trace.jsonl instead)"
+            ),
+            TraceReadError::NotFound(path) => {
+                write!(f, "no trace found at {}", path.display())
+            }
+            TraceReadError::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for TraceReadError {}
+
+/// Resolve, read, fold, and render a completed run's tree from its `trace.jsonl`, returning
+/// the rendered lines. `arg` is resolved by [`resolve_target`] (a file, a run dir, or
+/// a `<service>/<run>` under `~/.afkd/runs`); malformed lines are dropped, and the fold's
+/// loss rules render whatever parsed without panicking.
+pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
+    let path = resolve_target(arg, home_dir().as_deref())?;
+    let body = std::fs::read_to_string(&path).map_err(TraceReadError::Io)?;
+    let mut tree = TraceTree::default();
+    // Track the latest civil `at` seen — the `now` a still-open (truncated/killed) node's
+    // TOOK measures against, so a leftover node reads ~0.0s rather than a bogus span. A
+    // fully-closed run never reads it (its nodes carry `elapsed_ms`).
+    let mut max_at = ZERO_STAMP;
+    for line in body.lines() {
+        if let Some(event) = trace_line_to_engine(line) {
+            if let TraceEvent::Opened { at, .. } = &event {
+                if epoch_key(at) > epoch_key(&max_at) {
+                    max_at = *at;
+                }
+            }
+            tree.apply(event);
+        }
+    }
+    Ok(render_offline(&tree, pane_w, max_at))
+}
+
+/// A pure seam — the env read (`home_dir()`) lives in the caller, mirroring
+/// [`crate::runs_base`], so the resolution is deterministically testable.
+fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadError> {
+    let raw = Path::new(arg);
+    if raw.is_file() {
+        return Ok(raw.to_path_buf());
+    }
+    if raw.is_dir() {
+        return Ok(raw.join(TRACE_FILE));
+    }
+    let home = home.ok_or(TraceReadError::HomeUnset)?;
+    let path = home.join(RUNS_SUBDIR).join(arg).join(TRACE_FILE);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(TraceReadError::NotFound(path))
+    }
+}
+
+/// A zeroed civil stamp — the fallback for an unparseable `at` (so the node still renders)
+/// and the seed for the max-`at` scan.
+const ZERO_STAMP: StampTime = StampTime {
+    year: 0,
+    month: 0,
+    day: 0,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millis: 0,
+};
+
+/// One `trace.jsonl` line, tagged on `ev` — the serde mirror of `log.rs::render_event`'s
+/// two shapes. `#[serde(tag = "ev")]` makes an unrecognized `ev` (a newer writer's event) a
+/// decode error, which [`trace_line_to_engine`] drops.
+#[derive(Deserialize)]
+#[serde(tag = "ev", rename_all = "lowercase")]
+enum JsonlEvent {
+    /// A node opening: identity + pre-run facts + the ASCII civil stamp.
+    Opened {
+        id: u64,
+        parent: Option<u64>,
+        kind: String,
+        label: String,
+        detail: String,
+        at: String,
+    },
+    /// A node closing: its terminal outcome and usage.
+    Closed {
+        id: u64,
+        status: String,
+        elapsed_ms: u64,
+        out: Option<JsonlOut>,
+        cost: Option<f64>,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+    },
+}
+
+/// A `Closed` line's `out` object — externally tagged, mirroring `push_out_size`'s
+/// `{"lines":N}` / `{"bytes":N}` / `{"diff":{…}}` byte for byte (serde's default
+/// representation with lowercase variant names).
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum JsonlOut {
+    Lines(u64),
+    Bytes(u64),
+    Diff { added: u64, removed: u64 },
+}
+
+/// Parse one `trace.jsonl` line into an engine [`TraceEvent`], or `None` when the line is
+/// malformed / truncated / carries an unknown `ev` (the line is dropped, not faulted).
+/// The skew-degradation rules mirror `top.rs`: an unknown `kind` folds to `Cmd`, an unknown
+/// `status` to `Failed`.
+fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
+    let event: JsonlEvent = serde_json::from_str(line).ok()?;
+    Some(match event {
+        JsonlEvent::Opened {
+            id,
+            parent,
+            kind,
+            label,
+            detail,
+            at,
+        } => TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind: kind_from_str(&kind),
+                label,
+                detail,
+            },
+            at: parse_at(&at),
+        },
+        JsonlEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out,
+            cost,
+            turns,
+            tokens,
+        } => TraceEvent::Closed {
+            id,
+            status: status_from_str(&status),
+            elapsed_ms,
+            out: out.map(out_from_jsonl),
+            cost,
+            turns,
+            tokens,
+        },
+    })
+}
+
+/// The inverse of `log.rs::node_kind_str`: the lowercase wire name → [`NodeKind`]. An
+/// unrecognized kind (a newer writer's) degrades to `Cmd` — a neutral leaf the fold places
+/// by id, not by kind (mirroring `top.rs`'s `kind_to_engine`).
+fn kind_from_str(kind: &str) -> NodeKind {
+    match kind {
+        "workflow" => NodeKind::Workflow,
+        "agent" => NodeKind::Agent,
+        "cmd" => NodeKind::Cmd,
+        "tool" => NodeKind::Tool,
+        "sandbox" => NodeKind::Sandbox,
+        "worktree" => NodeKind::Worktree,
+        "guard" => NodeKind::Guard,
+        "parallel" => NodeKind::Parallel,
+        "repeat" => NodeKind::Repeat,
+        "sleep" => NodeKind::Sleep,
+        "fs" => NodeKind::Fs,
+        "lifecycle" => NodeKind::Lifecycle,
+        _ => NodeKind::Cmd,
+    }
+}
+
+/// The inverse of `log.rs::node_status_str`: the lowercase wire name → [`NodeStatus`]. An
+/// unrecognized status degrades to `Failed` (a terminal close), mirroring `top.rs`'s
+/// `status_to_engine`.
+fn status_from_str(status: &str) -> NodeStatus {
+    match status {
+        "ok" => NodeStatus::Ok,
+        "failed" => NodeStatus::Failed,
+        "skipped" => NodeStatus::Skipped,
+        "killed" => NodeStatus::Killed,
+        "running" => NodeStatus::Running,
+        _ => NodeStatus::Failed,
+    }
+}
+
+/// Map a decoded [`JsonlOut`] to the engine's [`OutSize`] — the inverse of `push_out_size`.
+fn out_from_jsonl(out: JsonlOut) -> OutSize {
+    match out {
+        JsonlOut::Lines(n) => OutSize::Lines(n),
+        JsonlOut::Bytes(n) => OutSize::Bytes(n),
+        JsonlOut::Diff { added, removed } => OutSize::Diff { added, removed },
+    }
+}
+
+/// Parse the 19-byte `yymmdd hh:mm:ss.sss` stamp `StampTime::format` writes back into a
+/// [`StampTime`]. The year is lossy on disk (only `yy`), so it is reconstructed as
+/// `2000 + yy` — immaterial to the render (a closed node reads `elapsed_ms`, not `at`). A
+/// malformed stamp degrades to [`ZERO_STAMP`] so the node still renders.
+fn parse_at(s: &str) -> StampTime {
+    parse_at_opt(s).unwrap_or(ZERO_STAMP)
+}
+
+/// The fallible core of [`parse_at`]: slice the fixed-width fields by their byte offsets
+/// (the exact layout `StampTime::format` writes) and parse each, or `None` on any fault.
+fn parse_at_opt(s: &str) -> Option<StampTime> {
+    if s.len() != 19 {
+        return None;
+    }
+    let yy: i32 = s.get(0..2)?.parse().ok()?;
+    Some(StampTime {
+        year: 2000 + yy,
+        month: s.get(2..4)?.parse().ok()?,
+        day: s.get(4..6)?.parse().ok()?,
+        hour: s.get(7..9)?.parse().ok()?,
+        minute: s.get(10..12)?.parse().ok()?,
+        second: s.get(13..15)?.parse().ok()?,
+        millis: s.get(16..19)?.parse().ok()?,
+    })
+}
+
+/// A monotone integer key ordering two civil stamps — enough to pick the latest `at` seen
+/// (for the still-open-node `now`); zone-naive, like the run's own single-clock stamps.
+fn epoch_key(t: &StampTime) -> i64 {
+    ((((((t.year as i64 * 13 + t.month as i64) * 32 + t.day as i64) * 24 + t.hour as i64) * 60
+        + t.minute as i64)
+        * 60
+        + t.second as i64)
+        * 1000)
+        + t.millis as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pinned `Opened` line copied verbatim from the engine writer's shape.
+    fn opened_line(id: u64, parent: &str, kind: &str, label: &str) -> String {
+        format!(
+            "{{\"ev\":\"opened\",\"id\":{id},\"parent\":{parent},\"kind\":\"{kind}\",\
+             \"label\":\"{label}\",\"detail\":\"\",\"at\":\"260714 09:30:15.250\"}}"
+        )
+    }
+
+    /// A pinned `Closed` line with a `lines` OUT.
+    fn closed_line(id: u64, status: &str, lines: u64) -> String {
+        format!(
+            "{{\"ev\":\"closed\",\"id\":{id},\"status\":\"{status}\",\"elapsed_ms\":12,\
+             \"out\":{{\"lines\":{lines}}},\"cost\":null,\"turns\":null,\"tokens\":null}}"
+        )
+    }
+
+    #[test]
+    fn parses_an_opened_line_to_an_engine_event() {
+        // The exact `render_event` `Opened` shape decodes: fields carry across, the stamp
+        // parses (year reconstructed 2000 + yy), and the kind maps.
+        let ev = trace_line_to_engine(&opened_line(1, "null", "workflow", "wf"))
+            .expect("a well-formed opened line parses");
+        match ev {
+            TraceEvent::Opened { node, at } => {
+                assert_eq!(node.id, 1);
+                assert_eq!(node.parent, None);
+                assert_eq!(node.kind, NodeKind::Workflow);
+                assert_eq!(node.label, "wf");
+                assert_eq!(at.year, 2026);
+                assert_eq!(at.month, 7);
+                assert_eq!(at.millis, 250);
+            }
+            other => panic!("expected Opened, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_a_closed_line_with_a_tagged_out() {
+        let ev = trace_line_to_engine(&closed_line(1, "ok", 3)).expect("closed parses");
+        match ev {
+            TraceEvent::Closed {
+                id, status, out, ..
+            } => {
+                assert_eq!(id, 1);
+                assert_eq!(status, NodeStatus::Ok);
+                assert_eq!(out, Some(OutSize::Lines(3)));
+            }
+            other => panic!("expected Closed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn out_variants_decode_byte_for_byte() {
+        // `{"bytes":N}` and `{"diff":{…}}` mirror `push_out_size` — a plain externally
+        // tagged enum, no custom visitor.
+        let bytes = "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":0,\
+                     \"out\":{\"bytes\":42},\"cost\":null,\"turns\":null,\"tokens\":null}";
+        let diff = "{\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":0,\
+                    \"out\":{\"diff\":{\"added\":3,\"removed\":1}},\"cost\":null,\
+                    \"turns\":null,\"tokens\":null}";
+        assert!(matches!(
+            trace_line_to_engine(bytes),
+            Some(TraceEvent::Closed {
+                out: Some(OutSize::Bytes(42)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            trace_line_to_engine(diff),
+            Some(TraceEvent::Closed {
+                out: Some(OutSize::Diff {
+                    added: 3,
+                    removed: 1
+                }),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_line_is_dropped() {
+        // Garbage, a truncated (partial) object, and an unknown `ev` all yield `None`.
+        assert!(trace_line_to_engine("not json at all").is_none());
+        assert!(trace_line_to_engine("{\"ev\":\"opened\",\"id\":1,").is_none());
+        assert!(trace_line_to_engine("{\"ev\":\"reticulated\",\"id\":1}").is_none());
+    }
+
+    #[test]
+    fn an_unknown_kind_folds_to_cmd_and_unknown_status_to_failed() {
+        // The skew-degradation posture mirrors `top.rs`: a newer writer's kind/status never
+        // faults the reader.
+        let ev = trace_line_to_engine(&opened_line(1, "null", "quantum", "x"))
+            .expect("unknown kind still parses");
+        assert!(matches!(
+            ev,
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::Cmd
+        ));
+        let ev = trace_line_to_engine(&closed_line(1, "exploded", 0)).expect("closed parses");
+        assert!(matches!(
+            ev,
+            TraceEvent::Closed {
+                status: NodeStatus::Failed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_malformed_stamp_degrades_to_zero() {
+        // A short/garbled `at` still renders the node (zeroed stamp), never a panic.
+        assert_eq!(parse_at("nope"), ZERO_STAMP);
+        assert_eq!(parse_at(""), ZERO_STAMP);
+    }
+
+    #[test]
+    fn render_run_tree_reads_a_file_and_renders_the_nested_tree() {
+        // A root `wf` with two `cmd` children, closed `Ok`, renders as
+        // three nested rows carrying the `⚙`/`wf` icons, the `0 ln` OUT, and the `✓` ST.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let body = [
+            opened_line(1, "null", "workflow", "wf"),
+            opened_line(2, "1", "cmd", "true"),
+            closed_line(2, "ok", 0),
+            opened_line(3, "1", "cmd", "false"),
+            closed_line(3, "ok", 0),
+            closed_line(1, "ok", 0),
+        ]
+        .join("\n");
+        std::fs::write(&path, body).expect("write trace");
+
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("a well-formed trace renders");
+        assert_eq!(lines.len(), 3, "root + two children: {lines:?}");
+        assert!(lines[0].contains("wf"), "root wf row: {}", lines[0]);
+        assert!(lines[1].contains("true"), "first child: {}", lines[1]);
+        assert!(lines[2].contains("false"), "second child: {}", lines[2]);
+        for line in &lines {
+            assert!(line.contains("✓"), "every closed-ok row shows ✓: {line}");
+        }
+        assert!(
+            lines[1].contains("0 ln"),
+            "a silent cmd shows 0 ln OUT: {}",
+            lines[1]
+        );
+    }
+
+    #[test]
+    fn a_truncated_run_renders_what_parsed_without_panicking() {
+        // A killed run — a valid pair, a garbage line, an unknown-kind open, a
+        // truncated final line, and an `Opened` with no `Closed` — renders the parsed
+        // nodes (the never-closed one as Running/Unknown) and does not panic.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let body = [
+            opened_line(1, "null", "workflow", "wf"),
+            "!!! garbage !!!".to_string(),
+            opened_line(2, "1", "quantum", "mystery"),
+            closed_line(2, "ok", 0),
+            opened_line(3, "1", "cmd", "never-closes"),
+            "{\"ev\":\"clos".to_string(),
+        ]
+        .join("\n");
+        std::fs::write(&path, body).expect("write trace");
+
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("a truncated trace still renders");
+        assert!(
+            lines.iter().any(|l| l.contains("mystery")),
+            "the unknown-kind node folds as a cmd leaf: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("never-closes")),
+            "the never-closed node still renders: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_round_trip_through_the_real_writer_renders_the_wire_tree() {
+        // Build engine events, write them through the **real**
+        // `JsonlTraceSink` (the production writer), then read them back with
+        // `render_run_tree`. Any future drift between `render_event` and this reader fails
+        // here — the offline tree must equal what the wire fold would have shown.
+        use afkd_engine::log::JsonlTraceSink;
+        use afkd_engine::trace::TraceSink;
+
+        let at = StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        };
+        let opened =
+            |id: u64, parent: Option<u64>, kind: NodeKind, label: &str| TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at,
+            };
+        let closed = |id: u64| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: Some(OutSize::Lines(0)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let sink = JsonlTraceSink::new();
+        let target = path.clone();
+        sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        // A workflow root with two run_cmd children, all closed Ok — the shape
+        // `top_folds_a_run_tree_from_the_wire` asserts via the wire.
+        for ev in [
+            opened(1, None, NodeKind::Workflow, "wf"),
+            opened(2, Some(1), NodeKind::Cmd, "true"),
+            closed(2),
+            opened(3, Some(1), NodeKind::Cmd, "false"),
+            closed(3),
+            closed(1),
+        ] {
+            sink.emit(ev);
+        }
+        sink.clear();
+
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("the real writer's output reads back");
+        assert_eq!(lines.len(), 3, "the nested wf/cmd/cmd tree: {lines:?}");
+        assert!(lines[0].contains("wf"), "{}", lines[0]);
+        assert!(
+            lines[1].contains("true") && lines[1].contains("0 ln"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].contains("false"), "{}", lines[2]);
+        assert!(lines.iter().all(|l| l.contains("✓")), "all ok: {lines:?}");
+    }
+
+    #[test]
+    fn resolve_target_reads_a_file_directly_and_a_dir_via_its_trace_jsonl() {
+        // Branches i/ii of decision 2: an existing file resolves to itself; an existing dir
+        // resolves to `<dir>/trace.jsonl`. Neither consults the home anchor.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join(TRACE_FILE);
+        std::fs::write(&file, "").expect("touch");
+        assert_eq!(
+            resolve_target(&file.display().to_string(), None).unwrap(),
+            file
+        );
+        assert_eq!(
+            resolve_target(&dir.path().display().to_string(), None).unwrap(),
+            file
+        );
+    }
+
+    #[test]
+    fn resolve_target_is_not_found_or_home_unset_for_a_service_run() {
+        // Branch iii: a `<service>/<run>` under a home with no such run is `NotFound`; with
+        // no home anchor at all it is `HomeUnset` — neither panics. A pure seam, so the home
+        // is passed in (no process-env mutation, no race with the `ENV_LOCK` tests).
+        let home = tempfile::tempdir().expect("tempdir");
+        let got = resolve_target("no_such_service/260101-000000", Some(home.path()));
+        assert!(matches!(got, Err(TraceReadError::NotFound(_))), "{got:?}");
+        let got = resolve_target("svc/run", None);
+        assert!(matches!(got, Err(TraceReadError::HomeUnset)), "{got:?}");
+    }
+}
