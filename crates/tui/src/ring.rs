@@ -1,10 +1,9 @@
 //! A generic bounded ring buffer, oldest evicted first (ADR-0024/ADR-0027).
 //!
-//! **Pure**: no TTY, no clock — it only stores values and wraps. It backs both the
-//! per-card sparkline magnitudes ([`FireRing`](crate::history::FireRing) =
-//! `Ring<u32>`) and a service's recent log lines
-//! ([`LogRing`](crate::logring::LogRing), over `Ring<String>`): one push appends a
-//! value, and once capacity is reached the **oldest** falls off the front.
+//! **Pure**: no TTY, no clock — it only stores values and wraps. It backs a
+//! service's recent log lines ([`LogRing`](crate::logring::LogRing), over
+//! `Ring<String>`): one push appends a value, and once capacity is reached the
+//! **oldest** falls off the front.
 //!
 //! Backed by a [`VecDeque`] so eviction is `O(1)` (`pop_front`) rather than the
 //! `O(n)` shift a `Vec::remove(0)` would cost on every push past capacity.
@@ -41,7 +40,7 @@ impl<T> Ring<T> {
     }
 
     /// An iterator over the retained values, oldest → newest. The `&self` reader every
-    /// consumer uses (the sparkline, the log window): a `VecDeque` can wrap, so it
+    /// consumer uses (the log window): a `VecDeque` can wrap, so it
     /// exposes an iterator rather than a contiguous `&[T]` (which would force a `&mut`
     /// `make_contiguous`). Callers that genuinely need a slice collect it.
     pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
@@ -68,10 +67,8 @@ impl<T> Ring<T> {
     /// monotonic in capacity (it only ever grows), so "keep the high-water capacity"
     /// falls out for free. Growing never evicts (`len ≤ old capacity ≤ new capacity`),
     /// so all stored values are retained in order, none zeroed; the extra room is
-    /// `reserve`d up front so push stays `O(1)`. Backs
-    /// [`FireRing::grow_to`](crate::history::FireRing::grow_to) (a wider Activity column
-    /// deepens the sparkline ring); [`LogRing`](crate::logring::LogRing) is out of scope
-    /// and simply never calls it.
+    /// `reserve`d up front so push stays `O(1)`. [`LogRing`](crate::logring::LogRing)
+    /// is monotonic in length, not capacity, so it never calls this.
     pub fn grow_to(&mut self, new_capacity: usize) {
         if new_capacity > self.capacity {
             self.values.reserve(new_capacity - self.capacity);

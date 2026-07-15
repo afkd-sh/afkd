@@ -32,14 +32,7 @@ use crate::triggers::{
 /// [`DEFINITION_KINDS`], but it is listed here too because it also reads as a
 /// directive — the union folds the duplicate away.
 const TOP_LEVEL_DIRECTIVES: &[&str] = &[
-    "include",
-    "const",
-    "runs_dir",
-    "sparkline_style",
-    "map",
-    "foreach",
-    "bind",
-    "top",
+    "include", "const", "runs_dir", "map", "foreach", "bind", "top",
 ];
 
 /// The connective keywords that select no sub-production but are recognized inline:
@@ -100,17 +93,17 @@ mod tests {
         // A witness from each family so a dropped table is caught here, not only in
         // the downstream grammar guard.
         for expected in [
-            "workflow",        // definition kind
-            "afkd_reload",     // step keyword
-            "group",           // service key
-            "worker",          // agent key
-            "detached",        // run_cmd key
-            "create_parents",  // create_dir key
-            "between",         // hourly trigger key
-            "listen",          // webhook trigger key
-            "every",           // interval duration key
-            "sparkline_style", // top-level directive
-            "not",             // connective
+            "workflow",       // definition kind
+            "afkd_reload",    // step keyword
+            "group",          // service key
+            "worker",         // agent key
+            "detached",       // run_cmd key
+            "create_parents", // create_dir key
+            "between",        // hourly trigger key
+            "listen",         // webhook trigger key
+            "every",          // interval duration key
+            "runs_dir",       // top-level directive
+            "not",            // connective
         ] {
             assert!(
                 words.contains(&expected),

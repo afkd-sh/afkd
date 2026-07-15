@@ -105,6 +105,19 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A top-level directive that has been removed from the DSL (e.g.
+    /// `sparkline_style`). There is no replacement key — the feature is gone — so
+    /// the only fix is to delete the line. Raised at parse time by the directive's
+    /// dedicated arm, so both `load` and `validate` surface it; word-generic so a
+    /// future removal reuses it.
+    #[error("removed directive: {word} (line {line}) — delete this line")]
+    RemovedDirective {
+        /// The removed directive keyword.
+        word: String,
+        /// Line on which the directive appears.
+        line: usize,
+    },
+
     /// A definition with an unrecognized category keyword.
     #[error("unknown definition kind: {word} (line {line})")]
     UnknownDefinitionKind {
@@ -501,25 +514,10 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// The process-global top-level `sparkline_style` directive was declared more
-    /// than once (in one file or across an `include`). A hard error rather than a
-    /// silent override — the style is a single global choice — mirroring
-    /// [`Self::DuplicateDefinition`]'s first + repeat reporting.
-    #[error(
-        "duplicate sparkline_style directive: first at line {first_line}, \
-         repeated at line {second_line}"
-    )]
-    DuplicateSparklineStyle {
-        /// Line of the first (kept) directive.
-        first_line: usize,
-        /// Line of the repeated directive.
-        second_line: usize,
-    },
-
     /// The process-global top-level `runs_dir` directive was declared more than
     /// once (in one file or across an `include`). A hard error rather than a silent
     /// override — the run root is a single global choice — mirroring
-    /// [`Self::DuplicateSparklineStyle`].
+    /// [`Self::DuplicateDefinition`]'s first + repeat reporting.
     #[error(
         "duplicate runs_dir directive: first at line {first_line}, \
          repeated at line {second_line}"
@@ -557,20 +555,6 @@ pub enum ConfigError {
         first_line: usize,
         /// Line of the repeated block.
         second_line: usize,
-    },
-
-    /// A top-level `sparkline_style` directive named a token no glyph style serves
-    /// (e.g. `sparkline_style fancy`, or a mis-cased `Block`). Raised by the wiring
-    /// layer (which owns the token↔style mapping), not the grammar: the config
-    /// stores the token opaquely and only the TUI-aware app knows the valid set.
-    /// The message deliberately does **not** enumerate the valid tokens — that list
-    /// lives solely in `SparkStyle::from_token`.
-    #[error("invalid sparkline_style value `{value}` (line {line})")]
-    InvalidSparklineStyle {
-        /// The unrecognized style token as written.
-        value: String,
-        /// Line of the offending directive.
-        line: usize,
     },
 
     /// A vendor setting failed its provider's validation at wiring time.
@@ -626,7 +610,7 @@ pub enum ConfigError {
     /// Two top-level `const` directives bound the same name — in one file or
     /// across an `include` (ADR-0051). Constants are immutable and
     /// un-shadowable, so a duplicate name is a hard error rather than a
-    /// last-wins override, mirroring [`Self::DuplicateSparklineStyle`]'s
+    /// last-wins override, mirroring [`Self::DuplicateRunsDir`]'s
     /// first + repeat reporting. Raised by the const-substitution pass
     /// ([`crate::consts`]).
     #[error(
@@ -1020,6 +1004,7 @@ impl ConfigError {
             ConfigError::UnclosedBlock { line }
             | ConfigError::UnexpectedBrace { line }
             | ConfigError::UnexpectedTopLevel { line, .. }
+            | ConfigError::RemovedDirective { line, .. }
             | ConfigError::UnknownDefinitionKind { line, .. }
             | ConfigError::UnknownStep { line, .. }
             | ConfigError::UnknownProperty { line, .. }
@@ -1049,9 +1034,6 @@ impl ConfigError {
             | ConfigError::GuardNotCommand { line, .. }
             | ConfigError::GuardBagInCompound { line }
             | ConfigError::UnclosedGuardParen { line }
-            | ConfigError::DuplicateSparklineStyle {
-                second_line: line, ..
-            }
             | ConfigError::DuplicateRunsDir {
                 second_line: line, ..
             }
@@ -1061,7 +1043,6 @@ impl ConfigError {
             | ConfigError::DuplicateTop {
                 second_line: line, ..
             }
-            | ConfigError::InvalidSparklineStyle { line, .. }
             | ConfigError::InvalidSetting { line, .. }
             | ConfigError::MissingRequiredBlock { line, .. }
             | ConfigError::EmptySandbox { line, .. }
@@ -1123,6 +1104,9 @@ impl ConfigError {
                 } else {
                     "only agent/service/workflow/sandbox/include may appear here".to_string()
                 }
+            }
+            ConfigError::RemovedDirective { word, .. } => {
+                format!("`{word}` was removed — delete this line")
             }
             ConfigError::UnknownDefinitionKind { word, .. } => {
                 format!("unknown definition kind `{word}`")
@@ -1225,10 +1209,6 @@ impl ConfigError {
                 "no prop bag on a guard inside `&&`/`||`/`not`/parens".to_string()
             }
             ConfigError::UnclosedGuardParen { .. } => "unclosed `(` in if guard".to_string(),
-            ConfigError::DuplicateSparklineStyle {
-                first_line,
-                second_line,
-            } => format!("sparkline_style set twice (lines {first_line} and {second_line})"),
             ConfigError::DuplicateRunsDir {
                 first_line,
                 second_line,
@@ -1241,9 +1221,6 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!("top block set twice (lines {first_line} and {second_line})"),
-            ConfigError::InvalidSparklineStyle { value, .. } => {
-                format!("unknown sparkline_style `{value}`")
-            }
             ConfigError::InvalidSetting {
                 kind, key, problem, ..
             } => format!("invalid {kind} setting `{key}`: {problem}"),
@@ -1360,6 +1337,7 @@ impl ConfigError {
                     String::new()
                 }
             }
+            ConfigError::RemovedDirective { .. } => "remove the line".to_string(),
             ConfigError::UnknownDefinitionKind { .. } => {
                 let hint = did_you_mean();
                 let valid = "valid: agent, service, workflow, sandbox";
@@ -1433,11 +1411,9 @@ impl ConfigError {
                     .to_string()
             }
             ConfigError::UnclosedGuardParen { .. } => "add the matching `)`".to_string(),
-            ConfigError::DuplicateSparklineStyle { .. } => "keep one".to_string(),
             ConfigError::DuplicateRunsDir { .. } => "keep one".to_string(),
             ConfigError::DuplicateBind { .. } => "keep one".to_string(),
             ConfigError::DuplicateTop { .. } => "keep one".to_string(),
-            ConfigError::InvalidSparklineStyle { .. } => "valid: block, braille, ascii".to_string(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
             ConfigError::MissingRequiredBlock { block, .. } => match *block {
@@ -1700,6 +1676,10 @@ mod tests {
                 word: "x".into(),
                 line: 1,
             },
+            ConfigError::RemovedDirective {
+                word: "sparkline_style".into(),
+                line: 1,
+            },
             ConfigError::UnknownDefinitionKind {
                 word: "gadget".into(),
                 line: 1,
@@ -1802,10 +1782,6 @@ mod tests {
             },
             ConfigError::GuardBagInCompound { line: 1 },
             ConfigError::UnclosedGuardParen { line: 1 },
-            ConfigError::DuplicateSparklineStyle {
-                first_line: 1,
-                second_line: 2,
-            },
             ConfigError::DuplicateRunsDir {
                 first_line: 1,
                 second_line: 2,
@@ -1817,10 +1793,6 @@ mod tests {
             ConfigError::DuplicateTop {
                 first_line: 1,
                 second_line: 2,
-            },
-            ConfigError::InvalidSparklineStyle {
-                value: "fancy".into(),
-                line: 1,
             },
             ConfigError::InvalidSetting {
                 kind: "claude".into(),
@@ -1957,6 +1929,17 @@ mod tests {
             unquoted_include.fix_note(),
             "use `include \"selfdev.conf\"`"
         );
+
+        let removed = ConfigError::RemovedDirective {
+            word: "sparkline_style".into(),
+            line: 7,
+        };
+        assert_eq!(
+            removed.card_message(),
+            "`sparkline_style` was removed — delete this line"
+        );
+        assert_eq!(removed.fix_note(), "remove the line");
+        assert_eq!(removed.line(), Some(7));
 
         let no_trigger = ConfigError::ServiceWithoutTrigger {
             name: "s".into(),

@@ -4,7 +4,7 @@
 //! It owns raw-mode enter/leave (an RAII guard restoring the terminal on drop —
 //! including during a panic unwind), the redraw of the list view, and keypress
 //! reading translated to a [`Control`]. It holds **no** domain logic: the pure core
-//! (model, history, sparkline, layout) has zero TTY/`ratatui` deps and this module
+//! (model, layout) has zero TTY/`ratatui` deps and this module
 //! is the lone place they touch a terminal *and* the lone place `ratatui` appears.
 //! It never `unwrap`/`expect`s — every fallible call maps to an [`io::Result`], and
 //! the RAII guard always restores the terminal.
@@ -34,12 +34,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
-use crate::layout::{
-    card_icon, group_icon, list_view, Column, ListView, Row, RowKind, COLUMN_ORDER,
-};
+use crate::layout::{list_view, Column, ListView, Row, RowKind, COLUMN_ORDER};
 use crate::logview::{self, log_view, LogView};
-use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
-use crate::sparkline::SparkStyle;
+use crate::model::{Badge, DashboardModel, RunState, UiIntent};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
     self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
@@ -213,7 +210,6 @@ pub struct Shell {
     /// the order is immaterial here because both restore idempotently (the panic hook
     /// only swaps the hook table; `restore_terminal` is safe to run any number of times).
     _panic_guard: PanicGuard,
-    style: SparkStyle,
     /// Whether to emit ANSI color (the `NO_COLOR` convention, resolved once at
     /// [`enter`](Shell::enter)). Color is strictly **additive** over the bold/dim
     /// baseline — with `color == false` every render is byte-for-byte the no-color look.
@@ -222,19 +218,18 @@ pub struct Shell {
     /// selection (via the layout's `selected`) — the model is the source of truth;
     /// this is ratatui's mirror so the `> ` cursor highlight and scrolling follow it.
     table_state: TableState,
-    /// Session start, set once at [`enter`](Shell::enter). The sample clock is anchored
-    /// here so its floored-second buckets ([`sample_bucket`]) have a fixed phase — a
-    /// change-driven paint in between never shifts the phase the way an advance-to-`now`
-    /// cursor would under tick jitter.
+    /// Session start, set once at [`enter`](Shell::enter). The heartbeat clock is anchored
+    /// here so its floored-second buckets ([`heartbeat_bucket`](Self::heartbeat_bucket))
+    /// have a fixed phase — a change-driven paint in between never shifts the phase the way
+    /// an advance-to-`now` cursor would under tick jitter.
     anchor: Instant,
-    /// The last floored-second bucket a sample was taken in. On each
-    /// [`draw`](Shell::draw) the shell gates [`DashboardModel::sample_activity`] on a new
-    /// bucket ([`bucket_due`]) so every card's sparkline advances on one steady
-    /// [`SAMPLE_CADENCE`] interval, not per-fire. The drive loop reads the **same** clock
-    /// through [`heartbeat_due`](Shell::heartbeat_due), so the idle repaint and the sample
-    /// can never fall out of phase. The model stays clock-free (it receives `now` as
-    /// data); the cadence decision lives here, in the lone effectful module.
-    sampled_bucket: u64,
+    /// The last floored-second bucket the shell painted in. On each [`draw`](Shell::draw)
+    /// the shell advances this to the current bucket, and the drive loop's
+    /// [`heartbeat_due`](Shell::heartbeat_due) fires once per new bucket so the `now`-fed
+    /// cells (elapsed/uptime timers) tick at most once per wall-second when nothing else
+    /// changed. The cadence decision lives here, in the lone effectful module; the model
+    /// stays clock-free (it receives `now` as data).
+    heartbeat_bucket: u64,
     /// The **civil** clock the run-tree view's *ticking* TOOK is measured against (ADR-0068):
     /// a running node's live elapsed is `now_local() − node.at`, both local civil stamps.
     /// Read once per [`draw_tree`](Shell::draw_tree) and threaded into
@@ -243,15 +238,6 @@ pub struct Shell {
     /// same seam the log-line stamping reads.
     clock: Arc<dyn LogClock>,
 }
-
-/// How often the shell samples activity onto every card's sparkline ring (point 4): a
-/// steady 1 s cadence. The window length now tracks the Activity column width (the ring is
-/// sized by [`ring_capacity_for`], floored at the [`RING_CAPACITY_FLOOR`] 256-sample
-/// minimum), shared across all services so a column of sparklines is a comparable time
-/// series — a wide terminal therefore holds more than the old ~4¼-minute window. Its
-/// magnitude (1000 ms) is the per-sample fully-busy ceiling the sparkline scales against
-/// (ADR-0036); the `cadence_matches_busy_ceiling` test pins the two together.
-const SAMPLE_CADENCE: Duration = Duration::from_secs(1);
 
 /// The list header's leading prefix for a **default-build** model: `afkd <version> · `,
 /// where the version is the workspace package version resolved at compile time
@@ -289,11 +275,10 @@ const RECONNECTING_LINE: &str = "reconnecting…";
 /// diagnostics live in the info view now, not the list row.)
 const FAILS_COL_WIDTH: u16 = 6;
 
-/// The fixed render widths of the list's non-flex columns (ADR-0036), read **only** through
-/// [`column_width`] so the `widths` array in [`render_list`] and the Activity flex
-/// arithmetic in [`activity_col_width`] share one source — the resolved Activity width can
-/// never drift from what the table actually lays out. The `Service` column is content-sized
-/// ([`service_col_width`]) and Activity is the lone flex sink ([`ACTIVITY_COL_MIN`]).
+/// The fixed render widths of the list's non-flex columns, read **only** through
+/// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` is
+/// the lone flex sink ([`SERVICE_COL_MIN`]), taking whatever the fixed columns leave
+/// (ADR-0070 — the Activity sparkline that used to be the sink is gone).
 ///
 /// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
 const STATE_COL_WIDTH: u16 = 11;
@@ -304,36 +289,30 @@ const RUNS_COL_WIDTH: u16 = 6;
 /// The `Elapsed` column width (`"elapsed"` is 7 chars, fits).
 const ELAPSED_COL_WIDTH: u16 = 8;
 
-/// The flex floor for the `Activity` column (`Constraint::Min`): the single flex sink, so
-/// the leftover terminal width lands there. On a terminal wide enough for the budget it
-/// resolves to exactly [`activity_col_width`]; a narrower terminal squeezes it toward this
-/// floor (the documented tiny-width edge).
-const ACTIVITY_COL_MIN: u16 = 12;
-
 /// The cell spacing between adjacent table columns ([`render_list`]'s
-/// `Table::column_spacing`), shared with the [`activity_col_width`] arithmetic.
+/// `Table::column_spacing`).
 const COLUMN_SPACING: u16 = 1;
+
+/// The idle-repaint cadence: how often the shell repaints when nothing else changed, so
+/// the `now`-fed cells (elapsed/uptime timers) tick. A steady 1 s bucket
+/// ([`heartbeat_bucket`](Shell::heartbeat_bucket)), read by
+/// [`heartbeat_due`](Shell::heartbeat_due).
+const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 
 /// The widest terminal that renders the **narrow** list layout: at or below this, `Runs`
 /// and `Errors` are hidden. Inclusive — 86 hides them, 87 shows them.
 ///
-/// The full seven-column layout reserves `SELECTION_MARKER_WIDTH + 6 gaps + 47 fixed +
-/// service_w`, so it needs **~75** columns at [`SERVICE_COL_MIN`] and **~91** at
-/// [`SERVICE_COL_MAX`] before `Activity` clears [`ACTIVITY_COL_MIN`]. Anywhere in that
-/// ~75–91 band a realistic service name starves the flex sink below its floor and ratatui
-/// squeezes the sparkline into uselessness. 86 sits **inside** that band on purpose (a
-/// ~15-char name already starves `Activity` there): dropping the two columns returns 14
-/// cells — 12 from their `Length`s plus the 2 gaps that vanish with them — which clears
-/// the floor for every name length at the boundary. `Runs`/`Errors` are the two safe to
-/// drop: both are surfaced in full on the info view, so hiding them is non-lossy.
+/// `Runs`/`Errors` are the two safe to drop on a narrow terminal: both are surfaced in
+/// full on the info view, so hiding them is non-lossy, and dropping them returns their two
+/// `Length`s plus the gaps that vanish with them to the `Service` flex sink so a realistic
+/// name keeps room.
 const NARROW_MAX_WIDTH: u16 = 86;
 
 /// The list columns visible at `term_w`, in [`COLUMN_ORDER`]. **The** definition of the
-/// column set: the header row, the `widths` array, the body cells ([`row_cell`]), and the
-/// Activity flex arithmetic ([`activity_col_width`]) are all projections of this one
-/// iterator, so they cannot drift apart. Purely a function of the terminal width — no
-/// hysteresis, no state: resizing across [`NARROW_MAX_WIDTH`] flips the layout and back.
-/// **Pure** — unit-tested without a terminal.
+/// column set: the header row, the `widths` array, and the body cells ([`row_cell`]) are
+/// all projections of this one iterator, so they cannot drift apart. Purely a function of
+/// the terminal width — no hysteresis, no state: resizing across [`NARROW_MAX_WIDTH`] flips
+/// the layout and back. **Pure** — unit-tested without a terminal.
 fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
     let narrow = term_w <= NARROW_MAX_WIDTH;
     COLUMN_ORDER
@@ -341,71 +320,57 @@ fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
         .filter(move |c| !narrow || !matches!(c, Column::Runs | Column::Errors))
 }
 
-/// The list table's visible column count at `term_w`, for the inter-column spacing
-/// arithmetic (`column_count(term_w) - 1` gaps).
+/// The list table's visible column count at `term_w` — a test helper pinning the
+/// narrow/wide column sets (the render itself iterates [`visible_columns`] directly).
+#[cfg(test)]
 fn column_count(term_w: u16) -> u16 {
     visible_columns(term_w).count() as u16
 }
 
-/// The reserved render width of one column, or `None` for `Activity` — the lone flex sink,
-/// which takes whatever the others leave. The named `*_COL_WIDTH` consts land here **once**,
-/// so [`render_list`]'s `Constraint`s (via [`column_constraint`]) and
-/// [`activity_col_width`]'s budget read the same numbers. **Pure**.
-fn column_width(col: Column, service_w: u16) -> Option<u16> {
+/// The reserved render width of one column, or `None` for `Service` — the lone flex sink,
+/// which takes whatever the others leave (ADR-0070). The named `*_COL_WIDTH` consts land
+/// here **once**, so [`render_list`]'s `Constraint`s (via [`column_constraint`]) read one
+/// source. **Pure**.
+fn column_width(col: Column) -> Option<u16> {
     match col {
         Column::State => Some(STATE_COL_WIDTH),
-        Column::Service => Some(service_w),
+        Column::Service => None,
         Column::Trigger => Some(TRIGGER_COL_WIDTH),
         Column::Runs => Some(RUNS_COL_WIDTH),
         Column::Errors => Some(FAILS_COL_WIDTH),
-        Column::Activity => None,
         Column::Elapsed => Some(ELAPSED_COL_WIDTH),
     }
 }
 
 /// The `ratatui` `Constraint` for one column: a fixed `Length` for every reserved column,
-/// `Min(ACTIVITY_COL_MIN)` for the flex sink. The lone `ratatui`-typed member of the
-/// column family, hence shell-side (ADR-0024).
-fn column_constraint(col: Column, service_w: u16) -> Constraint {
-    match column_width(col, service_w) {
+/// `Min(SERVICE_COL_MIN)` for the `Service` flex sink. The lone `ratatui`-typed member of
+/// the column family, hence shell-side (ADR-0024).
+fn column_constraint(col: Column) -> Constraint {
+    match column_width(col) {
         Some(w) => Constraint::Length(w),
-        None => Constraint::Min(ACTIVITY_COL_MIN),
+        None => Constraint::Min(SERVICE_COL_MIN),
     }
 }
 
 /// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
 /// (the highlight symbol is always reserved — the list always carries a selection). The
-/// marker is ASCII, so its byte length equals its cell width.
+/// marker is ASCII, so its byte length equals its cell width. Test-only: the render
+/// reserves the gutter through ratatui's `highlight_spacing`, not this const.
+#[cfg(test)]
 const SELECTION_MARKER_WIDTH: u16 = SELECTION_MARKER.len() as u16;
 
-/// The floor for the content-sized `Service` column ([`service_col_width`]). It must
-/// hold the `"Service"` header label (7 cells) plus one cell of breathing room: ratatui
-/// `Table` does **not** auto-fit headers, so a narrower column clips the header even with
-/// no rows. Kept `≥ 7` and `≤` the old `Min(12)` so the short-name case yields a column
-/// *no wider* than before (it shrinks to 8, returning cells to the flex sink).
+/// The floor for the `Service` flex column (`Constraint::Min`). It must hold the
+/// `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
+/// does **not** auto-fit headers, so a narrower column clips the header even with no rows.
+/// A terminal wide enough grows `Service` past this to fill the leftover width (so a long
+/// name no longer truncates); a narrow one squeezes it toward this floor.
 const SERVICE_COL_MIN: u16 = 8;
 
-/// The ceiling for the content-sized `Service` column. A sane cap so one pathological
-/// long name cannot itself reconstitute the old sprawl. Generous for realistic afkd
-/// service names; on a narrow terminal a name this long causes acceptable truncation of
-/// the flex column (the interpretation's accepted long-name-on-narrow edge case).
-const SERVICE_COL_MAX: u16 = 24;
-
-/// The modest padding added to the measured content width before clamping the `Service`
-/// column to [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`].
-const SERVICE_COL_PAD: u16 = 1;
-
-/// The display width of a service row's tree connector (`├─ `/`└─ `, ADR-0066) — three
-/// cells prefixing the name in the `Service` cell, measured into
-/// [`service_col_width`] so an indented name never clips.
-const SERVICE_INDENT_WIDTH: u16 = 3;
-
 impl Shell {
-    /// Enter raw mode and the alternate screen, restoring on drop. Renders its
-    /// sparklines in `style` — the config-selected (or defaulted) glyph style the
-    /// caller resolved (ADR-0036). `clock` is the civil clock the run-tree's ticking
-    /// TOOK is measured against (production passes the real `SystemLogClock`).
-    pub fn enter(style: SparkStyle, clock: Arc<dyn LogClock>) -> io::Result<Self> {
+    /// Enter raw mode and the alternate screen, restoring on drop. `clock` is the civil
+    /// clock the run-tree's ticking TOOK is measured against (production passes the real
+    /// `SystemLogClock`).
+    pub fn enter(clock: Arc<dyn LogClock>) -> io::Result<Self> {
         // Install the panic hook before raw mode, so even a panic during `Terminal`
         // construction below restores the terminal and prints visibly.
         let panic_guard = PanicGuard::install();
@@ -415,11 +380,10 @@ impl Shell {
             terminal,
             _guard: guard,
             _panic_guard: panic_guard,
-            style,
             color: color_enabled(),
             table_state: TableState::default(),
             anchor: Instant::now(),
-            sampled_bucket: 0,
+            heartbeat_bucket: 0,
             clock,
         })
     }
@@ -431,27 +395,11 @@ impl Shell {
     /// view can stamp its measured viewport height back onto the model — the pure
     /// scroll math clamps against it (the same data hand-off `now` is).
     pub fn draw(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
-        // Drive the steady-cadence activity sampling before either view branch, so the
-        // sparklines keep advancing even while the log view is open. The model gets
-        // `now` as data; the cadence gate (a pure decision) lives here in the shell.
-        if bucket_due(self.anchor, now, self.sampled_bucket, SAMPLE_CADENCE) {
-            // Quantize the sampled instant onto the cadence grid: hand the model the
-            // canonical bucket boundary, not the jittered loop `now`, so a continuously
-            // busy service measures exactly `SAMPLE_CADENCE` per interval (ADR-0036). The
-            // recorded bucket and the boundary instant come from the *same* index so they
-            // stay in lockstep for the next `bucket_due` check.
-            let bucket = sample_bucket(self.anchor, now, SAMPLE_CADENCE);
-            model.sample_activity(bucket_boundary(self.anchor, bucket, SAMPLE_CADENCE));
-            self.sampled_bucket = bucket;
-        }
-        // Deepen every card's sparkline ring to the live Activity width (a high-water grow,
-        // ADR-0036). Symmetric with the sampling above: the shell owns the terminal and hands
-        // a plain capacity into the pure model. In `draw` (not `draw_list`) so a resize while
-        // the log/info view is open still deepens the rings — the history is there when the
-        // user returns to the list.
-        let term_w = self.terminal.size()?.width;
-        let service_w = service_col_width(model);
-        model.set_ring_capacity(ring_capacity_for(term_w, service_w));
+        // Advance the heartbeat bucket to `now`'s floored-second slot: the drive loop's
+        // `heartbeat_due` fires once per new bucket to force an idle repaint, so the
+        // `now`-fed cells (elapsed/uptime timers) tick. The cadence decision lives here in
+        // the lone effectful module; the model stays clock-free.
+        self.heartbeat_bucket = sample_bucket(self.anchor, now, HEARTBEAT_CADENCE);
         if model.is_info_view() {
             return self.draw_info(model, now);
         }
@@ -465,29 +413,20 @@ impl Shell {
     }
 
     /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has
-    /// begun since the last sample. The drive loop reads this to paint at most once per
-    /// wall-second when nothing else changed. It reads the **same** clock
-    /// (`anchor`/`sampled_bucket`/[`SAMPLE_CADENCE`]) that [`draw`](Shell::draw) samples
-    /// on, so a due heartbeat forces the paint that then takes the on-schedule sample —
-    /// the repaint and the sample are one clock, never two out-of-phase ones. Trivial
-    /// effect-free glue over the tested [`bucket_due`]; touches no terminal (the shell
-    /// stays the lone effectful module).
+    /// begun since the last paint. The drive loop reads this to paint at most once per
+    /// wall-second when nothing else changed, so the `now`-fed cells (elapsed/uptime
+    /// timers) tick. Trivial effect-free glue over the tested [`bucket_due`]; touches no
+    /// terminal (the shell stays the lone effectful module).
     pub fn heartbeat_due(&self, now: Instant) -> bool {
-        bucket_due(self.anchor, now, self.sampled_bucket, SAMPLE_CADENCE)
+        bucket_due(self.anchor, now, self.heartbeat_bucket, HEARTBEAT_CADENCE)
     }
 
-    /// Render the **list** view (the default, and the log/info fallback). Resolves the
-    /// table geometry shell-side and threads it into the pure layer as data (ADR-0036):
-    /// the content-sized `service_w` (from the model) and, from it and the terminal width,
-    /// the flexing `activity_w`. The sparkline is sized to `activity_w` and the `Service`
-    /// `Constraint` uses the same `service_w`, so the cell width the chart is rendered
-    /// against and the column the table lays out can never drift.
+    /// Render the **list** view (the default, and the log/info fallback). `Service` is the
+    /// lone flex sink (ADR-0070), so ratatui lays out the fixed columns and gives `Service`
+    /// the leftover; the layout still owns the vertical flex/pin.
     fn draw_list(&mut self, model: &DashboardModel, now: Instant) -> io::Result<()> {
         let term_w = self.terminal.size()?.width;
-        let service_w = service_col_width(model);
-        let activity_w = activity_col_width(term_w, service_w);
-        // Geometry is resolved here; the layout still owns the vertical flex/pin.
-        let view = list_view(model, now, self.style, activity_w);
+        let view = list_view(model, now);
         // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
         let color = self.color;
@@ -497,15 +436,7 @@ impl Shell {
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_list(
-                frame,
-                &view,
-                term_w,
-                service_w,
-                table_state,
-                run_state,
-                color,
-            );
+            render_list(frame, &view, term_w, table_state, run_state, color);
             render_overlays(frame, overlay, color);
         })?;
         Ok(())
@@ -822,7 +753,6 @@ fn render_list(
     frame: &mut ratatui::Frame,
     view: &ListView,
     term_w: u16,
-    service_w: u16,
     table_state: &mut TableState,
     run_state: RunState,
     color: bool,
@@ -873,19 +803,15 @@ fn render_list(
     frame.render_widget(Paragraph::new(title), chunks[0]);
 
     // The visible column set at this width ([`visible_columns`]: `Runs`/`Errors` drop out at
-    // or below `NARROW_MAX_WIDTH`). The header labels, the width `Constraint`s, the body
-    // cells, and the `activity_col_width` the sparklines were sized against are four
-    // projections of this one set, so none can drift from what the table lays out.
+    // or below `NARROW_MAX_WIDTH`). The header labels, the width `Constraint`s, and the body
+    // cells are three projections of this one set, so none can drift from what the table
+    // lays out.
     let cols: Vec<Column> = visible_columns(term_w).collect();
 
-    // Column widths: every narrow cell is a fixed `Length` ([the named `*_COL_WIDTH`
-    // consts]), the Service column is sized to its content (`service_w`, passed in so it
-    // matches the value `activity_col_width` budgeted against), and the Activity column is
-    // the lone flex sink — leftover terminal width lands there, not in the name column.
-    let widths: Vec<Constraint> = cols
-        .iter()
-        .map(|c| column_constraint(*c, service_w))
-        .collect();
+    // Column widths: every fixed cell is a `Length` ([the named `*_COL_WIDTH` consts]) and
+    // `Service` is the lone flex sink — leftover terminal width lands there (ADR-0070), so a
+    // long name grows on a wide terminal instead of truncating.
+    let widths: Vec<Constraint> = cols.iter().map(|c| column_constraint(*c)).collect();
 
     let header = TableRow::new(cols.iter().map(|c| Cell::from(c.label())))
         .style(Style::default().add_modifier(Modifier::BOLD));
@@ -1308,7 +1234,6 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
         Column::Errors => Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
-        Column::Activity => Cell::from(row.activity.as_str()),
         Column::Elapsed => Cell::from(row.elapsed.as_str()),
     }
 }
@@ -1330,115 +1255,6 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         RowKind::Group { .. } => row_style(selected, color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
-}
-
-/// The content-derived fixed width for the `Service` column: the widest service *cell*
-/// over the **whole tree** (every card and every group header, collapse- and
-/// filter-independent — see [`DashboardModel::measure_rows`]), padded and clamped to
-/// [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`]. It is a function of the config alone (never the
-/// terminal width, never the view), so the column moves only on a reload or a resize — a
-/// folded group's longest name keeps paying for its column, so collapsing or filtering it
-/// away does not reflow the table (ADR-0066: a view preference never leaves the client).
-/// The flex slack lands in the Activity column instead.
-/// Computed shell-side from the model so it can be resolved **before** [`list_view`] (the
-/// Activity width [`activity_col_width`] depends on it), then passed to both that helper
-/// and [`render_list`], so the two surfaces can never drift. The measured cell is the full
-/// content [`render_row`] draws: the name **plus** the one-cell `!` orphan sigil when
-/// orphan, so the sigil is never clipped — but while quitting the sigil is suppressed (the
-/// drain frame, mirroring [`list_view`]), so the bare name is measured then.
-/// `chars().count()` (afkd service names are ASCII/BMP) matches this file's existing width
-/// convention. **Pure** — unit-tested without a terminal.
-fn service_col_width(model: &DashboardModel) -> u16 {
-    // While quitting, `list_view` suppresses the orphan sigil, so the rendered cell is the
-    // bare name then — measure the same way the row will render.
-    let quitting = model.is_quitting();
-    // Measure over the whole tree (ADR-0066): a group header cell is `icon + space + name`,
-    // a service cell is the `├─ ` indent + icon + space + name + the optional orphan sigil.
-    // Both are part of the same content-sized column, so the widest of *either* sets its
-    // width. `measure_rows` is the config (every card, every group expanded), not the view,
-    // so a collapse or filter never narrows the column.
-    let widest = model
-        .measure_rows()
-        .into_iter()
-        .map(|row| match row {
-            VisibleRow::Group { name, .. } => {
-                // A group cell leads with the collapse chevron (`⊟`/`⊞`, both BMP width-1)
-                // plus its space — `+ 2` — then 📜/📦 (two cells, measured with
-                // `unicode-width`, not hardcoded, so a future per-group custom icon has a
-                // safe path), a space, and the name.
-                2 + UnicodeWidthStr::width(group_icon(name)) as u16
-                    + 1
-                    + name.chars().count() as u16
-            }
-            VisibleRow::Service {
-                card, top_level, ..
-            } => {
-                // The `<icon> ` prefix sits between the indent and the name, measured with
-                // `unicode-width` (the same measure `list_view` renders and `validate`
-                // caps against), so a multi-cell icon reserves exactly its rendered width. A
-                // top-level (`group none`) row has no `├─ ` connector, so it reserves no
-                // indent — the measure branches on `top_level` exactly as the render does.
-                let indent = if top_level { 0 } else { SERVICE_INDENT_WIDTH };
-                let mut cells = indent
-                    + UnicodeWidthStr::width(card_icon(card)) as u16
-                    + 1
-                    + card.name.chars().count() as u16;
-                // One trailing `!` orphan sigil — a single cell.
-                if !quitting && card.orphan {
-                    cells += 1;
-                }
-                cells
-            }
-        })
-        .max()
-        .unwrap_or(0);
-    (widest + SERVICE_COL_PAD).clamp(SERVICE_COL_MIN, SERVICE_COL_MAX)
-}
-
-/// The resolved render width of the flexing `Activity` column (ADR-0036): the terminal
-/// width minus everything [`render_list`] reserves around it — the selection marker
-/// ([`SELECTION_MARKER_WIDTH`], always reserved since the list always carries a selection),
-/// one [`COLUMN_SPACING`] cell between each of the [`column_count`] columns, and every
-/// reserved column width ([`column_width`], which folds in the content-sized `service_w`).
-/// Both the reserve and the gap count are taken over [`visible_columns`], the same set
-/// [`render_list`] builds its `widths` from — so a narrow terminal budgets for six columns
-/// exactly when the table draws six. The table lays out edge-to-edge (no outer frame), so
-/// the full `term_w` is budgeted. Because `Activity` is the **sole** `Constraint::Min`
-/// column and every other column is a fixed `Constraint::Length`, ratatui resolves it to
-/// exactly this remainder on any terminal wide enough for the budget (a narrower terminal
-/// squeezes columns toward [`ACTIVITY_COL_MIN`] — a documented, panic-free edge).
-/// Saturating throughout, so a tiny terminal yields `0` rather than underflowing.
-/// **Pure** — unit-tested (and calibrated against a real `TestBackend` render) without a
-/// terminal.
-fn activity_col_width(term_w: u16, service_w: u16) -> usize {
-    let fixed_cols = visible_columns(term_w)
-        .filter_map(|c| column_width(c, service_w))
-        .fold(0, u16::saturating_add);
-    let spacing = COLUMN_SPACING * column_count(term_w).saturating_sub(1);
-    let reserved = SELECTION_MARKER_WIDTH
-        .saturating_add(spacing)
-        .saturating_add(fixed_cols);
-    term_w.saturating_sub(reserved) as usize
-}
-
-/// The densest sparkline packing — the Braille style's **2 samples per cell** (the top of
-/// the degradation ladder, [`SparkStyle::Braille`](crate::sparkline::SparkStyle)). Sizing
-/// the ring against the max over the ladder makes it deep enough to fill the Activity column
-/// under **any** style, so the capacity need not be plumbed from the live `self.style`.
-const SAMPLES_PER_CELL_MAX: usize = 2;
-
-/// The sparkline-ring capacity that fills an Activity column `activity_col_width(term_w,
-/// service_w)` cells wide (ADR-0036): `cells × SAMPLES_PER_CELL_MAX`, floored at
-/// [`RING_CAPACITY_FLOOR`]. `2 × cells` is exactly the `width × samples_per_cell` a full
-/// Braille column consumes, so a full ring supplies real data across the whole column with no
-/// baseline-pad region left over; the floor preserves the minimum window on a narrow terminal.
-/// Reuses [`activity_col_width`]'s column arithmetic (no new geometry). **Pure** —
-/// unit-tested without a terminal.
-fn ring_capacity_for(term_w: u16, service_w: u16) -> usize {
-    let cells = activity_col_width(term_w, service_w);
-    cells
-        .saturating_mul(SAMPLES_PER_CELL_MAX)
-        .max(RING_CAPACITY_FLOOR)
 }
 
 /// The body-row floor for the pathological narrow-and-short terminal: the wrapped footer
@@ -1641,31 +1457,18 @@ fn tree_label_style(selected: bool, color: bool) -> Style {
 
 /// The floored-second bucket `now` falls in, measured from the session `anchor`: how
 /// many whole `cadence` intervals have elapsed since enter. A **pure** function of `now`
-/// (never of the last sample instant), so interleaved change-driven paints never shift a
-/// later bucket's phase. Expressed against `cadence` (not a bare `.as_secs()`) so the
-/// `cadence_matches_busy_ceiling` drift guard (`SAMPLE_CADENCE` ↔ `BUSY_CEILING_MS`,
-/// ADR-0036) keeps holding.
+/// (never of the last paint instant), so interleaved change-driven paints never shift a
+/// later bucket's phase.
 fn sample_bucket(anchor: Instant, now: Instant, cadence: Duration) -> u64 {
     (now.saturating_duration_since(anchor).as_millis() / cadence.as_millis().max(1)) as u64
 }
 
-/// Whether a new sample/heartbeat bucket has begun: the current [`sample_bucket`] is past
-/// the last one `sampled`. Pulled out as a pure decision so the cadence gate in
-/// [`Shell::draw`] and the loop's [`heartbeat_due`](Shell::heartbeat_due) read one tested
-/// clock rather than burying it in the effectful draw (the clock — `now` — is still
-/// supplied by the shell).
-fn bucket_due(anchor: Instant, now: Instant, sampled: u64, cadence: Duration) -> bool {
-    sample_bucket(anchor, now, cadence) > sampled
-}
-
-/// The canonical grid `Instant` for `bucket`: `anchor + bucket × cadence`, the inverse of
-/// [`sample_bucket`] (`sample_bucket(anchor, bucket_boundary(anchor, b, c), c) == b`). A
-/// **pure** function like its neighbours — never reads a live clock — so the cadence gate
-/// can quantize the sampled instant onto the grid and cancel draw-instant jitter between
-/// consecutive samples (ADR-0036). For any `now` inside the fired bucket the boundary is
-/// `≤ now`, so the model's `saturating_duration_since` stays non-negative.
-fn bucket_boundary(anchor: Instant, bucket: u64, cadence: Duration) -> Instant {
-    anchor + Duration::from_millis(bucket.saturating_mul(cadence.as_millis() as u64))
+/// Whether a new heartbeat bucket has begun: the current [`sample_bucket`] is past the last
+/// one `painted`. Pulled out as a pure decision so [`Shell::draw`] and the loop's
+/// [`heartbeat_due`](Shell::heartbeat_due) read one tested clock rather than burying it in
+/// the effectful draw (the clock — `now` — is still supplied by the shell).
+fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) -> bool {
+    sample_bucket(anchor, now, cadence) > painted
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
@@ -1888,10 +1691,6 @@ fn translate_filter_key(key: KeyEvent) -> Control {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // The default style the `list_view` unit tests below render with; the shell's
-    // own `style` now comes from config (see `Shell::enter`), so this is test-only.
-    use crate::layout::DEFAULT_ICON;
-    use crate::sparkline::DEFAULT_SPARK_STYLE;
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -2638,7 +2437,7 @@ mod tests {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         m.apply_intent(UiIntent::FilterConfirm);
-        let v = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
+        let v = list_view(&m, m.started);
         assert!(v.footer_is_legend, "the contextual footer is a legend");
         assert!(
             v.footer.contains("(esc)"),
@@ -2705,7 +2504,7 @@ mod tests {
     fn contextual_footer() -> String {
         use crate::layout::list_view;
         let m = idle_service_model();
-        list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16).footer
+        list_view(&m, m.started).footer
     }
 
     #[test]
@@ -3034,7 +2833,7 @@ mod tests {
         use crate::layout::list_view;
         let (w, h) = (20u16, 8u16);
         let m = idle_service_model();
-        let view = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
+        let view = list_view(&m, m.started);
         assert!(
             wrap_footer(&view.footer, w as usize).len()
                 > (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
@@ -3275,7 +3074,7 @@ mod tests {
                 t,
             );
         }
-        let v = list_view(&m, t, DEFAULT_SPARK_STYLE, 16);
+        let v = list_view(&m, t);
         // The bare seed has no group, so `svc` is a top-level row; find it and read the count.
         let row = v
             .rows
@@ -3408,916 +3207,18 @@ mod tests {
         );
     }
 
-    /// A deliberately short group name for [`width_model`]: `📦 g` measures four cells, well
-    /// under `SERVICE_COL_MIN`, so the group header never dominates the measured width — the
-    /// service *cells* set it, keeping the short/medium/long name cases meaningful (ADR-0066).
-    const WIDTH_GROUP: &str = "g";
-
-    /// Seed a model from `(name, orphan)` pairs, for the width helper. Every card is stamped
-    /// into one short [`WIDTH_GROUP`] so the tree's group header stays out of the way of the
-    /// name being measured. The orphan flag is applied via the fold so the cards render
-    /// exactly as a live one would (the helper measures the same content [`render_row`] draws).
-    fn width_model(cards: &[(&str, bool)]) -> DashboardModel {
-        use crate::event::ServiceEvent;
-        use crate::model::CardModel;
-        let seeded = cards
-            .iter()
-            .map(|(name, _)| CardModel::seed(*name, "manual", false))
-            .collect();
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
-        for card in &mut m.cards {
-            card.group = WIDTH_GROUP.to_string();
-        }
-        for (name, orphan) in cards {
-            if *orphan {
-                m.apply(
-                    ServiceEvent::Orphaned {
-                        service: (*name).into(),
-                    },
-                    m.started,
-                );
-            }
-        }
-        m
-    }
-
-    #[test]
-    fn service_col_width_tracks_visible_content_within_bounds() {
-        // The Service column is a pure function of the VISIBLE cards: it tracks the widest
-        // rendered cell, padded, clamped to [SERVICE_COL_MIN, SERVICE_COL_MAX].
-
-        // The default icon 🔹 measures two cells; the rendered service cell is the 3-cell
-        // tree indent + the icon + a space + the name, so `service_col_width` reserves all of
-        // it (the same measurement `list_view` renders).
-        let icon_w = UnicodeWidthStr::width(DEFAULT_ICON) as u16;
-
-        // No cards: the floor holds so the "Service" header never clips.
-        assert_eq!(service_col_width(&width_model(&[])), SERVICE_COL_MIN);
-
-        // A very short name still measures indent + icon + space + name: `db` is
-        // `3 + 2 + 1 + 2 = 8`, exactly the floor once padded lands on it.
-        let short = width_model(&[("db", false)]);
-        assert_eq!(
-            service_col_width(&short),
-            (SERVICE_INDENT_WIDTH + icon_w + 1 + 2 + SERVICE_COL_PAD).max(SERVICE_COL_MIN)
-        );
-
-        // A medium name (12 chars) tracks the longest visible service cell: the tree indent +
-        // icon + space + the name + PAD.
-        let medium = width_model(&[("deploy_stage", false)]);
-        assert_eq!(
-            service_col_width(&medium),
-            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + SERVICE_COL_PAD
-        );
-
-        // A pathological 40-char name clamps to the ceiling, defeating single-name sprawl.
-        let long_name = "x".repeat(40);
-        let long = width_model(&[(long_name.as_str(), false)]);
-        assert_eq!(service_col_width(&long), SERVICE_COL_MAX);
-
-        // A long GROUP header is measured too — with short service cells, the header
-        // sets the width. Chevron + space (2) + `📦` (2) + space + a 15-char group = 20
-        // cells → 20 + PAD, still under the ceiling, so the header is neither clipped nor
-        // clamped here.
-        let mut group_dominant = width_model(&[("svc", false)]);
-        let long_group = "g".repeat(15);
-        for card in &mut group_dominant.cards {
-            card.group = long_group.clone();
-        }
-        assert_eq!(
-            service_col_width(&group_dominant),
-            2 + UnicodeWidthStr::width("📦") as u16 + 1 + 15 + SERVICE_COL_PAD
-        );
-    }
-
-    #[test]
-    fn service_col_width_includes_the_orphan_sigil_then_drops_it_while_quitting() {
-        // The one-cell `!` orphan sigil widens the measured cell by exactly one, so it is
-        // never clipped. But while quitting the sigil is suppressed (the drain frame), so
-        // the bare name is measured — exactly mirroring `list_view`'s suppression. A name
-        // above the floor (`deploy_stage`, 12) is used so both the sigil-bearing width and
-        // the quitting bare width clear SERVICE_COL_MIN and stay distinct: the test proves
-        // the sigil adds one cell *and* that quitting removes it.
-        let icon_w = UnicodeWidthStr::width(DEFAULT_ICON) as u16;
-        let mut orphan = width_model(&[("deploy_stage", true)]);
-        assert_eq!(
-            service_col_width(&orphan),
-            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + 1 + SERVICE_COL_PAD
-        );
-
-        // Quitting drops the sigil → indent + icon + space + bare name + PAD, one cell narrower.
-        orphan.begin_quitting();
-        assert_eq!(
-            service_col_width(&orphan),
-            SERVICE_INDENT_WIDTH + icon_w + 1 + 12 + SERVICE_COL_PAD
-        );
-    }
-
-    #[test]
-    fn service_col_width_measures_a_pathological_wide_icon() {
-        // The one part of the card that can silently break other terminals: a custom icon is
-        // arbitrary user text, so the column must MEASURE it, never assume two cells. A
-        // 6-cell `🧩🧩🧩` on a short name reserves indent + its real measured width + a space
-        // + the name — proving the reservation tracks the icon, not a hardcoded 2.
-        let mut m = width_model(&[("svc", false)]);
-        let wide = "🧩🧩🧩";
-        let wide_w = UnicodeWidthStr::width(wide) as u16;
-        assert_eq!(wide_w, 6, "the pathological icon measures six cells");
-        for card in &mut m.cards {
-            card.icon = wide.to_string();
-        }
-        assert_eq!(
-            service_col_width(&m),
-            SERVICE_INDENT_WIDTH + wide_w + 1 + 3 + SERVICE_COL_PAD
-        );
-    }
-
-    /// Seed a model from `(name, group)` pairs, stamping each card into its named group so
-    /// the tree buckets into several groups (unlike [`width_model`], which forces one short
-    /// group). For the whole-tree width tests: the measured column must not depend on which
-    /// of these groups is collapsed or filtered away.
-    fn grouped_model(cards: &[(&str, &str)]) -> DashboardModel {
-        use crate::model::CardModel;
-        let seeded = cards
-            .iter()
-            .map(|(name, _)| CardModel::seed(*name, "manual", false))
-            .collect();
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
-        for (card, (_, group)) in m.cards.iter_mut().zip(cards) {
-            card.group = (*group).to_string();
-        }
-        m
-    }
-
-    #[test]
-    fn service_col_width_ignores_collapse() {
-        // The Service column is measured over the WHOLE tree, so folding away the group that
-        // holds the longest name must not narrow it — column geometry is a property of the
-        // config, not of the current view (ADR-0066: a collapse never leaves the client).
-        let mut m = grouped_model(&[
-            ("deploy_stage", "aaa.conf"), // the longest name, in the first group (row 0)
-            ("watch", "bbb.conf"),
-        ]);
-        // Groups default collapsed (ADR-0066), so the long-named member is already folded
-        // out of the view at seed.
-        let collapsed = service_col_width(&m);
-        let hidden = !m
-            .visible_rows()
-            .iter()
-            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage"));
-        assert!(hidden, "the long-named member is folded out of the view");
-        // Expanding the first group (its header is row 0) reveals the long name but must not
-        // change the width — it was measured over the whole tree all along.
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::ToggleCollapse);
-        assert!(
-            m.visible_rows().iter().any(
-                |r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage")
-            ),
-            "expanding reveals the long-named member",
-        );
-        assert_eq!(
-            service_col_width(&m),
-            collapsed,
-            "expand is a no-op on the width"
-        );
-        // Collapsing again narrows nothing — the width was never a property of the view.
-        m.apply_intent(UiIntent::ToggleCollapse);
-        assert_eq!(
-            service_col_width(&m),
-            collapsed,
-            "a collapse does not narrow the Service column"
-        );
-    }
-
-    #[test]
-    fn service_col_width_ignores_filter() {
-        // Same invariant for the `/` filter: a needle that hides the longest-name card does
-        // not narrow the column — the measure reads the full card set, ignoring the needle.
-        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
-        let unfiltered = service_col_width(&m);
-        // A needle matching only the other group filters the long-named card out of the view.
-        m.apply_intent(UiIntent::FilterBegin);
-        for c in "bbb".chars() {
-            m.apply_intent(UiIntent::FilterPush(c));
-        }
-        let hidden = !m
-            .visible_rows()
-            .iter()
-            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage"));
-        assert!(hidden, "the long-named card is filtered out of the view");
-        assert_eq!(
-            service_col_width(&m),
-            unfiltered,
-            "a filter does not narrow the Service column"
-        );
-    }
-
-    #[test]
-    fn group_header_width_survives_a_filtered_out_group() {
-        // Group headers are measured from the full group set: a group whose name and every
-        // member fall outside the needle (so its header row is gone entirely) still reserves
-        // its header width. Before the fix this was read off the visible rows, so a vanished
-        // header stopped paying for the column.
-        let long_group = "billing_svc.conf"; // its header dominates the column
-        let mut m = grouped_model(&[("x", long_group), ("y", "b.conf")]);
-        let unfiltered = service_col_width(&m);
-        m.apply_intent(UiIntent::FilterBegin);
-        for c in "b.conf".chars() {
-            m.apply_intent(UiIntent::FilterPush(c));
-        }
-        let gone = !m
-            .visible_rows()
-            .iter()
-            .any(|r| matches!(r, VisibleRow::Group { name, .. } if *name == long_group));
-        assert!(
-            gone,
-            "the filtered-out group's header is absent from the view"
-        );
-        assert_eq!(
-            service_col_width(&m),
-            unfiltered,
-            "a filtered-out group still holds its header width"
-        );
-    }
-
-    #[test]
-    fn service_col_width_grows_on_reload() {
-        // A reload that adds a longer name IS allowed to move the column — that is a config
-        // change, exactly when a table should relayout (ADR-0028 added seam).
-        use crate::event::ServiceEvent;
-        let mut m = grouped_model(&[("db", "aaa.conf")]);
-        let before = service_col_width(&m);
-        m.apply(
-            ServiceEvent::Added {
-                service: "reconciled_job".into(),
-                trigger_label: "manual".into(),
-                trigger_detail: "manual".into(),
-                confined: false,
-                group: "aaa.conf".into(),
-                icon: DEFAULT_ICON.into(),
-            },
-            m.started,
-        );
-        assert!(
-            service_col_width(&m) > before,
-            "a reload that adds a longer name widens the column"
-        );
-    }
-
-    #[test]
-    fn collapse_does_not_ratchet_the_ring() {
-        // The consequence that motivates the card: `service_w` sizes the sparkline history
-        // ring, a high-water ratchet that never shrinks. Before the fix, collapsing the
-        // longest-name group narrowed `service_w` → widened Activity → deepened the ring, and
-        // expanding did not undo it. A stable whole-tree `service_w` keeps the ring put.
-        const W: u16 = 200;
-        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
-        // The shell's per-frame update (`draw`): size the ring off the measured column.
-        m.set_ring_capacity(ring_capacity_for(W, service_col_width(&m)));
-        let expanded_ring = m.ring_capacity;
-        // Collapse the longest-name group, then run the same per-frame update again.
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::ToggleCollapse);
-        m.set_ring_capacity(ring_capacity_for(W, service_col_width(&m)));
-        assert_eq!(
-            m.ring_capacity, expanded_ring,
-            "a collapse/expand cycle does not ratchet the ring depth"
-        );
-    }
-
-    #[test]
-    fn activity_width_stable_across_collapse() {
-        // The rendered Activity column is identical whether a group is expanded or collapsed:
-        // with `service_w` fixed, no column right of Service slides. Measured from the header
-        // offsets on a real `TestBackend`, as `resolved_activity_width_matches_the_table_layout`
-        // does, not by counting glyphs.
-        let (w, h) = (120u16, 12u16);
-        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
-        let activity = |m: &DashboardModel| {
-            let terminal = render_list_buf(m, w, h, false);
-            let buf = terminal.backend().buffer();
-            let start = header_x(buf, w, h, "Activity").expect("Activity header");
-            let end = header_x(buf, w, h, "Elapsed").expect("Elapsed header");
-            end - start - COLUMN_SPACING as usize
-        };
-        let expanded = activity(&m);
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::ToggleCollapse);
-        assert_eq!(
-            activity(&m),
-            expanded,
-            "the Activity column width is identical expanded vs collapsed"
-        );
-    }
-
-    #[test]
-    fn a_wide_icon_row_does_not_shift_the_other_columns() {
-        // AC: `"!"` and a multi-char icon render without shifting any other column. Within one
-        // table the Service column is a single shared width (the widest measured cell), so a
-        // plain-icon row (`"!"`, 1 cell) and a wide-icon row (`🧩🧩🧩`, 6 cells) both land
-        // their Trigger cell — and thus every column after it — at the SAME x. The wide icon
-        // widens the column for the whole table rather than overrunning its own row.
-        let (w, h) = (120u16, 8u16);
-        let mut m = width_model(&[("plainsvc", false), ("widesvc", false)]);
-        m.cards[0].icon = "!".to_string();
-        m.cards[1].icon = "🧩🧩🧩".to_string();
-        // Groups default collapsed (ADR-0066); expand so both member rows render.
-        m.select_initial(); // row 0 — the group header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let terminal = render_list_buf(&m, w, h, false);
-        let buf = terminal.backend().buffer();
-        // The x where the `manual` Trigger cell begins on every service row.
-        let trigger_xs: Vec<u16> = (0..h)
-            .filter_map(|y| {
-                (0..w).find(|&x| {
-                    let read: String = (x..w).map(|c| glyph(buf, c, y)).collect();
-                    read.starts_with("manual")
-                })
-            })
-            .collect();
-        assert_eq!(
-            trigger_xs.len(),
-            2,
-            "both service rows render a Trigger cell"
-        );
-        assert_eq!(
-            trigger_xs[0], trigger_xs[1],
-            "the Trigger column aligns across the plain- and wide-icon rows",
-        );
-    }
-
-    #[test]
-    fn activity_col_width_is_the_remainder() {
-        // Pure arithmetic: the Activity column is the terminal width minus the selection
-        // marker, the inter-column spacing, the fixed columns, and the content-sized Service
-        // column (no outer frame — the table is edge-to-edge). A wider terminal yields a
-        // wider Activity sink, and a tiny terminal saturates to 0 (no underflow).
-        let service_w = SERVICE_COL_MIN;
-        let fixed = STATE_COL_WIDTH
-            + TRIGGER_COL_WIDTH
-            + RUNS_COL_WIDTH
-            + FAILS_COL_WIDTH
-            + ELAPSED_COL_WIDTH;
-        let reserved =
-            SELECTION_MARKER_WIDTH + COLUMN_SPACING * (column_count(120) - 1) + fixed + service_w;
-        assert_eq!(
-            activity_col_width(120, service_w),
-            (120 - reserved) as usize,
-            "Activity is exactly the remainder"
-        );
-        assert!(
-            activity_col_width(160, service_w) > activity_col_width(120, service_w),
-            "a wider terminal yields a wider Activity sink"
-        );
-        assert_eq!(
-            activity_col_width(10, service_w),
-            0,
-            "a tiny terminal saturates to 0"
-        );
-    }
-
     #[test]
     fn wide_terminal_keeps_every_column() {
-        // Above the boundary nothing moves. The `Activity` budget is checked against the
-        // seven-column formula spelled out longhand — the literal the folded
-        // `visible_columns` arithmetic replaced — so the two can be compared, not assumed
-        // equal. The 100/140/300-column render tests are the regression net for the bytes.
+        // Above the boundary every column is visible: the full six-column set (ADR-0070,
+        // Activity gone), with `Service` as the flex sink. The render tests below pin the
+        // edge-to-edge layout in bytes.
         assert!(
             visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER),
             "one cell above the boundary every column is visible"
         );
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
-
-        let fixed = STATE_COL_WIDTH
-            + TRIGGER_COL_WIDTH
-            + RUNS_COL_WIDTH
-            + FAILS_COL_WIDTH
-            + ELAPSED_COL_WIDTH;
-        for term_w in [87u16, 100, 140, 300] {
-            for service_w in [SERVICE_COL_MIN, 16, SERVICE_COL_MAX] {
-                let reserved = SELECTION_MARKER_WIDTH + COLUMN_SPACING * 6 + fixed + service_w;
-                assert_eq!(
-                    activity_col_width(term_w, service_w),
-                    term_w.saturating_sub(reserved) as usize,
-                    "the wide budget at {term_w}×{service_w} is today's seven-column formula"
-                );
-            }
-        }
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 6);
     }
 
-    #[test]
-    fn narrow_activity_clears_its_floor_at_every_service_width() {
-        // The assertion that would have caught the starvation bug: at the boundary the
-        // narrow layout leaves the flex sink above its floor for *every* name length — the
-        // worst case (`SERVICE_COL_MAX`) still resolves 21 cells.
-        for service_w in SERVICE_COL_MIN..=SERVICE_COL_MAX {
-            let cells = activity_col_width(NARROW_MAX_WIDTH, service_w);
-            assert!(
-                cells >= ACTIVITY_COL_MIN as usize,
-                "at {NARROW_MAX_WIDTH} cols a {service_w}-wide Service column leaves \
-                 Activity {cells} cells, below ACTIVITY_COL_MIN ({ACTIVITY_COL_MIN})"
-            );
-        }
-        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 21);
-
-        // And the counter-assertion that pins *why* the threshold is 86 rather than, say,
-        // 74: one cell wider the seven-column layout (47 fixed cells) genuinely starves
-        // inside the ~75–91 band (4 cells, squeezed by ratatui) — 86 still sits inside it.
-        // Widening the band is a second breakpoint — deliberately out of scope; this locks
-        // the boundary as a choice, not a guess.
-        assert!(
-            activity_col_width(NARROW_MAX_WIDTH + 1, SERVICE_COL_MAX) < ACTIVITY_COL_MIN as usize,
-            "86 is inside the starvation band on purpose"
-        );
-    }
-
-    #[test]
-    fn ring_capacity_for_floors_at_the_minimum() {
-        // A narrow terminal (zero Activity cells) keeps the floor window — never less.
-        let service_w = SERVICE_COL_MIN;
-        assert_eq!(activity_col_width(10, service_w), 0, "no Activity cells");
-        assert_eq!(ring_capacity_for(10, service_w), RING_CAPACITY_FLOOR);
-    }
-
-    #[test]
-    fn ring_capacity_for_fills_a_wide_column() {
-        // On a wide terminal the ring is deep enough that a full ring can supply the
-        // `width × samples_per_cell` a full Braille column consumes.
-        let service_w = SERVICE_COL_MIN;
-        let cells = activity_col_width(300, service_w);
-        assert!(cells > 0, "the wide terminal has Activity cells");
-        assert!(
-            ring_capacity_for(300, service_w) >= SAMPLES_PER_CELL_MAX * cells,
-            "a full ring fills the whole Braille column"
-        );
-    }
-
-    #[test]
-    fn ring_capacity_for_grows_with_width() {
-        // Past the floor, a wider terminal yields a ring no shallower than a narrower one
-        // (resize-wider deepens the window; it is monotonic non-decreasing in width).
-        let service_w = SERVICE_COL_MIN;
-        let mut last = ring_capacity_for(40, service_w);
-        for w in (60..=400).step_by(40) {
-            let cap = ring_capacity_for(w, service_w);
-            assert!(cap >= last, "capacity is non-decreasing in width at {w}");
-            last = cap;
-        }
-        // And a genuinely wide terminal clears the floor (the window really does deepen).
-        assert!(ring_capacity_for(400, service_w) > RING_CAPACITY_FLOOR);
-    }
-
-    #[test]
-    fn cadence_matches_busy_ceiling() {
-        // The drift guard (ADR-0036): `BUSY_CEILING_MS` (in the pure sparkline layer) and
-        // `SAMPLE_CADENCE` (here in the shell) must agree, so one per-sample interval of
-        // sustained busy work reads as fully busy. They live in different layers, so this
-        // pins them together.
-        assert_eq!(
-            SAMPLE_CADENCE.as_millis() as u32,
-            crate::sparkline::BUSY_CEILING_MS,
-        );
-    }
-
-    #[test]
-    fn bucket_boundary_is_the_inverse_of_sample_bucket() {
-        // AC #1: the instant the gate hands the model is the canonical grid instant for a
-        // bucket — the inverse of `sample_bucket` — and is never later than a `now` inside
-        // that bucket (so the model's `saturating_duration_since` stays non-negative).
-        let anchor = Instant::now();
-        let cad = Duration::from_secs(1);
-        for bucket in [0u64, 1, 5] {
-            assert_eq!(
-                sample_bucket(anchor, bucket_boundary(anchor, bucket, cad), cad),
-                bucket,
-                "bucket_boundary is the inverse of sample_bucket at {bucket}"
-            );
-        }
-        // Bucket 0's boundary is the anchor itself.
-        assert_eq!(bucket_boundary(anchor, 0, cad), anchor);
-        // For any jittered `now` inside a fired bucket, the boundary is ≤ now.
-        for jitter_ms in [0u64, 137, 500, 999] {
-            let now = anchor + Duration::from_millis(3000 + jitter_ms);
-            let bucket = sample_bucket(anchor, now, cad);
-            assert!(
-                bucket_boundary(anchor, bucket, cad) <= now,
-                "boundary is ≤ now for jitter {jitter_ms} ms"
-            );
-        }
-    }
-
-    #[test]
-    fn continuous_busy_pushes_flat_ceiling_despite_jitter() {
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
-
-        // AC #3 (regression lock): a service busy across every cadence interval must push
-        // `delta == SAMPLE_CADENCE` on *every* sample and render a flat top row (`▇`), even
-        // though the drive loop wakes at jittered off-grid instants. This mirrors the exact
-        // gate→boundary→sample sequence `Shell::draw` runs (draw itself needs a live
-        // Terminal, so it can't be unit-tested directly — the same approach as the
-        // `heartbeat_*` tests).
-        let cad = SAMPLE_CADENCE;
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let anchor = m.started;
-        // A fire held open across every interval, so each interval accrues a full cadence.
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            anchor,
-        );
-
-        // Off-grid draw jitter per bucket (ms into the bucket): chosen so the *raw* `now`
-        // deltas (`1000 + jitter_k − jitter_{k-1}`) dip below a Block band on several
-        // intervals — the fix must erase those dips, so a grid-exact test can't pass
-        // vacuously (the single most important design point of this test).
-        let jitter_ms = [120u64, 20, 130, 30, 150, 10, 160, 40];
-
-        // Drive the gate exactly as `draw` does, but sampling at the quantized boundary.
-        let mut sampled_bucket = 0u64;
-        for (k, &j) in jitter_ms.iter().enumerate() {
-            let bucket = k as u64 + 1;
-            let now = anchor + Duration::from_millis(bucket * 1000 + j);
-            assert!(
-                bucket_due(anchor, now, sampled_bucket, cad),
-                "the gate is due for bucket {bucket}"
-            );
-            let due = sample_bucket(anchor, now, cad);
-            m.sample_activity(bucket_boundary(anchor, due, cad));
-            sampled_bucket = due;
-        }
-
-        let vals: Vec<u32> = m
-            .cards
-            .iter()
-            .find(|c| c.name == "svc")
-            .unwrap()
-            .ring
-            .iter()
-            .copied()
-            .collect();
-        assert_eq!(vals.len(), jitter_ms.len(), "one sample per busy interval");
-        assert!(
-            vals.iter().all(|&v| v == 1000),
-            "every busy interval measures exactly one cadence: {vals:?}"
-        );
-
-        // The Block sparkline is a flat top row — every cell is the top ramp glyph, no dip.
-        let width = vals.len();
-        let bar: Vec<char> = crate::sparkline::sparkline(&vals, SparkStyle::Block, width, true)
-            .chars()
-            .collect();
-        assert!(
-            bar.iter().all(|&c| c == '▇'),
-            "continuous busy reads a flat top row: {bar:?}"
-        );
-
-        // Guard against a vacuous pass: the raw draw instants (the pre-fix behaviour) would
-        // have pushed sub-cadence deltas that dip a band, so the injected jitter genuinely
-        // distinguishes the fixed path from the buggy one.
-        let mut raw_vals = Vec::with_capacity(jitter_ms.len());
-        let mut prev = 0u64;
-        for (k, &j) in jitter_ms.iter().enumerate() {
-            let elapsed = (k as u64 + 1) * 1000 + j;
-            raw_vals.push((elapsed - prev) as u32);
-            prev = elapsed;
-        }
-        let raw_bar: Vec<char> =
-            crate::sparkline::sparkline(&raw_vals, SparkStyle::Block, width, true)
-                .chars()
-                .collect();
-        assert!(
-            raw_bar.iter().any(|&c| c != '▇'),
-            "the raw jittered instants would have dipped a band: {raw_bar:?}"
-        );
-    }
-
-    #[test]
-    fn multi_bucket_skip_pushes_one_sample_covering_the_gap() {
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
-
-        // AC #4: when the loop stalls across several buckets, the single sample still covers
-        // the whole elapsed gap (no lost/duplicated buckets), and `sampled_bucket` advances
-        // to the current bucket so the next gate check stays correct.
-        let cad = SAMPLE_CADENCE;
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let anchor = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            anchor,
-        );
-
-        let ring_len =
-            |m: &DashboardModel| m.cards.iter().find(|c| c.name == "svc").unwrap().ring.len();
-        let last_delta = |m: &DashboardModel| {
-            m.cards
-                .iter()
-                .find(|c| c.name == "svc")
-                .unwrap()
-                .ring
-                .iter()
-                .last()
-                .copied()
-        };
-
-        // Establish a baseline sample at bucket 1 (busy_sampled = 1000 ms).
-        let mut sampled_bucket = 0u64;
-        let now1 = anchor + Duration::from_millis(1000);
-        assert!(bucket_due(anchor, now1, sampled_bucket, cad));
-        let b1 = sample_bucket(anchor, now1, cad);
-        m.sample_activity(bucket_boundary(anchor, b1, cad));
-        sampled_bucket = b1;
-        assert_eq!(sampled_bucket, 1);
-        let before = ring_len(&m);
-
-        // The loop then stalls: the next draw lands deep inside bucket 4 (4300 ms).
-        let now2 = anchor + Duration::from_millis(4300);
-        assert!(bucket_due(anchor, now2, sampled_bucket, cad));
-        let b2 = sample_bucket(anchor, now2, cad);
-        assert_eq!(b2, 4, "the newest due bucket is 4");
-        m.sample_activity(bucket_boundary(anchor, b2, cad));
-        sampled_bucket = b2;
-
-        // Exactly ONE push covered the stall, and its delta is the full gap from the
-        // bucket-1 baseline to the bucket-4 boundary: (4 − 1) cadences = 3000 ms.
-        assert_eq!(
-            ring_len(&m),
-            before + 1,
-            "the multi-bucket stall pushed one sample"
-        );
-        assert_eq!(
-            last_delta(&m),
-            Some(3000),
-            "delta covers the whole 3-cadence gap"
-        );
-        // `sampled_bucket` advanced to the current bucket, so the next gate is correct.
-        assert_eq!(sampled_bucket, 4);
-        assert!(!bucket_due(anchor, now2, sampled_bucket, cad));
-    }
-
-    #[test]
-    fn activity_column_fills_available_width() {
-        use crate::event::ServiceEvent;
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        use std::time::Duration;
-
-        // Count the Braille (Activity) glyphs in the body row carrying `service`. Every
-        // emitted Braille cell — full or blank — is in U+2800..=U+28FF, so the count is the
-        // rendered Activity-cell width, which calibrates `activity_col_width` against
-        // ratatui's real flex resolution (the marker/spacing/border terms).
-        fn activity_cells(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> usize {
-            (0..h)
-                .find_map(|y| {
-                    let cells: Vec<&str> = (0..w)
-                        .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
-                        .collect();
-                    if cells.concat().contains(service) {
-                        Some(
-                            cells
-                                .iter()
-                                .filter(|s| {
-                                    s.chars()
-                                        .next()
-                                        .is_some_and(|c| (0x2800..=0x28FF).contains(&(c as u32)))
-                                })
-                                .count(),
-                        )
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0)
-        }
-
-        // A busy card with a full sample ring (every sample at the busy ceiling → every
-        // Braille cell full), so the chart fills whatever width the column resolves to.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start,
-        );
-        for i in 1..=300 {
-            m.sample_activity(start + Duration::from_secs(i));
-        }
-        let now = start + Duration::from_secs(300);
-
-        let render_at = |w: u16| {
-            let service_w = service_col_width(&m);
-            let activity_w = activity_col_width(w, service_w);
-            // Pinned to Braille: this counts the Braille lane's cells, not the
-            // (now Block) default.
-            let view = list_view(&m, now, SparkStyle::Braille, activity_w);
-            let mut state = TableState::default();
-            let mut terminal = Terminal::new(TestBackend::new(w, 24)).unwrap();
-            terminal
-                .draw(|frame| {
-                    render_list(
-                        frame,
-                        &view,
-                        w,
-                        service_w,
-                        &mut state,
-                        RunState::Running,
-                        false,
-                    )
-                })
-                .unwrap();
-            terminal
-        };
-
-        // At two wide widths (both clearing the budget), the rendered Activity cell width
-        // equals `activity_col_width` exactly — the hand-computed remainder matches ratatui.
-        let service_w = service_col_width(&m);
-        for w in [100u16, 140] {
-            let terminal = render_at(w);
-            let expected = activity_col_width(w, service_w);
-            let got = activity_cells(terminal.backend().buffer(), w, 24, "svc");
-            assert_eq!(
-                got, expected,
-                "rendered Activity width matches the budget at {w}"
-            );
-        }
-
-        // A wider terminal yields a strictly wider Activity chart (the flex sink grows).
-        let narrow = activity_cells(render_at(100).backend().buffer(), 100, 24, "svc");
-        let wide = activity_cells(render_at(140).backend().buffer(), 140, 24, "svc");
-        assert!(
-            wide > narrow,
-            "wider terminal ⇒ wider Activity chart ({wide} > {narrow})"
-        );
-    }
-
-    /// The Braille (Activity-lane) glyphs in the body row carrying `service`, left → right.
-    /// Every Activity cell — full, baseline-pad, or blank — is in U+2800..=U+28FF, and no
-    /// other column emits Braille, so this isolates the lane.
-    fn activity_glyphs(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> Vec<char> {
-        (0..h)
-            .find_map(|y| {
-                let cells: Vec<&str> = (0..w)
-                    .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
-                    .collect();
-                if cells.concat().contains(service) {
-                    Some(
-                        cells
-                            .iter()
-                            .filter_map(|s| s.chars().next())
-                            .filter(|c| (0x2800..=0x28FF).contains(&(*c as u32)))
-                            .collect(),
-                    )
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default()
-    }
-
-    #[test]
-    fn a_wide_full_ring_leaves_no_baseline_pad_after_grow() {
-        use crate::event::ServiceEvent;
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        use std::time::Duration;
-
-        // A busy card whose ring is grown to a WIDE Activity column and then filled with
-        // ceiling samples. The renderer left-pads an alive SHORT lane, so the region the
-        // deepened ring must reach is the older-LEFT end: at the old 256 cap a WIDE column
-        // could be supplied with at most 128 real cells (right-aligned), leaving the left
-        // `cells - 128` as baseline pad. Only the deepened ring flips those left cells to real
-        // data — the assertion that discriminates the fix.
-        const WIDE: u16 = 300;
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start,
-        );
-        let service_w = service_col_width(&m);
-        let cap = ring_capacity_for(WIDE, service_w);
-        m.set_ring_capacity(cap);
-        // Fill the deepened ring with ceiling (1000 ms/sample) busy magnitudes.
-        for i in 1..=cap {
-            m.sample_activity(start + Duration::from_secs(i as u64));
-        }
-        let now = start + Duration::from_secs(cap as u64);
-
-        let activity_w = activity_col_width(WIDE, service_w);
-        // Pinned to Braille: the baseline-pad/full-cell lane behavior asserted below is
-        // a Braille-style property (the default is now Block).
-        let view = list_view(&m, now, SparkStyle::Braille, activity_w);
-        let mut state = TableState::default();
-        let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
-        terminal
-            .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    WIDE,
-                    service_w,
-                    &mut state,
-                    RunState::Running,
-                    false,
-                )
-            })
-            .unwrap();
-
-        let lane = activity_glyphs(terminal.backend().buffer(), WIDE, 24, "svc");
-        assert_eq!(lane.len(), activity_w, "the lane spans the whole column");
-        assert!(
-            !lane.contains(&'\u{28C0}'),
-            "no baseline-pad cells remain — real history reaches the whole column: {lane:?}"
-        );
-        assert_eq!(
-            lane.first(),
-            Some(&'\u{28FF}'),
-            "the older-LEFT cell now carries real busy data, not pad"
-        );
-    }
-
-    #[test]
-    fn grown_underfilled_alive_lane_is_continuous() {
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        use std::time::Duration;
-
-        // Immediately after a grow, with the ring still under-filled relative to the now-wider
-        // column, an alive IDLE lane renders a continuous baseline-padded full-width line: the
-        // existing left-pad fills the refill window — every cell is Braille, the
-        // leading cells are the baseline pad `U+28C0`, none blank, the baseline unbroken.
-        const WIDE: u16 = 300;
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        // A handful of idle (0 ms) samples — far fewer than the deepened ring can hold.
-        for i in 1..=3 {
-            m.sample_activity(start + Duration::from_secs(i));
-        }
-        let service_w = service_col_width(&m);
-        m.set_ring_capacity(ring_capacity_for(WIDE, service_w));
-        let now = start + Duration::from_secs(3);
-
-        let activity_w = activity_col_width(WIDE, service_w);
-        // Pinned to Braille: the continuous baseline-pad lane asserted below is a
-        // Braille-style property (the default is now Block).
-        let view = list_view(&m, now, SparkStyle::Braille, activity_w);
-        let mut state = TableState::default();
-        let mut terminal = Terminal::new(TestBackend::new(WIDE, 24)).unwrap();
-        terminal
-            .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    WIDE,
-                    service_w,
-                    &mut state,
-                    RunState::Running,
-                    false,
-                )
-            })
-            .unwrap();
-
-        let lane = activity_glyphs(terminal.backend().buffer(), WIDE, 24, "svc");
-        assert_eq!(lane.len(), activity_w, "the lane fills the whole column");
-        assert!(
-            lane.iter().all(|&c| c == '\u{28C0}'),
-            "an under-filled alive idle lane is an unbroken baseline-pad line: {lane:?}"
-        );
-    }
-
-    /// Read buffer row `y` (0..w) into a String; the header row is ASCII, so a char
-    /// offset into it equals its terminal column.
     fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
         (0..w)
             .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
@@ -4335,82 +3236,6 @@ mod tests {
             .and_then(|line| line.find(label))
     }
 
-    #[test]
-    fn service_column_does_not_stretch_with_terminal_width() {
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-
-        let m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("svc", "manual", false),
-                CardModel::seed("db", "manual", false),
-            ],
-        );
-        let now = m.started;
-
-        let render_at = |w: u16| {
-            let service_w = service_col_width(&m);
-            let activity_w = activity_col_width(w, service_w);
-            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
-            let mut state = TableState::default();
-            let mut terminal = Terminal::new(TestBackend::new(w, 24)).unwrap();
-            terminal
-                .draw(|frame| {
-                    render_list(
-                        frame,
-                        &view,
-                        w,
-                        service_w,
-                        &mut state,
-                        RunState::Running,
-                        false,
-                    )
-                })
-                .unwrap();
-            terminal
-        };
-
-        // Invariance is asserted between two widths that both clear the table's ~84-cell
-        // minimum budget (every fixed column at natural width + the 12-cell Activity floor).
-        // The Trigger header sits at a terminal-width-independent offset once Service is a
-        // fixed Length, so an equal offset at 100 and 160 proves Service did NOT absorb the
-        // extra ~60 cells of slack — it went to the Activity flex sink instead. (At 80, below
-        // the budget, ratatui squeezes columns to fit; that case is checked separately for
-        // name/header presence, not offset, since the squeeze is width-dependent by nature.)
-        let wide_a = render_at(100);
-        let wide_b = render_at(160);
-        let xa = header_x(wide_a.backend().buffer(), 100, 24, "Trigger");
-        let xb = header_x(wide_b.backend().buffer(), 160, 24, "Trigger");
-        assert!(xa.is_some(), "Trigger header is present");
-        assert_eq!(
-            xa, xb,
-            "the Service column must not stretch with terminal width"
-        );
-
-        // At 80 cols (the classic narrow terminal) the short names and the Service header
-        // still render — criteria 2 and 4: names fit and the table stays readable, no worse
-        // than the baseline.
-        let narrow = render_at(80);
-        let buf = narrow.backend().buffer();
-        let whole: String = (0..24).map(|y| row_text(buf, y, 80)).collect();
-        assert!(
-            whole.contains("Service"),
-            "the Service header renders at 80 cols"
-        );
-        assert!(
-            whole.contains("svc"),
-            "the full service name renders at 80 cols"
-        );
-        assert!(
-            whole.contains("db"),
-            "the second service name renders at 80 cols"
-        );
-    }
-
-    /// The rendered header row of the list at `w` columns.
     fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
         let terminal = render_list_buf(m, w, 24, false);
         let buf = terminal.backend().buffer();
@@ -4429,20 +3254,19 @@ mod tests {
                 Column::Service,
                 Column::State,
                 Column::Trigger,
-                Column::Activity,
                 Column::Elapsed,
             ]),
-            "at the boundary the list is `Service State Trigger Activity Elapsed`"
+            "at the boundary the list is `Service State Trigger Elapsed`"
         );
         assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
-        assert_eq!(column_count(NARROW_MAX_WIDTH), 5);
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
+        assert_eq!(column_count(NARROW_MAX_WIDTH), 4);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 6);
 
         // Then the header the table actually draws. The service is `svc`, so no body text
         // can spell `Runs` or `Errors` and pass the check by accident.
         let m = one_service_model();
         let narrow = header_row(&m, NARROW_MAX_WIDTH);
-        for label in ["Service", "State", "Trigger", "Activity", "Elapsed"] {
+        for label in ["Service", "State", "Trigger", "Elapsed"] {
             assert!(
                 narrow.contains(label),
                 "{label:?} renders at 86: {narrow:?}"
@@ -4458,40 +3282,6 @@ mod tests {
         for label in COLUMN_ORDER.map(Column::label) {
             assert!(wide.contains(label), "{label:?} renders at 87: {wide:?}");
         }
-
-        // The sparkline ring is sized off `activity_col_width`, so the mode flip could in
-        // principle resize it. Confirmed, not assumed: both sides resolve well under the
-        // floor's 128-cell break-even (33 and 20 cells), so capacity is unchanged and
-        // `ring_capacity_for_grows_with_width`'s monotonicity survives the boundary.
-        assert_eq!(
-            ring_capacity_for(NARROW_MAX_WIDTH, SERVICE_COL_MIN),
-            ring_capacity_for(NARROW_MAX_WIDTH + 1, SERVICE_COL_MIN),
-            "the mode flip does not resize the sparkline ring"
-        );
-    }
-
-    #[test]
-    fn resolved_activity_width_matches_the_table_layout() {
-        // The drift guard, in *both* modes: the width `activity_col_width` budgets (and the
-        // sparkline is rendered against) must equal the width the table lays out. Measured
-        // from the header offsets — `Elapsed`'s x minus `Activity`'s, less the gap — not by
-        // counting sparkline glyphs: the lane is *built from* the budget, so a glyph count
-        // would happily agree with a wrong one. Updating only the `widths` array (or only
-        // the arithmetic) fails this symmetrically.
-        let m = one_service_model();
-        let service_w = service_col_width(&m);
-        for w in [NARROW_MAX_WIDTH, NARROW_MAX_WIDTH + 1] {
-            let terminal = render_list_buf(&m, w, 24, false);
-            let buf = terminal.backend().buffer();
-            let start = header_x(buf, w, 24, "Activity").expect("Activity header");
-            let end = header_x(buf, w, 24, "Elapsed").expect("Elapsed header");
-            let laid_out = end - start - COLUMN_SPACING as usize;
-            assert_eq!(
-                laid_out,
-                activity_col_width(w, service_w),
-                "at {w} cols the table lays out {laid_out} Activity cells"
-            );
-        }
     }
 
     #[test]
@@ -4499,17 +3289,15 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
 
         // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column
-        // fails silently. At the boundary, with the longest Service column afkd allows, the
-        // name and every visible header must render in full.
-        const LONG: &str = "a_very_long_service_name"; // exactly SERVICE_COL_MAX cells
-        assert_eq!(LONG.chars().count() as u16, SERVICE_COL_MAX);
+        // fails silently. `Service` is the flex sink (ADR-0070): at the boundary, with
+        // `Runs`/`Errors` hidden, it absorbs the leftover, so a long name and every visible
+        // header must render in full.
+        const LONG: &str = "a_very_long_service_name";
         let m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![CardModel::seed(LONG, "manual", false)],
         );
-        assert_eq!(service_col_width(&m), SERVICE_COL_MAX);
-        assert_eq!(activity_col_width(NARROW_MAX_WIDTH, SERVICE_COL_MAX), 21);
 
         let terminal = render_list_buf(&m, NARROW_MAX_WIDTH, 24, false);
         let buf = terminal.backend().buffer();
@@ -4520,6 +3308,62 @@ mod tests {
         for label in visible_columns(NARROW_MAX_WIDTH).map(Column::label) {
             assert!(whole.contains(label), "the {label:?} header is not clipped");
         }
+    }
+
+    #[test]
+    fn service_flexes_edge_to_edge_at_every_width() {
+        // `Service` is the lone flex sink (ADR-0070), so ratatui lays the fixed columns
+        // out and gives `Service` the leftover — the table draws edge-to-edge with no gap on
+        // the right. Proven by the position of the first *fixed* column (`State`, which
+        // follows `Service`): as the terminal widens, `Service` absorbs the extra cells, so
+        // `State`'s x-column moves right in lockstep. The `Service` header itself stays
+        // pinned at the left gutter at every width.
+        let m = one_service_model();
+        let (h, narrow, default, wide) = (24u16, 90u16, 120u16, 180u16);
+
+        let service_x = |w: u16| {
+            let terminal = render_list_buf(&m, w, h, false);
+            header_x(terminal.backend().buffer(), w, h, "Service").expect("Service header")
+        };
+        let state_x = |w: u16| {
+            let terminal = render_list_buf(&m, w, h, false);
+            header_x(terminal.backend().buffer(), w, h, "State").expect("State header")
+        };
+
+        // `Service` sits at the same left gutter regardless of width.
+        assert_eq!(service_x(narrow), service_x(default));
+        assert_eq!(service_x(default), service_x(wide));
+        // The next fixed column shifts right as `Service` flexes wider.
+        assert!(
+            state_x(narrow) < state_x(default) && state_x(default) < state_x(wide),
+            "State moves right as Service absorbs the slack: {} {} {}",
+            state_x(narrow),
+            state_x(default),
+            state_x(wide),
+        );
+    }
+
+    #[test]
+    fn a_long_service_name_is_not_truncated_on_a_wide_terminal() {
+        use crate::model::{CardModel, DashboardModel};
+
+        // With `Service` the flex sink, a name well past the old 24-cell clamp renders
+        // in full on a wide terminal — the truncation the fixed-width `Service` column used
+        // to impose is gone (ADR-0070).
+        const LONG: &str = "a_service_name_far_longer_than_twenty_four_cells";
+        assert!(LONG.chars().count() > 24);
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(LONG, "manual", false)],
+        );
+        let terminal = render_list_buf(&m, 200, 24, false);
+        let buf = terminal.backend().buffer();
+        let whole: String = (0..24).map(|y| row_text(buf, y, 200)).collect();
+        assert!(
+            whole.contains(LONG),
+            "the >24-char name renders in full on a wide terminal"
+        );
     }
 
     #[test]
@@ -4590,23 +3434,11 @@ mod tests {
         let now = m.started;
 
         let render_at = |color: bool| {
-            let service_w = service_col_width(&m);
-            let activity_w = activity_col_width(100, service_w);
-            let view = list_view(&m, now, DEFAULT_SPARK_STYLE, activity_w);
+            let view = list_view(&m, now);
             let mut state = TableState::default();
             let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             terminal
-                .draw(|frame| {
-                    render_list(
-                        frame,
-                        &view,
-                        100,
-                        service_w,
-                        &mut state,
-                        RunState::Running,
-                        color,
-                    )
-                })
+                .draw(|frame| render_list(frame, &view, 100, &mut state, RunState::Running, color))
                 .unwrap();
             terminal
         };
@@ -4726,13 +3558,7 @@ mod tests {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
         let now = m.started;
-        let service_w = service_col_width(m);
-        let view = list_view(
-            m,
-            now,
-            DEFAULT_SPARK_STYLE,
-            activity_col_width(w, service_w),
-        );
+        let view = list_view(m, now);
         // Mirror the model's selection into ratatui's state each frame, as `draw_list`
         // does, so the `> ` selection marker renders (it rides the reserved column-0
         // gutter). Only the scroll offset persists across frames; the model stays the
@@ -4740,7 +3566,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, w, service_w, state, RunState::Running, color))
+            .draw(|frame| render_list(frame, &view, w, state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -5497,28 +4323,12 @@ mod tests {
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
-        let service_w = service_col_width(m);
-        let view = list_view(
-            m,
-            now,
-            DEFAULT_SPARK_STYLE,
-            activity_col_width(w, service_w),
-        );
+        let view = list_view(m, now);
         let mut state = TableState::default();
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    w,
-                    service_w,
-                    &mut state,
-                    RunState::Running,
-                    color,
-                )
-            })
+            .draw(|frame| render_list(frame, &view, w, &mut state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -6214,26 +5024,12 @@ mod tests {
         assert!(m.is_help_open(), "the help overlay is open");
 
         let now = m.started;
-        let service_w = service_col_width(&m);
-        let view = list_view(
-            &m,
-            now,
-            DEFAULT_SPARK_STYLE,
-            activity_col_width(w, service_w),
-        );
+        let view = list_view(&m, now);
         let mut state = TableState::default();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {
-                render_list(
-                    frame,
-                    &view,
-                    w,
-                    service_w,
-                    &mut state,
-                    RunState::Running,
-                    false,
-                );
+                render_list(frame, &view, w, &mut state, RunState::Running, false);
                 render_overlays(frame, &m, false);
             })
             .unwrap();
@@ -6256,9 +5052,8 @@ mod tests {
         // AC "stop the motion" (timer half): the board is frozen by pinning the render
         // clock, so a redraw at the same instant is byte-identical (the `now`-fed elapsed
         // cell holds), while a redraw at a later instant advances it. Scoped to what a
-        // `list_view` render can prove: the only `now`-dependent cell is `elapsed_cell`
-        // (the sparkline is a pure function of `card.ring`, invariant in `now`), so this
-        // proves the timer freeze — the driver feeds one `frozen` instant to every draw.
+        // `list_view` render can prove: the only `now`-dependent cell is `elapsed_cell`, so
+        // this proves the timer freeze — the driver feeds one `frozen` instant to every draw.
         use crate::event::ServiceEvent;
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();

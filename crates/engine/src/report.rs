@@ -123,43 +123,6 @@ pub trait Reporter: Send + Sync {
     /// overrides it (to broadcast a `Meta::Quitting` and stamp the attach snapshot).
     fn draining(&self) {}
 
-    /// A unit of **non-fire service-thread work** is about to begin — the in-flight
-    /// *start* whose end is [`service_busy`](Reporter::service_busy). A long poll (a
-    /// provider claim sits ~10s inside one poll span) otherwise reads as a single
-    /// saturated bar at completion, so the sparkline stays flat while the work runs;
-    /// this start-marker lets the front-end animate the in-flight remainder every
-    /// sample tick, exactly as [`fire_started`](Reporter::fire_started) does for a
-    /// fire. It carries no duration (the authoritative span still lands on
-    /// `service_busy`) and does **not** touch `Badge::Busy` — it feeds only the
-    /// sparkline. Emitted at a poll site paired with the balancing `service_busy`;
-    /// the quick lifecycle-body `service_busy` calls stay unpaired (a completion with
-    /// no prior start folds fine). Defaulted to a no-op so every existing `Reporter`
-    /// (and test-double) keeps compiling untouched — only the interactive
-    /// `ChannelReporter` overrides it.
-    fn service_busy_started(&self, service: &str) {
-        let _ = service;
-    }
-
-    /// A unit of **non-fire service-thread work** finished, and `elapsed` is the
-    /// engine-measured span it took: a trigger poll/fetch (with the claim and
-    /// `on_claim` it bundles), an `init`/`cleanup` body, or a terminal lifecycle
-    /// action (`on_done`/`on_fail`: `move_to`, add/remove label, member changes,
-    /// comment/attachment posts). The front-end folds it into the activity
-    /// sparkline exactly as it folds a fire's [`fire_ok`](Reporter::fire_ok)
-    /// duration, so the thread's work outside the `run{}` body reads on the chart
-    /// too. When a poll site opened the span with
-    /// [`service_busy_started`](Reporter::service_busy_started), this completion
-    /// closes it (clearing the in-flight marker and folding the authoritative
-    /// `elapsed`); an unpaired completion still folds fine. Orthogonal to `fire_*`
-    /// (the fire is timed by its own span) and disjoint in time from it — the trigger
-    /// loop is strictly serial — so there is no double-count. This is **not** the
-    /// `Badge::Busy` fire state. Defaulted to a no-op so every existing `Reporter`
-    /// (and test-double) keeps compiling untouched — only the interactive
-    /// `ChannelReporter` overrides it.
-    fn service_busy(&self, service: &str, elapsed: Duration) {
-        let _ = (service, elapsed);
-    }
-
     /// The service's **next firing/poll instant** moved, carried as the `remaining`
     /// [`Duration`] the front-end counts down (ADR-0070 §1/§2). A scheduler
     /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next fire;
@@ -202,8 +165,6 @@ impl Reporter for NoopReporter {
     fn quit_requested(&self, _service: &str) {}
     fn reload_requested(&self, _service: &str) {}
     fn draining(&self) {}
-    fn service_busy_started(&self, _service: &str) {}
-    fn service_busy(&self, _service: &str, _elapsed: Duration) {}
     fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
 }
 
@@ -314,16 +275,6 @@ impl ReportHandle {
         self.reporter.reload_requested(&self.service);
     }
 
-    /// Forward [`Reporter::service_busy_started`] for the bound service.
-    pub fn service_busy_started(&self) {
-        self.reporter.service_busy_started(&self.service);
-    }
-
-    /// Forward [`Reporter::service_busy`] for the bound service.
-    pub fn service_busy(&self, elapsed: Duration) {
-        self.reporter.service_busy(&self.service, elapsed);
-    }
-
     /// Forward [`Reporter::service_next_fire`] for the bound service.
     pub fn next_fire(&self, remaining: Option<Duration>) {
         self.reporter.service_next_fire(&self.service, remaining);
@@ -405,18 +356,6 @@ mod tests {
         fn draining(&self) {
             self.0.lock().unwrap().push("draining".to_string());
         }
-        fn service_busy_started(&self, service: &str) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("busy_started:{service}"));
-        }
-        fn service_busy(&self, service: &str, elapsed: Duration) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("busy:{service}:{}", elapsed.as_millis()));
-        }
         fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
             self.0.lock().unwrap().push(format!(
                 "next_fire:{service}:{:?}",
@@ -437,8 +376,6 @@ mod tests {
         handle.fire_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
-        handle.service_busy_started();
-        handle.service_busy(Duration::from_millis(13));
         handle.next_fire(Some(Duration::from_millis(1800)));
         handle.next_fire(None);
         assert_eq!(
@@ -454,9 +391,6 @@ mod tests {
                 // The per-run usage forwards verbatim through the handle.
                 "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
-                // The non-fire busy span's start/end pair forwards through the handle.
-                "busy_started:svc",
-                "busy:svc:13",
                 // The next-fire countdown forwards through the handle, `Some` and `None`.
                 "next_fire:svc:Some(1800)",
                 "next_fire:svc:None",
@@ -479,8 +413,6 @@ mod tests {
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
         reporter.draining();
-        reporter.service_busy_started("svc");
-        reporter.service_busy("svc", Duration::from_millis(13));
         reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_fire("svc", None);
     }

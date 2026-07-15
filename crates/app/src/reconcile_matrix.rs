@@ -2832,7 +2832,7 @@ mod surface {
     //! Two things sit outside the table. `const_value` names no model field at all: [`Config`]
     //! has no `consts` — a const is substituted into its reference sites at load and then
     //! vanishes — so nothing here gates it, and `every_covered_field_names_a_drawn_op_or_a_reason`
-    //! asserts it is the *only* such op. And `Config::sparkline_style` is process-global, not
+    //! asserts it is the *only* such op. And `Config::runs_dir` is process-global, not
     //! part of any service's effective def.
     #![deny(unused_variables)]
 

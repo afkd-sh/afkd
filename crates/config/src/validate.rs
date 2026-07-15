@@ -18,7 +18,7 @@ use crate::error::ConfigError;
 use crate::grammar::{RawGroup, RawMap, RawService};
 use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
-    Service, SparklineStyleSetting, Step, TopSetting, Workflow,
+    Service, Step, TopSetting, Workflow,
 };
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
@@ -179,7 +179,6 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
-    let sparkline_style = collapse_sparkline_style(raw.sparkline_styles, &mut errors);
     let runs_dir = collapse_runs_dir(raw.runs_dirs, &mut errors);
     let bind = collapse_bind(raw.binds, &mut errors);
     let top = collapse_top(raw.tops, &mut errors);
@@ -214,7 +213,6 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             services: expand_instances(services, &instance_counts),
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
-            sparkline_style,
             runs_dir,
             bind,
             top,
@@ -255,35 +253,8 @@ fn collect_empty_workflow_warnings(workflows: &[Located<Workflow>]) -> Vec<Confi
         .collect()
 }
 
-/// Collapse the encountered top-level `sparkline_style` directives into the single
-/// process-global setting: none ⇒ `None`, exactly one ⇒ that setting, two or more
-/// ⇒ a hard [`ConfigError::DuplicateSparklineStyle`] naming the first two source
-/// lines (mirroring how [`ConfigError::DuplicateDefinition`] reports first +
-/// repeat). The directive is process-global, so a second one — in the same file or
-/// pulled in via an `include` — is a mistake, not a silent override.
-fn collapse_sparkline_style(
-    styles: Vec<Located<SparklineStyleSetting>>,
-    errors: &mut Vec<Finding>,
-) -> Option<SparklineStyleSetting> {
-    let mut iter = styles.into_iter();
-    let first = iter.next()?;
-    if let Some(second) = iter.next() {
-        // Located at the first directive's file — the duplicate names both source lines
-        // but the card row points at the file the (kept) first directive lives in.
-        errors.push(Finding {
-            file: first.file.clone(),
-            error: ConfigError::DuplicateSparklineStyle {
-                first_line: first.item.line,
-                second_line: second.item.line,
-            },
-        });
-    }
-    Some(first.item)
-}
-
 /// Collapse the encountered top-level `runs_dir` directives into the single
-/// process-global setting, mirroring [`collapse_sparkline_style`]: none ⇒ `None`,
-/// exactly one ⇒ that setting, two or more ⇒ a hard
+/// process-global setting: none ⇒ `None`, exactly one ⇒ that setting, two or more ⇒ a hard
 /// [`ConfigError::DuplicateRunsDir`] naming the first two source lines. The run root
 /// is a single global choice, so a second directive — in the same file or via an
 /// `include` — is a mistake, not a silent override.
@@ -485,7 +456,7 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
 /// map is not a `DEFINITION_KIND`), so this is map-vs-map only and does not fold
 /// into [`check_unique_names`]: a map may share a name with a service or const.
 /// The fault is located at the *repeat*'s file — the one the user edits — with the
-/// first + repeat lines, mirroring `DuplicateConst`/`DuplicateSparklineStyle`.
+/// first + repeat lines, mirroring `DuplicateConst`/`DuplicateRunsDir`.
 fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for located in maps {
@@ -2425,105 +2396,6 @@ mod tests {
         assert!(matches!(err, ConfigError::BreakEscapesParallel { .. }));
     }
 
-    // ---- sparkline_style: the process-global top-level directive ------------------
-
-    /// Each of the three tokens parses to `Config.sparkline_style == Some({ value,
-    /// line })` carrying the raw token verbatim and the directive's source line —
-    /// stored opaquely (the config never maps it to a style).
-    #[test]
-    fn sparkline_style_stores_the_raw_token_and_line() {
-        for token in ["block", "braille", "ascii"] {
-            let cfg = load(&format!("sparkline_style {token}\n")).unwrap();
-            let sel = cfg
-                .sparkline_style
-                .expect("the directive is stored as Some");
-            assert_eq!(sel.value, token);
-            assert_eq!(sel.line, 1, "the directive is on line 1");
-        }
-        // A directive below other content carries its actual line.
-        let cfg = load("workflow w { break }\nsparkline_style ascii\n").unwrap();
-        assert_eq!(cfg.sparkline_style.unwrap().line, 2);
-    }
-
-    /// An omitted directive leaves the setting `None` (the default is resolved by
-    /// the wiring layer, not stored here).
-    #[test]
-    fn omitted_sparkline_style_is_none() {
-        assert!(load("workflow w { break }\n")
-            .unwrap()
-            .sparkline_style
-            .is_none());
-    }
-
-    /// Two directives — in one file, or one pulled in via an `include` — are a hard
-    /// `DuplicateSparklineStyle` naming the two source lines, not a silent override.
-    #[test]
-    fn duplicate_sparkline_style_is_rejected() {
-        let err = load("sparkline_style block\nsparkline_style ascii\n").unwrap_err();
-        match err {
-            ConfigError::DuplicateSparklineStyle {
-                first_line,
-                second_line,
-            } => {
-                assert_eq!(first_line, 1);
-                assert_eq!(second_line, 2);
-            }
-            other => panic!("expected DuplicateSparklineStyle, got {other:?}"),
-        }
-        // The duplicate spans files: one in the root, one in an included file.
-        let loader = MemoryLoader::new()
-            .with(
-                "afkd.conf",
-                "sparkline_style block\ninclude \"more.conf\"\n",
-            )
-            .with("more.conf", "sparkline_style braille\n");
-        let err = ConfigLoader::builder()
-            .loader(loader)
-            .root("afkd.conf")
-            .load()
-            .unwrap_err();
-        assert!(matches!(err, ConfigError::DuplicateSparklineStyle { .. }));
-    }
-
-    /// The value may be written bare or quoted — both spellings parse to the same
-    /// stored token. `sparkline_style "block"` (once a hard `UnexpectedTopLevel`)
-    /// now reads identically to the bare `sparkline_style block`.
-    #[test]
-    fn sparkline_style_accepts_bare_or_quoted() {
-        for token in ["block", "braille", "ascii"] {
-            let bare = load(&format!("sparkline_style {token}\n")).unwrap();
-            let quoted = load(&format!("sparkline_style \"{token}\"\n")).unwrap();
-            assert_eq!(bare.sparkline_style.unwrap().value, token, "bare {token}");
-            assert_eq!(
-                quoted.sparkline_style.unwrap().value,
-                token,
-                "quoted {token}"
-            );
-        }
-    }
-
-    /// A bare `sparkline_style` with no value (newline/EOF) is the same
-    /// `UnexpectedTopLevel` grammar fault, so no empty-value item reaches the app.
-    #[test]
-    fn missing_sparkline_style_value_is_rejected() {
-        for src in ["sparkline_style\n", "sparkline_style"] {
-            let err = load(src).unwrap_err();
-            assert!(
-                matches!(err, ConfigError::UnexpectedTopLevel { ref word, .. } if word == "sparkline_style"),
-                "expected UnexpectedTopLevel for {src:?}, got {err:?}"
-            );
-        }
-    }
-
-    /// An unknown bare word (`fancy`) *parses* — value validity is a wiring concern,
-    /// not the grammar's — so the config loads with the token stored opaquely and
-    /// only the app's `spark_style` rejects it.
-    #[test]
-    fn unknown_sparkline_style_token_parses_opaquely() {
-        let cfg = load("sparkline_style fancy\n").unwrap();
-        assert_eq!(cfg.sparkline_style.unwrap().value, "fancy");
-    }
-
     // ---- runs_dir: the process-global run-root directive ---------------------------
 
     /// The `runs_dir` path is stored on `Config.runs_dir == Some({ value, line })`
@@ -2552,9 +2424,8 @@ mod tests {
         assert_eq!(quoted.runs_dir.unwrap().value, "/srv/runs");
     }
 
-    /// A bare `runs_dir` with no value (newline/EOF) is the same `UnexpectedTopLevel`
-    /// grammar fault as a valueless `sparkline_style`, so no empty-value item reaches
-    /// the app.
+    /// A bare `runs_dir` with no value (newline/EOF) is an `UnexpectedTopLevel`
+    /// grammar fault, so no empty-value item reaches the app.
     #[test]
     fn missing_runs_dir_value_is_rejected() {
         for src in ["runs_dir\n", "runs_dir"] {

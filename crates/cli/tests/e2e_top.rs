@@ -1511,7 +1511,7 @@ fn top_trigger_key_fires_a_none_service_once() {
 /// The width-derived column set over the wire (from `narrow_terminal_hides_the_runs_and_
 /// errors_columns`): layout is a pure client-side render of the pinned PTY width, so it ports
 /// directly. One daemon, two **sequential** attaches — at 86 cols the list drops
-/// `Runs`/`Errors` so the `Activity` sparkline keeps its floor; the client detaches; a
+/// `Runs`/`Errors` so the flexing `Service` column keeps its room; the client detaches; a
 /// re-attach at 87 cols brings both columns back (also exercising the re-attach path). The
 /// boundary is inclusive (86 hides, 87 shows) — the off-by-one is the whole feature.
 #[test]
@@ -1535,7 +1535,7 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
     // of them lands, so this doubles as the redraw signal.
     let painted = |s: &str| s.contains("Service") && s.contains("Elapsed") && s.contains("svc");
 
-    // First attach at 86 cols: Runs/Errors are hidden, Activity survives. Groups default
+    // First attach at 86 cols: Runs/Errors are hidden, Trigger survives. Groups default
     // collapsed (ADR-0066), so expand the leading header (`l`) to reveal the svc row.
     let tui = spawn_captured_sized(dir.path(), &["top"], &[], 86, 24);
     assert!(
@@ -1559,8 +1559,8 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
         "the Errors column must be hidden at 86 cols; screen:\n{narrow}"
     );
     assert!(
-        narrow.contains("Activity"),
-        "Activity survives the narrow layout; screen:\n{narrow}"
+        narrow.contains("Trigger"),
+        "Trigger survives the narrow layout; screen:\n{narrow}"
     );
     tui.send(b"q");
     assert_eq!(
@@ -1569,7 +1569,7 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
         "the narrow client detaches with exit 0"
     );
 
-    // Re-attach one cell wider: the eight-column layout is back (and the daemon accepted a
+    // Re-attach one cell wider: the full six-column layout is back (and the daemon accepted a
     // second client after the first detached). Expand the leading header again — a fresh
     // attach boots fully collapsed (ADR-0066).
     let tui = spawn_captured_sized(dir.path(), &["top"], &[], 87, 24);
@@ -1581,7 +1581,7 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
     tui.send(b"l");
     assert!(
         tui.wait_until(BUDGET, |s| painted(s) && s.contains("Errors")),
-        "the eight-column list never painted at 87 cols on re-attach; last screen:\n{}",
+        "the six-column list never painted at 87 cols on re-attach; last screen:\n{}",
         tui.screen()
     );
     let wide = tui.screen();

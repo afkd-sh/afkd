@@ -12,13 +12,11 @@ use std::path::PathBuf;
 use crate::grammar::{
     DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService, UnknownProperty,
 };
-use crate::model::{
-    Agent, BindSetting, RunsDirSetting, Sandbox, SparklineStyleSetting, TopSetting, Workflow,
-};
+use crate::model::{Agent, BindSetting, RunsDirSetting, Sandbox, TopSetting, Workflow};
 
 /// A definition (or directive) paired with the source file it was spliced in from.
 ///
-/// [`Workflow`], [`Agent`], and [`SparklineStyleSetting`] are public model types
+/// [`Workflow`], [`Agent`], and [`RunsDirSetting`] are public model types
 /// constructed in fixtures across the workspace, so adding a `file` field to them
 /// would ripple through every struct-literal. `Located` keeps those public types
 /// byte-for-byte and carries the provenance in the config-internal DTO instead —
@@ -61,11 +59,6 @@ pub(crate) struct RawConfig {
     /// Wholly-absent required blocks recorded across every file, in encounter order,
     /// for [`crate::validate`] to turn into `MissingRequiredBlock` faults (D1).
     pub missing_required: Vec<MissingBlock>,
-    /// Every top-level `sparkline_style` directive, in encounter order across all
-    /// files, for [`crate::validate`] to collapse: none ⇒ `None`, one ⇒ that
-    /// setting, two or more ⇒ a `DuplicateSparklineStyle` fault (the process-global
-    /// directive may appear at most once).
-    pub sparkline_styles: Vec<Located<SparklineStyleSetting>>,
     /// Every top-level `runs_dir` directive, in encounter order across all files,
     /// for [`crate::validate`] to collapse: none ⇒ `None`, one ⇒ that setting, two
     /// or more ⇒ a `DuplicateRunsDir` fault (the process-global directive may appear

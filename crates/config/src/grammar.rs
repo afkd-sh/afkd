@@ -323,12 +323,6 @@ pub(crate) enum Item {
         /// Line the `include` directive appears on.
         line: usize,
     },
-    /// A top-level `sparkline_style <token>` directive: the process-global TUI
-    /// glyph style, stored opaquely (the raw token + its line, see
-    /// [`SparklineStyleSetting`]). Whether the token names a real style is a wiring
-    /// concern, not the grammar's — mirroring how a `trigger`/`worker` kind is an
-    /// opaque word the wiring layer routes on.
-    SparklineStyle(SparklineStyleSetting),
     /// A top-level `runs_dir <path>` directive: the process-global root under which
     /// every service's run tree lives. Stored as the raw path atom + its line (see
     /// [`RunsDirSetting`]); the value is const-substituted (`@{HOME}`) by the
@@ -336,8 +330,8 @@ pub(crate) enum Item {
     /// anchor by the app.
     RunsDir(RunsDirSetting),
     /// A top-level `const NAME value…` directive binding a name to a value
-    /// (ADR-0051), the fourth non-definition directive beside `include` /
-    /// `sparkline_style`. The value is the raw, pre-substitution atom run; a `const`
+    /// (ADR-0051), a non-definition directive beside `include` / `runs_dir`. The
+    /// value is the raw, pre-substitution atom run; a `const`
     /// may reference other consts, resolved by the post-merge pass
     /// ([`crate::consts`]), not here.
     Const(RawConst),
@@ -579,7 +573,6 @@ fn is_definition_keyword(word: &str) -> bool {
             | "workflow"
             | "sandbox"
             | "include"
-            | "sparkline_style"
             | "runs_dir"
             | "const"
             | "bind"
@@ -847,30 +840,22 @@ impl<'t> Productions<'t> {
                     self.parse_sandbox_def(tok.line)
                         .map(|sb| Some(Item::Sandbox(sb)))
                 }
-                // A top-level scalar directive: one keyword taking one scalar
-                // value (`sparkline_style block`), the same shape as `include`.
-                // The value is read through `read_opt_value`, so a bare or quoted
-                // value is accepted; only a *missing* operand (newline/`;`/`}`/EOF)
-                // yields `None` and faults immediately as `UnexpectedTopLevel`,
-                // exactly as a malformed `include` operand does. *Which* value is
-                // valid (the token↔style set) stays a wiring concern, so an unknown
-                // value reaches the app. The early `Err` return means a leftover
-                // token is never re-entered as a dangling top-level statement.
+                // `sparkline_style` was removed from the DSL (ADR-0070): the Next
+                // column supersedes the Activity sparkline, so the directive has no
+                // meaning and no replacement key. Bump past the keyword before
+                // returning so the recovering parser sees forward progress and
+                // records the fault (an un-bumped `Err` is swallowed by its
+                // no-progress cascade guard); the leftover value token is then
+                // skipped by the resync to the next definition.
                 "sparkline_style" => {
                     self.cur.bump();
-                    match read_opt_value(&mut self.cur) {
-                        Some(value) => Ok(Some(Item::SparklineStyle(SparklineStyleSetting {
-                            value,
-                            line: tok.line,
-                        }))),
-                        None => Err(ConfigError::UnexpectedTopLevel {
-                            word: "sparkline_style".to_string(),
-                            line: tok.line,
-                        }),
-                    }
+                    Err(ConfigError::RemovedDirective {
+                        word: "sparkline_style".to_string(),
+                        line: tok.line,
+                    })
                 }
-                // The `runs_dir <path>` process-global root, the same one-keyword,
-                // one-scalar shape as `sparkline_style`. The value is read verbatim
+                // The `runs_dir <path>` process-global root, a one-keyword,
+                // one-scalar directive. The value is read verbatim
                 // (bare or quoted) and left literal here — an `@{HOME}` reference is
                 // resolved by the post-merge substitution pass, like a `work_dir` — so
                 // only a *missing* operand faults, as `UnexpectedTopLevel`.
@@ -890,7 +875,7 @@ impl<'t> Productions<'t> {
                 // A top-level `const NAME value…` directive (ADR-0051): the name,
                 // then the same `value := atom+` run any RHS reads. Zero value
                 // atoms is a `ConstMissingValue` fault (the analogue of a bare
-                // `sparkline_style`). References inside `atoms` are left literal
+                // `runs_dir`). References inside `atoms` are left literal
                 // and resolved by the post-merge pass ([`crate::consts`]).
                 "const" => {
                     self.cur.bump();
@@ -8074,7 +8059,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     }
 
     /// A `const NAME` with no value atoms (newline/EOF after the name) faults at
-    /// parse time as `ConstMissingValue` — the analogue of a bare `sparkline_style`.
+    /// parse time as `ConstMissingValue` — the analogue of a bare `runs_dir`.
     #[test]
     fn const_without_a_value_faults() {
         assert!(matches!(
@@ -8084,6 +8069,26 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert!(matches!(
             load("const NAME\nworkflow w { break }"),
             Err(ConfigError::ConstMissingValue { .. })
+        ));
+    }
+
+    /// `sparkline_style` was removed from the DSL (ADR-0070): naming it faults at
+    /// parse time as `RemovedDirective`, stamped with its line, whatever value (or
+    /// no value) follows — the fix is "delete the line", not a bare unknown.
+    #[test]
+    fn sparkline_style_is_a_removed_directive() {
+        assert!(matches!(
+            load("sparkline_style block"),
+            Err(ConfigError::RemovedDirective {
+                word,
+                line: 1,
+            }) if word == "sparkline_style"
+        ));
+        // A bare `sparkline_style` (no value) faults the same way, not as a
+        // missing-operand `UnexpectedTopLevel`.
+        assert!(matches!(
+            load("\nsparkline_style"),
+            Err(ConfigError::RemovedDirective { line: 2, .. })
         ));
     }
 

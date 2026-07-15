@@ -92,30 +92,6 @@ pub enum ServiceEvent {
         /// The run cost in USD, when the envelope reported it.
         cost: Option<f64>,
     },
-    /// [`Reporter::service_busy_started`]: a unit of non-fire service-thread work (a
-    /// long trigger poll — a trello claim sits ~10s inside one poll span) is about to
-    /// begin. Opens the in-flight span that [`Busy`](ServiceEvent::Busy) closes; the
-    /// model marks the card `busy_since` so each sample tick animates the in-flight
-    /// remainder rather than leaving the sparkline flat until completion. Feeds only
-    /// the sparkline — never the `Badge::Busy` fire state.
-    BusyStarted {
-        /// The service whose thread is starting the work.
-        service: String,
-    },
-    /// [`Reporter::service_busy`]: a unit of non-fire service-thread work (a trigger
-    /// poll/fetch, an `init`/`cleanup` body, or a terminal lifecycle action) finished,
-    /// carrying its engine-measured span. The model folds `elapsed` into the activity
-    /// sparkline exactly as it folds a fire's [`FireOk`](ServiceEvent::FireOk) duration —
-    /// it is the activity-sparkline contribution for work outside the `run{}` body, not
-    /// the `Badge::Busy` fire state. When a [`BusyStarted`](ServiceEvent::BusyStarted)
-    /// opened the span, this completion clears the `busy_since` marker.
-    Busy {
-        /// The service whose thread did the work.
-        service: String,
-        /// The engine-measured span of the work (authoritative; the model folds it
-        /// rather than subtracting arrival instants).
-        elapsed: Duration,
-    },
     /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
     /// visible error indicator without counting it as a failed fire.
     Errored {
@@ -336,19 +312,6 @@ impl Reporter for ChannelReporter {
             service: service.to_string(),
         });
     }
-
-    fn service_busy_started(&self, service: &str) {
-        self.emit(ServiceEvent::BusyStarted {
-            service: service.to_string(),
-        });
-    }
-
-    fn service_busy(&self, service: &str, elapsed: Duration) {
-        self.emit(ServiceEvent::Busy {
-            service: service.to_string(),
-            elapsed,
-        });
-    }
 }
 
 #[cfg(test)]
@@ -370,8 +333,6 @@ mod tests {
         reporter.service_stopping("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
-        reporter.service_busy_started("svc");
-        reporter.service_busy("svc", Duration::from_millis(13));
         let got: Vec<ServiceEvent> = rx.try_iter().collect();
         assert_eq!(
             got,
@@ -417,15 +378,6 @@ mod tests {
                 ServiceEvent::Crashed {
                     service: "svc".into(),
                     reason: "init failed: boom".into()
-                },
-                // The non-fire busy span's start opens what the completion below closes.
-                ServiceEvent::BusyStarted {
-                    service: "svc".into()
-                },
-                // The non-fire busy span lands on the event verbatim.
-                ServiceEvent::Busy {
-                    service: "svc".into(),
-                    elapsed: Duration::from_millis(13)
                 },
             ]
         );

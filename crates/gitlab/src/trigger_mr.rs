@@ -295,11 +295,8 @@ impl GitlabMrReviewTrigger {
     ) -> bool {
         let facts = self.run_attempts(runner, stop, unit);
         let clean = facts.succeeded();
-        // The fire is over (timed by the runner's own span); bracket the terminal
-        // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
-        // service-thread work so it feeds the activity sparkline. Around, never over, the
-        // fire — no double-count. The last attempt's `facts` ride into the dispatch.
-        let started = std::time::Instant::now();
+        // The fire is over (timed by the runner's own span). The last attempt's `facts`
+        // ride into the terminal dispatch.
         let actions = if clean { &self.on_done } else { &self.on_fail };
         if let Err(e) = apply_actions(
             &*self.client,
@@ -312,7 +309,6 @@ impl GitlabMrReviewTrigger {
         ) {
             self.log_err(&e);
         }
-        self.report.service_busy(started.elapsed());
         // A clean run did work (re-poll now); an exhausted failure did not.
         clean
     }
@@ -426,16 +422,7 @@ impl Trigger for GitlabMrReviewTrigger {
                     self.reap_stale_claims();
                     reaped = true;
                 }
-                // Report the poll round-trip (MR list/fetch + the claim and its `on_claim`
-                // actions) as non-fire service-thread work so a polling tick feeds the
-                // activity sparkline. The fire and terminal lifecycle are timed separately
-                // inside `run_unit`, so this brackets around, not over, them — no double-count.
-                let started = std::time::Instant::now();
-                // Open the in-flight span before the (slow, claiming) poll so the sparkline
-                // animates while it runs, not only when its `service_busy` completion lands.
-                self.report.service_busy_started();
                 let unit = self.poll(&me);
-                self.report.service_busy(started.elapsed());
                 match unit {
                     Some(unit) => self.run_unit(runner, stop, &unit, &me),
                     None => false,

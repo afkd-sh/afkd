@@ -858,29 +858,6 @@ impl Reporter for BroadcastReporter {
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 
-    fn service_busy_started(&self, service: &str) {
-        self.inner.service_busy_started(service);
-        self.emit(
-            service,
-            None,
-            Event::ServiceBusyStarted {
-                service: service.to_string(),
-            },
-        );
-    }
-
-    fn service_busy(&self, service: &str, elapsed: Duration) {
-        self.inner.service_busy(service, elapsed);
-        self.emit(
-            service,
-            None,
-            Event::ServiceBusy {
-                service: service.to_string(),
-                elapsed_ms: elapsed.as_millis() as u64,
-            },
-        );
-    }
-
     fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
         self.inner.service_next_fire(service, remaining);
         // Store the deadline (not the remaining) so the attach snapshot can recompute a

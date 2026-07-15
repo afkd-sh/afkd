@@ -274,15 +274,12 @@ foreach name dir host in sites {
 | `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row     |
 | `top { … }`               | client-side settings for the `afkd top` dashboard       |
 | `bind { … }`              | host-side settings: expose the daemon over TCP          |
-| `sparkline_style <style>` | process-wide: the dashboard sparkline glyphs            |
 | `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
 
-`sparkline_style` and `runs_dir` are the process-wide settings. `sparkline_style`
-takes one bare word: `block` (the default, a Block Elements ramp), `braille` (higher
-resolution, needs good font coverage), or `ascii` (the fallback). `runs_dir` takes a
+`runs_dir` is the process-wide setting. It takes a
 path (bare or quoted, with `@{HOME}` expansion) naming the central root every
 service's `<service>/<run-name>/` run tree — its `run.log` and scratch — is written
-under; it defaults to `<afkd-home>/.afkd/runs`. Declaring either twice, anywhere in
+under; it defaults to `<afkd-home>/.afkd/runs`. Declaring it twice, anywhere in
 the include tree, is an error.
 
 `top { … }` and `bind { … }` configure the daemon/client split (ADR-0060) rather

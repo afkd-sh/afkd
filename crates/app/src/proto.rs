@@ -234,21 +234,6 @@ pub enum Event {
         /// The crash message.
         reason: String,
     },
-    /// [`Reporter::service_busy_started`](afkd_engine::report::Reporter::service_busy_started):
-    /// a non-fire span (a long poll) opened — the in-flight start whose end is
-    /// [`ServiceBusy`](Event::ServiceBusy). Carries no duration; it lets `afkd top`
-    /// animate the running span rather than seeing only the completion bar.
-    ServiceBusyStarted {
-        /// The service the event is about.
-        service: String,
-    },
-    /// [`Reporter::service_busy`](afkd_engine::report::Reporter::service_busy).
-    ServiceBusy {
-        /// The service the event is about.
-        service: String,
-        /// The engine-measured span of the non-fire work, in milliseconds.
-        elapsed_ms: u64,
-    },
     /// An unrecognised event tag — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -433,9 +418,9 @@ pub struct ServiceState {
     pub confined: bool,
     /// The in-flight fire's elapsed milliseconds at snapshot time, `0` when the service
     /// is not firing. Lets a late-attaching client seed the fire's *real* start (rather
-    /// than the attach instant), so an already-running fire shows on the activity graph
-    /// from the moment `top` connects. `#[serde(default)]` so an older daemon's snapshot
-    /// (no field) still decodes to `0` (§3 forward-compat).
+    /// than the attach instant), so an already-running fire's Elapsed column counts up
+    /// from the moment the fire began, not the moment `top` connects. `#[serde(default)]`
+    /// so an older daemon's snapshot (no field) still decodes to `0` (§3 forward-compat).
     #[serde(default)]
     pub busy_ms: u64,
     /// The service's dashboard group (ADR-0066), defaulting to the basename of its
@@ -798,17 +783,10 @@ mod tests {
                 service: "a".into(),
                 reason: "init faulted".into(),
             },
-            Event::ServiceBusyStarted {
-                service: "a".into(),
-            },
-            Event::ServiceBusy {
-                service: "a".into(),
-                elapsed_ms: 13,
-            },
         ];
         // Every per-service `Reporter` method has a carrying wire variant here; the
         // daemon-wide drain edge rides `Meta::Quitting`, not an `Event`.
-        assert_eq!(events.len(), 12);
+        assert_eq!(events.len(), 10);
         for ev in events {
             round_trip_event(ev);
         }

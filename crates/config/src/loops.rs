@@ -509,7 +509,6 @@ fn item_kind(item: &Item) -> &'static str {
         Item::Service(_) => "service",
         Item::Agent(_) => "agent",
         Item::Sandbox(_) => "sandbox",
-        Item::SparklineStyle(_) => "sparkline_style",
         Item::RunsDir(_) => "runs_dir",
         Item::Const(_) => "const",
         Item::Map(_) => "map",

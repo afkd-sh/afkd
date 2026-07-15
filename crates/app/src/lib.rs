@@ -58,7 +58,6 @@ use afkd_system::{
     probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SystemClock,
     SystemLogClock,
 };
-use afkd_tui::{SparkStyle, DEFAULT_SPARK_STYLE};
 
 mod bootstrap;
 pub use bootstrap::{bootstrap_home, BootstrapError};
@@ -336,9 +335,9 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
 }
 
 /// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
-/// process-global `sparkline_style`, the shared worker router, each defined sandbox
-/// policy, and the **per-service trigger** build (where a trigger `UnknownKind` and a
-/// provider `InvalidSetting` — incl. the `trigger trello { }` cred hole — surface).
+/// shared worker router, each defined sandbox policy, and the **per-service trigger**
+/// build (where a trigger `UnknownKind` and a provider `InvalidSetting` — incl. the
+/// `trigger trello { }` cred hole — surface).
 /// Each fault is caught and collected so several surface together (AC H); the shared
 /// [`build_worker_router`] is driven first-`Err` (D4 — a deliberate narrowing over the
 /// one router; no AC forces two independent worker faults). Findings are stamped with
@@ -357,9 +356,6 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
     let process_groups = ChildProcessGroups::new();
 
-    if let Err(e) = spark_style(config) {
-        errors.push(e);
-    }
     // The shared worker router is first-`Err` (D4): its one failure is one finding. On
     // success it yields the worker warnings — stamp each with the root config `path`
     // (the vendor crate left `file` empty) so it renders a usable `path:line`.
@@ -1416,27 +1412,6 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
     }
 }
 
-/// Resolve the config's process-global `sparkline_style` directive to a concrete
-/// [`SparkStyle`] (ADR-0036): the default [`DEFAULT_SPARK_STYLE`] when the key is
-/// omitted, else `SparkStyle::from_token` of the stored token — the **sole** owner
-/// of the token↔style mapping. An unrecognized token is a load-time
-/// [`ConfigError::InvalidSparklineStyle`] carrying the directive's line, so a bad
-/// value surfaces through the normal config-error banner on every entry path.
-///
-/// Pure (no I/O), so calling it inside the hermetic [`build_services`] chokepoint
-/// (ADR-0010) faults an invalid value on every path that builds the config.
-pub(crate) fn spark_style(config: &Config) -> Result<SparkStyle, ConfigError> {
-    match &config.sparkline_style {
-        None => Ok(DEFAULT_SPARK_STYLE),
-        Some(sel) => {
-            SparkStyle::from_token(&sel.value).ok_or_else(|| ConfigError::InvalidSparklineStyle {
-                value: sel.value.clone(),
-                line: sel.line,
-            })
-        }
-    }
-}
-
 /// Assemble one [`SupervisedService`] per service in `config`, validating every
 /// agent and trigger through its provider.
 ///
@@ -1453,12 +1428,6 @@ fn build_services(
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let providers = ProviderRegistry::builtin();
     let agents = resolved_agents(config);
-    // Resolve the process-global sparkline style so an invalid `sparkline_style`
-    // value faults here — the universal construction chokepoint — on every path
-    // (`validate`/`doctor`/`run`/`run_headless`), beside the sandbox-policy check
-    // below. Pure and hermetic (no I/O); only the fault matters here (the sparkline
-    // style feeds the dashboard, now the `afkd top` client), so the value is discarded.
-    spark_style(config)?;
     // The router is shared by every service; its providers' host requirements are
     // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
     // The worker warnings it also computes (an unrecognized `model`) are **dropped**
@@ -3191,32 +3160,49 @@ mod tests {
     }
 
     #[test]
-    fn validate_report_flags_an_invalid_sparkline_style() {
-        // An unrecognized process-global `sparkline_style` token lowers cleanly (it is a raw
-        // selection the config layer does not judge) but fails the wiring pass: the
-        // collecting validate surfaces it as an `InvalidSparklineStyle` finding, so a bad
-        // style is caught up front rather than reaching a live render.
+    fn validate_report_flags_a_removed_sparkline_style_directive() {
+        // `afkd validate` runs the *collecting* parser (`load_collecting`), so the
+        // removed `sparkline_style` directive must surface as a stamped `RemovedDirective`
+        // finding on that path (not just the first-fault `load` run-path). The config is
+        // otherwise error-free so the removal is what surfaces (validate-first-error-masks-
+        // settings), and the finding stamps `path:line` with the delete-the-line fix.
         let dir = std::env::temp_dir().join(format!("afkd-validate-spark-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        let path = dir.join("bad-spark.conf");
+        let path = dir.join("removed-spark.conf");
         std::fs::write(
             &path,
-            r#"
-            sparkline_style fancy
-            service s {
-              work_dir "/repo"
-              trigger interval { }
-              run { run_cmd "true" }
-            }
-            "#,
+            "sparkline_style block\n\
+             service s {\n\
+               work_dir \"/repo\"\n\
+               trigger interval { }\n\
+               run { run_cmd \"true\" }\n\
+             }\n",
         )
         .expect("write config");
         let report = validate_report(&path);
-        let flagged = report
+        let removed: Vec<_> = report
             .errors
             .iter()
-            .any(|f| matches!(f.error, ConfigError::InvalidSparklineStyle { .. }));
-        assert!(flagged, "an invalid sparkline_style is a wiring finding");
+            .filter(|f| matches!(f.error, ConfigError::RemovedDirective { .. }))
+            .collect();
+        assert_eq!(
+            removed.len(),
+            1,
+            "the collecting validate surfaces exactly one RemovedDirective: {:?}",
+            report.errors
+        );
+        let finding = removed[0];
+        let ConfigError::RemovedDirective { word, line } = &finding.error else {
+            unreachable!("filtered to RemovedDirective");
+        };
+        assert_eq!(word, "sparkline_style");
+        assert_eq!(*line, 1, "stamped on the directive's own line");
+        assert_eq!(
+            finding.location(),
+            format!("{}:1", path.display()),
+            "validate stamps the finding with path:line"
+        );
+        assert_eq!(finding.fix_note(), "remove the line");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -3564,40 +3550,6 @@ mod tests {
             runs_base(&config, Some(home), &alpha.root).join(&alpha.name),
             runs_base(&config, Some(home), &beta.root).join(&beta.name)
         );
-    }
-
-    /// `spark_style` resolves each configured token to its style, defaults to
-    /// [`DEFAULT_SPARK_STYLE`] when the directive is omitted, and faults with the
-    /// offending line on an unknown value — the sole token→style seam (the token
-    /// table lives in `SparkStyle::from_token`, so the app owns only the fault).
-    #[test]
-    fn spark_style_resolves_tokens_default_and_invalid() {
-        assert_eq!(
-            spark_style(&load_src("sparkline_style block\n")).unwrap(),
-            SparkStyle::Block
-        );
-        assert_eq!(
-            spark_style(&load_src("sparkline_style braille\n")).unwrap(),
-            SparkStyle::Braille
-        );
-        assert_eq!(
-            spark_style(&load_src("sparkline_style ascii\n")).unwrap(),
-            SparkStyle::Ascii
-        );
-        // Omitted ⇒ the default, which is Block (ADR-0036).
-        assert_eq!(DEFAULT_SPARK_STYLE, SparkStyle::Block);
-        assert_eq!(
-            spark_style(&load_src("workflow w { break }\n")).unwrap(),
-            DEFAULT_SPARK_STYLE
-        );
-        // An unknown token faults, carrying the directive's line.
-        match spark_style(&load_src("sparkline_style fancy\n")) {
-            Err(ConfigError::InvalidSparklineStyle { value, line }) => {
-                assert_eq!(value, "fancy");
-                assert_eq!(line, 1);
-            }
-            other => panic!("expected InvalidSparklineStyle, got {other:?}"),
-        }
     }
 
     #[test]

@@ -1,6 +1,5 @@
-//! A bounded ring of a service's recent log lines (ADR-0027) — the **sibling of
-//! [`FireRing`](crate::history::FireRing)**, a thin `String` wrapper over the generic
-//! [`Ring`](crate::ring::Ring).
+//! A bounded ring of a service's recent log lines (ADR-0027) — a thin `String`
+//! wrapper over the generic [`Ring`](crate::ring::Ring).
 //!
 //! **Pure**: no TTY, no clock — it only stores decoded line strings and wraps,
 //! oldest evicted first once capacity is reached (an `O(1)` `pop_front`). The

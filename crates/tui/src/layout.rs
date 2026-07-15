@@ -14,19 +14,16 @@
 use std::time::Instant;
 
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow};
-use crate::sparkline::{sparkline, SparkStyle};
-
-#[cfg(test)]
-use crate::sparkline::DEFAULT_SPARK_STYLE;
 
 /// One column of the list body. The **single** vocabulary the shell projects into a
-/// header label, a width `Constraint`, a body cell, and the Activity flex arithmetic —
-/// so a column the table lays out and a column the arithmetic budgets for can never be
+/// header label, a width `Constraint`, a body cell, and the flex arithmetic — so a
+/// column the table lays out and a column the arithmetic budgets for can never be
 /// different sets. `COLUMN_ORDER` is the render order; the shell decides which columns
 /// are visible at a given terminal width (`visible_columns`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
-    /// The service name (plus its reconcile sigil), content-sized.
+    /// The service name (plus its reconcile sigil): the lone flex sink (fills the
+    /// leftover width; ADR-0070).
     Service,
     /// The service's [`Badge`] glyph + state word.
     State,
@@ -37,21 +34,18 @@ pub enum Column {
     /// The bare failure count — still backed by the `fails` identifiers throughout
     /// (`Row::fails`, `FAILS_COL_WIDTH`); only the *label* is `Errors` (ADR-0030).
     Errors,
-    /// The activity sparkline: the lone flex sink (ADR-0036).
-    Activity,
     /// The elapsed time of the in-flight fire.
     Elapsed,
 }
 
 /// The list columns in render order — the one source the header, the widths, the row
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
-pub(crate) const COLUMN_ORDER: [Column; 7] = [
+pub(crate) const COLUMN_ORDER: [Column; 6] = [
     Column::Service,
     Column::State,
     Column::Trigger,
     Column::Runs,
     Column::Errors,
-    Column::Activity,
     Column::Elapsed,
 ];
 
@@ -107,7 +101,6 @@ impl Column {
             Column::Trigger => "Trigger",
             Column::Runs => "Runs",
             Column::Errors => "Errors",
-            Column::Activity => "Activity",
             Column::Elapsed => "Elapsed",
         }
     }
@@ -138,16 +131,6 @@ pub struct Row {
     /// (red when `> 0`) without re-parsing the string. Colour lives in the shell
     /// (ADR-0024 boundary): the neutral `Row` carries only `String`/`u64`, never a hue.
     pub fail_count: u64,
-    /// The activity sparkline string: the steady-cadence in-flight-elapsed samples
-    /// the shell drives (see [`crate::model::DashboardModel::sample_activity`]). A busy
-    /// service's bars rise while a fire runs; an idle service pushes a flat baseline —
-    /// so a column of these reads as a comparable time series, not per-fire bursts. Sized
-    /// to the resolved Activity-column width the shell threads into [`list_view`] (the
-    /// flex-width policy, ADR-0036): the pure layer still produces the final string. The
-    /// liveness gate splits the rendering (ADR-0036): an **alive** service (its display
-    /// badge is live/transitional) renders a continuous baseline low line and is padded to
-    /// the full column width; a **stopped/dead** service may render blank or short.
-    pub activity: String,
     /// The `elapsed` cell: the time elapsed in the current in-flight fire for a busy
     /// service, empty when not busy. It is honestly *elapsed*, not next-fire timing — the
     /// seam is clock-free (the front-end owns the clock).
@@ -225,17 +208,8 @@ pub struct ListView {
 /// hint. The shell renders this as a full-height `ratatui` `Table`.
 ///
 /// `now` is the instant to measure uptime/elapsed against (the shell's tick clock);
-/// the model itself holds no clock. `style` selects the sparkline glyphs, and
-/// `activity_width` is the resolved Activity-column width the shell computes from the
-/// terminal geometry and threads in as data (ADR-0036) — the sparkline fills exactly that
-/// many cells, so no `ratatui`/TTY type enters the pure core. The shell owns the flex/pin
-/// and scrolling.
-pub fn list_view(
-    model: &DashboardModel,
-    now: Instant,
-    style: SparkStyle,
-    activity_width: usize,
-) -> ListView {
+/// the model itself holds no clock. The shell owns the flex/pin and scrolling.
+pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
     let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the
     // drain + its in-flight count (ADR-0026 frame); running/stopped lead with the dot +
@@ -293,8 +267,7 @@ pub fn list_view(
             } => {
                 // A group header shows chevron + icon + name + member count, plus the
                 // aggregate cells folded from its visible members (ADR-0066/ADR-0064): summed
-                // Runs/Errors, the aggregate mean-scaled Activity sparkline, and the
-                // longest-running member's Elapsed. The rollup is re-derived from the model by
+                // Runs/Errors and the longest-running member's Elapsed. The rollup is re-derived from the model by
                 // name (VisibleRow::Group carries only the member count), matching
                 // `visible_rows`'s recompute posture.
                 let rollup = model.group_rollup(name);
@@ -329,10 +302,6 @@ pub fn list_view(
                     runs: rollup.runs.to_string(),
                     fails: rollup.fails.to_string(),
                     fail_count: rollup.fails,
-                    // Group rows leave Activity blank; see the ADR-0066 amendment. An aggregate
-                    // sparkline is mean-scaled across members, so it belongs to no member and
-                    // traces to none — the per-service lines below already say everything true.
-                    activity: String::new(),
                     elapsed: rollup.oldest_in_flight_since.map_or(String::new(), |s| {
                         format_elapsed(now.saturating_duration_since(s))
                     }),
@@ -355,9 +324,6 @@ pub fn list_view(
                 // background poll hiccup never makes an idle service look broken (ADR-0030 §B).
                 // The shell styles this cell red when `fail > 0`, dim otherwise.
                 let fails = card.fail.to_string();
-                // The ring is `VecDeque`-backed (it can wrap), so collect its small window
-                // (≤ the card's ring capacity) into a contiguous `Vec` for the sparkline.
-                let magnitudes: Vec<u32> = card.ring.iter().copied().collect();
                 // Render each card by its REAL badge, including during a drain (ADR-0026 quit
                 // frame): the engine emits `service_stopping` at the `Running → Stopping`
                 // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
@@ -368,12 +334,6 @@ pub fn list_view(
                 // still-draining busy card keeps its elapsed time and a settled card shows an
                 // empty elapsed cell.
                 let badge = card.badge;
-                // Gate the sparkline baseline on the badge (ADR-0036): an alive lane renders a
-                // baseline low line and fills the column; a stopped/dead lane may go blank. A
-                // genuinely-`Stopping` card is still alive (`Badge::Stopping.is_alive()`), so a
-                // draining card keeps its baseline; a settled `Stopped` card goes blank.
-                let alive = badge.is_alive();
-                let activity = sparkline(&magnitudes, style, activity_width, alive);
                 let elapsed = elapsed_cell(card, now);
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the measured
@@ -395,7 +355,6 @@ pub fn list_view(
                     runs,
                     fails,
                     fail_count: card.fail,
-                    activity,
                     elapsed,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
@@ -787,9 +746,7 @@ mod tests {
     }
 
     fn view(m: &DashboardModel, now: Instant) -> ListView {
-        // The tests assert column offsets/names and cell content, not glyphs, so they use
-        // the default style and a representative Activity width.
-        list_view(m, now, DEFAULT_SPARK_STYLE, 16)
+        list_view(m, now)
     }
 
     /// The **service** rows of a view, in order — skipping the group header(s) the tree
@@ -1170,35 +1127,6 @@ mod tests {
     }
 
     #[test]
-    fn group_row_activity_is_blank_expanded_and_collapsed() {
-        // The group header carries no aggregate sparkline (ADR-0066 amendment): its Activity
-        // cell is blank whether the group is expanded or collapsed, even with a busy member.
-        // The busy member's own row keeps its line, proving the service path is unchanged.
-        use crate::sparkline::BUSY_CEILING_MS;
-        let mut m = grouped(); // web.conf = s1 + s2
-        m.cards[0].ring.push(BUSY_CEILING_MS); // s1 busy at the ceiling
-        m.cards[2].ring.push(0); // s2 idle
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.rows[0].activity, "",
-            "the group header Activity cell is blank"
-        );
-        assert!(
-            v.rows[1].activity.contains('▇'),
-            "the busy member's own line still reads full: {:?}",
-            v.rows[1].activity,
-        );
-        // Collapse the group: the header row's Activity cell stays blank.
-        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let v = view(&m, m.started);
-        assert_eq!(
-            v.rows[0].activity, "",
-            "a collapsed group's Activity cell is still blank",
-        );
-    }
-
-    #[test]
     fn group_row_elapsed_is_the_longest_running_member() {
         // The group Elapsed cell reads the earliest member start (the longest-running),
         // formatted like a service's; blank with nothing in flight.
@@ -1313,11 +1241,11 @@ mod tests {
 
     #[test]
     fn columns_are_the_adr_target_order() {
-        // Labels are Title Case; `Activity` replaced the old `history` column (it now
-        // samples in-flight activity on a cadence).
+        // Labels are Title Case; the Activity column is gone (ADR-0070), Service is now
+        // the flex sink.
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Runs", "Errors", "Activity", "Elapsed"]
+            ["Service", "State", "Trigger", "Runs", "Errors", "Elapsed"]
         );
     }
 
@@ -2141,11 +2069,11 @@ mod tests {
             busy.elapsed, "2m 14s",
             "a draining busy card keeps its elapsed"
         );
-        // The sparkline baseline reads the REAL badge (remap removed): a genuinely-
-        // `Stopping` card is still alive, so its lane keeps its baseline during the drain.
+        // The header `up` count reads the REAL badge (remap removed): a genuinely-
+        // `Stopping` card is still alive, so it counts toward `up`.
         assert!(
             badge_of(busy).is_alive(),
-            "a draining Stopping card keeps a live sparkline lane"
+            "a draining Stopping card still counts as alive"
         );
 
         // The settled idle card: `stopped`, with an empty elapsed cell (nothing in flight).

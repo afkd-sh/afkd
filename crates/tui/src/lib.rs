@@ -6,7 +6,7 @@
 //! engine/system/config/sandbox depends on it; only `afkd-app` does (the attach
 //! wiring). The split is strict:
 //!
-//! - **Pure core** — [`model`], [`history`], [`sparkline`], [`layout`],
+//! - **Pure core** — [`model`], [`layout`],
 //!   [`event`] — has **zero** TTY and **zero** `ratatui` dependency. Timestamps
 //!   arrive as data (the shell owns the clock), so the whole core is a deterministic
 //!   fold + a neutral list-view value, unit-tested without a terminal. [`layout`]
@@ -27,7 +27,6 @@
 
 pub mod event;
 pub mod help;
-pub mod history;
 pub mod infoview;
 pub mod layout;
 pub mod logring;
@@ -36,7 +35,6 @@ pub mod logview;
 pub mod model;
 pub mod ring;
 pub mod shell;
-pub mod sparkline;
 pub mod tracetree;
 pub mod treeview;
 
@@ -46,7 +44,6 @@ use std::sync::Arc;
 use afkd_engine::report::Reporter;
 
 pub use event::{ChannelReporter, ServiceEvent};
-pub use history::FireRing;
 pub use infoview::{info_view, InfoView};
 pub use layout::{list_view, ListView, Row};
 pub use logring::{LogRing, LOG_RING_CAPACITY};
@@ -56,7 +53,6 @@ pub use model::{
     Badge, CardModel, DashboardModel, Filter, LogScroll, RunState, UiIntent, UiState, ViewMode,
 };
 pub use shell::{Control, Shell};
-pub use sparkline::{sparkline, SparkStyle, DEFAULT_SPARK_STYLE};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, tree_view, Connector, TreeRow, TreeView};
 

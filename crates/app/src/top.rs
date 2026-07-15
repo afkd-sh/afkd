@@ -48,9 +48,7 @@ use afkd_engine::trace::{
 };
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
-use afkd_tui::{
-    Badge, CardModel, Control, DashboardModel, LogLine, ServiceEvent, Shell, DEFAULT_SPARK_STYLE,
-};
+use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, ServiceEvent, Shell};
 
 use crate::proto::{
     self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
@@ -462,7 +460,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         first.quitting,
         first.daemon_uptime_ms,
     );
-    let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE, Arc::new(SystemLogClock::new())) {
+    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new())) {
         Ok(shell) => shell,
         Err(_) => {
             eprintln!("afkd top requires a terminal");
@@ -582,8 +580,8 @@ enum Reconnect {
 ///
 /// The board is frozen by **pinning the render clock**: the model is clock-free (`now`
 /// arrives as data), so drawing every frame with the single `frozen` instant captured at
-/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value and
-/// takes no further activity sample (the ring stops scrolling). The heartbeat gate is kept
+/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value. The
+/// heartbeat gate is kept
 /// so a terminal resize still repaints — but each repaint carries the same frozen frame,
 /// which ratatui diffs to zero writes.
 fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
@@ -1053,10 +1051,10 @@ fn seed_from_snapshot(
             card.orphan = svc.orphan;
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
-            // its real start (`now − busy_ms`) so the activity graph shows the ongoing
-            // fire from the moment `top` connects — not only fires that begin afterwards. An
-            // older daemon sends no `busy_ms`; fall back to the attach instant for a busy
-            // card so the graph still moves (it just cannot recover the pre-attach span).
+            // its real start (`now − busy_ms`) so the Elapsed column counts up from the
+            // moment the fire began — not from when `top` connects. An older daemon sends no
+            // `busy_ms`; fall back to the attach instant for a busy card so Elapsed still
+            // ticks (it just cannot recover the pre-attach span).
             if svc.busy_ms > 0 {
                 card.in_flight_since = now
                     .checked_sub(Duration::from_millis(svc.busy_ms))
@@ -1160,14 +1158,6 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         },
         Event::ServiceError { service, reason } => ServiceEvent::Errored { service, reason },
         Event::ServiceCrashed { service, reason } => ServiceEvent::Crashed { service, reason },
-        Event::ServiceBusyStarted { service } => ServiceEvent::BusyStarted { service },
-        Event::ServiceBusy {
-            service,
-            elapsed_ms,
-        } => ServiceEvent::Busy {
-            service,
-            elapsed: Duration::from_millis(elapsed_ms),
-        },
         Event::Unknown => return None,
     })
 }
@@ -1460,24 +1450,6 @@ mod tests {
                 reason: "init faulted".into()
             })
         );
-        assert_eq!(
-            event_to_service_event(Event::ServiceBusyStarted {
-                service: "a".into()
-            }),
-            Some(ServiceEvent::BusyStarted {
-                service: "a".into()
-            })
-        );
-        assert_eq!(
-            event_to_service_event(Event::ServiceBusy {
-                service: "a".into(),
-                elapsed_ms: 13
-            }),
-            Some(ServiceEvent::Busy {
-                service: "a".into(),
-                elapsed: Duration::from_millis(13)
-            })
-        );
         // An unknown event folds to nothing (the §3 skew rule).
         assert_eq!(event_to_service_event(Event::Unknown), None);
     }
@@ -1650,8 +1622,6 @@ mod tests {
             | ServiceEvent::FireOk { .. }
             | ServiceEvent::FireFailed { .. }
             | ServiceEvent::AgentFinished { .. }
-            | ServiceEvent::BusyStarted { .. }
-            | ServiceEvent::Busy { .. }
             | ServiceEvent::Errored { .. }
             | ServiceEvent::Crashed { .. }
             | ServiceEvent::Draining { .. }

@@ -57,18 +57,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     (
         "grammar.rs: top-level items",
         &[
-            "service",
-            "agent",
-            "workflow",
-            "sandbox",
-            "include",
-            "const",
-            "map",
-            "foreach",
-            "bind",
-            "top",
-            "sparkline_style",
-            "runs_dir",
+            "service", "agent", "workflow", "sandbox", "include", "const", "map", "foreach",
+            "bind", "top", "runs_dir",
         ],
     ),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
@@ -273,10 +263,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "no",
     "false",
     "off",      // Sandbox `network` values (`crates/sandbox/src/lib.rs`); `none`/`host` above.
-    "loopback", // `sparkline_style` values (`crates/tui`); `block` doubles as a doc noun.
-    "block",
-    "braille",
-    "ascii", // `effort` values (`crates/claude/src/settings.rs` `EFFORTS`).
+    "loopback", // `effort` values (`crates/claude/src/settings.rs` `EFFORTS`).
     "low",
     "medium",
     "high",

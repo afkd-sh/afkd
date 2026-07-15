@@ -41,7 +41,7 @@ use std::path::PathBuf;
 
 use crate::model::{
     Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleTarget, Prompt,
-    RunsDirSetting, Sandbox, Service, SparklineStyleSetting, Step, TopSetting, Trigger, Workflow,
+    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
 };
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 
@@ -110,7 +110,6 @@ impl StripSpans for Config {
             services,
             agents,
             sandboxes,
-            sparkline_style,
             runs_dir,
             bind,
             top,
@@ -119,17 +118,9 @@ impl StripSpans for Config {
         services.strip_spans();
         agents.strip_spans();
         sandboxes.strip_spans();
-        sparkline_style.strip_spans();
         runs_dir.strip_spans();
         bind.strip_spans();
         top.strip_spans();
-    }
-}
-
-impl StripSpans for SparklineStyleSetting {
-    fn strip_spans(&mut self) {
-        let SparklineStyleSetting { value: _, line } = self;
-        *line = 0;
     }
 }
 
@@ -450,7 +441,7 @@ mod tests {
 
     /// Every span-bearing construct the grammar can produce, in one file.
     const KITCHEN_SINK: &str = r#"
-        sparkline_style block
+        runs_dir "/tmp/runs"
         const MODEL opus
 
         sandbox strict { network none }
@@ -583,8 +574,8 @@ mod tests {
         assert_eq!(wf.line, 0);
         assert!(matches!(wf.steps[1], Step::Break { line: 0 }));
 
-        assert_eq!(cfg.sparkline_style.as_ref().unwrap().line, 0);
-        assert_eq!(cfg.sparkline_style.as_ref().unwrap().value, "block");
+        assert_eq!(cfg.runs_dir.as_ref().unwrap().line, 0);
+        assert_eq!(cfg.runs_dir.as_ref().unwrap().value, "/tmp/runs");
     }
 
     /// The nested-body span carriers — `Step::Fail`'s `line`/`file`,

@@ -325,16 +325,12 @@ impl GithubIssueTrigger {
     ) -> bool {
         let facts = self.run_attempts(runner, stop, unit);
         let clean = facts.succeeded();
-        // The fire is over (timed by the runner's own span); bracket the terminal
-        // lifecycle — the `on_done`/`on_fail` actions and their round-trips — as non-fire
-        // service-thread work so it feeds the activity sparkline. Around, never over, the
-        // fire — no double-count. The last attempt's `facts` ride into the dispatch.
-        let started = std::time::Instant::now();
+        // The fire is over (timed by the runner's own span). The last attempt's `facts`
+        // ride into the terminal dispatch.
         let actions = if clean { &self.on_done } else { &self.on_fail };
         if let Err(e) = apply_actions(&*self.client, &unit.repo, unit.number, actions, me, &facts) {
             self.log_err(&e);
         }
-        self.report.service_busy(started.elapsed());
         // A clean run did work (re-poll now); an exhausted failure did not.
         clean
     }
@@ -452,16 +448,7 @@ impl Trigger for GithubIssueTrigger {
                     self.reap_stale_claims(&me);
                     reaped = true;
                 }
-                // Report the poll round-trip (issue list/fetch + the claim and its `on_claim`
-                // actions) as non-fire service-thread work so a polling tick feeds the
-                // activity sparkline. The fire and terminal lifecycle are timed separately
-                // inside `run_unit`, so this brackets around, not over, them — no double-count.
-                let started = std::time::Instant::now();
-                // Open the in-flight span before the (slow, claiming) poll so the sparkline
-                // animates while it runs, not only when its `service_busy` completion lands.
-                self.report.service_busy_started();
                 let unit = self.poll(&me);
-                self.report.service_busy(started.elapsed());
                 match unit {
                     Some(unit) => self.run_unit(runner, stop, &unit, &me),
                     None => false,
@@ -613,34 +600,6 @@ mod tests {
         }
         fn service_crashed(&self, s: &str, r: &str) {
             lock(&self.0).push(format!("crashed:{s}:{r}"));
-        }
-    }
-
-    /// A reporter double recording each non-fire `service_busy` span (ms) in `spans` and
-    /// each `service_busy_started` open in `starts` — kept separate from
-    /// [`RecordingReporter`], whose exact-match `events()` vectors must not gain a `busy:`
-    /// entry on every poll/lifecycle run.
-    #[derive(Default)]
-    struct BusyRecorder {
-        spans: Mutex<Vec<u128>>,
-        starts: Mutex<u32>,
-    }
-    impl afkd_engine::report::Reporter for BusyRecorder {
-        fn service_armed(&self, _: &str) {}
-        fn service_paused(&self, _: &str, _: bool) {}
-        fn service_stopping(&self, _: &str) {}
-        fn fire_started(&self, _: &str) {}
-        fn step_entered(&self, _: &str, _: &str) {}
-        fn fire_ok(&self, _: &str, _: std::time::Duration) {}
-        fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
-        fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-        fn service_error(&self, _: &str, _: &str) {}
-        fn service_crashed(&self, _: &str, _: &str) {}
-        fn service_busy_started(&self, _: &str) {
-            *lock(&self.starts) += 1;
-        }
-        fn service_busy(&self, _: &str, elapsed: std::time::Duration) {
-            lock(&self.spans).push(elapsed.as_millis());
         }
     }
 
@@ -1098,60 +1057,6 @@ mod tests {
             .events()
             .iter()
             .any(|e| e.starts_with("service_error:svc:")));
-    }
-
-    #[test]
-    fn a_poll_tick_and_a_lifecycle_action_each_report_service_busy() {
-        // Acceptance: a polling tick and a trigger lifecycle action each bump the activity
-        // sparkline the same way a run{} does — each emits a non-fire `service_busy` span,
-        // distinct from the fire (which the runner times on its own).
-        let tmp = TempDir::new().unwrap();
-        let client = Arc::new(MockClient::new("me"));
-        let recorder = Arc::new(BusyRecorder::default());
-        let trigger = GithubIssueTrigger::new(
-            Box::new(Arc::clone(&client)),
-            &cfg(
-                "acme/widgets",
-                1,
-                vec![
-                    LifecycleAction::AssignMe,
-                    LifecycleAction::LabelAdd("afkd/claimed".into()),
-                ],
-                vec![LifecycleAction::Close],
-                vec![],
-            ),
-            tmp.path().join("work"),
-            tmp.path().join("scratch"),
-        )
-        .with_report(ReportHandle::new(
-            Arc::clone(&recorder) as Arc<dyn afkd_engine::report::Reporter>,
-            "svc",
-        ));
-        client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        // poll (Elapsed) -> claim + on_claim -> run -> on_done(Close); then Interrupt.
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
-        let stop = StopToken::new();
-
-        trigger.drive(&runner, &clock, &stop);
-
-        // Exactly two non-fire busy spans: the poll round-trip (issue fetch + the claim
-        // and its `on_claim` assign/label) and the terminal lifecycle (`on_done` close).
-        // The fire between them is timed separately.
-        let spans = lock(&recorder.spans).clone();
-        assert_eq!(
-            spans.len(),
-            2,
-            "a poll tick and a lifecycle action each report one service_busy, got {spans:?}",
-        );
-        // The single poll tick opens exactly one in-flight span (`service_busy_started`)
-        // before its completion, so the sparkline animates the claim as it runs. The
-        // lifecycle action is unpaired.
-        assert_eq!(
-            *lock(&recorder.starts),
-            1,
-            "the poll tick opens exactly one in-flight busy span before completing",
-        );
     }
 
     #[test]

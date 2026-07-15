@@ -439,7 +439,7 @@ fn stamp_flat_signals(raw: &mut RawConfig, parsed: grammar::ParsedFile, file: &P
 /// Splice one non-include definition (or directive) into `raw`, stamping the
 /// including `file` onto its provenance: every `fail` step's file slot, the service
 /// or sandbox's own inline `file`, and the [`Located`] wrapper carrying a workflow /
-/// agent / sparkline directive's origin. Shared by both splice paths; the `Include`
+/// agent / runs_dir directive's origin. Shared by both splice paths; the `Include`
 /// arm is handled by the caller (its recursion differs between the two walks).
 ///
 /// Also the re-stamp seam the loop pass ([`crate::loops`]) drives: each definition a
@@ -483,11 +483,6 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             sb.order = order;
             raw.sandboxes.push(sb);
         }
-        Item::SparklineStyle(sel) => raw.sparkline_styles.push(Located {
-            file: file.to_path_buf(),
-            item: sel,
-            order,
-        }),
         Item::RunsDir(sel) => raw.runs_dirs.push(Located {
             file: file.to_path_buf(),
             item: sel,

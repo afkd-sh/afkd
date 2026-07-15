@@ -69,8 +69,7 @@ pub use error::{ConfigError, GuardLead};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
     variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
-    LifecycleTarget, Prompt, Sandbox, Service, SparklineStyleSetting, Step, TopSetting, Trigger,
-    Workflow,
+    LifecycleTarget, Prompt, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
 };
 pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};

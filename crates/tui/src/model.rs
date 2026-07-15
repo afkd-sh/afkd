@@ -9,21 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::event::ServiceEvent;
-use crate::history::FireRing;
 use crate::logring::{LogEntry, LogRing};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
 use crate::tracetree::TraceTree;
 use crate::treeview::{self, TreeRow};
-
-/// The **minimum** sparkline window — what a very narrow terminal keeps (ADR-0036). The
-/// per-card ring is now sized to the Activity column (deep enough that a full ring fills
-/// the whole column, [`set_ring_capacity`](DashboardModel::set_ring_capacity)), but never
-/// below this floor: at the 1 s `SAMPLE_CADENCE` a 256-sample window is ~4¼ minutes, long
-/// enough that several fires/idle gaps stay visible even on a narrow terminal. A bare card
-/// with no model context seeds at this floor; the shell floors its width-derived capacity
-/// against it.
-pub(crate) const RING_CAPACITY_FLOOR: usize = 256;
 
 /// A service's current lifecycle state badge.
 ///
@@ -121,11 +111,10 @@ impl Badge {
         matches!(self, Badge::Idle)
     }
 
-    /// Whether the service is **alive** for the sparkline baseline gate (ADR-0036): the
-    /// four live/transitional states (`Starting`/`Idle`/`Busy`/`Stopping`) render a
-    /// baseline low line under the Activity column, while the terminal / not-running
-    /// states (`Stopped`/`Crashed`) may render blank. The single source of the
-    /// alive ⟹ baseline gate `layout.rs` feeds to [`sparkline`](crate::sparkline::sparkline).
+    /// Whether the service is **alive**: the four live/transitional states
+    /// (`Starting`/`Idle`/`Busy`/`Stopping`) count toward the header's `up N/total`
+    /// tally, while the terminal / not-running states (`Stopped`/`Crashed`) do not. The
+    /// single source of the alive ⟹ up split `layout.rs` reads.
     pub fn is_alive(self) -> bool {
         matches!(
             self,
@@ -272,38 +261,6 @@ pub struct CardModel {
     /// remainder (`now - in_flight_since`) at render time so its "total run time" line is
     /// honest for a busy service (see [`crate::infoview::info_view`]).
     pub busy_total: Duration,
-    /// Cumulative wall time of **non-fire service-thread work** this session — trigger
-    /// polls, `init`/`cleanup` bodies, and terminal lifecycle actions
-    /// ([`ServiceEvent::Busy`]) — kept **separate** from `busy_total` so it feeds the
-    /// activity sparkline without touching the info view's fire-only "total run time" row
-    /// (ADR-0030). Disjoint in time from the fire (the trigger loop is serial), so summing
-    /// it into the sparkline's `busy_elapsed` never double-counts. Seeded `ZERO`.
-    pub activity_total: Duration,
-    /// When an in-flight unit of **non-fire service-thread work** started — the
-    /// non-fire twin of [`in_flight_since`](Self::in_flight_since). Set on
-    /// [`ServiceEvent::BusyStarted`], cleared when the balancing
-    /// [`ServiceEvent::Busy`] folds the span into `activity_total`. Its purpose is the
-    /// sparkline only (never the badge): a long poll — a trello claim sits ~10s inside
-    /// one poll span — would otherwise read flat until completion, when it lands as one
-    /// saturated bar. While set, `busy_elapsed` adds the live remainder (`now − s`) so
-    /// each sample tick animates the running span, exactly like the fire's
-    /// `in_flight_since` term. `None` on a fresh card and whenever no non-fire work is
-    /// in flight.
-    pub busy_since: Option<Instant>,
-    /// The monotonic `busy_elapsed` value captured at the last
-    /// [`sample_activity`](DashboardModel::sample_activity) call — the per-card baseline
-    /// the next tick's delta subtracts (ADR-0036). `busy_elapsed(now) = busy_total +
-    /// activity_total + in_flight_since.map(|s| now − s) + busy_since.map(|s| now − s)`;
-    /// because `complete_fire` folds a
-    /// finished fire's
-    /// full duration into `busy_total`, a fire that starts and finishes between two
-    /// samples is still captured here at the next sample — no dropped sub-tick fire, no
-    /// double-count across the in-flight boundary. Seeded `ZERO` (a fresh card has
-    /// `busy_total == 0` and no in-flight fire, so `busy_elapsed == 0`); reads `busy_total`
-    /// only, leaving its ADR-0030 info-view meaning untouched.
-    pub busy_sampled: Duration,
-    /// Recent per-interval busy samples (ms) for the card's sparkline.
-    pub ring: FireRing,
     /// The service's bounded scrollback of recent log lines (ADR-0027): the `o` log
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
@@ -383,10 +340,6 @@ impl CardModel {
             in_flight_since: None,
             last_error: None,
             busy_total: Duration::ZERO,
-            activity_total: Duration::ZERO,
-            busy_since: None,
-            busy_sampled: Duration::ZERO,
-            ring: FireRing::new(RING_CAPACITY_FLOOR),
             log: LogRing::default(),
             trace: TraceTree::default(),
             orphan: false,
@@ -1223,11 +1176,6 @@ pub struct DashboardModel {
     /// The pure local UI state (selection + filter). Survives event folds; the shell
     /// drives it via [`apply_intent`](DashboardModel::apply_intent).
     pub ui: UiState,
-    /// The session high-water sparkline-ring capacity: the deepest Activity window seen
-    /// this run. Initialised to [`RING_CAPACITY_FLOOR`], ratcheted up (never down) by
-    /// [`set_ring_capacity`](Self::set_ring_capacity) as the terminal widens, and the depth
-    /// a newly-`Added` card adopts so every card's ring stays a comparable time series.
-    pub ring_capacity: usize,
 }
 
 impl DashboardModel {
@@ -1256,7 +1204,6 @@ impl DashboardModel {
             run_state: RunState::Running,
             flash: None,
             ui: UiState::default(),
-            ring_capacity: RING_CAPACITY_FLOOR,
         };
         model.select_initial();
         model
@@ -1448,22 +1395,9 @@ impl DashboardModel {
         self.build_rows(self.visible_cards(), filtering)
     }
 
-    /// The width-measurement basis for the `Service` column: the tree as if **every group
-    /// were expanded and no filter were set**. A pure function of the config — every card
-    /// and every group header, in config order, none dropped by a collapse or filter — so
-    /// column geometry (and the sparkline ring it sizes) moves only on a reload or a
-    /// terminal resize, never on a per-session view preference (collapse/filter). This is
-    /// what `service_col_width` measures; contrast [`visible_rows`](Self::visible_rows),
-    /// which is the *view* (collapsed and filtered). Both share [`build_rows`](Self::build_rows)
-    /// so the two can never drift on how a card buckets into a group or top-level row.
-    /// Recomputed per call, matching [`visible_rows`]'s recompute posture (N is small).
-    pub fn measure_rows(&self) -> Vec<VisibleRow<'_>> {
-        self.build_rows(self.cards.iter(), true)
-    }
-
     /// Bucket `cards` (config order) into the interleaved group/top-level row sequence
-    /// shared by [`visible_rows`](Self::visible_rows) (the view) and
-    /// [`measure_rows`](Self::measure_rows) (the width basis). A top-level (`group none`)
+    /// shared by [`visible_rows`](Self::visible_rows) (the view) and a filtered view's
+    /// force-expand. A top-level (`group none`)
     /// service takes its own first-appearance slot among the group headers; a named group is
     /// find-or-created (skipping `Top` entries); an empty-group card pushes its own `Top`
     /// entry. When `all_expanded` is set (measurement, or a filtered view force-expanding
@@ -1638,24 +1572,6 @@ impl DashboardModel {
     /// The wrap/eviction math reads this; exposed for the shell's frame geometry tests.
     pub fn log_content_width(&self) -> usize {
         self.ui.log_content_width
-    }
-
-    /// Stamp the wanted sparkline-ring capacity, derived shell-side from the Activity
-    /// column width and handed in as a plain `usize` each frame (ADR-0036) — the data
-    /// hand-off, exactly like [`set_log_viewport`]; the model holds no terminal. It is a
-    /// **resize-wider grow**: a `capacity` no larger than the current high-water is ignored
-    /// (the ring never shrinks, so a narrower terminal keeps the deeper history), otherwise
-    /// the high-water ratchets up and **every** card's ring grows to it — uniformly, so all
-    /// rings stay a comparable time series. Growing preserves every retained sample (see
-    /// [`FireRing::grow_to`](crate::history::FireRing::grow_to)).
-    pub fn set_ring_capacity(&mut self, capacity: usize) {
-        if capacity <= self.ring_capacity {
-            return;
-        }
-        self.ring_capacity = capacity;
-        for card in &mut self.cards {
-            card.ring.grow_to(capacity);
-        }
     }
 
     /// Whether the dashboard is currently showing a service's log view (ADR-0027). The
@@ -2549,29 +2465,6 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
-            ServiceEvent::BusyStarted { service } => {
-                if let Some(card) = self.card_mut(&service) {
-                    // A unit of non-fire service-thread work (a long poll) began: mark it
-                    // in flight so each `sample_activity` tick animates its remainder,
-                    // instead of the span landing as one saturated bar at completion. The
-                    // non-fire twin of `FireStarted`'s `in_flight_since` — but sparkline
-                    // only, so the badge is untouched (a claim in flight still reads Idle).
-                    card.busy_since = Some(at);
-                }
-            }
-            ServiceEvent::Busy { service, elapsed } => {
-                if let Some(card) = self.card_mut(&service) {
-                    // A unit of non-fire service-thread work (poll / init·cleanup /
-                    // terminal lifecycle) finished: fold its engine-measured span into the
-                    // sparkline-only accumulator, disjoint from the fire's `busy_total`,
-                    // and clear the in-flight marker its `BusyStarted` set (a no-op when
-                    // the span had none — the unpaired lifecycle-body path). A pure fold —
-                    // the arrival `at` is ignored, exactly like the fire's duration lands
-                    // via `complete_fire`.
-                    card.activity_total += elapsed;
-                    card.busy_since = None;
-                }
-            }
             ServiceEvent::Crashed { service, reason } => {
                 if let Some(card) = self.card_mut(&service) {
                     // An **involuntary** exit (an `init` fault): the service is no longer
@@ -2640,10 +2533,6 @@ impl DashboardModel {
                 // group without a client restart — parity with the `Changed` path.
                 card.group = group;
                 card.icon = icon;
-                // A bare seed starts at the floor; a card added after a resize adopts the
-                // current high-water depth so it stays a comparable time series with its
-                // peers (ADR-0036), not a stale 256.
-                card.ring.grow_to(self.ring_capacity);
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
                 card.started_at = Some(at);
@@ -2705,10 +2594,7 @@ impl DashboardModel {
     /// so a fire that starts and finishes inside one drain window (its arrival gap ≈ 0)
     /// still contributes its real ms. The `in_flight_since.is_some()` guard keeps a stray
     /// completion with no in-flight fire folding nothing. The exact fire count still
-    /// advances via those arms (the `Runs` cell); the per-fire *duration* is no longer
-    /// stored on the ring — the sparkline now samples per-interval busy activity on a
-    /// steady cadence (see [`sample_activity`](Self::sample_activity)), so the ring is fed
-    /// uniformly across all services rather than only when one fires.
+    /// advances via those arms (the `Runs` cell).
     fn complete_fire(card: &mut CardModel, at: Instant, outcome: FireOutcome, duration: Duration) {
         if card.in_flight_since.is_some() {
             card.busy_total += duration;
@@ -2721,60 +2607,9 @@ impl DashboardModel {
         card.in_flight_since = None;
     }
 
-    /// Sample every card's current activity onto its ring, one magnitude per call —
-    /// the **steady-cadence** sparkline driver (the shell calls this on a fixed
-    /// interval, passing `now` as data so the core stays clock-free). For each card the
-    /// magnitude is the **per-interval busy delta** measured by a monotonic accumulator:
-    /// `busy_elapsed(now) = busy_total + activity_total +
-    /// in_flight_since.map(|s| now − s) + busy_since.map(|s| now − s)` is the total busy
-    /// time accrued by `now` — completed fires, completed non-fire
-    /// service-thread work (poll / init·cleanup / lifecycle, via `activity_total`), the
-    /// still-in-flight fire remainder, and the still-in-flight non-fire remainder (a long
-    /// poll, via `busy_since`) — and the pushed delta is `busy_elapsed(now) −
-    /// busy_sampled` (the value captured at the previous sample), in ms. The new baseline
-    /// is then `busy_elapsed(now)`. While a fire runs uninterrupted the delta is ≈ one
-    /// cadence; while idle it is `0`, so a window spanning a busy↔idle transition holds
-    /// both and the chart moves. Because **every** ring advances by exactly one per call, a
-    /// column of sparklines is a comparable time series across services under one cadence.
-    ///
-    /// Unlike the old `max(in_flight_since, last_sample)` clamp, a fire shorter than one
-    /// cadence is **not dropped**: [`complete_fire`](Self::complete_fire) folds its full
-    /// duration into `busy_total`, so a fire that starts and finishes between two samples
-    /// still lands its ms in the next sample's delta via the `busy_total` term — and a fire
-    /// spanning the in-flight boundary is split across samples with no loss and no
-    /// double-count. The column is still an at-a-glance activity *trend*; `Runs` remains
-    /// the exact count.
-    pub fn sample_activity(&mut self, now: Instant) {
-        for card in &mut self.cards {
-            // The total busy time accrued by `now`: the cumulative completed-fire runtime,
-            // the cumulative completed non-fire service-thread work (poll / init·cleanup /
-            // lifecycle), the still-in-flight fire remainder, and the still-in-flight
-            // non-fire remainder (a long poll animating as it runs). Monotonically
-            // non-decreasing per card — the balancing `Busy` folds the authoritative span
-            // and clears `busy_since`, so no in-flight sample can exceed the final fold.
-            let now_elapsed = card.busy_total
-                + card.activity_total
-                + card
-                    .in_flight_since
-                    .map_or(Duration::ZERO, |s| now.saturating_duration_since(s))
-                + card
-                    .busy_since
-                    .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
-            // The per-interval delta is the rise since the last sample; advance the baseline.
-            // The ring holds per-interval busy time in ms with a 1 ms floor on any non-zero
-            // delta: a real-but-sub-ms interval (an instant `run`, a native `is_file` guard)
-            // pushes `1` rather than truncating to `0` and vanishing before the renderer's own
-            // magnitude floor sees it — a genuinely idle interval (zero delta) still pushes `0`.
-            let delta = now_elapsed.saturating_sub(card.busy_sampled);
-            let ms = delta.as_millis() as u32;
-            card.ring.push(if delta.is_zero() { 0 } else { ms.max(1) });
-            card.busy_sampled = now_elapsed;
-        }
-    }
-
     /// Post a **timed** transient flash, stamped at `now`. Posting always overwrites, so a
     /// new message replaces the old one and resets its expiry window (A5). Clock-free: the
-    /// instant arrives as data, exactly like [`sample_activity`](Self::sample_activity).
+    /// instant arrives as data.
     pub fn flash(&mut self, message: impl Into<String>, now: Instant) {
         self.flash = Some(Flash {
             message: message.into(),
@@ -3905,11 +3740,8 @@ mod tests {
         let c = card(&m, "svc");
         assert_eq!(c.badge, Badge::Idle);
         assert_eq!((c.fires, c.fail), (1, 0));
-        // Completing a fire clears the in-flight marker but no longer pushes a per-fire
-        // duration: the sparkline is now fed by `sample_activity` on a steady cadence,
-        // so the ring stays empty until a sample is taken.
+        // Completing a fire clears the in-flight marker.
         assert_eq!(c.in_flight_since, None);
-        assert_eq!(c.ring.len(), 0);
     }
 
     #[test]
@@ -4117,138 +3949,10 @@ mod tests {
     }
 
     #[test]
-    fn sample_activity_advances_every_ring_uniformly() {
-        // Two cards: one busy (a fire in flight), one idle. Each `sample_activity` call
-        // pushes exactly one magnitude onto EVERY ring (uniform cadence), so the rings
-        // grow together; the busy ring's samples rise (> 0) while the idle ring's are all
-        // 0 (flat baseline).
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("busy_svc", "manual", false),
-                CardModel::seed("idle_svc", "manual", false),
-            ],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "busy_svc".into(),
-            },
-            start,
-        );
-        // Sample N times at increasing instants.
-        let n = 5;
-        for i in 1..=n {
-            m.sample_activity(start + Duration::from_secs(i));
-        }
-        let busy = card(&m, "busy_svc");
-        let idle = card(&m, "idle_svc");
-        // Both rings advanced by N (uniform cadence).
-        assert_eq!(busy.ring.len(), n as usize);
-        assert_eq!(idle.ring.len(), n as usize);
-        // The busy ring is a FLAT PLATEAU bounded to one cadence: with 1 s spacing and a
-        // fire started at `m.started`, each per-interval delta is exactly 1000 ms — no
-        // cumulative push, so the sequence is not the old monotonically rising staircase.
-        let busy_vals: Vec<u32> = busy.ring.iter().copied().collect();
-        assert!(
-            busy_vals.iter().all(|&v| v == 1000),
-            "busy samples are a one-cadence plateau: {busy_vals:?}"
-        );
-        assert!(
-            !busy_vals.windows(2).all(|w| w[1] > w[0]),
-            "busy samples are NOT a rising staircase: {busy_vals:?}"
-        );
-        // The idle ring reads a flat 0 baseline.
-        let idle_vals: Vec<u32> = idle.ring.iter().copied().collect();
-        assert!(
-            idle_vals.iter().all(|&v| v == 0),
-            "idle samples are flat 0: {idle_vals:?}"
-        );
-    }
-
-    #[test]
-    fn seeded_card_ring_starts_at_the_floor() {
-        // A freshly seeded model's card rings start at the minimum window (the floor a
-        // narrow terminal keeps).
-        let m = model();
-        assert_eq!(card(&m, "svc").ring.capacity(), RING_CAPACITY_FLOOR);
-        assert_eq!(m.ring_capacity, RING_CAPACITY_FLOOR);
-    }
-
-    #[test]
-    fn set_ring_capacity_grows_every_card_and_preserves_samples() {
-        // A wider Activity column deepens EVERY card's ring uniformly, retaining the
-        // samples each ring already holds.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("a", "manual", false),
-                CardModel::seed("b", "manual", false),
-            ],
-        );
-        let start = m.started;
-        for i in 1..=3 {
-            m.sample_activity(start + Duration::from_secs(i));
-        }
-        let before: Vec<Vec<u32>> = m
-            .cards
-            .iter()
-            .map(|c| c.ring.iter().copied().collect())
-            .collect();
-        let bigger = RING_CAPACITY_FLOOR + 1024;
-        m.set_ring_capacity(bigger);
-        for (card, samples) in m.cards.iter().zip(&before) {
-            assert_eq!(card.ring.capacity(), bigger, "every ring grows uniformly");
-            let after: Vec<u32> = card.ring.iter().copied().collect();
-            assert_eq!(&after, samples, "retained samples are unchanged");
-        }
-    }
-
-    #[test]
-    fn set_ring_capacity_keeps_high_water_on_shrink() {
-        // The high-water never shrinks: a narrower terminal draws fewer cells from the same
-        // deeper ring, so the retained history survives.
-        let mut m = model();
-        m.set_ring_capacity(2048);
-        m.set_ring_capacity(300);
-        assert_eq!(m.ring_capacity, 2048);
-        for card in &m.cards {
-            assert_eq!(
-                card.ring.capacity(),
-                2048,
-                "the ring stays at the high-water"
-            );
-        }
-    }
-
-    #[test]
-    fn added_card_adopts_current_high_water_capacity() {
-        // A card added after a resize adopts the high-water depth, not the stale floor, so
-        // it is a comparable time series with its peers.
-        let mut m = model();
-        let high_water = RING_CAPACITY_FLOOR + 1024;
-        m.set_ring_capacity(high_water);
-        m.apply(
-            ServiceEvent::Added {
-                service: "late".into(),
-                trigger_label: "none".into(),
-                trigger_detail: "none".into(),
-                confined: false,
-                group: String::new(),
-                icon: String::new(),
-            },
-            Instant::now(),
-        );
-        assert_eq!(card(&m, "late").ring.capacity(), high_water);
-    }
-
-    #[test]
     fn changed_overwrites_metadata_in_place_and_leaves_live_state_alone() {
         // A reconcile `Changed` overwrites only the config-derived metadata (trigger
         // label/detail, sandbox flag, group) of an existing card, moving it to its new
-        // group — while its live badge, in-flight marker, and ring are untouched. This is
+        // group — while its live badge and in-flight marker are untouched. This is
         // the client half of the reload-metadata fix (the daemon half is host.rs's merge).
         let mut m = model();
         let t = m.started;
@@ -4308,467 +4012,6 @@ mod tests {
     }
 
     #[test]
-    fn busy_to_idle_transition_drops_to_zero() {
-        // A busy→idle transition must make the chart move. Under the accumulator the first
-        // post-completion sample captures the residual busy *tail* (the busy time between
-        // the previous sample and the `FireOk`, folded into `busy_total`), so it is > 0 —
-        // the old immediate-drop bug is fixed. Only a *fully idle* interval afterwards
-        // reads 0, so the window holds both the residual tail and a true 0.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start,
-        );
-        m.sample_activity(start + Duration::from_secs(1));
-        m.sample_activity(start + Duration::from_secs(2));
-        // Complete the fire mid-interval, then sample: this bin captures the residual tail
-        // (+2..+2.5 s = 500 ms) via `busy_total`, not an immediate 0. The carried
-        // `elapsed` (2500 ms) matches the observed span, so the fold is behaviour-neutral.
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(2500),
-            },
-            start + Duration::from_millis(2500),
-        );
-        m.sample_activity(start + Duration::from_secs(3));
-        // A subsequent fully-idle interval reads a true 0.
-        m.sample_activity(start + Duration::from_secs(4));
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        assert_eq!(
-            vals.last(),
-            Some(&0),
-            "the fully-idle sample reads 0: {vals:?}"
-        );
-        assert_eq!(
-            vals[vals.len() - 2],
-            500,
-            "the residual-tail bin is the in-interval busy, not an immediate 0: {vals:?}"
-        );
-        assert!(
-            vals.iter().any(|&v| v > 0) && vals.contains(&0),
-            "window holds both non-zero and 0: {vals:?}"
-        );
-    }
-
-    #[test]
-    fn idle_to_busy_transition_is_nonzero() {
-        // An idle→busy transition must make the chart move: once a fire starts, the next
-        // sample reads non-zero, so the window holds both a 0 and a non-zero.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.sample_activity(start + Duration::from_secs(1)); // idle: 0
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start + Duration::from_millis(1500),
-        );
-        m.sample_activity(start + Duration::from_secs(2)); // busy: > 0
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        assert!(
-            vals.last().is_some_and(|&v| v > 0),
-            "post-start sample is non-zero: {vals:?}"
-        );
-        assert!(
-            vals.iter().any(|&v| v > 0) && vals.contains(&0),
-            "window holds both 0 and non-zero: {vals:?}"
-        );
-    }
-
-    #[test]
-    fn a_service_busy_span_bumps_the_sparkline_like_a_fire_does() {
-        // The acceptance proof: a `Busy` span (a poll / init·cleanup / lifecycle action)
-        // lands on the ring identically to a `run{}` fire's `FireOk` of the same duration.
-        // Two sibling changes, one fed each event, sample together — the newest bins match.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("busy", "interval 30s", false),
-                CardModel::seed("fire", "interval 30s", false),
-            ],
-        );
-        let t = m.started;
-        let span = Duration::from_millis(1234);
-        // The non-fire work lands as a lump (arrival ignored), exactly like a sub-cadence
-        // fire lands via `complete_fire`. The fire spans start→ok inside one interval.
-        m.apply(
-            ServiceEvent::Busy {
-                service: "busy".into(),
-                elapsed: span,
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "fire".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "fire".into(),
-                elapsed: span,
-            },
-            t + span,
-        );
-        m.sample_activity(t + Duration::from_secs(1));
-        let busy = card(&m, "busy").ring.iter().last().copied();
-        let fire = card(&m, "fire").ring.iter().last().copied();
-        assert_eq!(busy, Some(1234), "the Busy span lands its ms on the ring");
-        assert_eq!(
-            busy, fire,
-            "a Busy span bumps the sparkline the same way a fire does"
-        );
-    }
-
-    #[test]
-    fn a_busy_started_span_feeds_the_sparkline_while_in_flight() {
-        // Each sample tick pushes the in-flight remainder, and the badge stays `Idle`
-        // throughout (this marker is orthogonal to `Badge::Busy`).
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "trello", false)],
-        );
-        let t = m.started;
-        // Arm the service so it reads `Idle`, then open a non-fire span (the claim).
-        m.apply(
-            ServiceEvent::Armed {
-                service: "svc".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::BusyStarted {
-                service: "svc".into(),
-            },
-            t,
-        );
-        // Sample across the in-flight window with NO completion — each delta ≈ one cadence.
-        m.sample_activity(t + Duration::from_secs(1));
-        m.sample_activity(t + Duration::from_secs(2));
-        m.sample_activity(t + Duration::from_secs(3));
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        let tail = &vals[vals.len() - 3..];
-        assert!(
-            tail.iter().all(|&v| v > 0),
-            "the in-flight claim animates the sparkline as it runs: {tail:?}"
-        );
-        assert_eq!(
-            card(&m, "svc").busy_since,
-            Some(t),
-            "the span stays in flight (uncompleted)"
-        );
-        assert_eq!(
-            card(&m, "svc").badge,
-            Badge::Idle,
-            "a claim in flight still reads Idle — the marker feeds only the sparkline"
-        );
-    }
-
-    #[test]
-    fn a_busy_started_then_completion_folds_without_double_count() {
-        // The in-flight animation must not double-count: after the balancing `Busy` folds
-        // the authoritative 10s span, the summed ring pushes equal exactly 10s (not the
-        // ~19s an animated-then-refolded span would give), and `busy_since` clears.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "trello", false)],
-        );
-        let t = m.started;
-        m.apply(
-            ServiceEvent::BusyStarted {
-                service: "svc".into(),
-            },
-            t,
-        );
-        // Sample through the settle window (t+1..t+9) while the span is in flight.
-        for s in 1..=9 {
-            m.sample_activity(t + Duration::from_secs(s));
-        }
-        // The poll completes carrying the engine-measured 10s span; then one more sample.
-        m.apply(
-            ServiceEvent::Busy {
-                service: "svc".into(),
-                elapsed: Duration::from_secs(10),
-            },
-            t + Duration::from_secs(10),
-        );
-        m.sample_activity(t + Duration::from_secs(10));
-        assert_eq!(
-            card(&m, "svc").activity_total,
-            Duration::from_secs(10),
-            "the completion folds the authoritative span exactly once"
-        );
-        assert_eq!(
-            card(&m, "svc").busy_since,
-            None,
-            "the completion clears the in-flight marker"
-        );
-        let sum: u64 = card(&m, "svc").ring.iter().map(|&v| u64::from(v)).sum();
-        assert_eq!(
-            sum, 10_000,
-            "the summed ring pushes equal the 10s span — animated, but no double-count"
-        );
-    }
-
-    #[test]
-    fn service_busy_folds_additively_and_leaves_busy_total_untouched() {
-        // Two `Busy` spans before one sample fold additively onto the ring; and a `Busy`
-        // interleaved around a fire never disturbs `busy_total` (the info-view total run
-        // time is fire-only), so there is no double-count.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "interval 30s", false)],
-        );
-        let t = m.started;
-        // A poll span, then a fire, then a terminal-lifecycle span — the serial trigger
-        // loop's real order. The fire's 500 ms is the ONLY thing that reaches `busy_total`.
-        m.apply(
-            ServiceEvent::Busy {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(200),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(500),
-            },
-            t + Duration::from_millis(500),
-        );
-        m.apply(
-            ServiceEvent::Busy {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(300),
-            },
-            t,
-        );
-        m.sample_activity(t + Duration::from_secs(1));
-        // The ring's bin sums all three disjoint spans: 200 + 500 + 300 = 1000 ms.
-        assert_eq!(
-            card(&m, "svc").ring.iter().last().copied(),
-            Some(1000),
-            "the two Busy spans and the fire fold additively onto the sparkline",
-        );
-        // But `busy_total` (the fire-only info-view number) carries the fire's 500 ms only.
-        assert_eq!(
-            card(&m, "svc").busy_total,
-            Duration::from_millis(500),
-            "non-fire Busy work never inflates the fire-only total run time",
-        );
-        assert_eq!(
-            card(&m, "svc").activity_total,
-            Duration::from_millis(500),
-            "the two non-fire spans accumulate in the separate activity_total",
-        );
-    }
-
-    #[test]
-    fn first_busy_sample_is_bounded_to_one_interval() {
-        // The opening delta is bounded to ≈ one interval: `busy_sampled` starts at `ZERO`
-        // and the first `busy_elapsed` only counts from `in_flight_since`, so the delta is
-        // the in-interval busy portion — never the whole elapsed-since-start.
-        // (a) Session opening: a fire in flight since attach, first sample at +1 s ⇒ 1000,
-        // one interval, not a multiple of uptime.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start,
-        );
-        m.sample_activity(start + Duration::from_secs(1));
-        assert_eq!(
-            card(&m, "svc").ring.iter().last().copied(),
-            Some(1000),
-            "opening sample is bounded to one interval"
-        );
-
-        // (b) Mid-interval fire start: advance `busy_sampled` (it stays at `ZERO` across
-        // five idle samples), start a fire at +5.5 s, sample at +6 s ⇒ 500 — only the
-        // in-interval busy portion.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        for i in 1..=5 {
-            m.sample_activity(start + Duration::from_secs(i));
-        }
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start + Duration::from_millis(5500),
-        );
-        m.sample_activity(start + Duration::from_secs(6));
-        assert_eq!(
-            card(&m, "svc").ring.iter().last().copied(),
-            Some(500),
-            "mid-interval start contributes only its in-interval portion"
-        );
-    }
-
-    #[test]
-    fn sub_tick_fire_is_not_dropped() {
-        // A fire that both starts and finishes strictly between two samples must not
-        // vanish. The old `max(in_flight_since, last_sample)` clamp pushed 0 (the fire was
-        // already over by the next sample); the accumulator captures its full duration via
-        // `busy_total` at the next sample.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        // Establish a baseline at +1 s (idle ⇒ 0).
-        m.sample_activity(start + Duration::from_secs(1));
-        // A 400 ms fire entirely inside the +1..+2 interval.
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start + Duration::from_millis(1200),
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(400),
-            },
-            start + Duration::from_millis(1600),
-        );
-        m.sample_activity(start + Duration::from_secs(2));
-        assert_eq!(
-            card(&m, "svc").ring.iter().last().copied(),
-            Some(400),
-            "the sub-tick fire's 400 ms lands in exactly one bin, not 0"
-        );
-    }
-
-    #[test]
-    fn busy_spanning_a_boundary_splits_without_loss() {
-        // A fire spanning several sample boundaries is split across bins with no loss
-        // and no double-count. A 2000 ms fire (+0.5..+2.5 s) sampled at +1, +2, +3 yields
-        // deltas 500, 1000, 500 — the last bin is the residual tail captured via
-        // `busy_total` after `FireOk` clears `in_flight_since`.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let start = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            start + Duration::from_millis(500),
-        );
-        m.sample_activity(start + Duration::from_secs(1));
-        m.sample_activity(start + Duration::from_secs(2));
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(2000),
-            },
-            start + Duration::from_millis(2500),
-        );
-        m.sample_activity(start + Duration::from_secs(3));
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        assert_eq!(
-            vals,
-            vec![500, 1000, 500],
-            "split into three bins: {vals:?}"
-        );
-        assert_eq!(
-            vals.iter().sum::<u32>(),
-            2000,
-            "the deltas sum to the true busy with no loss or double-count: {vals:?}"
-        );
-        // No bin exceeds the true busy accrued in its interval ([0.5,1]=500, [1,2]=1000,
-        // [2,3]=500, the fire ending at +2.5).
-        assert!(
-            vals[0] <= 500 && vals[1] <= 1000 && vals[2] <= 500,
-            "{vals:?}"
-        );
-    }
-
-    /// A single-card model for the carried-duration sparkline tests.
-    fn one(name: &str) -> DashboardModel {
-        DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed(name, "manual", false)],
-        )
-    }
-
-    #[test]
-    fn short_fire_same_drain_window_is_visible() {
-        // A 29 ms fire whose `FireStarted` and `FireOk` land in
-        // the SAME drain window (no sample between, arrival gap ≈ 0) must still be visible.
-        // Today's `at - in_flight_since` fold would yield 0 here (the bug); folding the
-        // engine-measured `elapsed` lands the real 29 ms in the next sample's bin.
-        let mut m = one("svc");
-        let t = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(29),
-            },
-            t, // same instant: the arrival gap carries nothing — only `elapsed` does
-        );
-        m.sample_activity(t + Duration::from_secs(1));
-        assert_eq!(
-            card(&m, "svc").ring.iter().last().copied(),
-            Some(29),
-            "the same-window fire's 29 ms lands in the bin, not 0"
-        );
-        // And it renders above the alive baseline (a flat-idle bin renders the floor only).
-        let busy =
-            crate::sparkline::sparkline(&[29], crate::sparkline::SparkStyle::Braille, 1, true);
-        let baseline =
-            crate::sparkline::sparkline(&[0], crate::sparkline::SparkStyle::Braille, 1, true);
-        assert_ne!(
-            busy, baseline,
-            "the 29 ms bin renders above the alive baseline"
-        );
-    }
-
-    #[test]
     fn same_carried_duration_yields_same_busy_total_regardless_of_arrival_gap() {
         // The fold is over the carried duration, not a subtraction of arrival instants.
         let mut m = DashboardModel::seed(
@@ -4815,213 +4058,9 @@ mod tests {
     }
 
     #[test]
-    fn single_short_fire_renders_above_baseline() {
-        // An idle baseline, then a 29 ms fire fully
-        // inside one interval, sampled at the interval's end. The bin reads 29 and its alive
-        // Braille render sits above the baseline the idle bins render.
-        let mut m = one("svc");
-        let t = m.started;
-        m.sample_activity(t + Duration::from_secs(1)); // idle baseline ⇒ 0
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            t + Duration::from_millis(1200),
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(29),
-            },
-            t + Duration::from_millis(1300),
-        );
-        m.sample_activity(t + Duration::from_secs(2));
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        assert_eq!(
-            vals,
-            vec![0, 29],
-            "an idle bin then the 29 ms fire bin: {vals:?}"
-        );
-        // The alive render of the real ring differs from a flat-idle ring of the same length:
-        // the busy bin is ≥ 1 notch above the continuous baseline floor.
-        let rendered =
-            crate::sparkline::sparkline(&vals, crate::sparkline::SparkStyle::Braille, 8, true);
-        let flat =
-            crate::sparkline::sparkline(&[0, 0], crate::sparkline::SparkStyle::Braille, 8, true);
-        assert_ne!(
-            rendered, flat,
-            "the short fire lifts the chart above baseline"
-        );
-    }
-
-    #[test]
-    fn printouts_short_fire_lights_the_block_cell() {
-        // The engine-measured 8 ms lands in the ring, and the Block render sits above the
-        // idle glyph `▁` (before the ramp floor it read the same glyph as idle — the bug).
-        let mut m = one("printouts");
-        let t = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "printouts".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "printouts".into(),
-                elapsed: Duration::from_millis(8),
-            },
-            t, // start + complete in one window, as `[t]` force-fires a pgrep
-        );
-        m.sample_activity(t + Duration::from_secs(1));
-        assert_eq!(
-            card(&m, "printouts").ring.iter().last().copied(),
-            Some(8),
-            "the 8 ms fire lands in the bin"
-        );
-        assert_ne!(
-            crate::sparkline::sparkline(&[8], crate::sparkline::SparkStyle::Block, 1, false),
-            "▁",
-            "the 8 ms fire renders above the idle Block glyph"
-        );
-    }
-
-    #[test]
-    fn sub_millisecond_fire_still_registers() {
-        // A genuinely instant fire (500 µs, under the ring's 1 ms resolution) still
-        // registers — `sample_activity` floors a non-zero delta to 1 ms rather than truncating
-        // it to 0, and the Block render then floors that 1 above idle.
-        let mut m = one("instant");
-        let t = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "instant".into(),
-            },
-            t,
-        );
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "instant".into(),
-                elapsed: Duration::from_micros(500),
-            },
-            t,
-        );
-        m.sample_activity(t + Duration::from_secs(1));
-        let last = card(&m, "instant").ring.iter().last().copied();
-        assert_eq!(
-            last,
-            Some(1),
-            "a sub-ms fire floors to 1 on the ring, not 0"
-        );
-        assert_ne!(
-            crate::sparkline::sparkline(
-                &[last.unwrap()],
-                crate::sparkline::SparkStyle::Block,
-                1,
-                false
-            ),
-            "▁",
-            "the sub-ms fire renders above the idle Block glyph"
-        );
-    }
-
-    #[test]
-    fn spanning_fire_folds_exactly_the_carried_duration() {
-        // A fire spanning two sample boundaries whose carried `elapsed` (2100 ms) is the
-        // authoritative total — deliberately a touch longer than the naive `at - since`
-        // (2000 ms wall span). The provisional in-flight bins plus the residual-tail bin sum
-        // to exactly the carried duration, with no negative or dropped delta.
-        let mut m = one("svc");
-        let t = m.started;
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "svc".into(),
-            },
-            t + Duration::from_millis(500),
-        );
-        m.sample_activity(t + Duration::from_secs(1)); // provisional: 500
-        m.sample_activity(t + Duration::from_secs(2)); // provisional: 1000
-        m.apply(
-            ServiceEvent::FireOk {
-                service: "svc".into(),
-                elapsed: Duration::from_millis(2100), // authoritative, ≠ the 2000 ms span
-            },
-            t + Duration::from_millis(2500),
-        );
-        m.sample_activity(t + Duration::from_secs(3)); // residual tail: 2100 - 1500 = 600
-        let vals: Vec<u32> = card(&m, "svc").ring.iter().copied().collect();
-        assert_eq!(
-            vals,
-            vec![500, 1000, 600],
-            "split into three bins: {vals:?}"
-        );
-        assert_eq!(
-            vals.iter().sum::<u32>(),
-            2100,
-            "the bins sum to exactly the carried duration, not the wall span: {vals:?}"
-        );
-        assert!(
-            vals.iter().all(|&v| v <= 2100),
-            "no bin and no delta is negative or over-large: {vals:?}"
-        );
-    }
-
-    #[test]
-    fn repeated_short_fires_show_periodic_bumps() {
-        // A card firing a short 29 ms fire each cycle, with
-        // a busy sample then an idle sample per cycle, draws periodic bumps — alternating
-        // non-zero and zero bins — while an idle card stays flat 0.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("tick", "manual", false),
-                CardModel::seed("idle", "manual", false),
-            ],
-        );
-        let start = m.started;
-        for i in 0..3 {
-            let base = start + Duration::from_secs(2 * i);
-            m.apply(
-                ServiceEvent::FireStarted {
-                    service: "tick".into(),
-                },
-                base,
-            );
-            m.apply(
-                ServiceEvent::FireOk {
-                    service: "tick".into(),
-                    elapsed: Duration::from_millis(29),
-                },
-                base, // start + complete in one window
-            );
-            m.sample_activity(base + Duration::from_secs(1)); // captures the 29 ms fire
-            m.sample_activity(base + Duration::from_secs(2)); // an idle window ⇒ 0
-        }
-        let tick: Vec<u32> = card(&m, "tick").ring.iter().copied().collect();
-        assert_eq!(
-            tick,
-            vec![29, 0, 29, 0, 29, 0],
-            "each fired interval bumps the chart, idle intervals drop to 0: {tick:?}"
-        );
-        let distinct: std::collections::HashSet<u32> = tick.iter().copied().collect();
-        assert!(
-            distinct.len() >= 2 && tick.iter().any(|&v| v > 0),
-            "the ring is not flat — it has a bump per fired interval: {tick:?}"
-        );
-        // The contrast: a never-fired card's ring is a flat 0 baseline.
-        let idle: Vec<u32> = card(&m, "idle").ring.iter().copied().collect();
-        assert!(
-            idle.iter().all(|&v| v == 0),
-            "the idle card stays flat 0: {idle:?}"
-        );
-    }
-
-    #[test]
-    fn badge_is_alive_gates_the_baseline() {
-        // The single predicate `layout.rs` feeds to `sparkline`. The four
-        // live/transitional states render a baseline; the terminal / not-running states
-        // may render blank.
+    fn badge_is_alive_gates_the_up_count() {
+        // The single predicate `layout.rs` feeds to the header `up N/total` tally. The four
+        // live/transitional states count as up; the terminal / not-running states do not.
         for badge in [Badge::Starting, Badge::Idle, Badge::Busy, Badge::Stopping] {
             assert!(badge.is_alive(), "{badge:?} is alive");
         }
