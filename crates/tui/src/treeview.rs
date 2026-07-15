@@ -462,6 +462,23 @@ pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize)
     top.min(total.saturating_sub(viewport))
 }
 
+/// The expand-reveal viewport anchor (ADR-0068): the new `top` that pulls a just-expanded
+/// `node_row` to the top of the viewport so the subtree it revealed shows below it, clamped
+/// to `[0, total - viewport]`. **Pure**, and reads the same `total` (the full nodes+bodies
+/// walk length) [`window`] and the renderer read, so the clamp==render invariant holds
+/// exactly. Because the toggled node was on screen before the toggle, `node_row >= prev_top`,
+/// so this only ever scrolls *down* — never up — to bring children into view; it therefore
+/// needs no `prev_top`.
+///
+/// Follow mode (run-tree, not yet landed) composes with this by routing its frontier anchor
+/// through the *same* helper: when following, it passes the frontier row as `node_row`; a
+/// toggle-while-following just re-anchors on the toggled node via this one rule, so the two
+/// never fight — one scroll-anchor rule, not two.
+pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
+    let viewport = viewport.max(1);
+    node_row.min(total.saturating_sub(viewport))
+}
+
 /// Lay the run-tree view out into a neutral [`TreeView`] (ADR-0068). `viewport` is the
 /// visible body height (rows) the window is sliced to; `now` is the client's civil clock
 /// (threaded as data, so the core stays a deterministic fold) a running node's *ticking*
@@ -1051,6 +1068,22 @@ mod tests {
             0,
             "growth below the cursor is invisible"
         );
+    }
+
+    #[test]
+    fn reveal_anchors_the_node_toward_the_top() {
+        // The expanded node is pulled to the top of the viewport so its revealed subtree
+        // shows below it; near the end it clamps to the last page, node still visible
+        //; a tree shorter than the viewport pins to the top.
+        assert_eq!(reveal(20, 8, 5), 8, "mid-tree: node goes to the top");
+        assert_eq!(
+            reveal(20, 18, 5),
+            15,
+            "near the end: clamped to `total - viewport`, node still on screen"
+        );
+        assert_eq!(reveal(3, 0, 5), 0, "tree shorter than the viewport");
+        // A zero viewport is treated as one row (mirrors `window`).
+        assert_eq!(reveal(20, 8, 0), 8, "zero viewport clamps to one");
     }
 
     /// The rail is right-flushed by `unicode_width`, so it lands on one column only if

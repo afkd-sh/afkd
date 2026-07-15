@@ -1941,18 +1941,29 @@ impl DashboardModel {
         }) else {
             return;
         };
-        if has_children {
+        // `reveal` iff the flip *opened* rows (so the anchor pulls the node toward the top so
+        // its new subtree shows below it); a collapse keeps the plain cursor clamp.
+        let reveal = if has_children {
             // Flip the *effective* state, so `Enter` always visually toggles — including
-            // collapsing an auto-expanded failing agent or one open by default.
+            // collapsing an auto-expanded failing agent or one open by default. The pre-flip
+            // `effective` (collapsed) means this flip expands.
             self.ui.tree_overrides.insert(id, !effective);
+            effective
         } else if is_leaf {
-            if !self.ui.tree_body_expanded.remove(&id) {
+            if self.ui.tree_body_expanded.remove(&id) {
+                false
+            } else {
                 self.ui.tree_body_expanded.insert(id);
+                true
             }
         } else {
             return;
+        };
+        if reveal {
+            self.resettle_tree_reveal();
+        } else {
+            self.resettle_tree_cursor();
         }
-        self.resettle_tree_cursor();
     }
 
     /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, hide an
@@ -2004,15 +2015,26 @@ impl DashboardModel {
         }) else {
             return;
         };
-        if is_collapsed {
+        // Expanding a collapsed parent or opening a leaf body *reveals* rows → anchor toward
+        // the top; stepping the cursor onto an already-visible child is a plain clamp.
+        let reveal = if is_collapsed {
             self.ui.tree_overrides.insert(id, false);
+            true
         } else if let Some(child) = first_child {
             self.ui.tree_cursor = Some(child);
+            false
         } else if is_leaf {
             // `l` on a childless `Cmd`/`Tool` leaf reveals its body.
             self.ui.tree_body_expanded.insert(id);
+            true
+        } else {
+            false
+        };
+        if reveal {
+            self.resettle_tree_reveal();
+        } else {
+            self.resettle_tree_cursor();
         }
-        self.resettle_tree_cursor();
     }
 
     /// Open the log view anchored at the run-tree cursor's node (`o`, ADR-0068): switch to
@@ -2074,11 +2096,28 @@ impl DashboardModel {
         parents
     }
 
-    /// Re-settle the run-tree cursor + scroll after a collapse mutation (ADR-0068): if the
-    /// cursor node is no longer visible (hidden under a newly-collapsed ancestor, or the
-    /// tree emptied) it falls back to the first visible row, and the scroll re-clamps so the
-    /// cursor stays on screen — so the cursor is never left dangling on a hidden node.
+    /// Re-settle the run-tree cursor + scroll after a mutation that hid or left rows in place
+    /// (a collapse, a cursor step): keep the cursor on screen via the clamp — no reveal. See
+    /// [`resettle_tree`](Self::resettle_tree).
     fn resettle_tree_cursor(&mut self) {
+        self.resettle_tree(false);
+    }
+
+    /// Re-settle after a mutation that **revealed** rows (expanding a parent, opening a leaf
+    /// body): like [`resettle_tree_cursor`](Self::resettle_tree_cursor), but anchors the
+    /// cursor node toward the viewport top so the subtree it just opened shows below it,
+    /// rather than leaving it bottom-flush with its children off-screen (ADR-0068).
+    fn resettle_tree_reveal(&mut self) {
+        self.resettle_tree(true);
+    }
+
+    /// Re-settle the run-tree cursor + scroll after a collapse/expand mutation (ADR-0068): if
+    /// the cursor node is no longer visible (hidden under a newly-collapsed ancestor, or the
+    /// tree emptied) it falls back to the first visible row, then the scroll re-anchors. When
+    /// `reveal`, the just-expanded node is pulled toward the top so its revealed children show
+    /// below it; otherwise the cursor is merely kept on screen (clamp) — so a collapse never
+    /// jumps and the cursor is never left dangling on a hidden node.
+    fn resettle_tree(&mut self, reveal: bool) {
         let rows = self.tree_node_rows();
         if rows.is_empty() {
             self.ui.tree_cursor = None;
@@ -2091,9 +2130,29 @@ impl DashboardModel {
             .position(|r| Some(r.id) == self.ui.tree_cursor)
             .unwrap_or(0);
         self.ui.tree_cursor = Some(rows[idx].id);
-        // Re-clamp against the full node-plus-body walk, so the cursor stays on screen even
+        // Re-anchor against the full node-plus-body walk, so the cursor stays on screen even
         // when a leaf's expanded body pushed rows below it.
-        self.reclamp_tree_to_cursor();
+        if reveal {
+            self.reveal_tree_to_cursor();
+        } else {
+            self.reclamp_tree_to_cursor();
+        }
+    }
+
+    /// Anchor the run-tree scroll so the cursor node's row — located in the **full** visible
+    /// walk (nodes + body rows) — is pulled toward the viewport top, revealing the subtree it
+    /// just expanded (ADR-0068), via the pure [`reveal`](crate::treeview::reveal). The reveal
+    /// twin of [`reclamp_tree_to_cursor`](Self::reclamp_tree_to_cursor).
+    fn reveal_tree_to_cursor(&mut self) {
+        let full = self.tree_rows();
+        let cursor_row = full
+            .iter()
+            .position(|r| {
+                matches!(r, treeview::TreeVisibleRow::Node(n) if Some(n.id) == self.ui.tree_cursor)
+            })
+            .unwrap_or(0);
+        self.ui.tree_scroll_top =
+            treeview::reveal(full.len(), cursor_row, self.ui.tree_viewport.max(1));
     }
 
     /// Re-clamp the run-tree scroll top so `cursor_row` stays inside the viewport
@@ -2910,6 +2969,130 @@ mod tests {
         // Under a viewport of 10 the tree_view renders exactly the same rows.
         let view = crate::treeview::tree_view(&m, 10, tstamp(), 80).unwrap();
         assert_eq!(view.rows.len(), m.tree_rows().len());
+    }
+
+    /// The row a node id lands on in the full visible walk (nodes + interleaved bodies) — the
+    /// space the scroll `top` indexes.
+    fn node_row(m: &DashboardModel, id: u64) -> usize {
+        m.tree_rows()
+            .iter()
+            .position(|r| matches!(r, treeview::TreeVisibleRow::Node(n) if n.id == id))
+            .unwrap()
+    }
+
+    #[test]
+    fn expanding_an_overflowing_node_shows_the_node_and_first_children() {
+        // Expanding a node whose children overflow the viewport anchors the node line to
+        // the top so it + as many children as fit are visible below it.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=9 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        // Fold the root to one row, then expand it — the cursor sits on the root throughout.
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        assert_eq!(m.tree_rows().len(), 1, "collapsed to the root row");
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        assert_eq!(m.tree_rows().len(), 9, "root + eight children");
+        assert_eq!(
+            m.tree_scroll_top(),
+            node_row(&m, 1),
+            "the expanded root is anchored to the viewport top"
+        );
+        assert_eq!(
+            m.tree_scroll_top(),
+            0,
+            "and that row is the top of the tree"
+        );
+        // The window shows the root then its first children (viewport 4 → root + three).
+        let vp = 4;
+        for child in 2..=4 {
+            let r = node_row(&m, child);
+            assert!(
+                r >= m.tree_scroll_top() && r < m.tree_scroll_top() + vp,
+                "child {child} (row {r}) is within the window"
+            );
+        }
+    }
+
+    #[test]
+    fn expanding_a_node_near_the_bottom_reveals_its_children() {
+        // A collapsible node sitting at the bottom of the viewport, expanded, still
+        // reveals its children — the case the plain cursor-clamp fails today.
+        let mut m = model();
+        for leaf in 1..=3 {
+            topen(&mut m, "svc", leaf, None, &format!("leaf-{leaf}"));
+        }
+        topen(&mut m, "svc", 4, None, "parent");
+        for c in 5..=7 {
+            topen(&mut m, "svc", c, Some(4), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        // Step the cursor to the parent and collapse it, so its children are off-screen and
+        // the parent sits at the bottom row of the viewport (rows: leaf-1, leaf-2, leaf-3,
+        // parent).
+        for _ in 0..3 {
+            m.apply_intent(UiIntent::TreeCursorDown);
+        }
+        assert_eq!(m.ui.tree_cursor, Some(4), "cursor on the parent");
+        m.apply_intent(UiIntent::TreeToggleCollapse); // collapse — children hidden
+        assert_eq!(
+            m.tree_rows().len(),
+            4,
+            "three leaves + the collapsed parent"
+        );
+        let before = m.tree_scroll_top();
+        m.apply_intent(UiIntent::TreeToggleCollapse); // expand — children revealed
+        assert!(
+            m.tree_scroll_top() > before,
+            "the viewport scrolled down to reveal the children"
+        );
+        assert_eq!(
+            m.tree_scroll_top(),
+            node_row(&m, 4),
+            "the parent is anchored to the top"
+        );
+        let vp = 4;
+        assert!(
+            (5..=7).any(|c| {
+                let r = node_row(&m, c);
+                r >= m.tree_scroll_top() && r < m.tree_scroll_top() + vp
+            }),
+            "at least one child is now within the window"
+        );
+    }
+
+    #[test]
+    fn collapsing_keeps_the_node_visible_with_the_cursor_on_it() {
+        // Collapsing a node keeps it on screen with the cursor on it — no jump.
+        let mut m = model();
+        for leaf in 1..=5 {
+            topen(&mut m, "svc", leaf, None, &format!("leaf-{leaf}"));
+        }
+        topen(&mut m, "svc", 6, None, "parent");
+        for c in 7..=9 {
+            topen(&mut m, "svc", c, Some(6), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        // Scroll the parent down into a low viewport row (five leaves above it).
+        for _ in 0..5 {
+            m.apply_intent(UiIntent::TreeCursorDown);
+        }
+        assert_eq!(m.ui.tree_cursor, Some(6), "cursor on the parent");
+        m.apply_intent(UiIntent::TreeToggleCollapse); // collapse it
+        assert_eq!(m.ui.tree_cursor, Some(6), "the cursor stays on the node");
+        let vp = 4;
+        let r = node_row(&m, 6);
+        assert!(
+            r >= m.tree_scroll_top() && r < m.tree_scroll_top() + vp,
+            "the collapsed node (row {r}) stays within the window [{}, {})",
+            m.tree_scroll_top(),
+            m.tree_scroll_top() + vp,
+        );
     }
 
     #[test]
