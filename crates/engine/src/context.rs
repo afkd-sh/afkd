@@ -176,6 +176,13 @@ pub struct RunContext {
     /// id here (via [`with_node`](Self::with_node)) before running the step's body, so a
     /// nested step reads it as its parent.
     pub trace_node: Option<u64>,
+    /// The **stable claimed-unit thread id** (ADR-0067), readable *before* the run: the
+    /// human-legible handle of the card/issue/PR/MR this fire claimed — stable across
+    /// every fire of the same unit, distinct across units, and deliberately **not** the
+    /// run token (which carries the timestamp and attempt). Stamped by the seven
+    /// claim-bearing triggers at their per-fire context build; `None` wherever no unit is
+    /// claimed (keyless triggers, by construction) — never invented, never empty-stringed.
+    pub thread: Option<String>,
 }
 
 impl std::fmt::Debug for RunContext {
@@ -198,6 +205,7 @@ impl std::fmt::Debug for RunContext {
             .field("narration", &"<narration>")
             .field("trace", &self.trace)
             .field("trace_node", &self.trace_node)
+            .field("thread", &self.thread)
             .finish()
     }
 }
@@ -225,6 +233,7 @@ impl RunContext {
             narration: None,
             trace: TraceHandle::noop(),
             trace_node: None,
+            thread: None,
         }
     }
 

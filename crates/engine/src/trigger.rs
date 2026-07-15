@@ -520,6 +520,33 @@ mod tests {
     }
 
     #[test]
+    fn interval_fire_carries_no_thread() {
+        // A keyless trigger claims no unit, so its fired context carries `thread: None`
+        // by construction (ADR-0067): the drive path clones the base and stamps only the
+        // stop — it never injects a thread. Belt-and-braces the "None by construction"
+        // claim the seven claim-bearing triggers are the sole writers of.
+        struct ThreadRecorder(std::sync::Mutex<Vec<Option<String>>>);
+        impl StepsRunner for ThreadRecorder {
+            fn run_once(&self, base: &RunContext) -> crate::signal::Signal {
+                self.0.lock().unwrap().push(base.thread.clone());
+                crate::signal::Signal::Proceed
+            }
+            fn run_body(
+                &self,
+                _base: &RunContext,
+                _body: &[afkd_config::Step],
+            ) -> crate::signal::Signal {
+                crate::signal::Signal::Proceed
+            }
+        }
+        let trigger = IntervalTrigger::with_default_interval(base());
+        let runner = ThreadRecorder(std::sync::Mutex::new(Vec::new()));
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        trigger.drive(&runner, &clock, &StopToken::new());
+        assert_eq!(runner.0.lock().unwrap().as_slice(), &[None]);
+    }
+
+    #[test]
     fn immediate_interrupt_runs_nothing() {
         let trigger = IntervalTrigger::with_default_interval(base());
         let runner = CountingRunner::new();

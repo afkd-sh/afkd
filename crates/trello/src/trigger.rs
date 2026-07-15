@@ -773,6 +773,12 @@ impl TrelloTrigger {
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env
             .insert(ENV_CARD_ID.to_string(), card.id.clone());
+        // Stamp the stable claimed-unit thread (ADR-0067, decision 6): the card's
+        // human-legible short link — already the id in the run name — stable across
+        // every fire of this card, distinct across cards. Deliberately **not**
+        // `card.id`, nor the ClaimJournal `card_key` (`<card_id>#<claim_comment_id>`,
+        // which changes on every claim and so is not stable across fires).
+        ctx.thread = Some(card.short_link.clone());
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         // Stamp the trigger loop's cooperative stop onto the run (ADR-0009 §8) so
@@ -3804,6 +3810,9 @@ mod tests {
             dir_name.contains("-card-sl-card1-"),
             "scratch dir {dir_name} is named from the short link"
         );
+        // The pre-run thread (ADR-0067) is the card's short link — the human-legible
+        // handle, NOT the internal card id nor the run token (which carries the attempt).
+        assert_eq!(base.thread.as_deref(), Some("sl-card1"));
         assert_eq!(
             base.extra_env.get(ENV_API_KEY).map(String::as_str),
             Some("k")
@@ -3816,6 +3825,45 @@ mod tests {
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
         assert_eq!(base.working_dir, h._tmp.path().join("work"));
+    }
+
+    #[test]
+    fn attempt_thread_is_stable_per_card_and_distinct_across_cards() {
+        // The pre-run thread (ADR-0067) keys the same conversation across every fire of a
+        // card and separates one card from another. It is NOT the run token: the two
+        // fires below draw distinct attempt slots (n=1, n=2) yet the same thread.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
+        let card = Card {
+            id: "card1".into(),
+            short_link: "sl-card1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+            labels: Vec::new(),
+        };
+        let other = Card {
+            id: "card2".into(),
+            short_link: "sl-card2".into(),
+            ..card.clone()
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 2);
+        let runner2 = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&runner2, &StopToken::new(), &other, &[], 1);
+
+        let seen = runner.seen();
+        // Stable across the two same-card fires.
+        assert_eq!(seen[0].thread.as_deref(), Some("sl-card1"));
+        assert_eq!(seen[1].thread.as_deref(), Some("sl-card1"));
+        // …even though the run tokens differ (they carry the attempt).
+        assert_ne!(seen[0].run_token, seen[1].run_token);
+        // Distinct across cards.
+        assert_eq!(runner2.seen()[0].thread.as_deref(), Some("sl-card2"));
     }
 
     #[test]

@@ -43,10 +43,12 @@ use std::sync::Arc;
 
 use afkd_config::{
     Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, Guard,
-    LoadOutcome, Sandbox, Service, SettingsSchema, Step, StripSpans, Workflow,
+    LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, Step, StripSpans,
+    Workflow,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::readiness::HostRequirement;
+use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
 use afkd_engine::supervisor::{Shutdown, SupervisedService};
 use afkd_engine::worker::Worker;
@@ -76,7 +78,7 @@ mod factories;
 // The vendor factory-wiring concern moved to the sibling `factories` module; the
 // staying callers (`build_services`, `build_service`) and `mod tests` keep naming
 // its items by bare name. Nothing here is part of the crate's public API.
-use factories::{build_worker_router, ProviderRegistry, ServiceCtx};
+use factories::{build_worker_router, BuiltTrigger, ProviderRegistry, ServiceCtx};
 
 mod confinement;
 pub use confinement::{
@@ -382,14 +384,24 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
     // one bad trigger does not mask another.
     for service in &config.services {
         match build_service_trigger(&providers, config, service, &process_groups) {
-            // Stamp each trigger warning with the root config `path` (the factory left
-            // `file` empty), exactly as the worker warnings are stamped above, so a
-            // `monthly` overshoot renders a usable `path:line` (ADR-0048).
-            Ok(trigger_warnings) => warnings.extend(
-                trigger_warnings
-                    .into_iter()
-                    .map(|w| w.with_source_file(path.to_path_buf())),
-            ),
+            Ok(built) => {
+                // Stamp each trigger warning with the root config `path` (the factory left
+                // `file` empty), exactly as the worker warnings are stamped above, so a
+                // `monthly` overshoot renders a usable `path:line` (ADR-0048).
+                warnings.extend(
+                    built
+                        .warnings
+                        .into_iter()
+                        .map(|w| w.with_source_file(path.to_path_buf())),
+                );
+                // The keyless-gate join (ADR-0067): a `@{run:thread}` in a worker setting
+                // of an agent this service can run is a hard fault when the trigger claims
+                // no unit — a keyless service has no thread. Only run it for a claim-less
+                // trigger; under a claim-bearing one the reference is legal here.
+                if !built.provides_thread {
+                    errors.extend(thread_ref_errors(config, service, &service.trigger.kind));
+                }
+            }
             Err(e) => errors.push(e),
         }
     }
@@ -408,15 +420,16 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
 /// step, factored out of [`build_service`] so `validate`'s accumulating pass and the
 /// run path cannot drift): look the kind up (an unknown one is [`ConfigError::UnknownKind`])
 /// and construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
-/// **returning the trigger's non-fatal [`ConfigWarning`]s** (today a `monthly` overshoot,
-/// ADR-0048) with an empty `file` for the caller to stamp. Hermetic — a minimal,
-/// never-emitting context.
+/// **returning the whole [`BuiltTrigger`]** — its non-fatal [`ConfigWarning`]s (today a
+/// `monthly` overshoot, ADR-0048) with an empty `file` for the caller to stamp, plus its
+/// `provides_thread` capability flag the caller's keyless-gate check reads. Hermetic — a
+/// minimal, never-emitting context.
 fn build_service_trigger(
     providers: &ProviderRegistry,
     config: &Config,
     service: &Service,
     process_groups: &Arc<ChildProcessGroups>,
-) -> Result<Vec<ConfigWarning>, ConfigError> {
+) -> Result<BuiltTrigger, ConfigError> {
     let kind = service.trigger.kind.clone();
     let factory = providers
         .trigger(&kind)
@@ -441,8 +454,68 @@ fn build_service_trigger(
         // socket (ADR-0055) — the same never-fire posture as `run_log: None`.
         webhook_bind: false,
     };
-    let built = factory(&service.trigger.settings, &ctx, process_groups)?;
-    Ok(built.warnings)
+    factory(&service.trigger.settings, &ctx, process_groups)
+}
+
+/// The keyless-gate join (ADR-0067): every `@{run:thread}` reference in a worker
+/// setting of an agent `service` can actually run, when `service`'s trigger claims no
+/// unit (`kind` is one of the seven keyless kinds). Such a reference names a claimed
+/// unit that a keyless service does not have, so it is a hard `path:line` fault — one
+/// per offending atom.
+///
+/// The reachable agents come from the same `[init, on_trigger, cleanup]` walk
+/// [`effective_def`] makes; the reference is detected beside the `@{run:…}` grammar via
+/// [`run_ref::mentions_pre_run`], never a raw string scan. The const pass leaves
+/// `@{run:…}` literal, so the reference survives verbatim into `agent.settings`.
+fn thread_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
+    let mut refs = ReachableRefs::default();
+    let mut seen_workflows: Vec<&str> = Vec::new();
+    for body in [&service.init, &service.on_trigger, &service.cleanup] {
+        collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
+    }
+    let mut errors = Vec::new();
+    for name in &refs.agents {
+        let Some(agent) = config.agents.iter().find(|a| &a.name == name) else {
+            continue;
+        };
+        collect_thread_refs(&agent.settings, agent, kind, &mut errors);
+    }
+    errors
+}
+
+/// Walk `settings` (recursing into any nested block, defensively — worker settings are
+/// flat today) for a `@{run:thread}` reference in any scalar or list atom, pushing one
+/// [`ConfigError::InvalidSetting`] per offender. `kind` is the claim-less trigger kind,
+/// folded into the message; the error's own `kind` is the **worker** kind (this is an
+/// invalid worker setting).
+fn collect_thread_refs(
+    settings: &SettingsTree,
+    agent: &Agent,
+    kind: &str,
+    errors: &mut Vec<ConfigError>,
+) {
+    for entry in settings.entries() {
+        let atoms: &[String] = match &entry.value {
+            Some(SettingsValue::Scalar(s)) => std::slice::from_ref(s),
+            Some(SettingsValue::List(items)) => items,
+            None => &[],
+        };
+        if atoms.iter().any(|a| run_ref::mentions_pre_run(a)) {
+            errors.push(ConfigError::InvalidSetting {
+                kind: agent.worker_kind.clone(),
+                key: entry.key.clone(),
+                line: entry.line,
+                problem: format!(
+                    "`@{{run:thread}}` names the claimed unit, but the `{kind}` trigger \
+                     claims none — a keyless service has no thread; use a constant key \
+                     (one conversation forever) or remove the reference"
+                ),
+            });
+        }
+        if let Some(block) = &entry.block {
+            collect_thread_refs(block, agent, kind, errors);
+        }
+    }
 }
 
 /// The shared front-half both [`validate`] and [`doctor`] drive: load the config
@@ -3163,6 +3236,100 @@ mod tests {
             |f| matches!(&f.error, ConfigError::InvalidSetting { key, .. } if key == "effort"),
         );
         assert!(flagged, "an invalid worker setting is a wiring finding");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_report_rejects_run_thread_under_a_keyless_trigger() {
+        // ADR-0067 keyless-gate: `@{run:thread}` in a worker setting of an agent a
+        // keyless service runs is a hard `path:line` fault — a claim-less trigger has no
+        // claimed unit, so there is no thread to name. The fixture is otherwise
+        // error-free so the wiring pass is reached (`validate-first-error-masks-settings`).
+        let dir = std::env::temp_dir().join(format!("afkd-validate-thread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("keyless-thread.conf");
+        std::fs::write(
+            &path,
+            r#"
+            agent bot { worker claude { model "@{run:thread}" } }
+            service s {
+              work_dir "/repo"
+              trigger interval { }
+              run { run_agent bot { prompt "x" } }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        let thread_findings: Vec<_> = report
+            .errors
+            .iter()
+            .filter(|f| match &f.error {
+                ConfigError::InvalidSetting { problem, .. } => problem.contains("@{run:thread}"),
+                _ => false,
+            })
+            .collect();
+        assert_eq!(
+            thread_findings.len(),
+            1,
+            "one thread finding: {:?}",
+            report.errors
+        );
+        let ConfigError::InvalidSetting {
+            kind, key, line, ..
+        } = &thread_findings[0].error
+        else {
+            unreachable!("filtered to InvalidSetting");
+        };
+        assert_eq!(kind, "claude", "the error names the worker kind");
+        assert_eq!(key, "model");
+        // The `path:line` points at the offending `model` line (line 2 of the source).
+        assert_eq!(*line, 2, "the finding's line is the `model` line");
+        if let ConfigError::InvalidSetting { problem, .. } = &thread_findings[0].error {
+            assert!(
+                problem.contains("interval"),
+                "names the trigger kind: {problem}"
+            );
+        }
+        assert_eq!(thread_findings[0].file, path, "stamped with the root path");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_report_allows_run_thread_under_a_claiming_trigger() {
+        // The gate is trigger-scoped, not a blanket ban: the same `@{run:thread}` under a
+        // `trello` service (which claims a unit, so `provides_thread == true`) raises NO
+        // thread finding. Dummy board/key/token so the trigger builds cleanly.
+        let dir =
+            std::env::temp_dir().join(format!("afkd-validate-thread-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("claiming-thread.conf");
+        std::fs::write(
+            &path,
+            r#"
+            agent bot { worker claude { model "@{run:thread}" } }
+            service s {
+              work_dir "/repo"
+              trigger trello {
+                board "https://trello.com/b/X/y"
+                api_key "k"
+                token "t"
+              }
+              run { run_agent bot { prompt "x" } }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        let thread_findings = report.errors.iter().any(|f| match &f.error {
+            ConfigError::InvalidSetting { problem, .. } => problem.contains("@{run:thread}"),
+            _ => false,
+        });
+        assert!(
+            !thread_findings,
+            "a claiming trigger legalizes @{{run:thread}}: {:?}",
+            report.errors
+        );
         let _ = std::fs::remove_file(&path);
     }
 

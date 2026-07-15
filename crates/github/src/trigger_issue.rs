@@ -389,6 +389,10 @@ impl GithubIssueTrigger {
             .insert(ENV_REPO.to_string(), unit.repo.full_name());
         ctx.extra_env
             .insert(ENV_ISSUE_NUMBER.to_string(), unit.number.to_string());
+        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
+        // (`<full-name>#<number>`) is stable across every fire of this issue and
+        // distinct across units.
+        ctx.thread = Some(unit_key(&unit.repo, unit.number));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -967,9 +971,34 @@ mod tests {
                 .map(String::as_str),
             Some("PAT")
         );
+        // The pre-run thread (ADR-0067) is the stable `unit_key` (`<full-name>#<number>`).
+        assert_eq!(base.thread.as_deref(), Some("acme/widgets#4"));
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
+    }
+
+    #[test]
+    fn attempt_thread_is_stable_per_unit_and_distinct_across_units() {
+        // The pre-run thread (ADR-0067) keys the same conversation across every fire of an
+        // issue and separates one issue from another. It is the stable `unit_key`, NOT the
+        // run token: two fires on the same unit (n=1, n=2) draw distinct tokens yet the
+        // same thread.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit(4), 2);
+        let other = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&other, &StopToken::new(), &unit(9), 1);
+
+        let seen = runner.seen();
+        assert_eq!(seen[0].thread.as_deref(), Some("acme/widgets#4"));
+        assert_eq!(seen[1].thread.as_deref(), Some("acme/widgets#4"));
+        assert_ne!(seen[0].run_token, seen[1].run_token);
+        assert_eq!(other.seen()[0].thread.as_deref(), Some("acme/widgets#9"));
     }
 
     #[test]

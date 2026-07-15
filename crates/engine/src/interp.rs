@@ -714,7 +714,11 @@ impl<'a> Interpreter<'a> {
                 // `with_node`, so `ctx.trace_node` IS that node — the correct parent
                 // for the agent's tool nodes. Drawing ids from this handle keeps them
                 // in the same per-service sequence the interpreter uses.
-                .with_trace(Some(ctx.trace.clone()), ctx.trace_node);
+                .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
+                // Carry the pre-run thread onto the task (ADR-0067), exactly as
+                // `with_log_capture` mirrors its context field: `None` outside a
+                // claim-bearing fire, unread by the worker until the session card.
+                .with_thread(ctx.thread.clone());
                 // The start line and the result lines share one label — `run_agent:
                 // <name>` plus the prompt token — so the reader pairs them. Emit the
                 // start before the deadline race; measure the span across it through

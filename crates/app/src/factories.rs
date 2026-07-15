@@ -92,6 +92,14 @@ pub(crate) struct BuiltTrigger {
     /// [`none_trigger_factory`] sets `true`; every scheduled/vendor trigger leaves it
     /// `false`. The claim/dedup path is untouched.
     pub(crate) manual: bool,
+    /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
+    /// per-fire context (ADR-0067): `true` for the seven claim-bearing triggers (trello +
+    /// the six forge issue/PR/MR triggers), `false` for the seven keyless ones
+    /// (interval/daily/hourly/monthly/fswatch/webhook/none). Set explicitly at each site
+    /// — semantically distinct from `prepares_scratch`, not aliased to it. Consumed by the
+    /// load-time keyless-gate check in `collect_wiring_errors`: a `@{run:thread}` in an
+    /// agent reachable from a `provides_thread == false` service is a hard config fault.
+    pub(crate) provides_thread: bool,
     /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
     /// `monthly` day-of-month overshoot, ADR-0048, or its ordinal-weekday sibling,
     /// ADR-0054), with an **empty** `file` — stamped with the root config path at the
@@ -348,6 +356,7 @@ fn interval_trigger_factory(
         trigger: Arc::new(IntervalTrigger::new(every, base)),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings: Vec::new(),
     })
 }
@@ -373,6 +382,7 @@ fn daily_trigger_factory(
         )),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings: Vec::new(),
     })
 }
@@ -401,6 +411,7 @@ fn hourly_trigger_factory(
         )),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings: Vec::new(),
     })
 }
@@ -451,6 +462,7 @@ fn monthly_trigger_factory(
         )),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings,
     })
 }
@@ -504,6 +516,7 @@ fn fswatch_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings: Vec::new(),
     })
 }
@@ -526,6 +539,7 @@ fn none_trigger_factory(
         prepares_scratch: false,
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         manual: true,
+        provides_thread: false,
         warnings: Vec::new(),
     })
 }
@@ -627,6 +641,7 @@ fn webhook_trigger_factory(
         trigger: Arc::new(WebhookTrigger::new(source, base)),
         prepares_scratch: false,
         manual: false,
+        provides_thread: false,
         warnings,
     })
 }
@@ -712,6 +727,7 @@ fn trello_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -744,6 +760,7 @@ fn gitea_issue_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -773,6 +790,7 @@ fn gitea_pr_review_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -803,6 +821,7 @@ fn gitlab_issue_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -832,6 +851,7 @@ fn gitlab_mr_review_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -861,6 +881,7 @@ fn github_issue_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }
@@ -890,6 +911,7 @@ fn github_pr_review_trigger_factory(
         trigger: Arc::new(trigger),
         prepares_scratch: true,
         manual: false,
+        provides_thread: true,
         warnings: Vec::new(),
     })
 }

@@ -29,6 +29,15 @@ use crate::step::RunFacts;
 /// (and its rendering in [`render`]). `tokens`/`outcome` are deliberately absent.
 pub const KEYS: [&str; 3] = ["duration", "cost", "turns"];
 
+/// The **pre-run** run facts a `@{run:KEY}` reference may name — the fact set legal
+/// *before* a run, in a unit-bearing (claim-bearing) context, deliberately **disjoint**
+/// from [`KEYS`] (the post-run set for lifecycle comments). One `@{run:…}` namespace,
+/// two fact sets, two legality rules (ADR-0067): folding `thread` into [`KEYS`] would
+/// legalize `@{run:thread}` inside an `on_claim` comment and `@{run:cost}` inside a
+/// session key, so the two lists are kept apart. Consumed by the app's load-time
+/// keyless-gate check via [`mentions_pre_run`].
+pub const PRE_RUN_KEYS: [&str; 1] = ["thread"];
+
 /// The `@{run:` opener a genuine reference starts with (the `run:` namespace inside
 /// the const pass's `@{…}` interpolation form).
 const OPENER: &str = "@{run:";
@@ -121,6 +130,16 @@ fn render(key: &str, facts: &RunFacts) -> Option<String> {
         "turns" => Some(facts.turns.unwrap_or(0).to_string()),
         _ => None,
     }
+}
+
+/// Whether `text` mentions any **pre-run** run fact ([`PRE_RUN_KEYS`], i.e.
+/// `@{run:thread}`) — the single source of truth the app's load-time keyless-gate
+/// check calls, so "is this a pre-run reference" is decided beside [`check`]/
+/// [`substitute`] rather than re-implemented as a raw string scan.
+pub fn mentions_pre_run(text: &str) -> bool {
+    refs(text)
+        .iter()
+        .any(|k| PRE_RUN_KEYS.contains(&k.as_str()))
 }
 
 /// Yield each genuine `@{run:KEY}` reference's key in order — the `@{run:` opener up
@@ -223,6 +242,18 @@ mod tests {
             "literal @{env:X} text"
         );
         assert_eq!(substitute("no refs at all", &facts), "no refs at all");
+    }
+
+    #[test]
+    fn mentions_pre_run_finds_thread_only_and_keeps_the_sets_apart() {
+        // `@{run:thread}` is the pre-run set; the post-run keys are not.
+        assert!(mentions_pre_run("x @{run:thread} y"));
+        assert!(!mentions_pre_run("@{run:cost}"));
+        assert!(!mentions_pre_run("@{run:duration} @{run:turns}"));
+        assert!(!mentions_pre_run("no refs at all"));
+        // The two fact sets stay disjoint: the post-run set is untouched.
+        assert_eq!(KEYS, ["duration", "cost", "turns"]);
+        assert_eq!(PRE_RUN_KEYS, ["thread"]);
     }
 
     #[test]

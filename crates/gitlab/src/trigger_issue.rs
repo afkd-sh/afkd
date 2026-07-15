@@ -376,6 +376,10 @@ impl GitlabIssueTrigger {
             .insert(ENV_PROJECT.to_string(), self.project.raw().to_string());
         ctx.extra_env
             .insert(ENV_ISSUE_NUMBER.to_string(), unit.iid.to_string());
+        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
+        // (`<project>#<iid>`) is stable across every fire of this issue and distinct
+        // across units.
+        ctx.thread = Some(unit_key(&self.project, unit.iid));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -931,6 +935,8 @@ mod tests {
                 .map(String::as_str),
             Some("PAT")
         );
+        // The pre-run thread (ADR-0067) is the stable `unit_key` (`<project>#<iid>`).
+        assert_eq!(base.thread.as_deref(), Some("group/widgets#4"));
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).

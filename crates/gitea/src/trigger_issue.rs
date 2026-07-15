@@ -493,6 +493,10 @@ impl GiteaIssueTrigger {
             .insert(ENV_REPO.to_string(), unit.repo.full_name());
         ctx.extra_env
             .insert(ENV_ISSUE_NUMBER.to_string(), unit.number.to_string());
+        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
+        // (`<full-name>#<number>`) is stable across every fire of this issue and
+        // distinct across units.
+        ctx.thread = Some(unit_key(&unit.repo, unit.number));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -1423,6 +1427,8 @@ mod tests {
                 .map(String::as_str),
             Some("PAT")
         );
+        // The pre-run thread (ADR-0067) is the stable `unit_key` (`<full-name>#<number>`).
+        assert_eq!(base.thread.as_deref(), Some("acme/widgets#4"));
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).

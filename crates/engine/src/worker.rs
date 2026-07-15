@@ -94,6 +94,12 @@ pub struct WorkerTask {
     /// that any tool node a provider projects should parent onto. `None` when `trace`
     /// is `None`, or when the run has no current node.
     pub trace_parent: Option<u64>,
+    /// The run's **stable claimed-unit thread id** (ADR-0067), carried per-fire from
+    /// [`RunContext::thread`](crate::context::RunContext::thread). `None` outside a
+    /// claim-bearing fire. Carried on the task for the same reason `log_capture` is —
+    /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — but
+    /// **unread by the worker** until the claude `session` card consumes it.
+    pub thread: Option<String>,
 }
 
 impl WorkerTask {
@@ -120,6 +126,7 @@ impl WorkerTask {
             log_capture: None,
             trace: None,
             trace_parent: None,
+            thread: None,
         }
     }
 
@@ -177,6 +184,14 @@ impl WorkerTask {
     pub fn with_trace(mut self, trace: Option<TraceHandle>, parent: Option<u64>) -> Self {
         self.trace = trace;
         self.trace_parent = parent;
+        self
+    }
+
+    /// Set the run's stable claimed-unit thread id (ADR-0067), carried from the
+    /// context. Left `None` (no claimed unit) unless the interpreter's `run_agent`
+    /// arm stamped `ctx.thread` onto the task.
+    pub fn with_thread(mut self, thread: Option<String>) -> Self {
+        self.thread = thread;
         self
     }
 }

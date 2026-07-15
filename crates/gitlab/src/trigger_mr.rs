@@ -366,6 +366,10 @@ impl GitlabMrReviewTrigger {
             .insert(ENV_MR_NUMBER.to_string(), unit.iid.to_string());
         ctx.extra_env
             .insert(ENV_MR_BRANCH.to_string(), unit.source_branch.clone());
+        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
+        // (`<project>#<iid>`) is stable across every fire of this MR and distinct
+        // across units.
+        ctx.thread = Some(unit_key(&self.project, unit.iid));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -757,6 +761,8 @@ mod tests {
             std::fs::read_to_string(base.scratch_dir.join(MR_DIR).join(NUMBER_FILE)).unwrap(),
             "7"
         );
+        // The pre-run thread (ADR-0067) is the stable `unit_key` (`<project>#<iid>`).
+        assert_eq!(base.thread.as_deref(), Some("group/widgets#7"));
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
