@@ -272,6 +272,29 @@ pub(crate) fn physical_rows(ring: &LogRing, width: usize) -> usize {
     rows
 }
 
+/// The physical-row offset of the first line the ring holds for trace `node` (ADR-0068):
+/// the same leading-marker + per-rollover-marker + wrapped-span accumulation
+/// [`physical_rows`]/[`expand`] do, stopping at the first entry tagged with `node`. The row
+/// the log view's jump-to-node (`o`/`enter`) freezes at, so the reader lands on the leaf's
+/// own output rather than the tail. `None` when the ring holds no line for that node (evicted,
+/// or none captured) — the caller anchors at the top.
+pub(crate) fn first_row_of_node(ring: &LogRing, width: usize, node: u64) -> Option<usize> {
+    let mut rows = 0;
+    let mut prev_date: Option<(i32, u8, u8)> = None;
+    for entry in ring.iter() {
+        let date = civil_date(&entry.stamp);
+        if Some(date) != prev_date {
+            rows += 1;
+            prev_date = Some(date);
+        }
+        if entry.node == Some(node) {
+            return Some(rows);
+        }
+        rows += wrap_rows_of(entry, width);
+    }
+    None
+}
+
 /// Expand the whole `ring` into its physical-row sequence (ADR-0042): iterate entries
 /// oldest → newest, and before an entry whose civil date differs from the previous one
 /// push a `-- YYYY-MM-DD --` marker — which yields a **leading** marker before the first
@@ -376,6 +399,7 @@ mod tests {
             stream: LogStream::Stdout,
             stamp: stamp(),
             line: line.into(),
+            node: None,
         });
     }
 
@@ -409,10 +433,12 @@ mod tests {
         ring.push(LogEntry {
             stamp: stamp_at(26),
             text: "a".into(),
+            node: None,
         });
         ring.push(LogEntry {
             stamp: stamp_at(27),
             text: "b".into(),
+            node: None,
         });
         let rows = expand(&ring, 80);
         assert_eq!(rows[0], MARK_26);
@@ -425,10 +451,12 @@ mod tests {
         same.push(LogEntry {
             stamp: stamp_at(26),
             text: "a".into(),
+            node: None,
         });
         same.push(LogEntry {
             stamp: stamp_at(26),
             text: "b".into(),
+            node: None,
         });
         let rows = expand(&same, 80);
         assert_eq!(rows, vec![MARK_26.to_string(), r("a"), r("b")]);
@@ -444,10 +472,12 @@ mod tests {
         ring.push(LogEntry {
             stamp: stamp_at(26),
             text: "a".into(),
+            node: None,
         });
         ring.push(LogEntry {
             stamp: stamp_at(27),
             text: "b".into(),
+            node: None,
         });
         let rows = expand(&ring, 80);
         assert_eq!(rows[0], "-- 2026-06-27 --");
@@ -540,6 +570,7 @@ mod tests {
         ring.push(LogEntry {
             stamp: stamp_at(26),
             text: "a long same-day line that surely wraps past twenty display columns".into(),
+            node: None,
         });
         let rows = expand(&ring, 20);
         assert!(rows.len() > 2, "the long line wraps: {rows:?}");
@@ -565,6 +596,28 @@ mod tests {
     }
 
     // ---- ADR-0027/0042 layout + physical-row scroll -------------------------
+
+    /// `first_row_of_node` returns the physical-row offset of a node's first line — the
+    /// leading marker + preceding lines, stopping at the first entry tagged with the node;
+    /// `None` when the ring holds no line for it (evicted / none captured).
+    #[test]
+    fn first_row_of_node_anchors_at_the_nodes_first_line() {
+        let mut ring = LogRing::new(10);
+        ring.push(LogEntry {
+            stamp: stamp(),
+            text: "container line".into(),
+            node: Some(1),
+        });
+        ring.push(LogEntry {
+            stamp: stamp(),
+            text: "the failing line".into(),
+            node: Some(2),
+        });
+        // Head marker (row 0) + node-1 line (row 1) → node 2 begins at row 2.
+        assert_eq!(first_row_of_node(&ring, 80, 2), Some(2));
+        assert_eq!(first_row_of_node(&ring, 80, 1), Some(1));
+        assert_eq!(first_row_of_node(&ring, 80, 9), None, "absent node → None");
+    }
 
     #[test]
     fn no_log_view_yields_none() {

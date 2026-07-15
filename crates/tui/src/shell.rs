@@ -42,7 +42,10 @@ use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
 use crate::sparkline::SparkStyle;
 use crate::tracetree::NodeStatus;
-use crate::treeview::{self, gutter, status_glyph, TreeRow, TreeView};
+use crate::treeview::{
+    self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
+    TreeVisibleRow,
+};
 
 /// A control the user asked of the shell, handed back to the app.
 ///
@@ -1022,7 +1025,10 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
     let rows: Vec<Line> = view
         .rows
         .iter()
-        .map(|row| tree_row_line(row, pane_w, color))
+        .map(|row| match row {
+            TreeVisibleRow::Node(node) => tree_row_line(node, pane_w, color),
+            TreeVisibleRow::Body(body) => tree_body_line(body, color),
+        })
         .collect();
     frame.render_widget(Paragraph::new(rows), body);
 
@@ -1054,6 +1060,22 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
     ];
     spans.extend(rail);
     Line::from(spans)
+}
+
+/// Assemble one run-tree **body** row (ADR-0068): a leaf node's own output line, indented
+/// under it. The dim continuation guides + `▏ ` bar (from [`body_gutter`], the same string
+/// the pure budget measured), then the dim body text — a [`BodyKind::Line`] verbatim
+/// (already `…`-truncated by the pure layer) or the [`BodyKind::More`] elision `… N more`.
+/// The whole row is dim (bar + text): a body is subordinate detail, and no OUT/TOOK/ST rail.
+fn tree_body_line(body: &BodyRow, color: bool) -> Line<'static> {
+    let text = match &body.kind {
+        BodyKind::Line(text) => text.clone(),
+        BodyKind::More(n) => more_text(*n),
+    };
+    Line::from(vec![
+        Span::styled(body_gutter(&body.guides), gutter_style(color)),
+        Span::styled(text, gutter_style(color)),
+    ])
 }
 
 /// The rail spans for a row (ADR-0068): the present `OUT`/`TOOK` cells (empty when the
@@ -1662,6 +1684,9 @@ fn translate_tree_key(key: KeyEvent) -> Control {
         KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::TreeToggleCollapse),
         KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::TreeCollapse),
         KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::TreeExpand),
+        // `o` jumps to the log view anchored at the cursor node's first output line (ADR-0068)
+        // — the full, un-elided output the body rows summarise.
+        KeyCode::Char('o') => Control::Intent(UiIntent::TreeOpenLogAtNode),
         KeyCode::Char('g') => Control::Intent(UiIntent::TreeFirst),
         KeyCode::Char('G') => Control::Intent(UiIntent::TreeLast),
         // Expand-all / collapse-all (`E`/`A`, ADR-0068 divergence from the ADR's `L`/`H`).
@@ -2185,6 +2210,11 @@ mod tests {
         assert_eq!(
             treeview(code(KeyCode::Right)),
             Control::Intent(UiIntent::TreeExpand)
+        );
+        assert_eq!(
+            treeview(key('o')),
+            Control::Intent(UiIntent::TreeOpenLogAtNode),
+            "o jumps to the log anchored at the node (ADR-0068)"
         );
         assert_eq!(treeview(key('g')), Control::Intent(UiIntent::TreeFirst));
         assert_eq!(treeview(key('G')), Control::Intent(UiIntent::TreeLast));
@@ -4526,6 +4556,83 @@ mod tests {
         assert!(
             screen.contains("[esc] back"),
             "the footer legend renders: {screen}"
+        );
+    }
+
+    #[test]
+    fn render_tree_paints_a_failed_leafs_auto_expanded_body() {
+        // A `Failed` `Cmd` leaf auto-expands, and its own tagged output
+        // renders beneath it behind the dim `▏` body bar — the whole point of the view.
+        use crate::logsink::LogLine;
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::log::LogStream;
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{
+            NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode,
+        };
+        use ratatui::backend::TestBackend;
+
+        let stamp = StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp,
+        };
+        m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
+        m.apply_trace("svc", open(2, Some(1), NodeKind::Cmd, "tools/bcx"));
+        // Node 2's own output line, tagged, plus its failing close.
+        m.apply_log(LogLine {
+            service: "svc".into(),
+            stream: LogStream::Stdout,
+            stamp,
+            line: "thread panicked at ConnectionRefused".into(),
+            node: Some(2),
+        });
+        m.apply_trace(
+            "svc",
+            TraceEvent::Closed {
+                id: 2,
+                status: EngineNodeStatus::Failed,
+                elapsed_ms: 1,
+                out: Some(OutSize::Lines(1)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+        m.apply_intent(UiIntent::TreeOpen);
+
+        let view = treeview::tree_view(&m, 20, stamp, 70).expect("a tree view");
+        let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
+        terminal
+            .draw(|frame| render_tree(frame, &view, true))
+            .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), 70, 24);
+        assert!(
+            screen.contains('▏'),
+            "the body bar renders under the failed leaf: {screen}"
+        );
+        assert!(
+            screen.contains("thread panicked at ConnectionRefused"),
+            "the failed leaf's own output renders beneath it: {screen}"
         );
     }
 

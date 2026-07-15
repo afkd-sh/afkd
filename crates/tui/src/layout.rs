@@ -84,6 +84,12 @@ pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
 /// [`TREE_GUIDE_BAR`].
 pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
 
+/// The bar prefixing a run-tree **body** row — a leaf node's own output shown beneath it
+/// (ADR-0068). A left one-eighth block `▏` then a space (`▏ `, two cells), drawn at the
+/// leaf's content depth so it reads distinctly from the gutter's `│` guide columns (the two
+/// must not read as one thing).
+pub(crate) const TREE_BODY_BAR: &str = "▏ ";
+
 impl Column {
     /// The header label for this column. The shell aligns the body cells under these.
     ///

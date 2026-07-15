@@ -1671,7 +1671,24 @@ fn build_service(
     // child output still prints to the terminal exactly as before. The tee-less
     // `validate`/`doctor` build never fires, so it just reuses the base `sink`.
     let child_sink: Arc<dyn afkd_engine::log::LogSink> = match &run_log {
-        Some(tee) => child_output_sink(tee, std::io::stdout().is_terminal()),
+        Some(tee) => {
+            let to_stdout = std::io::stdout().is_terminal();
+            let base = child_output_sink(tee, to_stdout);
+            if to_stdout {
+                // By-hand foreground run: the whole tee (terminal + `run.log`), as today —
+                // no daemon registry to fan to.
+                base
+            } else {
+                // Under a daemon the child branch is the tee's file-only half (ADR-0059:
+                // firehose off the journal). Tap it with the log broadcast (ADR-0068), so an
+                // attached `afkd top` client receives each child line as a `Frame::Log`
+                // tagged with its node — the tree-body feature — while `base` (the file half)
+                // still excludes the console `base`, so the journal decision is preserved.
+                // The `None`-registry path (validate/doctor never reach here; no daemon) is a
+                // transparent pass-through.
+                crate::host::tap_log_broadcast(&service.name, base)
+            }
+        }
         None => Arc::clone(&sink),
     };
 
@@ -1830,6 +1847,9 @@ fn build_service(
     let captured_output = Some(afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&child_sink),
         prefix: Arc::from(prefix.as_bytes()),
+        // The per-service capture carries no node; the interpreter stamps each `run_agent`'s
+        // own node onto the clone it hands the worker task (ADR-0068).
+        node: None,
     });
 
     // The per-service NARRATION channel (the service-log overhaul) — the same `Arc`
@@ -1841,6 +1861,7 @@ fn build_service(
     let narration = afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
+        node: None,
     };
 
     // The service's "program" (body + the registries its steps resolve names

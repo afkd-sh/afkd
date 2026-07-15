@@ -148,6 +148,76 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// ADR-0068: a run-tree leaf's own output shows beneath it, end-to-end over the wire.
+/// A daemon runs a short-interval service whose `on_trigger` runs two commands — a sibling
+/// that prints `SIBLINGOUT` and succeeds, then one that prints `FAILOUT` and **fails**. A
+/// client attaches, opens the run tree (`e`), and the failing `Cmd` leaf **auto-expands**
+/// with its own output (`FAILOUT`) beneath it — while the sibling's `SIBLINGOUT` is **not**
+/// shown (an `Ok` leaf keeps its body folded). This drives the full production wire path:
+/// the child firehose fanned out tagged with its node (ADR-0068 §0), the trace tree folded,
+/// and the body rendered under the leaf. The output markers use shell quote-concatenation
+/// (`FAI''LOUT`) so they appear only in the *output*, never in the node's command *label*.
+#[test]
+fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 200ms }
+          on_trigger {
+            run_cmd "echo SIB''LINGOUT"
+            run_cmd "echo FAI''LOUT; false"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Attach + seed: the service renders (Idle between the fast fires, or Busy mid-fire).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the client never rendered the svc row; last screen:\n{}",
+        tui.screen()
+    );
+    // Open the run-tree view for the selected service.
+    tui.send(b"e");
+    // A fire's trace + tagged child output cross the wire; the failing `Cmd` leaf
+    // auto-expands and shows its own output line beneath it.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("FAILOUT")),
+        "the failing leaf's own output never rendered under it; last screen:\n{}",
+        tui.screen()
+    );
+    // The sibling `Ok` leaf keeps its body folded — its output is not shown under it.
+    assert!(
+        !tui.screen().contains("SIBLINGOUT"),
+        "a sibling node's output must not show under the failing leaf; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A **group** operator key fans out to every member over the real socket (ADR-0064): a
 /// daemon with two autostart `interval { every 1h }` services (both default to the
 /// `afkd.conf` group, both settle `Idle`); the client attaches, selects the group header

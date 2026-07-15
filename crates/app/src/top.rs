@@ -732,7 +732,9 @@ fn apply_frame<F>(
             let sink = sinks
                 .entry(log.service.clone())
                 .or_insert_with(|| log_sink_for(&log.service));
-            sink.write_line(engine_stream(log.stream), log.line.as_bytes());
+            // Carry the emitting node (ADR-0068) onto the re-minted ring line, so the client
+            // can scope the body under its run-tree leaf. An old-daemon frame carries `None`.
+            sink.write_line_tagged(engine_stream(log.stream), log.line.as_bytes(), log.node);
         }
         // A trace event (ADR-0068) folds into its service's run tree — the structural
         // sibling of the `Log` fold. The proto→engine conversion is the inverse of the

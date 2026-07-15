@@ -57,6 +57,20 @@ pub trait LogSink: Send + Sync {
     /// Emit one prefixed line `line` (raw bytes, including its trailing newline if the
     /// source had one) on `stream`. Best-effort: never block, never panic.
     fn write_line(&self, stream: LogStream, line: &[u8]);
+
+    /// Emit one prefixed line tagged with the trace `node` that produced it (ADR-0068):
+    /// the node-aware sibling of [`write_line`](Self::write_line), so an attached observer
+    /// can scope a line's body under the run-tree leaf that emitted it. The default is
+    /// **node-blind** — it drops the tag and forwards to [`write_line`](Self::write_line) —
+    /// so a terminal/file/JSON sink (which records no node) needs no change. Only the sinks
+    /// that mint a wire/ring line (the tui crate's `ChannelLogSink` and the app crate's
+    /// `BroadcastLogSink`), and the one decorator above them on the tagged path
+    /// ([`RunFileTee`]), override it to carry the tag through. Best-effort, same contract as
+    /// `write_line`.
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        let _ = node;
+        self.write_line(stream, line);
+    }
 }
 
 /// The default sink: write each prefixed line to the real `stdout`/`stderr`,
@@ -606,6 +620,15 @@ impl LogSink for RunFileTee {
         // `RunFile` drops — cheap, and the idle state emits almost nothing.
         self.stamped_file.write_line(stream, line);
     }
+
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        // The one decorator above a minting sink on the interactive child path (ADR-0068):
+        // carry the node tag through to the `primary` (the TUI's `ChannelLogSink`, which
+        // mints a tagged ring line), while the file copy stays node-blind — `run.log` is a
+        // flat transcript that records no node.
+        self.primary.write_line_tagged(stream, line, node);
+        self.stamped_file.write_line(stream, line);
+    }
 }
 
 /// Where a fire's captured child output goes plus the rendered service prefix to
@@ -635,9 +658,26 @@ pub struct CapturedOutput {
     /// The rendered `[name]` prefix bytes stamped ahead of each captured line, so a
     /// worker's lines align with the `run_cmd` lines in the shared per-service ring.
     pub prefix: Arc<[u8]>,
+    /// The trace node these captured lines belong to (ADR-0068), stamped through
+    /// [`write_line_tagged`](LogSink::write_line_tagged) so an attached observer can scope
+    /// the body under the emitting node. `None` for the per-service narration carrier (a
+    /// container/narration line carries no leaf node); the `run_agent` worker capture is
+    /// tagged with its agent node where it is cloned onto the task (via
+    /// [`with_node`](Self::with_node)).
+    pub node: Option<u64>,
 }
 
 impl CapturedOutput {
+    /// A copy of this capture tagged with trace `node` (ADR-0068): the interpreter clones
+    /// the per-service capture onto a `run_agent` task carrying the agent's own node, so the
+    /// streamed agent output is scoped under that node. `..self.clone()` keeps `sink`/`prefix`.
+    pub fn with_node(&self, node: Option<u64>) -> Self {
+        Self {
+            node,
+            ..self.clone()
+        }
+    }
+
     /// Frame `text` with the service `prefix` and emit it on `stream` through `sink` —
     /// the **one** framing site the engine uses for tagged narration, byte-identical to
     /// `system`'s `prefix::assemble` (`prefix ++ text`). `text` is decomposed on every
@@ -676,7 +716,7 @@ impl CapturedOutput {
         if last && !chunk.ends_with('\n') {
             line.push(b'\n');
         }
-        self.sink.write_line(stream, &line);
+        self.sink.write_line_tagged(stream, &line, self.node);
     }
 }
 
@@ -890,6 +930,7 @@ mod tests {
         let capture = CapturedOutput {
             sink: Arc::clone(&rec) as _,
             prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         capture.emit(LogStream::Stderr, "[ RUN ] run_cmd: true");
         // A text that already ends in a newline is not double-terminated.
@@ -939,6 +980,7 @@ mod tests {
         let capture = CapturedOutput {
             sink: Arc::clone(&rec) as _,
             prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         capture.emit(LogStream::Stderr, "tool result: 167-a\n168-b\n169-c");
         let lines = rec.lines();

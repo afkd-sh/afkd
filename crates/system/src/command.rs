@@ -218,6 +218,11 @@ impl CommandRunner for ShellCommandRunner {
                     let child_sink = self.output_sink.as_ref().unwrap_or(&self.sink);
                     let out_sink = Arc::clone(child_sink);
                     let err_sink = Arc::clone(child_sink);
+                    // This `run_cmd`'s own trace node (ADR-0068): `step_flow` opened the
+                    // `Cmd` node and ran us under `with_node`, so `ctx.trace_node` IS that
+                    // node. A `Copy` `Option<u64>` moved into each drain, so every streamed
+                    // line is tagged with the leaf that produced it (`None` outside a run).
+                    let node = ctx.trace_node;
                     // Each drain returns its line count; a read error on the child pipe
                     // yields what we got (`unwrap_or(0)`), matching the prior `let _ =`
                     // best-effort read.
@@ -228,6 +233,7 @@ impl CommandRunner for ShellCommandRunner {
                                 &out_prefix,
                                 out_sink.as_ref(),
                                 LogStream::Stdout,
+                                node,
                             )
                             .unwrap_or(0),
                             None => 0,
@@ -240,6 +246,7 @@ impl CommandRunner for ShellCommandRunner {
                                 &err_prefix,
                                 err_sink.as_ref(),
                                 LogStream::Stderr,
+                                node,
                             )
                             .unwrap_or(0),
                             None => 0,

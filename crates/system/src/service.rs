@@ -1222,6 +1222,7 @@ mod tests {
             .with_narration(Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::clone(&sink),
                 prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
             }));
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
@@ -1270,6 +1271,7 @@ mod tests {
         .with_narration(Some(afkd_engine::log::CapturedOutput {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
         }));
         // The run proceeds: a false guard is not a fault.
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
@@ -1395,6 +1397,7 @@ mod tests {
         .with_narration(Some(afkd_engine::log::CapturedOutput {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
         }))
         .with_run_log(Some(Arc::clone(&tee)));
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
@@ -1473,6 +1476,7 @@ mod tests {
         .with_narration(Some(afkd_engine::log::CapturedOutput {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
         }))
         .with_worktree_namespace("svc");
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);

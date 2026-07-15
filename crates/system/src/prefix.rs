@@ -162,6 +162,7 @@ pub fn pump_to_sink(
     prefix: &[u8],
     sink: &dyn LogSink,
     stream: LogStream,
+    node: Option<u64>,
 ) -> io::Result<u64> {
     let mut chunk = Vec::new();
     let mut lines = 0;
@@ -171,7 +172,10 @@ pub fn pump_to_sink(
         if n == 0 {
             return Ok(lines);
         }
-        sink.write_line(stream, &assemble(prefix, &chunk));
+        // Tag each line with the emitting trace `node` (ADR-0068), so an attached observer
+        // can scope a `run_cmd`'s output under its own run-tree leaf. `None` outside any node
+        // is the node-blind default (`write_line`) — behaviour is unchanged.
+        sink.write_line_tagged(stream, &assemble(prefix, &chunk), node);
         lines += 1;
     }
 }
@@ -281,13 +285,42 @@ mod tests {
         }
     }
 
+    /// A sink recording the `(node, line)` each `write_line_tagged` carries — the stand-in
+    /// for the minting `ChannelLogSink`/`BroadcastLogSink`, so a test can pin that
+    /// `pump_to_sink` threads the trace node through (ADR-0068).
+    struct TaggingSink(Mutex<Vec<(Option<u64>, Vec<u8>)>>);
+    impl LogSink for TaggingSink {
+        fn write_line(&self, _stream: LogStream, line: &[u8]) {
+            self.0.lock().unwrap().push((None, line.to_vec()));
+        }
+        fn write_line_tagged(&self, _stream: LogStream, line: &[u8], node: Option<u64>) {
+            self.0.lock().unwrap().push((node, line.to_vec()));
+        }
+    }
+
+    #[test]
+    fn pump_to_sink_tags_each_line_with_the_node() {
+        // ADR-0068: every streamed line carries the emitting trace node, so an
+        // attached observer can scope a `run_cmd`'s body under its own run-tree leaf.
+        let sink = TaggingSink(Mutex::new(Vec::new()));
+        pump_to_sink(&b"a\nb\n"[..], b"[x] ", &sink, LogStream::Stdout, Some(7)).unwrap();
+        let seen = sink.0.lock().unwrap();
+        assert_eq!(
+            *seen,
+            vec![
+                (Some(7), b"[x] a\n".to_vec()),
+                (Some(7), b"[x] b\n".to_vec()),
+            ],
+        );
+    }
+
     #[test]
     fn pump_to_sink_prefixes_each_line_with_its_stream() {
         // The sink path assembles each line identically to `pump_prefixed` and tags
         // it with the stream — so a capturing sink retains the same bytes the
         // console path would have printed.
         let sink = RecordingSink(Mutex::new(Vec::new()));
-        pump_to_sink(&b"a\nb\n"[..], b"[x] ", &sink, LogStream::Stderr).unwrap();
+        pump_to_sink(&b"a\nb\n"[..], b"[x] ", &sink, LogStream::Stderr, None).unwrap();
         let seen = sink.0.lock().unwrap();
         assert_eq!(
             *seen,
@@ -305,16 +338,16 @@ mod tests {
         // counts — `read_until` yields it as one non-empty read before EOF.
         let sink = RecordingSink(Mutex::new(Vec::new()));
         assert_eq!(
-            pump_to_sink(&b"a\nb\nc\n"[..], b"", &sink, LogStream::Stdout).unwrap(),
+            pump_to_sink(&b"a\nb\nc\n"[..], b"", &sink, LogStream::Stdout, None).unwrap(),
             3,
         );
         assert_eq!(
-            pump_to_sink(&b"a\nb\nc"[..], b"", &sink, LogStream::Stdout).unwrap(),
+            pump_to_sink(&b"a\nb\nc"[..], b"", &sink, LogStream::Stdout, None).unwrap(),
             3,
             "a final line with no trailing newline still counts",
         );
         assert_eq!(
-            pump_to_sink(&b""[..], b"", &sink, LogStream::Stdout).unwrap(),
+            pump_to_sink(&b""[..], b"", &sink, LogStream::Stdout, None).unwrap(),
             0,
         );
     }
@@ -345,6 +378,7 @@ mod tests {
             b"[svc] ",
             &recording,
             LogStream::Stdout,
+            None,
         )
         .unwrap();
         let joined: Vec<u8> = recording

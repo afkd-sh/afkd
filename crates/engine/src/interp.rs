@@ -701,7 +701,13 @@ impl<'a> Interpreter<'a> {
                 // interactive mode the wiring stamped a capturing sink + prefix
                 // onto the context, so the worker streams its child pipes into the
                 // service's scrollback. `None` headless/in unit tests ⇒ unchanged.
-                .with_log_capture(ctx.captured_output.clone())
+                // Tag the capture with this `run_agent`'s own node (ADR-0068), so the
+                // streamed agent output scopes under it on an attached observer's tree.
+                .with_log_capture(
+                    ctx.captured_output
+                        .clone()
+                        .map(|c| c.with_node(ctx.trace_node)),
+                )
                 // Hand the provider the run's trace handle and this step's own node
                 // as the parent for any tool call it projects (ADR-0068). `step_flow`
                 // opened this `run_agent`'s `Agent` node and ran us under
@@ -1779,6 +1785,7 @@ mod tests {
             let narration = crate::log::CapturedOutput {
                 sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
                 prefix: std::sync::Arc::from(&b"[svc] "[..]),
+                node: None,
             };
             let c = ctx().with_narration(Some(narration));
             self.interp().run(steps, &c);
@@ -2930,6 +2937,7 @@ mod tests {
         let narration = crate::log::CapturedOutput {
             sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         let mut c = ctx()
             .with_control(crate::control::ControlHandle::new(tx))
@@ -3172,6 +3180,7 @@ mod tests {
         let narration = crate::log::CapturedOutput {
             sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         let c = ctx()
             .with_control(crate::control::ControlHandle::new(tx))
@@ -3212,6 +3221,7 @@ mod tests {
         let narration = crate::log::CapturedOutput {
             sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         let stop = crate::sync::StopToken::new();
         stop.stop();
@@ -4458,6 +4468,7 @@ mod tests {
         ctx.captured_output = Some(crate::log::CapturedOutput {
             sink: crate::log::stdio_sink(),
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            node: None,
         });
         let signal = interp.run(&[run_agent("planner", Prompt::Empty)], &ctx);
         assert_eq!(signal, Signal::Proceed);
@@ -5001,6 +5012,7 @@ mod tests {
         let narration = crate::log::CapturedOutput {
             sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
+            node: None,
         };
         // The `Prompt::File` must resolve (else the run faults before the deadline
         // fires); give the mock fs the prompt file so the label carries its token.

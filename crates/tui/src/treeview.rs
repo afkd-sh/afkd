@@ -30,9 +30,10 @@ use afkd_engine::trace::{NodeKind, OutSize};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::layout::{
-    TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
-    TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
+    TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
+    TREE_CONNECTOR_MID, TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
 };
+use crate::logring::LogRing;
 use crate::model::DashboardModel;
 use crate::tracetree::{Node, NodeStatus, TraceTree};
 
@@ -120,6 +121,45 @@ pub struct TreeRow {
     pub selected: bool,
 }
 
+/// How many of a leaf's body lines show before the `… N more` elision (ADR-0068). The full
+/// output stays readable in the log view (jumped to with `o`).
+pub(crate) const BODY_ELIDE: usize = 5;
+
+/// One row of a **leaf** node's own output, rendered indented beneath its node row
+/// (ADR-0068). Carries only facts — the parent leaf's continuation guides and the body
+/// content; the shell draws the dim `▏` bar + text, the `tree_view` pass budget-truncates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyRow {
+    /// The leaf node this output belongs to — the ring filter key and the `o`/`enter`
+    /// jump-to-log anchor.
+    pub node: u64,
+    /// The leaf's continuation guides (its ancestors' `│`/blank columns plus its own
+    /// level), so the body's `▏` bar lands at the leaf's content depth — never in a
+    /// gutter `│` column.
+    pub guides: Vec<bool>,
+    /// The body content: one output line, or the elision tail.
+    pub kind: BodyKind,
+}
+
+/// A body row's content (ADR-0068): one of the leaf's output lines (width-budgeted by
+/// [`tree_view`]) or the `… N more` elision row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BodyKind {
+    /// One output line of the leaf.
+    Line(String),
+    /// `N` output lines beyond the shown first [`BODY_ELIDE`] were elided.
+    More(usize),
+}
+
+/// A visible run-tree row (ADR-0068): a node row, or one of a leaf's own body rows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeVisibleRow {
+    /// A flattened tree node row.
+    Node(TreeRow),
+    /// One body row beneath an expanded/failed leaf.
+    Body(BodyRow),
+}
+
 /// The neutral run-tree view (ADR-0068): a title bar, the visible window of rows, and a
 /// footer of tree-view keys. The shell pins the title/footer and renders the rows
 /// between them (mirroring [`LogView`](crate::logview::LogView)).
@@ -127,10 +167,92 @@ pub struct TreeRow {
 pub struct TreeView {
     /// The title-bar text: `afkd › service · state`.
     pub title: String,
-    /// The visible rows (the window `[top, top+viewport)` over the flattened tree).
-    pub rows: Vec<TreeRow>,
+    /// The visible rows (the window `[top, top+viewport)` over the interleaved
+    /// node-plus-body walk).
+    pub rows: Vec<TreeVisibleRow>,
     /// The footer of tree-view keybindings.
     pub footer: String,
+}
+
+/// Interleave each leaf's own output as indented body rows beneath its node row (ADR-0068).
+/// A **leaf** (`Cmd`/`Tool`, no children) shows a body when it `Failed`/`Killed`
+/// (auto-expand) **or** its id is in `expanded`; the body is the first [`BODY_ELIDE`]
+/// lines the `log` ring holds for that node, then a `… N more` row when more remain.
+/// An evicted node's lines are simply absent from the filtered walk, so it shows nothing —
+/// never another node's lines. This is the one walk `tree_view` slices and the shell
+/// renders, so the clamp count and the render count are equal by construction.
+pub fn with_bodies(
+    node_rows: Vec<TreeRow>,
+    log: &LogRing,
+    expanded: &BTreeSet<u64>,
+) -> Vec<TreeVisibleRow> {
+    let mut out = Vec::new();
+    for row in node_rows {
+        let is_leaf = row.chevron.is_none() && matches!(row.kind, NodeKind::Cmd | NodeKind::Tool);
+        let shown = is_leaf
+            && (matches!(row.status, NodeStatus::Failed | NodeStatus::Killed)
+                || expanded.contains(&row.id));
+        let node = row.id;
+        let guides = body_guides(&row);
+        out.push(TreeVisibleRow::Node(row));
+        if !shown {
+            continue;
+        }
+        // A node's own body lines: the ring entries tagged with its id. Drop-oldest eviction
+        // means an aged-out node's lines are gone from the walk — no side index to desync.
+        let lines: Vec<&str> = log
+            .iter()
+            .filter(|e| e.node == Some(node))
+            .map(|e| e.text.as_str())
+            .collect();
+        for text in lines.iter().take(BODY_ELIDE) {
+            out.push(TreeVisibleRow::Body(BodyRow {
+                node,
+                guides: guides.clone(),
+                kind: BodyKind::Line((*text).to_string()),
+            }));
+        }
+        let rest = lines.len().saturating_sub(BODY_ELIDE);
+        if rest > 0 {
+            out.push(TreeVisibleRow::Body(BodyRow {
+                node,
+                guides: guides.clone(),
+                kind: BodyKind::More(rest),
+            }));
+        }
+    }
+    out
+}
+
+/// The continuation guides for a leaf's body rows (ADR-0068): the leaf's own guides plus,
+/// for a non-root, a bit for its level — a `│` continuation when it has a sibling below it,
+/// else a blank. The **same rule** [`flatten`] uses for a node's children, so a body indents
+/// exactly where a child would, and its `▏` bar sits one column past the leaf's own `│`.
+fn body_guides(row: &TreeRow) -> Vec<bool> {
+    let mut g = row.guides.clone();
+    if !matches!(row.connector, Connector::None) {
+        g.push(matches!(row.connector, Connector::Mid));
+    }
+    g
+}
+
+/// The body row's gutter (ADR-0068): the leaf's continuation guides then the `▏ ` body bar.
+pub(crate) fn body_gutter(guides: &[bool]) -> String {
+    let mut s = String::new();
+    for &bar in guides {
+        s.push_str(if bar {
+            TREE_GUIDE_BAR
+        } else {
+            TREE_GUIDE_BLANK
+        });
+    }
+    s.push_str(TREE_BODY_BAR);
+    s
+}
+
+/// The rendered text of a `… N more` elision row (ADR-0068).
+pub(crate) fn more_text(n: usize) -> String {
+    format!("… {n} more")
 }
 
 /// Flatten `tree` into its renderable row sequence (ADR-0068), honouring the node-id
@@ -316,30 +438,46 @@ pub fn tree_view(
     let rows = model.tree_rows();
     let total = rows.len();
     let viewport = viewport.max(1);
-    // The cursor's row (each row carries `selected == id == cursor`); the top of the tree
-    // when the cursor is gone (fell out of the visible set).
-    let cursor_row = rows.iter().position(|r| r.selected).unwrap_or(0);
+    // The cursor's row — the node row carrying `selected` (a body row is never the cursor);
+    // the top of the tree when the cursor is gone (fell out of the visible set).
+    let cursor_row = rows
+        .iter()
+        .position(|r| matches!(r, TreeVisibleRow::Node(n) if n.selected))
+        .unwrap_or(0);
     let top = window(total, cursor_row, viewport, model.tree_scroll_top());
     let mut visible = rows[top..(top + viewport).min(total)].to_vec();
     let (show_out, show_took) = tree_columns(pane_w);
-    for row in &mut visible {
-        row.out_cell = if show_out {
-            format!("{:>RAIL_OUT_W$}", out_content(row))
-        } else {
-            String::new()
-        };
-        row.took_cell = if show_took {
-            format!("{:>RAIL_TOOK_W$}", took_content(row, now))
-        } else {
-            String::new()
-        };
-        // The label's remaining room is the pane minus the drawn gutter minus the rail
-        // (right-flushed). Both the budget here and the shell's drawn gutter read the one
-        // `gutter(row)` string, so the two can never drift.
-        let rail_w = rail_width(&row.out_cell, &row.took_cell);
-        let gutter_w = UnicodeWidthStr::width(gutter(row).as_str());
-        let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
-        row.label = truncate_width(&row.label, budget);
+    for vrow in &mut visible {
+        match vrow {
+            TreeVisibleRow::Node(row) => {
+                row.out_cell = if show_out {
+                    format!("{:>RAIL_OUT_W$}", out_content(row))
+                } else {
+                    String::new()
+                };
+                row.took_cell = if show_took {
+                    format!("{:>RAIL_TOOK_W$}", took_content(row, now))
+                } else {
+                    String::new()
+                };
+                // The label's remaining room is the pane minus the drawn gutter minus the
+                // rail (right-flushed). Both the budget here and the shell's drawn gutter
+                // read the one `gutter(row)` string, so the two can never drift.
+                let rail_w = rail_width(&row.out_cell, &row.took_cell);
+                let gutter_w = UnicodeWidthStr::width(gutter(row).as_str());
+                let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
+                row.label = truncate_width(&row.label, budget);
+            }
+            // A body row carries no rail; its text budget is the pane minus its gutter (the
+            // continuation guides + `▏ ` bar), width-truncated with a trailing `…`.
+            TreeVisibleRow::Body(body) => {
+                let gutter_w = UnicodeWidthStr::width(body_gutter(&body.guides).as_str());
+                let budget = pane_w.saturating_sub(gutter_w).max(1);
+                if let BodyKind::Line(text) = &mut body.kind {
+                    *text = truncate_width(text, budget);
+                }
+            }
+        }
     }
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
     Some(TreeView {
@@ -527,8 +665,8 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
 /// The run-tree footer legend (ADR-0068): every key bracketed so
 /// [`legend_spans`](crate::shell) whitens it, joined by the load-bearing two spaces.
 pub(crate) fn footer() -> String {
-    "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [E/A] expand/collapse all  \
-     [g/G] top/bot  [?] help  [q] quit"
+    "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] output  \
+     [E/A] expand/collapse all  [g/G] top/bot  [?] help  [q] quit"
         .to_string()
 }
 
@@ -821,6 +959,7 @@ mod tests {
             "[j/k] move",
             "[enter] toggle",
             "[h/l] collapse/expand",
+            "[o] output",
             "[E/A] expand/collapse all",
             "[g/G] top/bot",
             "[?] help",
@@ -982,6 +1121,111 @@ mod tests {
         assert_eq!(truncate_width(s, 100), s, "a fitting label is verbatim");
         // Budget floors to 1: the ellipsis alone.
         assert_eq!(truncate_width(s, 0), "…");
+    }
+
+    // --- Node-scoped log bodies under an expanded leaf (ADR-0068) ---
+
+    use crate::logring::{LogEntry, LogRing};
+
+    /// A `LogRing` seeded with `(node, text)` lines at the fixed stamp.
+    fn ring_of(lines: &[(Option<u64>, &str)]) -> LogRing {
+        let mut ring = LogRing::new(100);
+        for &(node, text) in lines {
+            ring.push(LogEntry {
+                stamp: stamp(),
+                text: text.into(),
+                node,
+            });
+        }
+        ring
+    }
+
+    #[test]
+    fn with_bodies_interleaves_a_failed_leaf_body_and_elides_past_five() {
+        // A root `Cmd` leaf that Failed auto-expands; its 7 tagged lines show as 5
+        // `Line` rows + one `More(2)`, and a line tagged with another node never appears.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "tools/bcx"));
+        tree.apply(closed(1, EngineNodeStatus::Failed));
+        let node_rows = flatten(&tree, &none(), None);
+        let mut log_lines: Vec<(Option<u64>, String)> =
+            (0..7).map(|i| (Some(1u64), format!("out {i}"))).collect();
+        log_lines.push((Some(2), "other node".into()));
+        let borrowed: Vec<(Option<u64>, &str)> =
+            log_lines.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let ring = ring_of(&borrowed);
+
+        let rows = with_bodies(node_rows, &ring, &none());
+        // One node row + 5 lines + 1 elision = 7.
+        assert_eq!(rows.len(), 7);
+        assert!(matches!(rows[0], TreeVisibleRow::Node(_)));
+        for (i, r) in rows[1..6].iter().enumerate() {
+            match r {
+                TreeVisibleRow::Body(b) => {
+                    assert_eq!(b.node, 1);
+                    assert_eq!(b.kind, BodyKind::Line(format!("out {i}")));
+                }
+                _ => panic!("expected a body row"),
+            }
+        }
+        assert!(matches!(
+            rows[6],
+            TreeVisibleRow::Body(BodyRow {
+                kind: BodyKind::More(2),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn with_bodies_shows_no_body_for_a_container_or_an_unexpanded_ok_leaf() {
+        // A `Workflow` container never gets a body (it expands to children); an `Ok` leaf not
+        // in the expanded set stays bodyless. Only the failed/expanded leaf disjunction shows.
+        let mut tree = TraceTree::default();
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Workflow,
+                label: "wf".into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        });
+        tree.apply(opened(2, Some(1), "ok-leaf"));
+        tree.apply(closed(2, EngineNodeStatus::Ok));
+        let node_rows = flatten(&tree, &none(), None);
+        let ring = ring_of(&[(Some(1), "wf line"), (Some(2), "leaf line")]);
+        // Nothing expanded: no body rows at all.
+        let rows = with_bodies(node_rows.clone(), &ring, &none());
+        assert!(rows.iter().all(|r| matches!(r, TreeVisibleRow::Node(_))));
+        // Expanding the Ok leaf reveals its body; the container still has none.
+        let mut expanded = none();
+        expanded.insert(2);
+        let rows = with_bodies(node_rows, &ring, &expanded);
+        let bodies: Vec<_> = rows
+            .iter()
+            .filter_map(|r| match r {
+                TreeVisibleRow::Body(b) => Some(b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].node, 2);
+    }
+
+    #[test]
+    fn body_gutter_bar_lands_past_the_leafs_guide_column() {
+        // The body's `▏` bar sits at content depth — past the guide `│` column — never
+        // reading as one thing (ADR-0068). A leaf with a sibling below (`Mid`) draws its own
+        // `│` continuation, then the bar to its right.
+        let g = body_gutter(&[true]);
+        assert!(g.contains('▏'), "the body bar is present: {g:?}");
+        assert!(g.starts_with('│'), "the guide continuation leads: {g:?}");
+        // The bar is strictly right of the guide column (not overlapping it).
+        let bar_col = g.find('▏').unwrap();
+        let bar_col = g[..bar_col].chars().count();
+        assert!(bar_col >= 3, "bar sits past the 3-cell guide column: {g:?}");
     }
 
     #[test]

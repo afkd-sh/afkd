@@ -511,15 +511,20 @@ pub enum UiIntent {
     TreeCursorUp,
     /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
     TreeCursorDown,
-    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a no-op on
-    /// a leaf (only nodes with children collapse). A no-op outside the tree.
+    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a node with
+    /// children flips its collapse; a `Cmd`/`Tool` leaf flips its own body. A no-op outside
+    /// the tree.
     TreeToggleCollapse,
-    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, else
-    /// step the cursor to its parent. A no-op outside the tree.
+    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, hide an
+    /// expanded leaf body, else step the cursor to its parent. A no-op outside the tree.
     TreeCollapse,
-    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, else step
-    /// the cursor to its first child. A no-op outside the tree.
+    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, show a
+    /// `Cmd`/`Tool` leaf's body, else step the cursor to its first child. A no-op outside
+    /// the tree.
     TreeExpand,
+    /// Open the log view anchored at the run-tree cursor node's first output line (`o`,
+    /// ADR-0068) — not at the tail. A no-op outside the tree.
+    TreeOpenLogAtNode,
     /// Jump the run-tree cursor to the first visible row (`g`); a no-op outside the tree.
     TreeFirst,
     /// Jump the run-tree cursor to the last visible row (`G`); a no-op outside the tree.
@@ -765,6 +770,13 @@ impl LogScroll {
         matches!(self, LogScroll::Following)
     }
 
+    /// A view **frozen** at physical row `top` (ADR-0068): the anchor the run-tree's
+    /// jump-to-log (`o`/`enter`) lands on so the reader sees a node's own output, not the
+    /// tail. `Frozen` (not `Following`), so `top_line` renders at that row (clamped in range).
+    pub fn freeze_at(top: usize) -> Self {
+        LogScroll::Frozen { top }
+    }
+
     /// The greatest valid top-line offset for `lines` total lines in a `viewport` of
     /// rows: `lines - viewport`, or `0` when everything fits. The bottom of the
     /// scrollable range.
@@ -862,6 +874,14 @@ fn full_page(viewport: usize) -> usize {
     viewport.max(1)
 }
 
+/// Whether a node kind is a body-capable **leaf** (`Cmd`/`Tool`, ADR-0068) — the kinds whose
+/// own output the run-tree can reveal beneath them. A `Workflow`/`Agent`/other kind expands
+/// to its children, never a body.
+fn body_capable(kind: afkd_engine::trace::NodeKind) -> bool {
+    use afkd_engine::trace::NodeKind;
+    matches!(kind, NodeKind::Cmd | NodeKind::Tool)
+}
+
 /// The **pure** local UI state the model owns: the selected visible row and the
 /// [`Filter`]. Selection is an index over the **currently visible (filtered)** rows —
 /// the shell renumbers and clamps through these, never holding the state itself
@@ -931,6 +951,12 @@ pub struct UiState {
     /// re-clamp math has the height without the shell owning scroll state (mirrors
     /// [`log_viewport`](Self::log_viewport)). `0`/unknown is treated as one row.
     tree_viewport: usize,
+    /// The set of **body-expanded** leaf node ids in the run-tree view (ADR-0068): a `Cmd`/
+    /// `Tool` leaf in this set shows its own output beneath it. A `Failed`/`Killed` leaf
+    /// shows its body unconditionally (auto-expand) — so `shown = failed || in-set` —
+    /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
+    /// tree view, like [`tree_collapsed`](Self::tree_collapsed).
+    tree_body_expanded: BTreeSet<u64>,
 }
 
 impl UiState {
@@ -1508,10 +1534,24 @@ impl DashboardModel {
         self.cards.iter().find(|c| c.name == service)
     }
 
-    /// Empty outside the tree view / for an unknown service.
-    pub fn tree_rows(&self) -> Vec<TreeRow> {
+    /// The run tree flattened to its **node** rows (ADR-0068): one row per visible node,
+    /// honouring the collapse set + cursor. The cursor navigation (move/collapse/expand,
+    /// re-settle) walks these — body rows are never selectable (decision 5). Empty outside
+    /// the tree view / for an unknown service.
+    pub fn tree_node_rows(&self) -> Vec<TreeRow> {
         self.tree_card().map_or_else(Vec::new, |card| {
             treeview::flatten(&card.trace, &self.ui.tree_collapsed, self.ui.tree_cursor)
+        })
+    }
+
+    /// Empty outside the tree view / for an unknown service.
+    pub fn tree_rows(&self) -> Vec<treeview::TreeVisibleRow> {
+        self.tree_card().map_or_else(Vec::new, |card| {
+            treeview::with_bodies(
+                self.tree_node_rows(),
+                &card.log,
+                &self.ui.tree_body_expanded,
+            )
         })
     }
 
@@ -1660,6 +1700,11 @@ impl DashboardModel {
                     self.tree_expand();
                 }
             }
+            UiIntent::TreeOpenLogAtNode => {
+                if self.ui.view.is_tree() {
+                    self.open_log_at_node();
+                }
+            }
             UiIntent::TreeExpandAll => {
                 if self.ui.view.is_tree() {
                     self.tree_expand_all();
@@ -1771,6 +1816,7 @@ impl DashboardModel {
         if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
             self.ui.view = ViewMode::Tree { service: name };
             self.ui.tree_collapsed.clear();
+            self.ui.tree_body_expanded.clear();
             self.ui.tree_scroll_top = 0;
             self.ui.tree_cursor = self
                 .tree_card()
@@ -1789,7 +1835,7 @@ impl DashboardModel {
     /// id** (so a later insert-above keeps it), and the scroll re-clamps so it stays on
     /// screen. A no-op on an empty tree.
     fn move_tree_cursor(&mut self, pick: impl Fn(usize, usize) -> usize) {
-        let rows = self.tree_rows();
+        let rows = self.tree_node_rows();
         if rows.is_empty() {
             self.ui.tree_cursor = None;
             return;
@@ -1800,64 +1846,100 @@ impl DashboardModel {
             .unwrap_or(0);
         let idx = pick(cur, rows.len()).min(rows.len() - 1);
         self.ui.tree_cursor = Some(rows[idx].id);
-        self.reclamp_tree_scroll(rows.len(), idx);
+        // Re-clamp against the FULL visible walk (nodes + interleaved bodies), so the
+        // cursor's screen row is counted in the same space the renderer draws.
+        self.reclamp_tree_to_cursor();
     }
 
-    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068), only when
-    /// it has children; then re-settle the cursor + scroll (the row count changed).
+    /// Re-clamp the run-tree scroll so the cursor node's row — located in the **full**
+    /// visible walk (nodes + body rows) — stays inside the viewport (ADR-0068). The cursor
+    /// is a node id; its row is the `Node` row carrying it. A gone cursor pins to the top.
+    fn reclamp_tree_to_cursor(&mut self) {
+        let full = self.tree_rows();
+        let cursor_row = full
+            .iter()
+            .position(|r| {
+                matches!(r, treeview::TreeVisibleRow::Node(n) if Some(n.id) == self.ui.tree_cursor)
+            })
+            .unwrap_or(0);
+        self.reclamp_tree_scroll(full.len(), cursor_row);
+    }
+
+    /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a node with
+    /// children flips its collapse; a childless `Cmd`/`Tool` **leaf** flips its own body
+    /// (ADR-0068 — decision 7), so `Enter` on a leaf reveals/hides its output. Re-settles
+    /// the cursor + scroll (the row count changed either way).
     fn tree_toggle_collapse(&mut self) {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let has_children = self
+        let Some((has_children, is_leaf)) = self
             .tree_card()
             .and_then(|card| card.trace.get(id))
-            .is_some_and(|node| !node.children.is_empty());
-        if !has_children {
+            .map(|node| (!node.children.is_empty(), body_capable(node.kind)))
+        else {
             return;
-        }
-        if !self.ui.tree_collapsed.remove(&id) {
-            self.ui.tree_collapsed.insert(id);
+        };
+        if has_children {
+            if !self.ui.tree_collapsed.remove(&id) {
+                self.ui.tree_collapsed.insert(id);
+            }
+        } else if is_leaf {
+            if !self.ui.tree_body_expanded.remove(&id) {
+                self.ui.tree_body_expanded.insert(id);
+            }
+        } else {
+            return;
         }
         self.resettle_tree_cursor();
     }
 
-    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, else
-    /// step the cursor onto its parent (selection-follows-collapse, the shape of
-    /// [`collapse_selected_group`](Self::collapse_selected_group)). Re-settles after.
+    /// Collapse the run-tree cursor (`h`/`←`, ADR-0068): collapse an expanded parent, hide an
+    /// expanded leaf body, else step the cursor onto its parent (selection-follows-collapse,
+    /// the shape of [`collapse_selected_group`](Self::collapse_selected_group)). Re-settles
+    /// after.
     fn tree_collapse(&mut self) {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let Some((has_children, parent)) = self
+        let Some((has_children, is_leaf, parent)) = self
             .tree_card()
             .and_then(|card| card.trace.get(id))
-            .map(|node| (!node.children.is_empty(), node.parent))
+            .map(|node| {
+                (
+                    !node.children.is_empty(),
+                    body_capable(node.kind),
+                    node.parent,
+                )
+            })
         else {
             return;
         };
         if has_children && !self.ui.tree_collapsed.contains(&id) {
             self.ui.tree_collapsed.insert(id);
+        } else if is_leaf && self.ui.tree_body_expanded.remove(&id) {
+            // `h` on a body-expanded leaf hides its body (before stepping to the parent).
         } else if let Some(parent) = parent {
             self.ui.tree_cursor = Some(parent);
         }
         self.resettle_tree_cursor();
     }
 
-    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, else step
-    /// the cursor onto its first child — the mirror of [`tree_collapse`](Self::tree_collapse).
-    /// Re-settles after.
+    /// Expand the run-tree cursor (`l`/`→`, ADR-0068): expand a collapsed parent, show a
+    /// `Cmd`/`Tool` leaf's body, else step the cursor onto its first child — the mirror of
+    /// [`tree_collapse`](Self::tree_collapse). Re-settles after.
     fn tree_expand(&mut self) {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let Some((first_child, is_collapsed)) = self
+        let Some((first_child, is_collapsed, is_leaf)) = self
             .tree_card()
             .and_then(|card| card.trace.get(id))
             .map(|node| {
                 (
                     node.children.first().copied(),
                     self.ui.tree_collapsed.contains(&id),
+                    body_capable(node.kind),
                 )
             })
         else {
@@ -1867,8 +1949,30 @@ impl DashboardModel {
             self.ui.tree_collapsed.remove(&id);
         } else if let Some(child) = first_child {
             self.ui.tree_cursor = Some(child);
+        } else if is_leaf {
+            // `l` on a childless `Cmd`/`Tool` leaf reveals its body.
+            self.ui.tree_body_expanded.insert(id);
         }
         self.resettle_tree_cursor();
+    }
+
+    /// Open the log view anchored at the run-tree cursor's node (`o`, ADR-0068): switch to
+    /// `Log{service}` frozen at the physical row of that node's first output line, so the
+    /// reader lands on the leaf's output — not at the tail. A node with no output in the ring
+    /// (evicted, or none captured) anchors at the top. A no-op with no cursor / no tree.
+    fn open_log_at_node(&mut self) {
+        let Some(id) = self.ui.tree_cursor else {
+            return;
+        };
+        let Some((service, top)) = self.tree_card().map(|card| {
+            let top = crate::logview::first_row_of_node(&card.log, self.ui.log_content_width, id)
+                .unwrap_or(0);
+            (card.name.clone(), top)
+        }) else {
+            return;
+        };
+        self.ui.view = ViewMode::Log { service };
+        self.ui.log_scroll = LogScroll::freeze_at(top);
     }
 
     /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set, then re-settle.
@@ -1903,19 +2007,21 @@ impl DashboardModel {
     /// tree emptied) it falls back to the first visible row, and the scroll re-clamps so the
     /// cursor stays on screen — so the cursor is never left dangling on a hidden node.
     fn resettle_tree_cursor(&mut self) {
-        let rows = self.tree_rows();
+        let rows = self.tree_node_rows();
         if rows.is_empty() {
             self.ui.tree_cursor = None;
             self.ui.tree_scroll_top = 0;
             return;
         }
-        // The cursor's row, or the first visible row when it fell out of view.
+        // The cursor's node, or the first visible node when it fell out of view.
         let idx = rows
             .iter()
             .position(|r| Some(r.id) == self.ui.tree_cursor)
             .unwrap_or(0);
         self.ui.tree_cursor = Some(rows[idx].id);
-        self.reclamp_tree_scroll(rows.len(), idx);
+        // Re-clamp against the full node-plus-body walk, so the cursor stays on screen even
+        // when a leaf's expanded body pushed rows below it.
+        self.reclamp_tree_to_cursor();
     }
 
     /// Re-clamp the run-tree scroll top so `cursor_row` stays inside the viewport
@@ -1954,6 +2060,9 @@ impl DashboardModel {
         let incoming = LogEntry {
             stamp: line.stamp,
             text: line.line,
+            // Carry the emitting node (ADR-0068) onto the ring entry, so the run-tree view
+            // can filter a leaf's own body lines out of the shared ring.
+            node: line.node,
         };
         // How many **physical rows** this push evicts, if the ring is already at
         // capacity (a drop-oldest ring evicts exactly then). Evicting the front line
@@ -2399,6 +2508,39 @@ mod tests {
         );
     }
 
+    /// Fold a `Closed` for `service`'s run tree node `id` with `status` (a `Cmd` leaf).
+    fn tclose(
+        m: &mut DashboardModel,
+        service: &str,
+        id: u64,
+        status: afkd_engine::trace::NodeStatus,
+    ) {
+        m.apply_trace(
+            service,
+            afkd_engine::trace::TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms: 1,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+    }
+
+    /// Push one log line for `service` tagged with trace `node` (ADR-0068), via the same
+    /// `apply_log` seam the wire fold uses.
+    fn tpush(m: &mut DashboardModel, service: &str, node: Option<u64>, text: &str) {
+        m.apply_log(LogLine {
+            service: service.into(),
+            stream: afkd_engine::log::LogStream::Stdout,
+            stamp: tstamp(),
+            line: text.into(),
+            node,
+        });
+    }
+
     #[test]
     fn e_enters_and_esc_exits_the_tree_view() {
         // `TreeOpen` enters `Tree{svc}` with the cursor on the first root; `TreeExit`
@@ -2477,7 +2619,7 @@ mod tests {
         topen(&mut m, "svc", 3, Some(1), "a");
         topen(&mut m, "svc", 4, Some(1), "b");
         assert_eq!(m.ui.tree_cursor, Some(2), "the cursor is the same node id");
-        let rows = m.tree_rows();
+        let rows = m.tree_node_rows();
         let idx = rows.iter().position(|r| r.selected).unwrap();
         assert_eq!(rows[idx].id, 2);
         assert!(
@@ -2561,6 +2703,145 @@ mod tests {
         assert_eq!(m.ui.tree_cursor, Some(3), "down clamps at the bottom");
         m.apply_intent(UiIntent::TreeFirst);
         assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
+    }
+
+    /// Count the body (non-node) rows in a service's visible walk.
+    fn body_rows(m: &DashboardModel) -> Vec<treeview::BodyRow> {
+        m.tree_rows()
+            .into_iter()
+            .filter_map(|r| match r {
+                treeview::TreeVisibleRow::Body(b) => Some(b),
+                treeview::TreeVisibleRow::Node(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn expanding_a_leaf_shows_its_first_five_lines_and_an_elision_row() {
+        // A `Cmd` leaf with 8 tagged output lines, when its body is toggled, shows 5
+        // `Line` rows then one `More(3)` row — the count is right and the elision names the
+        // remainder.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx"); // a Cmd leaf
+        for i in 0..8 {
+            tpush(&mut m, "svc", Some(2), &format!("out {i}"));
+        }
+        // A sibling node's line must never leak under leaf 2.
+        tpush(&mut m, "svc", Some(1), "container line");
+        m.apply_intent(UiIntent::TreeOpen);
+        // No body until toggled (leaf 2 is Running, not failed).
+        assert!(body_rows(&m).is_empty(), "no body before expand");
+        // Cursor to leaf 2 and toggle its body.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        let bodies = body_rows(&m);
+        assert_eq!(bodies.len(), 6, "5 lines + one elision row");
+        for (i, b) in bodies.iter().take(5).enumerate() {
+            assert_eq!(b.node, 2);
+            assert_eq!(b.kind, treeview::BodyKind::Line(format!("out {i}")));
+        }
+        assert_eq!(
+            bodies[5].kind,
+            treeview::BodyKind::More(3),
+            "the tail names the 3 elided lines"
+        );
+    }
+
+    #[test]
+    fn a_failed_leaf_auto_expands_its_body() {
+        // A `Failed` leaf shows its body with NO entry in the body-expanded set — the
+        // line you opened the view for is there unasked.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        tpush(&mut m, "svc", Some(2), "panicked at ConnectionRefused");
+        tclose(&mut m, "svc", 2, afkd_engine::trace::NodeStatus::Failed);
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(
+            m.ui.tree_body_expanded.is_empty(),
+            "nothing was toggled — the body is automatic"
+        );
+        let bodies = body_rows(&m);
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(
+            bodies[0].kind,
+            treeview::BodyKind::Line("panicked at ConnectionRefused".into())
+        );
+    }
+
+    #[test]
+    fn the_clamp_count_equals_the_render_count_with_a_body_expanded() {
+        // With a leaf's body expanded, the scroll-clamp source (`tree_rows().len()`) is
+        // the very walk the renderer draws — so a body that expands cannot desync the clamp.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        for i in 0..3 {
+            tpush(&mut m, "svc", Some(2), &format!("line {i}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::TreeToggleCollapse); // expand leaf 2's body
+                                                      // 2 node rows + 3 body rows = 5 visible rows; the shell renders this same walk.
+        assert_eq!(m.tree_rows().len(), 5, "nodes + body rows are one count");
+        // Under a viewport of 10 the tree_view renders exactly the same rows.
+        let view = crate::treeview::tree_view(&m, 10, tstamp(), 80).unwrap();
+        assert_eq!(view.rows.len(), m.tree_rows().len());
+    }
+
+    #[test]
+    fn an_evicted_node_shows_no_body() {
+        // Node A's lines age out of a tiny ring; expanding A shows ZERO body rows — never
+        // node B's lines (the filtered walk cannot surface stale lines).
+        let mut m = model();
+        m.cards[0].log = crate::logring::LogRing::new(2);
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "node-a");
+        topen(&mut m, "svc", 3, Some(1), "node-b");
+        // A's two lines, then B's two — A's are evicted from the capacity-2 ring.
+        tpush(&mut m, "svc", Some(2), "a-one");
+        tpush(&mut m, "svc", Some(2), "a-two");
+        tpush(&mut m, "svc", Some(3), "b-one");
+        tpush(&mut m, "svc", Some(3), "b-two");
+        m.apply_intent(UiIntent::TreeOpen);
+        // Expand node A's body (cursor 1 → 2).
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        m.apply_intent(UiIntent::TreeToggleCollapse);
+        let bodies = body_rows(&m);
+        assert!(
+            bodies.iter().all(|b| b.node == 2),
+            "no other node's rows appear"
+        );
+        assert!(
+            bodies.is_empty(),
+            "A's lines evicted → no body, not B's lines: {bodies:?}"
+        );
+    }
+
+    #[test]
+    fn o_opens_the_log_anchored_at_the_cursor_nodes_first_line() {
+        // `o` on a node jumps to the log view frozen at that node's first output line —
+        // not at the tail. Node 2's first line sits below the head marker + node 1's line.
+        let mut m = model();
+        m.set_log_content_width(80);
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        tpush(&mut m, "svc", Some(1), "container line");
+        tpush(&mut m, "svc", Some(2), "the failing line");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown); // cursor on node 2
+        m.apply_intent(UiIntent::TreeOpenLogAtNode);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
+            "o switched to the log view"
+        );
+        // Frozen (not following) at node 2's first physical row: head marker (0) +
+        // container line (1) → node 2's line at row 2.
+        assert_eq!(*m.ui.log_scroll(), LogScroll::Frozen { top: 2 });
+        assert!(!m.ui.log_scroll().is_following(), "anchored, not tailing");
     }
 
     #[test]
@@ -4712,6 +4993,7 @@ mod tests {
             stream: LogStream::Stdout,
             stamp: stamp(),
             line: text.into(),
+            node: None,
         }
     }
 

@@ -769,6 +769,7 @@ mod tests {
             .with_log_capture(Some(afkd_engine::log::CapturedOutput {
                 sink: Arc::new(CapturingSink(Arc::clone(&captured))),
                 prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
             }));
 
         let outcome = run_until_launched(&worker, &task);

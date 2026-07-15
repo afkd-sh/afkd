@@ -429,14 +429,16 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 }
 
 #[test]
-fn a_headless_daemon_fans_narration_lines_to_afkd_top() {
-    // ADR-0063 + ADR-0059: a running daemon fans afkd's own NARRATION lines out over the
-    // control socket as `log` frames, so `afkd top` renders a live log pane — but the
-    // verbatim child firehose no longer rides that branch (it lives in `run.log`). A
-    // service echoes a marker line on an interval; a client attaches (Hello → Welcome →
-    // Snapshot) and reads the stream until it sees the narration `{"type":"log",…}` frame,
-    // and never a stdout-stream child frame. Drives the real binary, so the whole
-    // install_log_broadcast + tap_log_broadcast + BroadcastLogSink wiring is *observed*.
+fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
+    // ADR-0063 + ADR-0059 (as amended by ADR-0068): a running daemon fans afkd's own
+    // NARRATION lines out over the control socket as `log` frames, and — the ADR-0068
+    // amendment — now ALSO fans the verbatim child firehose, each line tagged with its trace
+    // `node`, so `afkd top` can show a run-tree leaf's own output. The ADR-0059 PRIMARY
+    // decision is preserved: the child line still stays out of the daemon's own stdout (the
+    // journal). A service echoes a marker line on an interval; a client attaches
+    // (Hello → Welcome → Snapshot) and reads until it sees BOTH the narration frame and the
+    // node-tagged child frame. Drives the real binary, so the whole install_log_broadcast +
+    // tap_log_broadcast + BroadcastLogSink wiring (record AND child branches) is *observed*.
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -477,13 +479,13 @@ fn a_headless_daemon_fans_narration_lines_to_afkd_top() {
         "a seed snapshot follows the welcome: {snapshot}"
     );
 
-    // The interval service fires; its `[RUN] run_cmd: echo …` NARRATION crosses the wire
-    // as a `log` frame (the broadcast tap sits on the record branch). ADR-0059: the
-    // verbatim child stdout — `[echo] LOG-ON-THE-WIRE` — now bypasses that branch and
-    // lives in `run.log` only, so it must NOT appear as a stdout-stream frame.
+    // The interval service fires; its `[RUN] run_cmd: echo …` NARRATION crosses the wire as
+    // a `log` frame (the tap on the record branch), and the verbatim child stdout —
+    // `[echo] LOG-ON-THE-WIRE` — now ALSO crosses it as a `log` frame carrying a `node` tag
+    // (ADR-0068, the tap on the file-only child branch).
     let mut saw_narration = false;
-    let mut saw_child_stdout = false;
-    for _ in 0..200 {
+    let mut saw_tagged_child = false;
+    for _ in 0..400 {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
             break;
@@ -494,10 +496,14 @@ fn a_headless_daemon_fans_narration_lines_to_afkd_top() {
         if line.contains(r#""stream":"stderr""#) && line.contains("run_cmd: echo LOG-ON-THE-WIRE") {
             saw_narration = true;
         }
-        if line.contains(r#""stream":"stdout""#) && line.contains("[echo] LOG-ON-THE-WIRE") {
-            saw_child_stdout = true;
+        // The child firehose now fans out — as a stdout-stream frame carrying its node id.
+        if line.contains(r#""stream":"stdout""#)
+            && line.contains("[echo] LOG-ON-THE-WIRE")
+            && line.contains(r#""node":"#)
+        {
+            saw_tagged_child = true;
         }
-        if saw_narration {
+        if saw_narration && saw_tagged_child {
             break;
         }
     }
@@ -510,8 +516,16 @@ fn a_headless_daemon_fans_narration_lines_to_afkd_top() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !saw_child_stdout,
-        "the verbatim child firehose must NOT fan out to afkd top (ADR-0059)"
+        saw_tagged_child,
+        "the child firehose now fans out to afkd top tagged with its node (ADR-0068); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The preserved ADR-0059 PRIMARY guarantee: the child line still stays OUT of the
+    // daemon's own stdout (the journal) — only the narration reaches it there.
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("[echo] LOG-ON-THE-WIRE"),
+        "the child firehose stays off the daemon's own stdout/journal (ADR-0059); stdout=\n{}",
+        String::from_utf8_lossy(&out.stdout)
     );
     assert_eq!(
         out.status.code(),

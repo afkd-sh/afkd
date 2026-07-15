@@ -40,6 +40,11 @@ pub struct LogLine {
     /// one logical line per ring entry. It carries **no** date and **no** `[service]`
     /// label on the TUI path (both are dropped by the interactive wiring, ADR-0042).
     pub line: String,
+    /// The run-tree node that emitted the line (ADR-0068), or `None` for a line outside
+    /// any node. Threaded through [`LogSink::write_line_tagged`], folded onto the ring's
+    /// [`LogEntry`](crate::logring::LogEntry), so the run-tree view can show a leaf's own
+    /// output beneath it. A plain [`write_line`](LogSink::write_line) leaves it `None`.
+    pub node: Option<u64>,
 }
 
 /// The [`LogSink`] the app attaches per service: every prefixed line is transcribed
@@ -80,10 +85,10 @@ impl ChannelLogSink {
         }
     }
 
-    /// Transcribe one already-split physical line's bytes to a [`LogLine`] and send it
-    /// best-effort. Reads the clock once (per physical line), decodes lossily, trims the
-    /// single trailing `\r?\n`, and [`sanitize`]s the text.
-    fn send_one(&self, stream: LogStream, chunk: &[u8]) {
+    /// Transcribe one already-split physical line's bytes to a [`LogLine`] tagged with
+    /// `node` and send it best-effort. Reads the clock once (per physical line), decodes
+    /// lossily, trims the single trailing `\r?\n`, and [`sanitize`]s the text.
+    fn send_one(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
         let log = LogLine {
@@ -91,11 +96,28 @@ impl ChannelLogSink {
             stream,
             stamp: self.clock.now_local(),
             line: sanitize(trimmed),
+            node,
         };
         // Best-effort (ADR-0027): `try_send` returns immediately. A full bounded
         // channel (`Full`) or a gone receiver (`Disconnected`) drops the line — never
         // block, never panic, never fault the fire.
         let _ = self.tx.try_send(log);
+    }
+
+    /// Decompose `line` on every interior `\n` and transcribe **each physical line**
+    /// separately (mirroring `StampingSink`), tagging each with `node`. The one split site
+    /// [`write_line`](Self::write_line) (node `None`) and
+    /// [`write_line_tagged`](Self::write_line_tagged) share.
+    fn split_and_send(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        // `split_inclusive` yields nothing for an empty slice; preserve the prior
+        // behaviour (one empty line) so the change is a pure superset.
+        if line.is_empty() {
+            self.send_one(stream, b"", node);
+            return;
+        }
+        for chunk in line.split_inclusive(|&b| b == b'\n') {
+            self.send_one(stream, chunk, node);
+        }
     }
 }
 
@@ -108,15 +130,14 @@ impl LogSink for ChannelLogSink {
     /// guaranteed free of ANSI escapes and embedded control bytes, and the corruption
     /// that desyncs `ratatui`'s cell model from the terminal cannot reach the log view.
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // `split_inclusive` yields nothing for an empty slice; preserve the prior
-        // behaviour (one empty line) so the change is a pure superset.
-        if line.is_empty() {
-            self.send_one(stream, b"");
-            return;
-        }
-        for chunk in line.split_inclusive(|&b| b == b'\n') {
-            self.send_one(stream, chunk);
-        }
+        self.split_and_send(stream, line, None);
+    }
+
+    /// The node-tagged transcription (ADR-0068): the run's child-output paths carry each
+    /// line's emitting node, so the run-tree view can scope a leaf's body under it. The
+    /// same per-physical-line split + sanitize as [`write_line`](Self::write_line).
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        self.split_and_send(stream, line, node);
     }
 }
 
@@ -216,12 +237,14 @@ mod tests {
                     stream: LogStream::Stdout,
                     stamp: fixed(),
                     line: "[deploy_stage] hello".into(),
+                    node: None,
                 },
                 LogLine {
                     service: "deploy_stage".into(),
                     stream: LogStream::Stderr,
                     stamp: fixed(),
                     line: "[deploy_stage] oops".into(),
+                    node: None,
                 },
             ],
         );
@@ -337,6 +360,21 @@ mod tests {
         assert_eq!(got[2].line, "c");
         assert!(got.iter().all(|l| l.stamp == fixed()));
         assert!(got.iter().all(|l| !l.line.contains('\n')));
+    }
+
+    #[test]
+    fn a_tagged_write_carries_the_node_onto_each_logline() {
+        // ADR-0068: `write_line_tagged` folds its node onto every physical line's
+        // `LogLine`, while a plain `write_line` leaves `None` (a line outside any node).
+        let (tx, rx) = channel();
+        let s = sink("svc", tx);
+        s.write_line_tagged(LogStream::Stdout, b"[svc] a\nb\n", Some(9));
+        s.write_line(LogStream::Stdout, b"[svc] untagged\n");
+        let got: Vec<LogLine> = rx.try_iter().collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].node, Some(9));
+        assert_eq!(got[1].node, Some(9), "every physical line carries the tag");
+        assert_eq!(got[2].node, None, "a plain write is node-blind");
     }
 
     #[test]

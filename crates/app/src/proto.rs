@@ -467,6 +467,14 @@ pub struct Log {
     /// The captured, `[name]`-prefixed line text (un-sanitized, trailing-newline
     /// trimmed).
     pub line: String,
+    /// The run-tree node that emitted the line (ADR-0068), or `None` for a line outside
+    /// any node (daemon narration, or output before the first node opens). Additive and
+    /// **forward-compatible**: `skip_serializing_if` omits the key when `None`, so an older
+    /// daemon's frame (no `node`) still decodes to `None` and no [`PROTO_VERSION`] bump is
+    /// needed. The client folds it onto its ring so a node's own output can be shown under
+    /// the run-tree leaf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<u64>,
 }
 
 /// One trace event crossing the wire (ADR-0068 §6): a run-tree node opening or closing,
@@ -1148,17 +1156,45 @@ mod tests {
     #[test]
     fn log_frame_round_trips() {
         // The fourth `type` (ADR-0063) carries losslessly through the wire and back,
-        // for each stream.
+        // for each stream — and now with the ADR-0068 `node` tag, when set.
         for stream in [LogStream::Stdout, LogStream::Stderr] {
             let frame = Frame::Log(Log {
                 service: "deploy_stage".into(),
                 stream,
                 line: "> workflow coder - step 2/4 implement".into(),
+                node: Some(7),
             });
             let line = to_line(&frame);
             assert!(!line.contains('\n'), "line has interior newline: {line}");
+            assert!(line.contains(r#""node":7"#), "node rides the wire: {line}");
             assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
         }
+    }
+
+    #[test]
+    fn log_node_is_omitted_when_none_and_an_old_peer_decodes() {
+        // A `None` node serializes with NO `node` key (additive, `skip_serializing_if`),
+        // and a wire line written by an OLDER peer that never knew the field still decodes —
+        // to `None` — so no `PROTO_VERSION` bump is needed (it is still 1).
+        let none = to_line(&Frame::Log(Log {
+            service: "a".into(),
+            stream: LogStream::Stdout,
+            line: "x".into(),
+            node: None,
+        }));
+        assert!(!none.contains("node"), "no node key when None: {none}");
+        // An old-peer line (no `node` at all) decodes to `node: None` (§3 skew rule).
+        let old = r#"{"type":"log","service":"a","stream":"stdout","line":"x"}"#;
+        assert_eq!(
+            from_line::<Frame>(old).unwrap(),
+            Frame::Log(Log {
+                service: "a".into(),
+                stream: LogStream::Stdout,
+                line: "x".into(),
+                node: None,
+            })
+        );
+        assert_eq!(PROTO_VERSION, 1, "the field is additive — no version bump");
     }
 
     #[test]
@@ -1170,6 +1206,7 @@ mod tests {
             service: "deploy_stage".into(),
             stream: LogStream::Stdout,
             line: "> workflow coder - step 2/4 implement".into(),
+            node: None,
         }));
         assert_eq!(
             line,
@@ -1185,12 +1222,14 @@ mod tests {
             service: "a".into(),
             stream: LogStream::Stdout,
             line: "x".into(),
+            node: None,
         }));
         assert!(out.contains(r#""stream":"stdout""#), "{out}");
         let err = to_line(&Frame::Log(Log {
             service: "a".into(),
             stream: LogStream::Stderr,
             line: "x".into(),
+            node: None,
         }));
         assert!(err.contains(r#""stream":"stderr""#), "{err}");
     }
@@ -1203,6 +1242,7 @@ mod tests {
             service: "a".into(),
             stream: LogStream::Stderr,
             line: "line one\nline two".into(),
+            node: None,
         });
         let line = to_line(&frame);
         assert!(!line.contains('\n'));

@@ -691,6 +691,7 @@ mod tests {
             CapturedOutput {
                 sink: Arc::clone(&captured) as _,
                 prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
             },
         ));
         let token = RunToken::new("narr");

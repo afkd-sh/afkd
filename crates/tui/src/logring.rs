@@ -27,6 +27,11 @@ pub struct LogEntry {
     pub stamp: StampTime,
     /// The line text — the `[source]`/narration tag plus message, already sanitized.
     pub text: String,
+    /// The run-tree node that emitted the line (ADR-0068), or `None` for a line outside
+    /// any node. The run-tree view filters the ring by this to gather a leaf's own body
+    /// lines; drop-oldest eviction naturally drops an aged-out node's lines, so a filtered
+    /// walk can never surface stale lines from another node.
+    pub node: Option<u64>,
 }
 
 /// A bounded ring of a service's recent log lines, oldest evicted first. A thin
@@ -99,6 +104,7 @@ mod tests {
         LogEntry {
             stamp: stamp(),
             text: text.into(),
+            node: None,
         }
     }
 

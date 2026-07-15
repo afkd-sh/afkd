@@ -873,7 +873,7 @@ impl BroadcastLogSink {
     /// `ChannelLogSink::send_one` does, minus `sanitize` (a render concern the client
     /// applies on fold, §1). The line is built **before** the lock; only the
     /// non-blocking `try_send` fan-out happens while it is held.
-    fn broadcast(&self, stream: LogStream, chunk: &[u8]) {
+    fn broadcast(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
         let line = format!(
@@ -882,6 +882,7 @@ impl BroadcastLogSink {
                 service: self.service.clone(),
                 stream,
                 line: trimmed.to_string(),
+                node,
             }))
         );
         let inner = lock(&self.shared);
@@ -890,10 +891,12 @@ impl BroadcastLogSink {
             let _ = client.tx.try_send(line.clone());
         }
     }
-}
 
-impl LogSink for BroadcastLogSink {
-    fn write_line(&self, stream: EngineLogStream, line: &[u8]) {
+    /// Forward to the base sink byte-for-byte, then fan each physical line out as a `log`
+    /// frame carrying `node` (ADR-0068). The one fan-out site both `write_line` (the
+    /// node-blind case, `None`) and `write_line_tagged` share, so the split rule stays in
+    /// one place.
+    fn fan_out(&self, stream: EngineLogStream, line: &[u8], node: Option<u64>) {
         // 1. Preserve the base sink byte-for-byte — the headless console (or JSON
         //    stream) is unchanged; the broadcast is purely additive.
         self.inner.write_line(stream, line);
@@ -905,12 +908,26 @@ impl LogSink for BroadcastLogSink {
             EngineLogStream::Stderr => LogStream::Stderr,
         };
         if line.is_empty() {
-            self.broadcast(stream, b"");
+            self.broadcast(stream, b"", node);
             return;
         }
         for chunk in line.split_inclusive(|&b| b == b'\n') {
-            self.broadcast(stream, chunk);
+            self.broadcast(stream, chunk, node);
         }
+    }
+}
+
+impl LogSink for BroadcastLogSink {
+    fn write_line(&self, stream: EngineLogStream, line: &[u8]) {
+        self.fan_out(stream, line, None);
+    }
+
+    fn write_line_tagged(&self, stream: EngineLogStream, line: &[u8], node: Option<u64>) {
+        // The tagged fan-out (ADR-0068): the daemon child branch taps `file_sink()` and
+        // routes each `run_cmd`/agent line through here, so an attached client receives a
+        // `Frame::Log` carrying the emitting node — while the base sink (the `run.log` file
+        // half) records the line node-blind, unchanged.
+        self.fan_out(stream, line, node);
     }
 }
 
@@ -2548,6 +2565,7 @@ mod tests {
                     service: "web".into(),
                     stream: LogStream::Stdout,
                     line: "[web] building".into(),
+                    node: None,
                 })
             );
         }
@@ -2571,6 +2589,7 @@ mod tests {
                 service: "web".into(),
                 stream: LogStream::Stderr,
                 line: "[web] a".into(),
+                node: None,
             })
         );
         assert_eq!(
@@ -2579,7 +2598,57 @@ mod tests {
                 service: "web".into(),
                 stream: LogStream::Stderr,
                 line: "b".into(),
+                node: None,
             })
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_tagged_child_line_fans_out_with_its_node_over_the_production_path() {
+        // ADR-0068: a `run_cmd`'s output reaches an attached client tagged with its
+        // node, driven through the PRODUCTION daemon child path — `pump_to_sink` → the
+        // daemon `child_sink` (a broadcast tap over the tee's file-only branch) →
+        // `BroadcastLogSink` → client — not an isolated `write_line_tagged` call. Here we
+        // compose that exact sink shape: a `BroadcastLogSink` over the host registry (its
+        // base stands in for the file-only branch) driven via `pump_to_sink` under a node id.
+        use afkd_system::pump_to_sink;
+
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let base = Arc::new(RecordingSink::default());
+        let sink = BroadcastLogSink {
+            service: "web".into(),
+            inner: Arc::clone(&base) as Arc<dyn LogSink>,
+            shared: Arc::clone(&host.shared),
+        };
+        let mut c = TestClient::connect(&path);
+        c.attach();
+
+        // Drive a real prefixed drain, tagged with node 7 — the run_cmd production seam.
+        pump_to_sink(
+            &b"webhook::tests::probe panicked\n"[..],
+            b"[web] [cargo] ",
+            &sink,
+            EngineLogStream::Stdout,
+            Some(7),
+        )
+        .unwrap();
+
+        assert_eq!(
+            c.read::<Frame>(),
+            Frame::Log(Log {
+                service: "web".into(),
+                stream: LogStream::Stdout,
+                line: "[web] [cargo] webhook::tests::probe panicked".into(),
+                node: Some(7),
+            }),
+            "the attached client sees the child line tagged with its node"
+        );
+        // The base (the file-only branch) recorded the line byte-for-byte, node-blind — the
+        // preserved ADR-0059 journal/file guarantee.
+        assert_eq!(
+            base.0.lock().unwrap()[0].1,
+            b"[web] [cargo] webhook::tests::probe panicked\n".to_vec()
         );
         drop(host);
     }
