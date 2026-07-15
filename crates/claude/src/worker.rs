@@ -292,13 +292,108 @@ impl Worker for ClaudeWorker {
                 );
             }
         }
-        let args = build_args(
-            cfg,
-            &task.prompt,
-            &task.granted_dirs,
-            task.skill_staging_dir.as_deref(),
-        );
+        // Session plan (ADR-0067): resolve the `session "<key>"` setting against this
+        // fire's claimed-unit thread and fold it into a deterministic id. `None` ⇒ a
+        // cold session (absent setting, or an `@{run:thread}` key on a threadless fire —
+        // the defensive cold-start fallback). The resume-vs-create *decision* is made
+        // here (try resume first), while `build_args` stays a pure emitter of the
+        // decided flags.
+        let session = plan_session(cfg, task);
+        let mk_args = |session: Option<&crate::args::SessionArgs>| {
+            build_args(
+                cfg,
+                &task.prompt,
+                &task.granted_dirs,
+                task.skill_staging_dir.as_deref(),
+                session,
+            )
+        };
 
+        // Dispatch: a cold run is one spawn; a session run tries `--resume` first and,
+        // on a miss (the CLI fails at run-time with the not-found marker — a spawn
+        // *success* that classifies `NoReply`), respawns once under the SAME id in
+        // `--session-id` create mode. The miss costs milliseconds, not tokens: claude
+        // fails before any API call.
+        let collected = match &session {
+            None => self.spawn_and_collect(task, mk_args(None)),
+            Some(resume) => {
+                let first = self.spawn_and_collect(task, mk_args(Some(resume)));
+                if is_resume_miss(&first) {
+                    let create = crate::args::SessionArgs {
+                        mode: crate::args::SessionMode::Create,
+                        id: resume.id.clone(),
+                        name: resume.name.clone(),
+                    };
+                    self.spawn_and_collect(task, mk_args(Some(&create)))
+                } else {
+                    first
+                }
+            }
+        };
+
+        // stderr is purely diagnostic — never fed to classify() — but on a non-finish
+        // it is the only clue to *why*. Surface a bounded snippet ONLY when no capture
+        // sink is installed (the headless path): with a sink the full stderr is already
+        // streamed line-by-line into the ring, so a raw `eprintln!` here would be both
+        // redundant and alternate-screen-corrupting (ADR-0027 OQ2). Logging lives HERE,
+        // not in `spawn_and_collect`, so an intermediate resume-miss is never logged as
+        // a failure — only the finalized outcome is.
+        if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
+            log_stderr(&task.agent_name, &collected.stderr);
+        }
+        Ok(collected.outcome)
+    }
+}
+
+/// The outcome of one spawn plus the raw stderr the run drained. The stderr rides
+/// alongside the [`RunOutcome`] because a resume-miss and a genuine empty reply both
+/// classify [`RunOutcome::NoReply`] — only the stderr marker tells them apart (see
+/// [`is_resume_miss`]) — and because the caller (not the spawn) owns the headless
+/// diagnostic log.
+struct Collected {
+    outcome: RunOutcome,
+    stderr: String,
+}
+
+/// The `claude` run-time error a `--resume` prints when no conversation exists at the
+/// given id (measured against claude 2.1.168). Version-pinned: if the CLI reword it the
+/// fallback silently stops firing and every fire cold-starts under a fresh resume that
+/// keeps missing — but the id is stable, so the run still *works*, it just never
+/// resumes. It degrades to today's behaviour, never breaks a run.
+const RESUME_MISS: &str = "No conversation found with session ID";
+
+/// Whether a collected outcome is a **resume miss** — the run produced no reply
+/// *and* its stderr carries the not-found marker. Precise on purpose: a bare
+/// `NoReply` (a genuine empty reply) is not a miss and must not trigger a respawn.
+fn is_resume_miss(c: &Collected) -> bool {
+    matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
+}
+
+/// Build this fire's session plan (ADR-0067) from the agent's `session` setting: resolve
+/// its `@{run:thread}` against the task thread, fold `<service>/<agent>/<key>` into the
+/// deterministic id, and return a `Resume` [`SessionArgs`](crate::args::SessionArgs) —
+/// the worker tries resume first. `None` when the setting is absent, or when a
+/// `@{run:thread}` key has no thread (the cold-start fallback).
+fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
+    let raw = cfg.session.as_deref()?;
+    let key = crate::session::resolve_key(raw, task.thread.as_deref())?;
+    let id = crate::session::session_id(task.service_name.as_deref(), &task.agent_name, &key);
+    Some(crate::args::SessionArgs {
+        mode: crate::args::SessionMode::Resume,
+        id,
+        name: key,
+    })
+}
+
+impl ClaudeWorker {
+    /// Spawn `args`, drain both pipes to EOF, reap, and classify — the whole
+    /// spawn → reaper thread → `rx.recv()` → `classify` block, self-contained so the
+    /// session dispatch can call it twice (resume, then create on a miss). It owns the
+    /// process-group registration **and** deregister; nothing here borrows `&mut self`,
+    /// so a second call is cheap. It does **not** log the stderr diagnostic — that is
+    /// the caller's, applied to the finalized outcome only, so an intermediate
+    /// resume-miss is not logged as a failure.
+    fn spawn_and_collect(&self, task: &WorkerTask, args: Vec<String>) -> Collected {
         // The chokepoint builds the `Command` from this spec (ADR-0008 §7,
         // mechanism (b)): we describe the program, args, working dir, env, and
         // the capture stdio (null stdin, piped stdout+stderr) and let the one
@@ -338,7 +433,10 @@ impl Worker for ClaudeWorker {
                         "afkd: could not launch worker for agent '{}': {err}",
                         task.agent_name
                     );
-                    return Ok(RunOutcome::NoReply);
+                    return Collected {
+                        outcome: RunOutcome::NoReply,
+                        stderr: String::new(),
+                    };
                 }
             };
 
@@ -409,30 +507,29 @@ impl Worker for ClaudeWorker {
         // Block on the reaper: the engine bounds this call against the agent's
         // deadline on a thread above us and, on expiry, kills our process group
         // (via the adapter), which makes the child exit and the reaper return.
-        let outcome = match rx.recv() {
+        let collected = match rx.recv() {
             Ok((stdout, stderr)) => {
                 // Under `stream-json` the stdout is JSONL, not one envelope: locate the
                 // terminal `result` line and feed only that to the unchanged `classify`
                 // (a stream with no result line → `classify("")` → `NoReply`).
                 let stdout_str = String::from_utf8_lossy(&stdout);
                 let outcome = classify(crate::stream::result_envelope(&stdout_str).unwrap_or(""));
-                // stderr is purely diagnostic — never fed to classify() — but on
-                // a non-finish it is the only clue to *why*. Surface a bounded
-                // snippet ONLY when no capture sink is installed (the headless
-                // path only): with a sink the full stderr is
-                // already streamed line-by-line into the ring, so a raw `eprintln!`
-                // here would be both redundant and alternate-screen-corrupting
-                // (ADR-0027 OQ2).
-                if !matches!(outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
-                    log_stderr(&task.agent_name, &String::from_utf8_lossy(&stderr));
+                // Carry the raw stderr back to the caller: it decides whether this is a
+                // resume-miss worth respawning (its marker vs. a genuine empty reply) and
+                // whether to log the headless diagnostic — neither belongs to one spawn.
+                Collected {
+                    outcome,
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
                 }
-                outcome
             }
-            Err(_) => RunOutcome::NoReply,
+            Err(_) => Collected {
+                outcome: RunOutcome::NoReply,
+                stderr: String::new(),
+            },
         };
         let _ = reaper.join();
         self.process_groups.deregister(pgid);
-        Ok(outcome)
+        collected
     }
 }
 
@@ -978,6 +1075,70 @@ mod tests {
         assert!(
             tool_ms < agent_ms,
             "tool span {tool_ms}ms should be under the agent's {agent_ms}ms wall time"
+        );
+    }
+
+    #[test]
+    fn is_resume_miss_only_for_no_reply_with_the_marker() {
+        // A resume miss is `NoReply` AND the not-found marker in stderr — precise, so a
+        // genuine empty reply (bare `NoReply`) or a finished run never triggers a respawn.
+        let miss = Collected {
+            outcome: RunOutcome::NoReply,
+            stderr: format!("{RESUME_MISS}: 1234-abcd\n"),
+        };
+        assert!(is_resume_miss(&miss), "NoReply + marker is a miss");
+        let empty_reply = Collected {
+            outcome: RunOutcome::NoReply,
+            stderr: "some unrelated diagnostic".into(),
+        };
+        assert!(!is_resume_miss(&empty_reply), "bare NoReply is not a miss");
+        let finished_with_marker = Collected {
+            outcome: RunOutcome::finished(),
+            stderr: RESUME_MISS.into(),
+        };
+        assert!(
+            !is_resume_miss(&finished_with_marker),
+            "a finished run is never a miss, marker or not"
+        );
+    }
+
+    #[test]
+    fn plan_session_resolves_thread_service_and_agent_into_a_resume() {
+        // The plan folds `<service>/<agent>/<resolved key>` into a `Resume` `SessionArgs`
+        // whose id matches the pure derivation, and whose name is the resolved key.
+        let cfg = ClaudeAgentConfig {
+            session: Some("groom-@{run:thread}".into()),
+            ..Default::default()
+        };
+        let task = WorkerTask::new("bot", "claude", "go", ".")
+            .with_service_name(Some("groomer".into()))
+            .with_thread(Some("card-42".into()));
+        let plan = plan_session(&cfg, &task).expect("a session is planned");
+        assert_eq!(plan.mode, crate::args::SessionMode::Resume);
+        assert_eq!(
+            plan.name, "groom-card-42",
+            "the resolved key labels the mint"
+        );
+        assert_eq!(
+            plan.id,
+            crate::session::session_id(Some("groomer"), "bot", "groom-card-42"),
+            "the id matches the pure derivation"
+        );
+    }
+
+    #[test]
+    fn plan_session_is_none_when_absent_or_threadless() {
+        // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a threadless
+        // fire ⇒ no plan (the cold-start fallback), never an id over an empty thread.
+        let task = WorkerTask::new("bot", "claude", "go", ".").with_service_name(Some("s".into()));
+        assert!(plan_session(&ClaudeAgentConfig::default(), &task).is_none());
+        let cfg = ClaudeAgentConfig {
+            session: Some("@{run:thread}".into()),
+            ..Default::default()
+        };
+        assert!(
+            plan_session(&cfg, &task).is_none(),
+            "a threadless @{{run:thread}} key cold-starts"
         );
     }
 

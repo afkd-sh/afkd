@@ -9,17 +9,49 @@ use std::path::Path;
 
 use crate::settings::ClaudeAgentConfig;
 
+/// Whether a session launch **resumes** an existing conversation or **creates** a
+/// new one under a chosen id (ADR-0067). The decision — try resume, cold-start on a
+/// miss — lives in [`crate::worker`]; `build_args` only emits the flags the decided
+/// mode names, staying a pure total function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    /// Continue the conversation at `id` (`--resume <id>`), keeping the same id.
+    Resume,
+    /// Mint a new conversation at `id` (`--session-id <id>`), labelled `name`
+    /// (`-n <name>`) so it is findable in claude's `/resume` picker.
+    Create,
+}
+
+/// A decided session launch: the [`SessionMode`], the deterministic session `id`
+/// (`crate::session`), and the human-readable `name` (the resolved session key) that
+/// labels a freshly-minted session. Built by the worker; consumed by [`build_args`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionArgs {
+    /// Resume an existing conversation or create a new one.
+    pub mode: SessionMode,
+    /// The session id — a valid uuid — passed to `--resume`/`--session-id`.
+    pub id: String,
+    /// The session's display name, set with `-n` only on the create path.
+    pub name: String,
+}
+
 /// Build the `claude` argument vector for a run.
 ///
 /// `max_turns` is deliberately absent: `claude` 2.1.168 has no `--max-turns`
 /// flag, so the setting left the DSL entirely (ADR-0006 §7); the turn bound is
 /// left to the result subtype (`Unfinished`) plus the engine's core-guaranteed
 /// deadline.
+///
+/// `session` is the already-decided [`SessionArgs`] (`None` ⇒ a cold session, the
+/// unchanged pre-ADR-0067 vector). Its flags sit among the options, before the `--`
+/// terminator — a `Resume` emits `--resume <id>`, a `Create` emits
+/// `-n <name> --session-id <id>` (the `-n` label accompanies the *mint* only).
 pub fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
     granted_dirs: &[std::path::PathBuf],
     skill_staging_dir: Option<&Path>,
+    session: Option<&SessionArgs>,
 ) -> Vec<String> {
     // `stream-json` emits one JSON event per line as the run proceeds (so the worker
     // can stream them live into the service log), while the terminal `result`
@@ -66,6 +98,25 @@ pub fn build_args(
     push_list_flag(&mut args, "--tools", &cfg.tools);
     push_list_flag(&mut args, "--allowed-tools", &cfg.allowed_tools);
     push_list_flag(&mut args, "--disallowed-tools", &cfg.disallowed_tools);
+
+    // The session flags (ADR-0067), among the options before the `--`. `--resume`
+    // continues an existing conversation keeping its id; `--session-id` mints a new
+    // one, and only the mint carries the `-n` display label (a resume already has
+    // its name). The resume-vs-create decision was made in the worker.
+    if let Some(session) = session {
+        match session.mode {
+            SessionMode::Resume => {
+                args.push("--resume".to_string());
+                args.push(session.id.clone());
+            }
+            SessionMode::Create => {
+                args.push("-n".to_string());
+                args.push(session.name.clone());
+                args.push("--session-id".to_string());
+                args.push(session.id.clone());
+            }
+        }
+    }
 
     // One --add-dir per granted reachable directory (the per-run scratch dir,
     // plus any resolved skill dirs).
@@ -118,6 +169,7 @@ mod tests {
             tools: Vec::new(),
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
+            session: None,
         }
     }
 
@@ -131,6 +183,7 @@ mod tests {
             &cfg(Some("opus"), Some("high"), Some("acceptEdits")),
             "do the thing",
             &["/scratch/run1".into()],
+            None,
             None,
         );
         assert_eq!(
@@ -162,7 +215,7 @@ mod tests {
             .iter()
             .map(Into::into)
             .collect();
-        let args = build_args(&cfg(None, None, None), "do the thing", &dirs, None);
+        let args = build_args(&cfg(None, None, None), "do the thing", &dirs, None, None);
 
         let last = args.last().expect("non-empty");
         assert_eq!(last, "do the thing", "prompt must be the final element");
@@ -178,7 +231,7 @@ mod tests {
 
     #[test]
     fn omits_absent_optionals_and_never_passes_max_turns() {
-        let args = build_args(&cfg(None, None, None), "do the thing", &[], None);
+        let args = build_args(&cfg(None, None, None), "do the thing", &[], None, None);
         assert_eq!(
             args,
             vec![
@@ -202,7 +255,7 @@ mod tests {
         // ADR-0017 Revision §2: a staged plugin dir under scratch is pointed at with
         // `--plugin-dir <dir>`; it sits among the options, before the `--`/prompt.
         let staged = std::path::PathBuf::from("/scratch/run1/claude-plugin");
-        let args = build_args(&cfg(None, None, None), "go", &[], Some(&staged));
+        let args = build_args(&cfg(None, None, None), "go", &[], Some(&staged), None);
         let flag_at = args
             .iter()
             .position(|a| a == "--plugin-dir")
@@ -223,7 +276,7 @@ mod tests {
         c.tools = owned(&["Read", "Edit", "Bash"]);
         c.allowed_tools = owned(&["Bash(git *)", "Bash(cargo *)"]);
         c.disallowed_tools = owned(&["Bash(rm *)", "WebFetch"]);
-        let args = build_args(&c, "go", &[], None);
+        let args = build_args(&c, "go", &[], None, None);
         assert_eq!(
             args,
             vec![
@@ -250,7 +303,7 @@ mod tests {
     /// (b) All three lists unset → none of the flags appear at all.
     #[test]
     fn omits_all_tool_flags_when_unset() {
-        let args = build_args(&cfg(None, None, None), "go", &[], None);
+        let args = build_args(&cfg(None, None, None), "go", &[], None, None);
         for flag in ["--tools", "--allowed-tools", "--disallowed-tools"] {
             assert!(
                 !args.iter().any(|a| a == flag),
@@ -271,7 +324,7 @@ mod tests {
         merged.tools = owned(&["Read", "Edit", "Bash"]);
         merged.allowed_tools = owned(&["Bash(git *)"]);
         merged.disallowed_tools = owned(&["Write", "Edit", "Bash"]); // override
-        let args = build_args(&merged, "review only", &[], None);
+        let args = build_args(&merged, "review only", &[], None, None);
 
         // The override value is what gets emitted.
         let deny_at = args.iter().position(|a| a == "--disallowed-tools").unwrap();
@@ -283,5 +336,65 @@ mod tests {
             .windows(2)
             .any(|w| w == ["--allowed-tools", "Bash(git *)"]));
         assert!(args.windows(2).any(|w| w == ["--tools", "Read"]));
+    }
+
+    #[test]
+    fn resume_mode_emits_only_resume_before_the_terminator() {
+        // A `Resume` session pushes `--resume <id>` among the options, before the
+        // `--`, and carries NO `-n` (the name accompanies a mint only).
+        let session = SessionArgs {
+            mode: SessionMode::Resume,
+            id: "11111111-1111-1111-1111-111111111111".into(),
+            name: "digest".into(),
+        };
+        let args = build_args(&cfg(None, None, None), "go", &[], None, Some(&session));
+        let resume_at = args.iter().position(|a| a == "--resume").expect("--resume");
+        assert_eq!(args[resume_at + 1], "11111111-1111-1111-1111-111111111111");
+        assert!(!args.iter().any(|a| a == "-n"), "no -n on the resume path");
+        assert!(!args.iter().any(|a| a == "--session-id"));
+        // The session flags precede the `--` terminator/prompt.
+        let dashes = args.iter().position(|a| a == "--").expect("`--`");
+        assert!(resume_at < dashes, "--resume must precede the `--`");
+    }
+
+    #[test]
+    fn create_mode_emits_name_and_session_id_before_the_terminator() {
+        // A `Create` session pushes `-n <name> --session-id <id>` among the options,
+        // before the `--`, and no `--resume`.
+        let session = SessionArgs {
+            mode: SessionMode::Create,
+            id: "22222222-2222-2222-2222-222222222222".into(),
+            name: "groom-card-42".into(),
+        };
+        let args = build_args(&cfg(None, None, None), "go", &[], None, Some(&session));
+        assert!(args.windows(2).any(|w| w == ["-n", "groom-card-42"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--session-id", "22222222-2222-2222-2222-222222222222"]));
+        assert!(
+            !args.iter().any(|a| a == "--resume"),
+            "no --resume on the mint path"
+        );
+        let id_at = args.iter().position(|a| a == "--session-id").unwrap();
+        let dashes = args.iter().position(|a| a == "--").expect("`--`");
+        assert!(id_at < dashes, "--session-id must precede the `--`");
+    }
+
+    #[test]
+    fn no_session_is_byte_identical_to_today() {
+        // `None` session ⇒ the pre-ADR-0067 vector exactly — no session flag leaks
+        // in when the setting is absent.
+        let args = build_args(&cfg(None, None, None), "go", &[], None, None);
+        assert_eq!(
+            args,
+            vec![
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--",
+                "go",
+            ]
+        );
     }
 }

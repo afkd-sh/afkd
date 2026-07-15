@@ -1097,12 +1097,28 @@ agent reviewer {
 | `allowed_tools`    | permission rules that enable a tool (`--allowed-tools`)              |
 | `disallowed_tools` | permission rules that block a tool (`--disallowed-tools`)            |
 | `skills`           | space-separated reusable capabilities, e.g. `code/review git/commit` |
+| `session`          | a resumable-conversation key; absent = a cold session per fire       |
 
 `tools` / `allowed_tools` / `disallowed_tools` carry Claude permission rules such
 as `"Bash(git *)"`. afkd forwards them verbatim and never parses the rule
 grammar — they **scope** what a tool may do, but they are **not** the security
 boundary. OS confinement (`in_sandbox`) is the security boundary; keep the two
 distinct.
+
+`session "<key>"` names a conversation the agent **resumes** instead of starting
+cold: the same key always resolves to the same conversation. **Absent** ⇒ a fresh
+cold session every fire (the default, unchanged). A **constant** key (`session
+"digest"`) is one durable conversation forever. `session "@{run:thread}"` is one
+conversation **per claimed unit** — the reference resolves to the fire's stable
+claimed-unit thread, so each card/issue keeps its own thread, resumed each poll.
+afkd derives a deterministic session id from the service, agent, and
+resolved key, so nothing is persisted; each fire tries `--resume` first and
+cold-starts under that same id on a miss. Two caveats: `@{run:thread}` is legal only
+under a unit-claiming trigger (a keyless trigger has no thread — it is a hard
+config error), and because a claude session is scoped to its working directory, a
+service that gets a fresh `work_dir` every fire (an `in_worktree` pipeline) can only
+resume *within* one fire, never across fires — `session "@{run:thread}"` pays off
+where `work_dir` is stable.
 
 ```conf
 agent critic {
@@ -1127,7 +1143,9 @@ override keys:
 | `worker { … }`| a **kindless** prop bag of worker-setting overrides     |
 
 Worker settings deep-merge; `skills` and `timeout` replace. The worker **kind**
-cannot be changed at a call site — naming a kind word here is a hard error.
+cannot be changed at a call site — naming a kind word here is a hard error. Any
+`worker claude` key overrides this way, including `session` (`worker { session
+"@{run:thread}" }`), so a shared agent can resume a per-call conversation.
 
 ```conf
 run_agent reviewer {

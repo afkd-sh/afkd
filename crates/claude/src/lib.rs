@@ -22,6 +22,7 @@
 
 pub mod args;
 pub mod plugin;
+pub mod session;
 pub mod settings;
 pub mod stream;
 pub mod worker;

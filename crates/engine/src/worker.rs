@@ -97,9 +97,16 @@ pub struct WorkerTask {
     /// The run's **stable claimed-unit thread id** (ADR-0067), carried per-fire from
     /// [`RunContext::thread`](crate::context::RunContext::thread). `None` outside a
     /// claim-bearing fire. Carried on the task for the same reason `log_capture` is —
-    /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — but
-    /// **unread by the worker** until the claude `session` card consumes it.
+    /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — read
+    /// by the claude `session` derivation to resolve an `@{run:thread}` key.
     pub thread: Option<String>,
+    /// The name of the **service** this fire runs under (ADR-0067), carried per-fire
+    /// from [`RunContext::service`](crate::context::RunContext::service). `None` outside
+    /// a supervised service (a bare `run_workflow`/`load`/`doctor`). A vendor-blind run
+    /// fact — the engine names no session id — read by the claude `session` derivation
+    /// as the first component of the `<service>/<agent>/<key>` id input, so two services
+    /// grooming the same unit never share one conversation.
+    pub service_name: Option<String>,
 }
 
 impl WorkerTask {
@@ -127,6 +134,7 @@ impl WorkerTask {
             trace: None,
             trace_parent: None,
             thread: None,
+            service_name: None,
         }
     }
 
@@ -192,6 +200,14 @@ impl WorkerTask {
     /// arm stamped `ctx.thread` onto the task.
     pub fn with_thread(mut self, thread: Option<String>) -> Self {
         self.thread = thread;
+        self
+    }
+
+    /// Set the run's service name (ADR-0067), carried from the context. Left `None`
+    /// (no supervised service) unless the interpreter's `run_agent` arm stamped
+    /// `ctx.service` onto the task.
+    pub fn with_service_name(mut self, service_name: Option<String>) -> Self {
+        self.service_name = service_name;
         self
     }
 }

@@ -717,8 +717,14 @@ impl<'a> Interpreter<'a> {
                 .with_trace(Some(ctx.trace.clone()), ctx.trace_node)
                 // Carry the pre-run thread onto the task (ADR-0067), exactly as
                 // `with_log_capture` mirrors its context field: `None` outside a
-                // claim-bearing fire, unread by the worker until the session card.
-                .with_thread(ctx.thread.clone());
+                // claim-bearing fire; the claude `session` derivation resolves an
+                // `@{run:thread}` key against it.
+                .with_thread(ctx.thread.clone())
+                // Carry the service name onto the task (ADR-0067), beside the thread:
+                // the claude `session` id folds `<service>/<agent>/<key>`, so two
+                // services grooming one unit never share a conversation. `None` outside
+                // a supervised service.
+                .with_service_name(ctx.service.clone());
                 // The start line and the result lines share one label — `run_agent:
                 // <name>` plus the prompt token — so the reader pairs them. Emit the
                 // start before the deadline race; measure the span across it through

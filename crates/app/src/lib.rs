@@ -3296,6 +3296,49 @@ mod tests {
     }
 
     #[test]
+    fn validate_report_rejects_run_thread_in_a_session_key_under_a_keyless_trigger() {
+        let dir = std::env::temp_dir().join(format!(
+            "afkd-validate-session-thread-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("keyless-session.conf");
+        std::fs::write(
+            &path,
+            r#"
+            agent bot { worker claude { session "@{run:thread}" } }
+            service s {
+              work_dir "/repo"
+              trigger interval { }
+              run { run_agent bot { prompt "x" } }
+            }
+            "#,
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        let thread_findings: Vec<_> = report
+            .errors
+            .iter()
+            .filter(|f| match &f.error {
+                ConfigError::InvalidSetting { problem, .. } => problem.contains("@{run:thread}"),
+                _ => false,
+            })
+            .collect();
+        assert_eq!(
+            thread_findings.len(),
+            1,
+            "one thread finding on the session key: {:?}",
+            report.errors
+        );
+        let ConfigError::InvalidSetting { kind, key, .. } = &thread_findings[0].error else {
+            unreachable!("filtered to InvalidSetting");
+        };
+        assert_eq!(kind, "claude", "the error names the worker kind");
+        assert_eq!(key, "session", "the finding points at the session key");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn validate_report_allows_run_thread_under_a_claiming_trigger() {
         // The gate is trigger-scoped, not a blanket ban: the same `@{run:thread}` under a
         // `trello` service (which claims a unit, so `provides_thread == true`) raises NO

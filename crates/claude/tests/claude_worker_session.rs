@@ -1,0 +1,191 @@
+//! Session resume/cold-start (ADR-0067), driven end-to-end through the REAL
+//! `ClaudeWorker` and a PATH-stub `claude` that echoes the argv it saw (the
+//! `path-stub-claude-worker` hermetic pattern). No real CLI is invoked.
+//!
+//! Two behaviours are pinned:
+//!
+//! 1. **round-trip** — a `session "digest"` agent spawns with `--resume <uuid>`, and
+//!    the uuid recorded from the child's argv equals the deterministic
+//!    [`afkd_claude::session::session_id`] recomputed in-test — proving the id
+//!    round-trips through the flags.
+//! 2. **resume→cold fallback** — a stub that fails a `--resume` with the not-found
+//!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
+//!    same id in `--session-id` create mode, yielding `Finished` — proving the miss
+//!    detection, the respawn, and the stable id across both.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use afkd_claude::session::session_id;
+use afkd_claude::{ClaudeAgentConfig, ClaudeWorker, WORKER_KIND};
+use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
+use afkd_system::ChildProcessGroups;
+
+/// The terminal `result` envelope a stub prints on a successful spawn — the same
+/// literal the lib tests classify `Finished`.
+const SUCCESS_ENVELOPE: &str =
+    r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}"#;
+
+/// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with its
+/// owning `TempDir` (kept alive so the script survives the call).
+fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let script = dir.path().join("claude-stub.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write stub");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    (dir, script)
+}
+
+/// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
+/// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
+/// `claude` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
+/// line — the log stays clean across retries.
+fn run_until_finished(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
+    for _ in 0..50 {
+        // Bound the wall-clock per attempt so a wedged reaper fails loud, not hangs.
+        let outcome = std::thread::scope(|s| {
+            let (tx, rx) = mpsc::channel();
+            s.spawn(move || {
+                let _ = tx.send(worker.run(task).expect("run does not error"));
+            });
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("worker hung")
+        });
+        if outcome != RunOutcome::NoReply {
+            return outcome;
+        }
+    }
+    worker.run(task).expect("run does not error")
+}
+
+/// Read the argv log the stub appends to, one invocation per line (args
+/// space-separated).
+fn argv_lines(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The token following `flag` on an argv line, or `None`.
+fn value_after<'a>(line: &'a str, flag: &str) -> Option<&'a str> {
+    let mut toks = line.split_whitespace();
+    while let Some(tok) = toks.next() {
+        if tok == flag {
+            return toks.next();
+        }
+    }
+    None
+}
+
+fn worker_with(stub: &std::path::Path, session: &str) -> ClaudeWorker {
+    let mut configs = BTreeMap::new();
+    configs.insert(
+        "bot".to_string(),
+        ClaudeAgentConfig {
+            session: Some(session.to_string()),
+            ..Default::default()
+        },
+    );
+    ClaudeWorker::with_program(
+        stub.to_string_lossy().into_owned(),
+        ChildProcessGroups::new(),
+        configs,
+    )
+}
+
+fn session_task(dir: &std::path::Path) -> WorkerTask {
+    WorkerTask::new("bot", WORKER_KIND, "go", dir)
+        .with_run_token("run-session")
+        .with_service_name(Some("svc".into()))
+}
+
+#[test]
+fn resume_flag_carries_the_deterministic_session_id() {
+    // A stub that records its argv and always succeeds: the single spawn is a
+    // `--resume <uuid>`, and the uuid equals the pure derivation for this
+    // service/agent/key triple.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let (_stub_dir, stub) = shell_stub(&format!(
+        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{SUCCESS_ENVELOPE}'\nexit 0",
+        log.display()
+    ));
+    let worker = worker_with(&stub, "digest");
+    let task = session_task(dir.path());
+
+    let outcome = run_until_finished(&worker, &task);
+    assert!(
+        matches!(outcome, RunOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+
+    let expected = session_id(Some("svc"), "bot", "digest");
+    let lines = argv_lines(&log);
+    let resume = lines
+        .iter()
+        .find_map(|l| value_after(l, "--resume"))
+        .expect("a --resume invocation was recorded");
+    assert_eq!(resume, expected, "the recorded id matches the derivation");
+    // The resume path carries no `-n` name (the label rides the mint only).
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.split_whitespace().any(|t| t == "-n")),
+        "no -n on the resume path: {lines:?}"
+    );
+}
+
+#[test]
+fn a_resume_miss_respawns_cold_under_the_same_id() {
+    // The stub fails a `--resume` with the not-found marker (no envelope, non-zero) and
+    // succeeds a `--session-id` mint. The worker tries resume, detects the miss, and
+    // respawns once in create mode under the SAME id — yielding `Finished`.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+for a in "$@"; do
+  case "$a" in
+    --resume) echo 'No conversation found with session ID: x' >&2; exit 1 ;;
+    --session-id) printf '%s\n' '{SUCCESS_ENVELOPE}'; exit 0 ;;
+  esac
+done
+exit 0"#,
+        log = log.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+    let worker = worker_with(&stub, "@{run:thread}");
+    let task = session_task(dir.path()).with_thread(Some("card-42".into()));
+
+    let outcome = run_until_finished(&worker, &task);
+    assert!(
+        matches!(outcome, RunOutcome::Finished { .. }),
+        "the cold respawn finished: {outcome:?}"
+    );
+
+    let expected = session_id(Some("svc"), "bot", "card-42");
+    let lines = argv_lines(&log);
+    // A resume invocation THEN a create invocation, both carrying the same stable id.
+    let resume_at = lines
+        .iter()
+        .position(|l| value_after(l, "--resume") == Some(expected.as_str()))
+        .expect("a --resume with the derived id");
+    let create_at = lines
+        .iter()
+        .position(|l| value_after(l, "--session-id") == Some(expected.as_str()))
+        .expect("a --session-id with the same id");
+    assert!(
+        resume_at < create_at,
+        "resume precedes the cold respawn: {lines:?}"
+    );
+    // The mint carries the human-readable name (the resolved thread key).
+    assert_eq!(
+        value_after(&lines[create_at], "-n"),
+        Some("card-42"),
+        "the mint labels the session with the resolved key: {lines:?}"
+    );
+}

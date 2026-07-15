@@ -4,8 +4,9 @@
 //! Pure: no I/O, no process. The worker provider calls [`validate`] once per
 //! agent at construction time, so a bad vendor setting becomes a configuration
 //! error (with a source line) *before* any run — not a runtime surprise. The
-//! recognized keys are `model`, `effort`, `permission_mode`, and the three
-//! tool-permission keys `tools`/`allowed_tools`/`disallowed_tools` (ADR-0013);
+//! recognized keys are `model`, `effort`, `permission_mode`, the `session` key
+//! (ADR-0067), and the three tool-permission keys
+//! `tools`/`allowed_tools`/`disallowed_tools` (ADR-0013);
 //! `worker`, `timeout`, and `skills` are typed shell fields the core owns, never
 //! settings (`skills` is a typed core field, ADR-0017 §3, not a vendor key here),
 //! and `max_turns` is not a setting (ADR-0006 §7), so naming any of them is an
@@ -69,6 +70,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "tools",
     "allowed_tools",
     "disallowed_tools",
+    "session",
 ];
 
 /// The subset of [`ALLOWED_KEYS`] this worker reads as a **duration** (ADR-0028
@@ -113,6 +115,15 @@ pub struct ClaudeAgentConfig {
     /// absent). Deny wins over allow (ADR-0013 §1). Rules forward verbatim, the
     /// same Claude grammar as `allowed_tools`; afkd never parses them.
     pub disallowed_tools: Vec<String>,
+    /// The **session key** naming a resumable conversation (ADR-0067; unset when
+    /// absent ⇒ a cold session per fire, exactly as before). Free text: an
+    /// `@{run:thread}` in it is resolved per-fire against the claimed unit (one
+    /// conversation per unit, resumed each poll), a constant is one durable
+    /// conversation forever. The worker folds it into a deterministic session id
+    /// (`crate::session`) and tries `--resume` before cold-starting under that id —
+    /// afkd never persists a key→id map. Forwarded through the id derivation, never
+    /// as a raw `claude` flag.
+    pub session: Option<String>,
 }
 
 /// Validate `agent`'s settings into a [`ClaudeAgentConfig`], or report the first
@@ -157,6 +168,10 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
         tools: s.list("tools"),
         allowed_tools: s.list("allowed_tools"),
         disallowed_tools: s.list("disallowed_tools"),
+        // The session key forwards verbatim — its `@{run:thread}` (if any) is
+        // resolved at run-time by the worker, and the id derivation is the CLI's
+        // final judge; nothing to validate here (ADR-0067).
+        session: s.opt_scalar("session").map(str::to_string),
     };
     Ok((cfg, warnings))
 }
@@ -287,6 +302,18 @@ mod tests {
         assert!(cfg.tools.is_empty());
         assert!(cfg.allowed_tools.is_empty());
         assert!(cfg.disallowed_tools.is_empty());
+    }
+
+    #[test]
+    fn reads_the_session_key_as_a_scalar() {
+        // A `session "<key>"` scalar reads to `Some(<key>)` verbatim (its
+        // `@{run:thread}` is resolved later, by the worker); absent ⇒ `None`.
+        let (cfg, warnings) =
+            validate(&agent_with(vec![scalar("session", "digest")])).expect("valid");
+        assert_eq!(cfg.session.as_deref(), Some("digest"));
+        assert!(warnings.is_empty(), "a session key is silent");
+        let (cfg, _) = validate(&agent_with(Vec::new())).expect("valid");
+        assert_eq!(cfg.session, None, "absent ⇒ cold, no session key");
     }
 
     #[test]
