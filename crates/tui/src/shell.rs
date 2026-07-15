@@ -796,7 +796,8 @@ fn styled_list_footer(footer: &str, is_legend: bool, color: bool) -> Line<'stati
 
 /// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
 /// service table, and a pinned footer hint — no outer frame. The
-/// header and footer are pinned by `Constraint::Length(1)` chunks; the table fills the
+/// header is pinned by a `Constraint::Length(TITLE_ROWS)` band (title + blank spacer) and
+/// the footer by a `Constraint::Length` chunk; the table fills the
 /// `Constraint::Min(0)` chunk, so with fewer services the area below the last row is
 /// simply left blank (no filler rows). With more services than fit, the table body
 /// scrolls within that chunk.
@@ -830,9 +831,9 @@ fn render_list(
     let area = frame.area();
     let footer_rows = footer_rows(&view.footer, area.width, area.height);
 
-    // title(pinned) · table(flex) · footer(pinned, 1..N rows)
+    // title band(pinned, TITLE_ROWS: title + spacer) · table(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer_rows.len() as u16),
     ])
@@ -898,15 +899,16 @@ fn render_list(
 /// Render the neutral [`LogView`] into the frame (ADR-0027): a pinned title line, the
 /// visible log lines on the left with a `░`/`█` scrollbar pinned to the right column, and
 /// a pinned footer of log-view keys — no outer frame. Mirrors [`render_list`]'s pinning
-/// discipline: the title and footer are `Constraint::Length(1)`; the body
-/// (`Constraint::Min(0)`) flexes between them.
+/// discipline: the title band is `Constraint::Length(TITLE_ROWS)` (title + blank spacer) and
+/// the footer a `Constraint::Length` chunk; the body (`Constraint::Min(0)`) flexes between
+/// them.
 fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
-    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
+    // title band(pinned, TITLE_ROWS: title + spacer) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer.len() as u16),
     ])
@@ -950,17 +952,18 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
 
 /// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the
 /// labelled detail rows as aligned `label  value` lines, and a pinned footer of info-view
-/// keys — no outer frame. Mirrors [`render_log`]'s pinning discipline (title and footer are
-/// `Constraint::Length(1)`; the body flexes via `Constraint::Min(0)`) but has no scrollbar
+/// keys — no outer frame. Mirrors [`render_log`]'s pinning discipline (title band is
+/// `Constraint::Length(TITLE_ROWS)` — title + blank spacer — the footer a `Constraint::Length`
+/// chunk; the body flexes via `Constraint::Min(0)`) but has no scrollbar
 /// gutter — the info view is a static detail page. The label column is padded to the widest
 /// label so the values align (pure formatting, owned by the shell).
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
-    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
+    // title band(pinned, TITLE_ROWS: title + spacer) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer.len() as u16),
     ])
@@ -1007,9 +1010,9 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
-    // title(pinned) · body(flex) · footer(pinned, 1..N rows)
+    // title band(pinned, TITLE_ROWS: title + spacer) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer.len() as u16),
     ])
@@ -1398,6 +1401,16 @@ fn ring_capacity_for(term_w: u16, service_w: u16) -> usize {
 /// horizontal clip; the table never vanishes.
 const FOOTER_BODY_FLOOR: u16 = 3;
 
+/// The height of the pinned title band at the top of every title-pinned view (list, log,
+/// info, tree): the title line (1) plus one blank spacer row (1) so the dense chrome line
+/// and the body's first row (the list's column-header, a log/info/tree first line) don't
+/// read as one flush block. This is the single source of the band's height — threaded
+/// through each view's vertical split *and* both shared height fns ([`footer_rows`],
+/// [`log_body_height`]) so the drawn geometry and the computed geometry cannot drift. The
+/// title `Paragraph` is still one `Line`; painted into a `TITLE_ROWS`-tall rect it lands on
+/// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
+const TITLE_ROWS: u16 = 2;
+
 /// Split a footer legend into its atomic tokens on runs of **two or more** spaces — the
 /// hint separator [`crate::layout`] and [`crate::logview`] join their key hints with. A
 /// single space inside a hint (`[s] start`) or a prose phrase (`draining 1 service`) never
@@ -1455,23 +1468,24 @@ fn wrap_footer(footer: &str, width: usize) -> Vec<String> {
 /// The wrapped footer rows the shell renders — the single source of truth for footer
 /// geometry, shared by all three render fns and by [`draw_log`]'s viewport stamp so the
 /// stamped body height and the drawn footer height cannot disagree. [`wrap_footer`] to the
-/// terminal width, then cap to `term_h - 1 - FOOTER_BODY_FLOOR` rows (min 1) so a footer can
-/// never eat past the [`FOOTER_BODY_FLOOR`] the body keeps. **Pure** — unit-tested without a
-/// terminal.
+/// terminal width, then cap to `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1) so a
+/// footer can never eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the pinned
+/// [`TITLE_ROWS`] title band. **Pure** — unit-tested without a terminal.
 fn footer_rows(footer: &str, width: u16, term_h: u16) -> Vec<String> {
     let mut rows = wrap_footer(footer, width as usize);
-    let cap = term_h.saturating_sub(1 + FOOTER_BODY_FLOOR).max(1) as usize;
+    let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
     rows.truncate(cap);
     rows
 }
 
-/// The height of the log/info **body** between the pinned title and footer
-/// ([`render_log`]/[`render_info`]): the terminal height minus the title row (1) and the
-/// `footer_h` footer rows — no outer frame rows. Saturating, so a tiny terminal floors to 0
-/// rather than underflowing. `footer_h` is the wrapped footer's row count ([`footer_rows`]),
-/// 1 in the common fits-case. **Pure** — unit-tested without a terminal.
+/// The height of the log/info **body** between the pinned title band and footer
+/// ([`render_log`]/[`render_info`]): the terminal height minus the [`TITLE_ROWS`] title band
+/// (title + spacer) and the `footer_h` footer rows — no outer frame rows. Saturating, so a
+/// tiny terminal floors to 0 rather than underflowing. `footer_h` is the wrapped footer's row
+/// count ([`footer_rows`]), 1 in the common fits-case. **Pure** — unit-tested without a
+/// terminal.
 fn log_body_height(term_h: u16, footer_h: u16) -> usize {
-    (term_h as usize).saturating_sub(1 + footer_h as usize) // title(1) + footer(footer_h)
+    (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
 }
 
 /// The width of a log line's **content** ([`render_log`]): the terminal width minus the
@@ -2690,16 +2704,16 @@ mod tests {
     fn footer_rows_caps_at_the_body_floor() {
         // The pathological guard: on a short terminal the footer is capped so at least
         // `FOOTER_BODY_FLOOR` rows are left for the body, even when the legend would wrap to
-        // more. At h = 8 the cap is `8 - 1 - 3 = 4`.
+        // more. At h = 8 the cap is `8 - TITLE_ROWS - 3 = 3`.
         let footer = contextual_footer();
         assert!(
-            wrap_footer(&footer, 20).len() > 4,
+            wrap_footer(&footer, 20).len() > 3,
             "the legend wraps past the cap at 20 cols",
         );
         assert_eq!(
             footer_rows(&footer, 20, 8).len(),
-            4,
-            "the footer is capped to term_h - 1 - FOOTER_BODY_FLOOR rows",
+            3,
+            "the footer is capped to term_h - TITLE_ROWS - FOOTER_BODY_FLOOR rows",
         );
         // The cap never falls below one row, even on a 1-cell-tall terminal.
         assert_eq!(footer_rows(&footer, 20, 1).len(), 1);
@@ -2948,12 +2962,13 @@ mod tests {
         let m = idle_service_model();
         let view = list_view(&m, m.started, DEFAULT_SPARK_STYLE, 16);
         assert!(
-            wrap_footer(&view.footer, w as usize).len() > (h - 1 - FOOTER_BODY_FLOOR) as usize,
+            wrap_footer(&view.footer, w as usize).len()
+                > (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
             "the legend would wrap past the cap here",
         );
         assert_eq!(
             footer_rows(&view.footer, w, h).len(),
-            (h - 1 - FOOTER_BODY_FLOOR) as usize,
+            (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
             "the footer is capped at the body floor",
         );
         let terminal = render_list_buf(&m, w, h, false);
@@ -2976,7 +2991,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "the log legend wraps to two rows at 80 cols");
         assert_eq!(
             log_body_height(h, rows.len() as u16),
-            21,
+            20,
             "a two-row footer shrinks the body by one row",
         );
         let view = LogView {
@@ -4746,10 +4761,10 @@ mod tests {
         let (w, h) = (80u16, 24u16);
         let term = render_tree_buf(&m, w, h, true);
         let buf = term.backend().buffer();
-        // Body rows start at y=1 (after the pinned title). Pre-order: 1,2,3,4,5,6,7 →
-        // node 2 (depth 1) at y=2, node 6 (depth 5) at y=6.
-        let d1 = glyph_col(buf, 2, w, "✓").expect("a status glyph on the depth-1 row");
-        let d5 = glyph_col(buf, 6, w, "✓").expect("a status glyph on the depth-5 row");
+        // Body rows start at y=2 (after the pinned title and its blank spacer). Pre-order:
+        // 1,2,3,4,5,6,7 → node 2 (depth 1) at y=3, node 6 (depth 5) at y=7.
+        let d1 = glyph_col(buf, 3, w, "✓").expect("a status glyph on the depth-1 row");
+        let d5 = glyph_col(buf, 7, w, "✓").expect("a status glyph on the depth-5 row");
         assert_eq!(d1, d5, "ST lands on the same column at depth 1 and depth 5");
         assert_eq!(d1, w - 1, "the rail is right-flushed to the pane edge");
     }
@@ -4772,7 +4787,7 @@ mod tests {
         let (w, h) = (80u16, 24u16);
         let term = render_tree_buf(&m, w, h, true);
         let buf = term.backend().buffer();
-        let row = (0..w).map(|x| glyph(buf, x, 6)).collect::<String>();
+        let row = (0..w).map(|x| glyph(buf, x, 7)).collect::<String>();
         assert!(row.contains('…'), "the long label elides: {row:?}");
         // The rail survived: its OUT/TOOK/ST cells still render on this row.
         assert!(
@@ -4781,7 +4796,7 @@ mod tests {
         );
         assert!(row.contains("47.2s"), "the TOOK cell survives: {row:?}");
         assert_eq!(
-            glyph_col(buf, 6, w, "✓"),
+            glyph_col(buf, 7, w, "✓"),
             Some(w - 1),
             "the ST glyph is right-flushed, unmoved by the long label"
         );
@@ -5088,14 +5103,14 @@ mod tests {
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
 
-        // The table header renders on row 1 (row 0 is the pinned title). Find the column of
-        // its first non-blank glyph — the start of the leading `Service` header, which sits
-        // just right of the reserved gutter.
+        // The table header renders on row 2 (row 0 title, row 1 the blank spacer). Find the
+        // column of its first non-blank glyph — the start of the leading `Service` header,
+        // which sits just right of the reserved gutter.
         let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
             let terminal = render_list_buf(m, w, h, false);
             let buf = terminal.backend().buffer();
             (0..w)
-                .find(|&x| glyph(buf, x, 1) != " ")
+                .find(|&x| glyph(buf, x, 2) != " ")
                 .expect("the table header always renders the `Service` column")
         };
 
@@ -5210,9 +5225,10 @@ mod tests {
             !whole_buf(backend.buffer(), w, h).contains('>'),
             "an empty model's first `/` open draws no selected row"
         );
-        // The body region (below the title row 0 and the column-header row 1, above the
-        // footer row) is entirely blank — no rows were fabricated.
-        let body_blank = (2..h - 1).all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
+        // The body region (below the title row 0, the blank spacer row 1, and the
+        // column-header row 2, above the footer row) is entirely blank — no rows were
+        // fabricated.
+        let body_blank = (3..h - 1).all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
         assert!(body_blank, "an empty model's first `/` open draws no rows");
     }
 
@@ -5274,13 +5290,85 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_spacer_separates_the_title_band_from_the_body_in_every_view() {
+        // AC: one blank row sits directly under the title line so the dense chrome and the
+        // body's first row don't read as one flush block — row 0 is the title, row 1 is
+        // entirely blank, row 2 is the first body row. Proven in all four title-pinned views
+        // so the body offset is consistent and the chrome never jumps between views.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 24u16);
+        let blank = |buf: &ratatui::buffer::Buffer| {
+            assert_eq!(
+                row_text(buf, 1, w).trim(),
+                "",
+                "row 1 is the blank spacer under the title: {:?}",
+                row_text(buf, 1, w),
+            );
+        };
+
+        // List: row 0 the global header, row 2 the column-header row.
+        let list = render_list_buf(&one_service_model(), w, h, false);
+        let lbuf = list.backend().buffer();
+        assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
+        blank(lbuf);
+        let hdr = row_text(lbuf, 2, w);
+        assert!(
+            hdr.contains("Service") && hdr.contains("Trigger"),
+            "row 2 is the column-header row: {hdr:?}",
+        );
+
+        // Log: row 0 the per-service title bar, row 2 the first log line.
+        let log = sample_log_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_log(frame, &log, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
+        blank(buf);
+        assert!(
+            row_text(buf, 2, w).contains("alpha"),
+            "row 2 is the first log line: {:?}",
+            row_text(buf, 2, w),
+        );
+
+        // Info: row 0 the title bar, row 2 the first labelled detail row.
+        let info = sample_info_view();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &info, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
+        blank(buf);
+        assert!(
+            row_text(buf, 2, w).contains("state"),
+            "row 2 is the first detail row: {:?}",
+            row_text(buf, 2, w),
+        );
+
+        // Tree: row 0 the title bar, row 2 the root tree row.
+        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let term = render_tree_buf(&m, w, h, false);
+        let buf = term.backend().buffer();
+        assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
+        blank(buf);
+        assert!(
+            row_text(buf, 2, w).contains("root"),
+            "row 2 is the root tree row: {:?}",
+            row_text(buf, 2, w),
+        );
+    }
+
+    #[test]
     fn log_body_height_and_content_width_account_for_title_and_footer() {
-        // The body is the terminal height minus the pinned title (1) and the `footer_h`
-        // footer rows; the log content width is the terminal width minus the one-column
-        // scrollbar gutter. A one-row footer leaves the common `term_h - 2`; a wrapped
-        // two-row footer eats one row more.
-        assert_eq!(log_body_height(24, 1), 22);
-        assert_eq!(log_body_height(24, 2), 21);
+        // The body is the terminal height minus the pinned title band (TITLE_ROWS = title +
+        // spacer) and the `footer_h` footer rows; the log content width is the terminal width
+        // minus the one-column scrollbar gutter. A one-row footer leaves the common
+        // `term_h - 3`; a wrapped two-row footer eats one row more.
+        assert_eq!(log_body_height(24, 1), 21);
+        assert_eq!(log_body_height(24, 2), 20);
         assert_eq!(log_content_width(100), 99);
         // A 0/1-cell terminal floors to 0 rather than underflowing.
         assert_eq!(log_body_height(1, 1), 0);
@@ -5294,7 +5382,7 @@ mod tests {
         use ratatui::backend::TestBackend;
 
         let (w, h) = (40u16, 12u16);
-        let body_h = log_body_height(h, 1); // term_h - 2 = 10, one row taller than with a frame.
+        let body_h = log_body_height(h, 1); // term_h - 3 = 9 (title + spacer + one footer row).
         let view = LogView {
             title: "afkd › svc · idle · — · 1–10/40".to_string(),
             lines: (0..body_h).map(|i| format!("line {i}")).collect(),
@@ -5311,10 +5399,11 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
 
-        // The scrollbar rides the rightmost column over the body rows `[1, 1 + body_h)`
-        // (row 0 is the pinned title): exactly `term_h - 2` glyphs tall, with the thumb at
-        // the viewport-computed range — no off-by-one now the border row is reclaimed.
-        let bar: Vec<String> = (1..1 + body_h as u16)
+        // The scrollbar rides the rightmost column over the body rows
+        // `[TITLE_ROWS, TITLE_ROWS + body_h)` (row 0 is the title, row 1 the blank spacer):
+        // exactly `term_h - 3` glyphs tall, with the thumb at the viewport-computed range —
+        // no off-by-one now the border row is reclaimed.
+        let bar: Vec<String> = (TITLE_ROWS..TITLE_ROWS + body_h as u16)
             .map(|y| glyph(buf, w - 1, y))
             .collect();
         assert_eq!(
