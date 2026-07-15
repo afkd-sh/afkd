@@ -1550,6 +1550,52 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     detach_and_drain(tui, daemon);
 }
 
+/// **Observed end to end**: a silent command's `OUT` cell is a real `0 ln`, not the old `─`.
+/// A service fires a workflow whose one command (`true`) prints nothing and succeeds, so a
+/// real trace folds `wf silent → ⚙ true(Ok)` over the wire. Once the client opens the run
+/// tree (`e`), the painted `⚙ true` row carries `0 ln` under `OUT` (it ran, it was silent) —
+/// the em dash that used to mimic a value is gone. The unit tests pin every kind/status cell;
+/// this proves the real-zero path paints across the whole chain.
+#[test]
+fn top_tree_view_renders_a_silent_command_as_zero_lines() {
+    let dir = dir_with_config(
+        r#"
+        workflow silent {
+          run_cmd "true"
+        }
+        service svc {
+          trigger interval { every 200ms }
+          run { run_workflow silent }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Wait for the svc row so `e` lands on a rendered, boot-selected service.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `e` opens the run tree; a real fire folds `wf silent → ⚙ true(Ok)` over the wire, so the
+    // tree redraws with the silent command's `OUT` reading a real `0 ln` (never `─`).
+    tui.send(b"e");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("0 ln")),
+        "the run tree never rendered a silent command's `0 ln` OUT cell; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`), so a
 /// single SIGTERM leaves the daemon draining with in-flight work for the whole test window.
 /// Once the sentinel proves the fire is in flight, SIGTERM drains the daemon — **no wire signal

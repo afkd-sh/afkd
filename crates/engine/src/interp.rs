@@ -206,7 +206,8 @@ fn status_of(signal: &Signal) -> NodeStatus {
 }
 
 /// Map a summed subtree cost to the `Closed` event's `Option<f64>`: a zero cost (no agent
-/// ran under this node) is `None`, so the tree's `OUT` column reads `─` rather than `$0`.
+/// ran under this node) is `None`, so the tree's `OUT` column is left **blank** rather than
+/// fabricating a `$0.00` (a genuine `Some(0.0)` cost would still render `$0.00`).
 fn opt_cost(cost: f64) -> Option<f64> {
     if cost > 0.0 {
         Some(cost)
@@ -2517,7 +2518,8 @@ mod tests {
     }
 
     /// A detached `run_cmd` node closes `Ok` with `out: None` — its pipes are never
-    /// drained, so there is no count to report (`None` renders `─`, not a false `0`).
+    /// drained, so there is no count to report (a `Cmd`'s `None` renders as a real `0 ln` in
+    /// the rail, indistinguishable from a command that ran and was silent).
     #[test]
     fn detached_run_cmd_node_closes_ok_with_no_output() {
         let p = Parts::new();

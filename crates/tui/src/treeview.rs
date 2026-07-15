@@ -509,47 +509,49 @@ fn rail_width(out_cell: &str, took_cell: &str) -> usize {
     widths.iter().sum::<usize>() + RAIL_GAP * (widths.len() - 1)
 }
 
-/// The `OUT` cell **content** for a row (unpadded, ADR-0068): a running node has no known
-/// output yet (empty); otherwise by kind — `Workflow`/`Agent` show `$x.xx` cost (`─` when
-/// unmeasured), `Cmd`/`Tool` show `N ln`/`N B`, an `Fs` edit shows its `+N −N` diff (a
-/// U+2212 minus, matching the mock), everything else `─`.
+/// The `OUT` cell **content** for a row (unpadded, ADR-0068). A cell is *ongoing* or a *real
+/// value* — there is no "not applicable → dash" third state. A running node has no known
+/// output yet (blank); a skipped or `Unknown` node never measured one (blank). Otherwise the
+/// closed value by kind — and *"nothing happened" is a number*: `Workflow`/`Agent` show
+/// `$x.xx` cost (blank when the cost is unknown, but a real `Some(0.0)` is `$0.00`),
+/// `Cmd`/`Tool` show `N ln`/`N B` and `0 ln` when they ran silent, an `Fs` edit shows its
+/// `+N −N` diff (a U+2212 minus, matching the mock). A kind with no OUT metric of its own
+/// (a `Sleep`, a container) is blank — never a misleading `0 ln`.
 pub(crate) fn out_content(row: &TreeRow) -> String {
-    if row.status == NodeStatus::Running {
+    if matches!(
+        row.status,
+        NodeStatus::Running | NodeStatus::Skipped | NodeStatus::Unknown
+    ) {
         return String::new();
     }
     match row.kind {
-        NodeKind::Workflow | NodeKind::Agent => row
-            .cost
-            .map(|c| format!("${c:.2}"))
-            .unwrap_or_else(|| "─".to_string()),
+        NodeKind::Workflow | NodeKind::Agent => {
+            row.cost.map(|c| format!("${c:.2}")).unwrap_or_default()
+        }
         NodeKind::Cmd | NodeKind::Tool => match row.out {
             Some(OutSize::Lines(n)) => format!("{n} ln"),
             Some(OutSize::Bytes(n)) => format!("{n} B"),
-            _ => "─".to_string(),
+            _ => "0 ln".to_string(),
         },
         NodeKind::Fs => match row.out {
             Some(OutSize::Diff { added, removed }) => format!("+{added} −{removed}"),
-            _ => "─".to_string(),
+            _ => String::new(),
         },
-        _ => "─".to_string(),
+        _ => String::new(),
     }
 }
 
-/// The `TOOK` cell **content** for a row (unpadded, ADR-0068). A **running** node ticks:
-/// its span is `now − at` (never negative — [`civil_delta_ms`] saturates), so a redraw
-/// advances it. A closed `Workflow`/`Agent`/`Cmd`/`Tool` shows its engine-measured
-/// `elapsed_ms`. An `Unknown` node (abandoned by loss — never closed, `elapsed_ms == 0`)
-/// reads `─` rather than a false `0.0s`; every other case is `─`.
+/// The `TOOK` cell **content** for a row (unpadded, ADR-0068). A **running** node ticks: its
+/// span is `now − at` (never negative — [`civil_delta_ms`] saturates), so a redraw advances
+/// it. A **skipped** or **`Unknown`** node never ran, so it is blank (not a false `0.0s`).
+/// Every other *closed* node took real wall time — including a `Sleep`, an `Fs` edit, and the
+/// containers — so it shows its engine-measured `elapsed_ms` (incl. `0.0s`); the old
+/// per-kind dash masked those durations.
 pub(crate) fn took_content(row: &TreeRow, now: StampTime) -> String {
     match row.status {
         NodeStatus::Running => format_took(Duration::from_millis(civil_delta_ms(now, row.at))),
-        NodeStatus::Unknown => "─".to_string(),
-        _ => match row.kind {
-            NodeKind::Workflow | NodeKind::Agent | NodeKind::Cmd | NodeKind::Tool => {
-                format_took(Duration::from_millis(row.elapsed_ms))
-            }
-            _ => "─".to_string(),
-        },
+        NodeStatus::Skipped | NodeStatus::Unknown => String::new(),
+        _ => format_took(Duration::from_millis(row.elapsed_ms)),
     }
 }
 
@@ -1042,7 +1044,8 @@ mod tests {
     #[test]
     fn out_cell_reads_cost_size_or_diff_by_kind() {
         // One assertion per kind — cost on Workflow/Agent, `N ln` on Cmd/Tool, `+N −N`
-        // on an Fs edit, and `─` for a kind the rail has no size for.
+        // on an Fs edit. Where the closed value is unknown or the kind has no size at all the
+        // cell is blank; a silent Cmd is a real `0 ln`, never a dash.
         let mut wf = row(NodeKind::Workflow, NodeStatus::Ok);
         wf.cost = Some(0.73);
         assert_eq!(out_content(&wf), "$0.73");
@@ -1066,11 +1069,98 @@ mod tests {
             "a U+2212 minus, matching the mock"
         );
 
-        // A kind with no rail size reads the em-dash placeholder.
-        assert_eq!(out_content(&row(NodeKind::Sandbox, NodeStatus::Ok)), "─");
-        // An unmeasured cost / missing size also falls back to `─`.
-        assert_eq!(out_content(&row(NodeKind::Agent, NodeStatus::Ok)), "─");
-        assert_eq!(out_content(&row(NodeKind::Cmd, NodeStatus::Ok)), "─");
+        // A kind with no rail size of its own is blank.
+        assert_eq!(out_content(&row(NodeKind::Sandbox, NodeStatus::Ok)), "");
+        // An unknown cost is blank; a genuine `Some(0.0)` would be `$0.00`.
+        assert_eq!(out_content(&row(NodeKind::Agent, NodeStatus::Ok)), "");
+        // A silent Cmd ran and printed nothing → a real `0 ln`.
+        assert_eq!(out_content(&row(NodeKind::Cmd, NodeStatus::Ok)), "0 ln");
+        // A non-edit Fs verb (no diff) has no OUT metric → blank.
+        assert_eq!(out_content(&row(NodeKind::Fs, NodeStatus::Ok)), "");
+    }
+
+    #[test]
+    fn no_rail_cell_ever_renders_a_dash() {
+        // For every kind × status, neither rail cell renders a U+2500 `─`. The dash is
+        // gone from the rail entirely — a cell is ongoing, a real value, or blank.
+        let kinds = [
+            NodeKind::Workflow,
+            NodeKind::Agent,
+            NodeKind::Cmd,
+            NodeKind::Tool,
+            NodeKind::Fs,
+            NodeKind::Sandbox,
+            NodeKind::Worktree,
+            NodeKind::Guard,
+            NodeKind::Parallel,
+            NodeKind::Repeat,
+            NodeKind::Sleep,
+            NodeKind::Lifecycle,
+        ];
+        let statuses = [
+            NodeStatus::Ok,
+            NodeStatus::Failed,
+            NodeStatus::Killed,
+            NodeStatus::Skipped,
+            NodeStatus::Running,
+            NodeStatus::Unknown,
+        ];
+        for kind in kinds {
+            for status in statuses {
+                let mut r = row(kind, status);
+                r.cost = Some(1.5);
+                r.out = Some(OutSize::Lines(3));
+                r.elapsed_ms = 1_500;
+                assert!(
+                    !out_content(&r).contains('─'),
+                    "OUT dashed for {kind:?}/{status:?}"
+                );
+                assert!(
+                    !took_content(&r, plus_secs(5)).contains('─'),
+                    "TOOK dashed for {kind:?}/{status:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sleep_shows_its_real_duration() {
+        // A closed Sleep's duration *is* the point of the node — it
+        // reads its measured span, never the old `─`.
+        let mut sleep = row(NodeKind::Sleep, NodeStatus::Ok);
+        sleep.elapsed_ms = 5_000;
+        assert_eq!(took_content(&sleep, stamp()), "5.0s");
+        assert_ne!(took_content(&sleep, stamp()), "─");
+    }
+
+    #[test]
+    fn a_closed_edit_shows_a_real_took() {
+        // A closed Fs edit reads its real duration — a sub-second edit is `0.3s`, a
+        // zero-span one is `0.0s` (incl. zero), never `─`.
+        let mut edit = row(NodeKind::Fs, NodeStatus::Ok);
+        edit.elapsed_ms = 300;
+        assert_eq!(took_content(&edit, stamp()), "0.3s");
+        assert_ne!(took_content(&edit, stamp()), "─");
+
+        edit.elapsed_ms = 0;
+        assert_eq!(took_content(&edit, stamp()), "0.0s");
+    }
+
+    #[test]
+    fn an_out_less_kind_is_blank_not_a_dash_or_zero() {
+        // A kind with no OUT metric of its own (a Sleep, a container) is blank — not a
+        // dash, and not a misleading `0 ln` that would imply it emitted output.
+        assert_eq!(out_content(&row(NodeKind::Sleep, NodeStatus::Ok)), "");
+        assert_eq!(out_content(&row(NodeKind::Sandbox, NodeStatus::Ok)), "");
+    }
+
+    #[test]
+    fn a_skipped_node_is_blank_not_a_false_zero() {
+        // A `⊘` guard branch never ran, so both cells are blank — the
+        // status gate keeps it off the new `0 ln`/`format_took(0)` closed defaults.
+        let skipped = row(NodeKind::Cmd, NodeStatus::Skipped);
+        assert_eq!(out_content(&skipped), "");
+        assert_eq!(took_content(&skipped, stamp()), "");
     }
 
     #[test]
@@ -1090,12 +1180,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_node_reads_dashes_not_a_false_zero() {
-        // A loss-abandoned `Unknown` node never closed
-        // (`elapsed_ms == 0`, `out == None`), so it reads `─`/`─`, not a false `0.0s`.
+    fn an_unknown_node_is_blank_not_a_false_zero() {
+        // A loss-abandoned `Unknown` node never closed, so it is blank — distinct from a
+        // closed-zero cell (`0 ln`/`0.0s`), and no longer the old `─`.
         let unknown = row(NodeKind::Cmd, NodeStatus::Unknown);
-        assert_eq!(out_content(&unknown), "─");
-        assert_eq!(took_content(&unknown, stamp()), "─");
+        assert_eq!(out_content(&unknown), "");
+        assert_eq!(took_content(&unknown, stamp()), "");
+        assert_ne!(out_content(&unknown), "0 ln");
+        assert_ne!(took_content(&unknown, stamp()), "0.0s");
     }
 
     #[test]
