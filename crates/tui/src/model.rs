@@ -525,10 +525,15 @@ pub enum UiIntent {
     /// Open the log view anchored at the run-tree cursor node's first output line (`o`,
     /// ADR-0068) — not at the tail. A no-op outside the tree.
     TreeOpenLogAtNode,
-    /// Jump the run-tree cursor to the first visible row (`g`); a no-op outside the tree.
+    /// Jump the run-tree cursor to the first visible row (`g`, ADR-0068): also disengages
+    /// follow (a manual move). A no-op outside the tree.
     TreeFirst,
-    /// Jump the run-tree cursor to the last visible row (`G`); a no-op outside the tree.
-    TreeLast,
+    /// Toggle run-tree follow mode (`f`, ADR-0068): engage tracking of the live frontier,
+    /// or freeze where the view sits. A no-op outside the tree.
+    TreeFollowToggle,
+    /// Jump the run-tree cursor to the frontier and engage follow (`G`, ADR-0068). A no-op
+    /// outside the tree.
+    TreeFollowFrontier,
     /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set. A no-op outside
     /// the tree.
     TreeExpandAll,
@@ -868,6 +873,47 @@ impl LogScroll {
     }
 }
 
+/// The **pure** scroll state of the run-tree view (ADR-0068), the tree twin of
+/// [`LogScroll`] and the same **sum type** that makes the invalid state unrepresentable:
+/// the view is either [`Following`](TreeScroll::Following) the live **frontier** (the
+/// deepest active node, tracked as it opens — no stored offset to go stale) or
+/// [`Frozen`](TreeScroll::Frozen) at a specific top row. The old `{top, follow}` pair
+/// could encode a meaningless "following with a stale top"; this cannot. The frontier
+/// resolution + clamp math live on the model (they read the flattened walk), so this
+/// carries only the discriminant plus the frozen offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeScroll {
+    /// Auto-scrolling to keep the live frontier in view as nodes open (`f`/`G`, the
+    /// fresh-tree default). A manual cursor move disengages it into
+    /// [`Frozen`](TreeScroll::Frozen).
+    Following,
+    /// Frozen at a manual scroll position: `top` is the 0-based index of the top visible
+    /// row, clamped to a valid range on every query against the current row count +
+    /// viewport (via [`window`](crate::treeview::window)). A re-engage (`f`/`G`) returns
+    /// to [`Following`](TreeScroll::Following).
+    Frozen {
+        /// The stored top row offset (clamped on read).
+        top: usize,
+    },
+}
+
+impl Default for TreeScroll {
+    /// A fresh run-tree view starts **following** the frontier (ADR-0068). A live run
+    /// opens at its growing edge; a completed run has no running node, so the frontier
+    /// degrades to the last row and the view opens anchored static at the bottom — never
+    /// thrashing, since no new node ever arrives to move it.
+    fn default() -> Self {
+        TreeScroll::Following
+    }
+}
+
+impl TreeScroll {
+    /// Whether the view is following (tracking) the live frontier.
+    pub fn is_following(&self) -> bool {
+        matches!(self, TreeScroll::Following)
+    }
+}
+
 /// The half-page scroll step (`Ctrl-U`/`Ctrl-D`) for a `viewport` of rows: half the
 /// viewport, at least one line so a zero/one-row viewport still moves.
 fn half_page(viewport: usize) -> usize {
@@ -955,10 +1001,13 @@ pub struct UiState {
     /// on the same node when rows are inserted above it (never a row index). `None` when
     /// the tree is empty or no node is selected.
     tree_cursor: Option<u64>,
-    /// The run-tree view's top visible row (0-based), the tree twin of the log view's
-    /// scroll — re-clamped by [`window`](crate::treeview::window) so the cursor stays on
-    /// screen. Reset to `0` on (re)enter.
-    tree_scroll_top: usize,
+    /// The run-tree view's scroll/follow state (ADR-0068), the tree twin of
+    /// [`log_scroll`](Self::log_scroll): [`Following`](TreeScroll::Following) tracks the
+    /// live frontier as nodes open, [`Frozen`](TreeScroll::Frozen) holds a manual top row
+    /// re-clamped by [`window`](crate::treeview::window) so the cursor stays on screen. A
+    /// manual cursor move disengages follow (freezes); `f`/`G` re-engage. Reset to the
+    /// following default on (re)enter.
+    tree_scroll: TreeScroll,
     /// The most recent run-tree viewport height (visible rows), stamped by the shell each
     /// frame via [`set_tree_viewport`](DashboardModel::set_tree_viewport) so the cursor
     /// re-clamp math has the height without the shell owning scroll state (mirrors
@@ -992,6 +1041,11 @@ impl UiState {
     /// The log view's scroll/follow state (ADR-0027).
     pub fn log_scroll(&self) -> &LogScroll {
         &self.log_scroll
+    }
+
+    /// The run-tree view's scroll/follow state (ADR-0068).
+    pub fn tree_scroll(&self) -> &TreeScroll {
+        &self.tree_scroll
     }
 
     /// The selected index clamped to a visible set of `visible` rows: the last row
@@ -1612,9 +1666,44 @@ impl DashboardModel {
     }
 
     /// The run-tree view's top visible row (ADR-0068), read by
-    /// [`treeview::tree_view`](crate::treeview::tree_view) as the clamp-on-read anchor.
+    /// [`treeview::tree_view`](crate::treeview::tree_view) as the clamp-on-read anchor. A
+    /// **frozen** view returns its stored top verbatim (the renderer re-windows it against
+    /// the cursor); a **following** view *resolves* the anchor live — [`reveal`] on the
+    /// current frontier row — so the growing edge stays in view with no keypress.
+    ///
+    /// [`reveal`]: crate::treeview::reveal
     pub fn tree_scroll_top(&self) -> usize {
-        self.ui.tree_scroll_top
+        match &self.ui.tree_scroll {
+            TreeScroll::Frozen { top } => *top,
+            TreeScroll::Following => {
+                let rows = self.tree_rows();
+                let vp = self.ui.tree_viewport.max(1);
+                self.tree_frontier(&rows)
+                    .map_or(0, |(row, _)| treeview::reveal(rows.len(), row, vp))
+            }
+        }
+    }
+
+    /// The run-tree **frontier** (ADR-0068): the `(row_index, node_id)` of the last
+    /// visible **`Running`** node row in the interleaved walk — the growing edge follow
+    /// mode tracks. Reading the row's *display* status means a still-running subtree hidden
+    /// under a collapsed agent keeps that agent's header as the frontier, so collapse never
+    /// loses the anchor. When nothing is running (a completed run) it falls back to the
+    /// **last** visible node row, so a fresh following tree opens anchored static at the
+    /// bottom. `None` only for an empty tree. Read by the [`tree_scroll_top`](Self::tree_scroll_top)
+    /// resolver and the `f`/`G` follow keys.
+    fn tree_frontier(&self, rows: &[treeview::TreeVisibleRow]) -> Option<(usize, u64)> {
+        let mut last_node = None;
+        let mut last_running = None;
+        for (i, row) in rows.iter().enumerate() {
+            if let treeview::TreeVisibleRow::Node(node) = row {
+                last_node = Some((i, node.id));
+                if node.status == crate::tracetree::NodeStatus::Running {
+                    last_running = Some((i, node.id));
+                }
+            }
+        }
+        last_running.or(last_node)
     }
 
     /// Stamp the run-tree view's viewport height (visible rows), called by the shell each
@@ -1736,9 +1825,14 @@ impl DashboardModel {
                     self.move_tree_cursor(|_, _| 0);
                 }
             }
-            UiIntent::TreeLast => {
+            UiIntent::TreeFollowToggle => {
                 if self.ui.view.is_tree() {
-                    self.move_tree_cursor(|_, n| n - 1);
+                    self.tree_toggle_follow();
+                }
+            }
+            UiIntent::TreeFollowFrontier => {
+                if self.ui.view.is_tree() {
+                    self.tree_engage_follow();
                 }
             }
             UiIntent::TreeToggleCollapse => {
@@ -1874,7 +1968,7 @@ impl DashboardModel {
             self.ui.view = ViewMode::Tree { service: name };
             self.ui.tree_overrides.clear();
             self.ui.tree_body_expanded.clear();
-            self.ui.tree_scroll_top = 0;
+            self.ui.tree_scroll = TreeScroll::Following;
             self.ui.tree_cursor = self
                 .tree_card()
                 .and_then(|card| card.trace.roots().first().copied());
@@ -2121,7 +2215,7 @@ impl DashboardModel {
         let rows = self.tree_node_rows();
         if rows.is_empty() {
             self.ui.tree_cursor = None;
-            self.ui.tree_scroll_top = 0;
+            self.ui.tree_scroll = TreeScroll::Frozen { top: 0 };
             return;
         }
         // The cursor's node, or the first visible node when it fell out of view.
@@ -2151,20 +2245,59 @@ impl DashboardModel {
                 matches!(r, treeview::TreeVisibleRow::Node(n) if Some(n.id) == self.ui.tree_cursor)
             })
             .unwrap_or(0);
-        self.ui.tree_scroll_top =
-            treeview::reveal(full.len(), cursor_row, self.ui.tree_viewport.max(1));
+        // A reveal is a manual mutation (expand/collapse), so it freezes follow — the
+        // reader took control of the viewport.
+        self.ui.tree_scroll = TreeScroll::Frozen {
+            top: treeview::reveal(full.len(), cursor_row, self.ui.tree_viewport.max(1)),
+        };
     }
 
     /// Re-clamp the run-tree scroll top so `cursor_row` stays inside the viewport
     /// (ADR-0068), via the pure [`window`](crate::treeview::window) — the tree twin of the
-    /// log view's clamp-on-move.
+    /// log view's clamp-on-move. Reached only from a manual cursor move, so it also
+    /// **disengages follow**: the result is stored [`Frozen`](TreeScroll::Frozen) (a run
+    /// read by hand must not yank itself away).
     fn reclamp_tree_scroll(&mut self, total: usize, cursor_row: usize) {
-        self.ui.tree_scroll_top = treeview::window(
-            total,
-            cursor_row,
-            self.ui.tree_viewport.max(1),
-            self.ui.tree_scroll_top,
-        );
+        // Read the *resolved* prev-top (the getter turns a live `Following` anchor into a
+        // concrete row) so disengaging follow freezes exactly where the view sits, no jump.
+        let prev_top = self.tree_scroll_top();
+        let top = treeview::window(total, cursor_row, self.ui.tree_viewport.max(1), prev_top);
+        self.ui.tree_scroll = TreeScroll::Frozen { top };
+    }
+
+    /// Engage follow on the run-tree frontier (`G`, ADR-0068): pin the cursor to the
+    /// frontier node (if any) and switch to [`Following`](TreeScroll::Following), so the
+    /// view jumps to and tracks the growing edge. On a completed run the frontier *is* the
+    /// last node, so `G` still lands there (it subsumes the old jump-to-last). A no-op
+    /// cursor on an empty tree. The tree twin of the log view's `G` (jump-to-bottom).
+    fn tree_engage_follow(&mut self) {
+        let rows = self.tree_rows();
+        if let Some((_, id)) = self.tree_frontier(&rows) {
+            self.ui.tree_cursor = Some(id);
+        }
+        self.ui.tree_scroll = TreeScroll::Following;
+    }
+
+    /// Toggle run-tree follow (`f`, ADR-0068): disengaging pins the cursor to the frontier
+    /// and **freezes where we look** (the resolved reveal top, so the view does not jump);
+    /// re-engaging is [`tree_engage_follow`](Self::tree_engage_follow). The tree twin of the
+    /// log view's `f`.
+    fn tree_toggle_follow(&mut self) {
+        if self.ui.tree_scroll.is_following() {
+            let rows = self.tree_rows();
+            let vp = self.ui.tree_viewport.max(1);
+            match self.tree_frontier(&rows) {
+                Some((row, id)) => {
+                    self.ui.tree_cursor = Some(id);
+                    self.ui.tree_scroll = TreeScroll::Frozen {
+                        top: treeview::reveal(rows.len(), row, vp),
+                    };
+                }
+                None => self.ui.tree_scroll = TreeScroll::Frozen { top: 0 },
+            }
+        } else {
+            self.tree_engage_follow();
+        }
     }
 
     /// Find a card by service name (mutable).
@@ -2869,7 +3002,8 @@ mod tests {
     #[test]
     fn tree_cursor_moves_clamp_at_the_ends() {
         // The cursor steps between rows and clamps at both ends;
-        // `g`/`G` jump to the first/last.
+        // `g` jumps to the first, `G` (frontier) to the last running node — here node 3,
+        // the deepest still-running row, which is also the last row.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "root");
         topen(&mut m, "svc", 2, Some(1), "a");
@@ -2877,10 +3011,19 @@ mod tests {
         m.apply_intent(UiIntent::TreeOpen); // rows: 1, 2, 3; cursor on 1
         m.apply_intent(UiIntent::TreeCursorUp);
         assert_eq!(m.ui.tree_cursor, Some(1), "up clamps at the top");
-        m.apply_intent(UiIntent::TreeLast);
-        assert_eq!(m.ui.tree_cursor, Some(3), "G jumps to the last row");
+        m.apply_intent(UiIntent::TreeFollowFrontier);
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(3),
+            "G lands on the frontier (last row)"
+        );
+        assert!(m.ui.tree_scroll().is_following(), "G engages follow");
         m.apply_intent(UiIntent::TreeCursorDown);
         assert_eq!(m.ui.tree_cursor, Some(3), "down clamps at the bottom");
+        assert!(
+            !m.ui.tree_scroll().is_following(),
+            "a manual move disengages follow"
+        );
         m.apply_intent(UiIntent::TreeFirst);
         assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
     }
@@ -2978,6 +3121,160 @@ mod tests {
             .iter()
             .position(|r| matches!(r, treeview::TreeVisibleRow::Node(n) if n.id == id))
             .unwrap()
+    }
+
+    #[test]
+    fn following_reveals_a_new_frontier_node() {
+        // With follow engaged (the fresh-open default), a new node opening below the
+        // viewport auto-scrolls so the new frontier is visible — no keypress.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=6 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        assert!(
+            m.ui.tree_scroll().is_following(),
+            "a fresh tree opens following"
+        );
+        // A new child opens at the frontier (a fresh id, the deepest running node).
+        topen(&mut m, "svc", 7, Some(1), "child-7");
+        let row = node_row(&m, 7);
+        let (top, vp) = (m.tree_scroll_top(), 4);
+        assert!(
+            row >= top && row < top + vp,
+            "the new frontier node (row {row}) is inside the window [{top}, {})",
+            top + vp
+        );
+    }
+
+    #[test]
+    fn a_manual_move_disengages_follow_and_freezes_the_viewport() {
+        // A manual `j`/`k`/`g` disengages follow; a subsequent new node does not move
+        // the frozen viewport.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=6 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        // `j` (down) once: follow disengages, the cursor sits near the top.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert!(!m.ui.tree_scroll().is_following(), "j disengages follow");
+        let frozen = m.tree_scroll_top();
+        // A new frontier node opens below the viewport — the frozen window must not move.
+        topen(&mut m, "svc", 7, Some(1), "child-7");
+        assert_eq!(
+            m.tree_scroll_top(),
+            frozen,
+            "a frozen viewport does not chase a new node"
+        );
+        // `k` and `g` disengage too (re-engage between each with `G`).
+        m.apply_intent(UiIntent::TreeFollowFrontier);
+        assert!(m.ui.tree_scroll().is_following());
+        m.apply_intent(UiIntent::TreeCursorUp);
+        assert!(!m.ui.tree_scroll().is_following(), "k disengages follow");
+        m.apply_intent(UiIntent::TreeFollowFrontier);
+        m.apply_intent(UiIntent::TreeFirst);
+        assert!(!m.ui.tree_scroll().is_following(), "g disengages follow");
+    }
+
+    #[test]
+    fn g_re_engages_follow_on_the_frontier() {
+        // From a frozen state, `G` jumps the cursor to the frontier and engages follow.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=6 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        m.apply_intent(UiIntent::TreeFirst); // a manual move → frozen
+        assert!(!m.ui.tree_scroll().is_following());
+        m.apply_intent(UiIntent::TreeFollowFrontier);
+        assert!(m.ui.tree_scroll().is_following(), "G engages follow");
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(6),
+            "G lands the cursor on the frontier (the deepest running node)"
+        );
+        // The resolved anchor reveals the frontier row.
+        let row = node_row(&m, 6);
+        let (top, vp) = (m.tree_scroll_top(), 4);
+        assert!(
+            row >= top && row < top + vp,
+            "the frontier row {row} is inside the window [{top}, {})",
+            top + vp
+        );
+    }
+
+    #[test]
+    fn a_completed_run_opens_following_but_static_at_the_bottom() {
+        // A completed tree (no running node) opens Following but anchored **static** at
+        // the bottom (its tail/outcome) — the frontier degrades to the last row, so it never
+        // thrashes: no new node ever arrives to move it.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=9 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        // Close every node Ok (deepest id first, so a parent closes after its children) —
+        // nothing is left running.
+        for id in (1..=9).rev() {
+            tclose(&mut m, "svc", id, afkd_engine::trace::NodeStatus::Ok);
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        assert!(
+            m.ui.tree_scroll().is_following(),
+            "a completed run still opens following"
+        );
+        let rows = m.tree_rows().len();
+        assert_eq!(rows, 9, "root + eight children, all completed");
+        assert_eq!(
+            m.tree_scroll_top(),
+            rows - 4,
+            "anchored static at the bottom, not the top"
+        );
+        // Reading it twice + an unrelated log line does not move it (no frontier to chase).
+        let anchor = m.tree_scroll_top();
+        assert_eq!(m.tree_scroll_top(), anchor);
+        tpush(&mut m, "svc", None, "an unrelated log line");
+        assert_eq!(
+            m.tree_scroll_top(),
+            anchor,
+            "a static completed tree never thrashes"
+        );
+    }
+
+    #[test]
+    fn f_toggles_follow_and_freezes_where_it_looks() {
+        // `f` disengages by freezing the current resolved anchor (no jump),
+        // pinning the cursor to the frontier; a second `f` re-engages.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=6 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(4);
+        let looked_at = m.tree_scroll_top(); // the resolved following anchor
+        m.apply_intent(UiIntent::TreeFollowToggle);
+        assert!(!m.ui.tree_scroll().is_following(), "f disengages follow");
+        assert_eq!(
+            m.tree_scroll_top(),
+            looked_at,
+            "f freezes exactly where the view was looking — no jump"
+        );
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(6),
+            "f pins the cursor to the frontier"
+        );
+        m.apply_intent(UiIntent::TreeFollowToggle);
+        assert!(m.ui.tree_scroll().is_following(), "a second f re-engages");
     }
 
     #[test]

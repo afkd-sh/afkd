@@ -572,7 +572,9 @@ impl Shell {
     /// but has no scrollbar gutter (the cursor-anchored window keeps navigation usable).
     fn draw_tree(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
         let size = self.terminal.size()?;
-        let footer_h = footer_rows(&treeview::footer(), size.width, size.height).len() as u16;
+        let following = model.ui.tree_scroll().is_following();
+        let footer_h =
+            footer_rows(&treeview::footer(following), size.width, size.height).len() as u16;
         let body_h = log_body_height(size.height, footer_h);
         model.set_tree_viewport(body_h);
         // The civil clock the ticking TOOK is measured against, read once (like the list's
@@ -1706,8 +1708,9 @@ fn translate_info_key(key: KeyEvent) -> Control {
 
 /// Run-tree-view keys (ADR-0068): `Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
 /// reload, `k`/`↑` and `j`/`↓` move the cursor, `Enter`/`Space` toggle collapse, `h`/`←`
-/// collapse (else step to parent), `l`/`→` expand (else step to first child), `g`/`G`
-/// top/bottom, `E`/`A` expand-all/collapse-all, `?` help. Everything else is inert. The
+/// collapse (else step to parent), `l`/`→` expand (else step to first child), `g` top,
+/// `f` toggle follow, `G` follow the frontier, `E`/`A` expand-all/collapse-all, `?` help.
+/// Everything else is inert. The
 /// open key (`e`) lives in [`translate_list_key`]; inside the tree it is inert (`Esc` is
 /// the only way back). Emits pure [`UiIntent`]s the caller applies to the model.
 fn translate_tree_key(key: KeyEvent) -> Control {
@@ -1726,7 +1729,10 @@ fn translate_tree_key(key: KeyEvent) -> Control {
         // — the full, un-elided output the body rows summarise.
         KeyCode::Char('o') => Control::Intent(UiIntent::TreeOpenLogAtNode),
         KeyCode::Char('g') => Control::Intent(UiIntent::TreeFirst),
-        KeyCode::Char('G') => Control::Intent(UiIntent::TreeLast),
+        // `f` toggles follow; `G` jumps to the frontier and follows (ADR-0068), mirroring
+        // the log view's `f`/`G`.
+        KeyCode::Char('f') => Control::Intent(UiIntent::TreeFollowToggle),
+        KeyCode::Char('G') => Control::Intent(UiIntent::TreeFollowFrontier),
         // Expand-all / collapse-all (`E`/`A`, ADR-0068 divergence from the ADR's `L`/`H`).
         KeyCode::Char('E') => Control::Intent(UiIntent::TreeExpandAll),
         KeyCode::Char('A') => Control::Intent(UiIntent::TreeCollapseAll),
@@ -2255,7 +2261,14 @@ mod tests {
             "o jumps to the log anchored at the node (ADR-0068)"
         );
         assert_eq!(treeview(key('g')), Control::Intent(UiIntent::TreeFirst));
-        assert_eq!(treeview(key('G')), Control::Intent(UiIntent::TreeLast));
+        assert_eq!(
+            treeview(key('f')),
+            Control::Intent(UiIntent::TreeFollowToggle)
+        );
+        assert_eq!(
+            treeview(key('G')),
+            Control::Intent(UiIntent::TreeFollowFrontier)
+        );
         assert_eq!(treeview(key('E')), Control::Intent(UiIntent::TreeExpandAll));
         assert_eq!(
             treeview(key('A')),
@@ -4900,7 +4913,12 @@ mod tests {
         m.apply_intent(UiIntent::TreeOpen);
 
         let render = |m: &DashboardModel| {
-            let view = treeview::tree_view(m, 20, stamp, 60).expect("a tree view");
+            // Stamp the viewport as `draw_tree` does, so the follow resolver reads the same
+            // height the window slices to (else a `Following` tree resolves against a `1`-row
+            // viewport and jumps to the frontier, scrolling the workflow row off screen).
+            let mut m = m.clone();
+            m.set_tree_viewport(20);
+            let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view");
             let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
             terminal
                 .draw(|frame| render_tree(frame, &view, true))
@@ -4929,6 +4947,65 @@ mod tests {
         assert!(
             screen.contains("Bash-the-tool"),
             "expanding the agent reveals its tool: {screen}"
+        );
+    }
+
+    #[test]
+    fn the_run_tree_follows_the_live_frontier_and_the_footer_shows_it() {
+        // A live tree taller than the viewport opens
+        // **following** — the viewport has auto-scrolled toward the frontier (the `root`
+        // row scrolled off the top) and the footer shows `[f] follow ●`. Pressing `g`
+        // disengages and jumps to the top: `root` is back on screen and the footer flips to
+        // `[f] follow ○`.
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let open = |id, parent, label: String| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind: if parent.is_none() {
+                    NodeKind::Workflow
+                } else {
+                    NodeKind::Cmd
+                },
+                label,
+                detail: String::new(),
+            },
+            at: tree_stamp(),
+        };
+        m.apply_trace("svc", open(1, None, "root".into()));
+        for c in 2..=31u64 {
+            m.apply_trace("svc", open(c, Some(1), format!("child-{c}")));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        let (w, h) = (60u16, 24u16);
+        // Stamp the viewport like `draw_tree` would, so a later manual move re-clamps against
+        // the same height (one-frame-lag, as in production).
+        m.set_tree_viewport(h as usize);
+        let screen = whole_buf(render_tree_buf(&m, w, h, true).backend().buffer(), w, h);
+        assert!(
+            screen.contains("follow ●"),
+            "the footer shows follow engaged: {screen}"
+        );
+        assert!(
+            !screen.contains("root"),
+            "following auto-scrolled the root off the top toward the frontier: {screen}"
+        );
+        // `g` disengages follow and jumps to the top — the root is back, the footer flips.
+        m.apply_intent(UiIntent::TreeFirst);
+        let screen = whole_buf(render_tree_buf(&m, w, h, true).backend().buffer(), w, h);
+        assert!(
+            screen.contains("follow ○"),
+            "g disengaged follow — the footer shows it: {screen}"
+        );
+        assert!(
+            screen.contains("root"),
+            "g jumped back to the top — the root row is visible again: {screen}"
         );
     }
 
@@ -5007,8 +5084,14 @@ mod tests {
         color: bool,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
+        // Mirror `draw_tree`'s per-frame viewport stamp so the follow resolver reads the
+        // same height the window slices to (production stamps `set_tree_viewport` before
+        // `tree_view`; without it a `Following` tree resolves against a `1`-row viewport
+        // and jumps to the frontier).
+        let mut m = m.clone();
+        m.set_tree_viewport(h as usize);
         let view =
-            treeview::tree_view(m, h as usize, tree_stamp(), w as usize).expect("a tree view");
+            treeview::tree_view(&m, h as usize, tree_stamp(), w as usize).expect("a tree view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_tree(frame, &view, color))

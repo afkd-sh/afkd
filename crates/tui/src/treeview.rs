@@ -470,10 +470,10 @@ pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize)
 /// so this only ever scrolls *down* — never up — to bring children into view; it therefore
 /// needs no `prev_top`.
 ///
-/// Follow mode (run-tree, not yet landed) composes with this by routing its frontier anchor
-/// through the *same* helper: when following, it passes the frontier row as `node_row`; a
-/// toggle-while-following just re-anchors on the toggled node via this one rule, so the two
-/// never fight — one scroll-anchor rule, not two.
+/// Follow mode (run-tree) composes with this by routing its frontier anchor through the
+/// *same* helper: while following, [`DashboardModel::tree_scroll_top`] passes the frontier
+/// row as `node_row`; an expand/collapse while frozen re-anchors on the toggled node via
+/// this one rule, so the two never fight — one scroll-anchor rule, not two.
 pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
     let viewport = viewport.max(1);
     node_row.min(total.saturating_sub(viewport))
@@ -508,7 +508,14 @@ pub fn tree_view(
         .iter()
         .position(|r| matches!(r, TreeVisibleRow::Node(n) if n.selected))
         .unwrap_or(0);
-    let top = window(total, cursor_row, viewport, model.tree_scroll_top());
+    // While **following**, anchor on the frontier the getter already resolved (`reveal` on
+    // the growing edge) — the one place the render stops chasing the cursor. Otherwise
+    // window on the cursor, the clamp-on-read discipline for a hand-scrolled tree.
+    let top = if model.ui.tree_scroll().is_following() {
+        model.tree_scroll_top()
+    } else {
+        window(total, cursor_row, viewport, model.tree_scroll_top())
+    };
     let mut visible = rows[top..(top + viewport).min(total)].to_vec();
     let (show_out, show_took) = tree_columns(pane_w);
     for vrow in &mut visible {
@@ -547,7 +554,7 @@ pub fn tree_view(
     Some(TreeView {
         title,
         rows: visible,
-        footer: footer(),
+        footer: footer(model.ui.tree_scroll().is_following()),
     })
 }
 
@@ -729,11 +736,19 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
 }
 
 /// The run-tree footer legend (ADR-0068): every key bracketed so
-/// [`legend_spans`](crate::shell) whitens it, joined by the load-bearing two spaces.
-pub(crate) fn footer() -> String {
-    "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] output  \
-     [E/A] expand/collapse all  [g/G] top/bot  [?] help  [q] quit"
-        .to_string()
+/// [`legend_spans`](crate::shell) whitens it, joined by the load-bearing two spaces. The
+/// `[f] follow ●/○` token mirrors the log footer — only `f` is bracketed + whitened, the
+/// live `●`/`○` glyph stays outside the brackets, free to change with the follow state.
+pub(crate) fn footer(following: bool) -> String {
+    let follow = if following {
+        "[f] follow ●"
+    } else {
+        "[f] follow ○"
+    };
+    format!(
+        "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] output  \
+         [E/A] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
+    )
 }
 
 /// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
@@ -1145,7 +1160,7 @@ mod tests {
     #[test]
     fn footer_names_the_tree_keys_bracketed() {
         // The footer lists each tree key inside `[…]` so `legend_spans` whitens it.
-        let f = footer();
+        let f = footer(false);
         for needle in [
             "[esc] back",
             "[j/k] move",
@@ -1153,7 +1168,8 @@ mod tests {
             "[h/l] collapse/expand",
             "[o] output",
             "[E/A] expand/collapse all",
-            "[g/G] top/bot",
+            "[g/G] top/frontier",
+            "[f] follow",
             "[?] help",
             "[q] quit",
         ] {
@@ -1161,6 +1177,22 @@ mod tests {
         }
         // The two-space hint join is load-bearing (`footer_tokens` splits on it).
         assert!(f.contains("  "), "hints are two-space joined: {f}");
+    }
+
+    #[test]
+    fn footer_shows_the_follow_indicator() {
+        // The follow glyph mirrors the log footer — `●` engaged, `○` not — with only
+        // `f` bracketed so `legend_spans` whitens the key, not the live glyph.
+        assert!(
+            footer(true).contains("[f] follow ●"),
+            "engaged: {}",
+            footer(true)
+        );
+        assert!(
+            footer(false).contains("[f] follow ○"),
+            "disengaged: {}",
+            footer(false)
+        );
     }
 
     // --- The OUT / TOOK / ST metadata rail (ADR-0068) ---

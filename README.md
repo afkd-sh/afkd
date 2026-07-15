@@ -280,6 +280,12 @@ A service declared `group none` renders at the top level of the tree, in no buck
 the collapse keys (`Enter` / `Space` / `h` / `l`) are inert on it — it has no group
 to fold.
 
+The per-service run-tree view (`e` to enter, `Esc` to leave) **follows the live
+frontier**: as a run opens nodes it auto-scrolls to keep the deepest active node in
+view. `f` toggles follow, `G` jumps to the frontier and follows, any manual move
+(`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state — the same
+discipline as the log view's follow mode.
+
 ---
 
 ## Contributing
