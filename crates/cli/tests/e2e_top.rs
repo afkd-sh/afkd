@@ -600,6 +600,87 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
 }
 
+/// A **late attach** lights the `!` orphan sigil purely from the daemon's snapshot — the
+/// orphan-verdict half of the fix. A removed-but-still-**running** service stays in the
+/// daemon's seed registry, so the reconcile verdict must be folded into the snapshot entry's
+/// durable `orphan` bit or a client attaching *after* the reload draws the running orphan as
+/// an ordinary healthy row. The load-bearing assertion is the second attach to the *same*
+/// daemon by a client that **never received the live `Meta::Reloaded { orphaned }` broadcast**:
+/// its `(orphan)` footer can come only from the snapshot. A warm client A is the sentinel that
+/// deterministically confirms the reload landed (via the live path) before A detaches, leaving
+/// zero clients attached; then a fresh client B proves the durable bit.
+#[test]
+fn top_late_attach_snapshots_an_orphan() {
+    let dir = dir_with_config(
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Warm client A: the sentinel. It attaches at the reload instant, so its `(orphan)` comes
+    // from the live broadcast and confirms the reconcile actually orphaned `victim`.
+    let warm = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
+        "the warm client never rendered both services; last screen:\n{}",
+        warm.screen()
+    );
+
+    // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
+    // running, so it is orphaned — not dropped.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config without service victim");
+
+    warm.send(b"\x12");
+    assert!(
+        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        "the warm client never saw the live orphan verdict; last screen:\n{}",
+        warm.screen()
+    );
+
+    // Detach the sentinel — now zero clients are attached, so no client holds the live orphan
+    // broadcast any more.
+    warm.send(b"q");
+    assert_eq!(
+        warm.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the warm client detaches with exit 0"
+    );
+
+    // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received
+    // the orphan broadcast, so its `!`/`(orphan)` can only come from the snapshot's durable
+    // bit. Without the fix `victim` snapshots unmarked and this fails (the exact regression).
+    let late = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        "a late attach never lit the orphan sigil from the snapshot; last screen:\n{}",
+        late.screen()
+    );
+
+    detach_and_drain(late, daemon);
+}
+
 /// `Ctrl-R` **drops** a removed-and-not-running service: its row vanishes from a live client
 /// (the `dropped` verdict half) **and** stays gone for a client that attaches *after* the
 /// reload (the snapshot-prune half — the daemon retains the dropped name out of its seed

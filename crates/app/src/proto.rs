@@ -439,6 +439,14 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub icon: String,
+    /// Whether this service is a removed-but-still-running **orphan** (the `!` sigil).
+    /// A reconcile verdict made durable on the snapshot entry so a late attach or a
+    /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
+    /// rather than drawing a running orphan as a healthy configured row. `#[serde(default)]`
+    /// so an older daemon's snapshot (no field) still decodes to `false`; additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub orphan: bool,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -938,6 +946,7 @@ mod tests {
                     busy_ms: 0,
                     group: "web.conf".into(),
                     icon: String::new(),
+                    orphan: false,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -948,6 +957,7 @@ mod tests {
                     busy_ms: 4200,
                     group: "workers.conf".into(),
                     icon: String::new(),
+                    orphan: true,
                 },
             ],
             quitting: false,
@@ -982,6 +992,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                orphan: false,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -992,6 +1003,7 @@ mod tests {
                 busy_ms: 0,
                 group: "new".into(),
                 icon: String::new(),
+                orphan: false,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1030,8 +1042,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`/`icon`) — which a client seeds its dashboard
-        // from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`orphan`) — which a client seeds its
+        // dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1042,20 +1054,21 @@ mod tests {
                 busy_ms: 4200,
                 group: "web.conf".into(),
                 icon: "🔹".into(),
+                orphan: true,
             }],
             quitting: false,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹"}],"quitting":false}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true}],"quitting":false}"#
         );
     }
 
     #[test]
     fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
-        // seed fields this change added default (empty strings, `false`, `busy_ms` `0`,
-        // `group` `""`) — the additive `#[serde(default)]` forward-compat rule,
+        // seed fields default (empty strings, `false`, `busy_ms` `0`, `group` `""`,
+        // `orphan` `false`) — the additive `#[serde(default)]` forward-compat rule,
         // missing-field direction.
         let line =
             r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}]}"#;
@@ -1071,6 +1084,7 @@ mod tests {
                     busy_ms: 0,
                     group: String::new(),
                     icon: String::new(),
+                    orphan: false,
                 }],
                 quitting: false,
             })

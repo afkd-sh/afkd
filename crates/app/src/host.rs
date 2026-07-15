@@ -494,8 +494,10 @@ impl SocketHost {
     /// seed never saw. A changed service **metadata-merges** onto its existing entry —
     /// only the metadata fields, never the live `state`/`busy_ms` — so a late attach
     /// reads the new group without a client's in-flight fire being clobbered.
-    /// `orphaned`/`adopted` touch no snapshot state (orphan is a client-model flag with
-    /// no `ServiceState` field). The `dropped` names (removed-and-not-running services)
+    /// `orphaned`/`adopted` set/clear the snapshot entry's `orphan` bit under the same
+    /// lock — a removed-but-still-**running** service stays in the registry, so a late
+    /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). The
+    /// `dropped` names (removed-and-not-running services)
     /// ride the frame *and* are **retained out** of the seed registry under the same
     /// lock — so a *late attach* / reconnect no longer re-seeds the ghost row a
     /// live-event-only fix would leave behind. Best-effort fan-out, pruning a full or
@@ -515,8 +517,8 @@ impl SocketHost {
                 message,
                 added: added.clone(),
                 changed: changed.clone(),
-                orphaned,
-                adopted,
+                orphaned: orphaned.clone(),
+                adopted: adopted.clone(),
                 dropped: dropped.clone(),
             }))
         );
@@ -551,6 +553,22 @@ impl SocketHost {
         // added/changed and dropped, so this retain runs after the upserts safely.
         if !dropped.is_empty() {
             inner.services.retain(|s| !dropped.contains(&s.name));
+        }
+        // Fold the two reconcile verdicts that leave the service *running* into the
+        // snapshot entry's durable `orphan` bit: an orphaned name lights it, an adopted
+        // name clears it — so the daemon's replayed truth matches its broadcast truth and
+        // a late attach / reconnect draws the `!` (or clears it) from the snapshot alone.
+        // Orphaned/adopted names are removed-but-running, hence disjoint from
+        // added/changed/dropped, so this fold runs after the upserts safely.
+        for name in orphaned {
+            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
+                entry.orphan = true;
+            }
+        }
+        for name in adopted {
+            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
+                entry.orphan = false;
+            }
         }
         inner
             .clients
@@ -628,6 +646,7 @@ impl BroadcastReporter {
                     busy_ms: 0,
                     group: String::new(),
                     icon: String::new(),
+                    orphan: false,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -1470,6 +1489,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                orphan: false,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1504,6 +1524,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                orphan: false,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1723,6 +1744,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1753,6 +1775,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1850,6 +1873,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            orphan: false,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -1906,6 +1930,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                orphan: false,
             });
         }
         let full = ServiceState {
@@ -1917,6 +1942,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            orphan: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -1971,6 +1997,7 @@ mod tests {
             busy_ms: 0,
             group: "new".into(),
             icon: String::new(),
+            orphan: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2030,6 +2057,7 @@ mod tests {
                 busy_ms: 0,
                 group: "ghost.conf".into(),
                 icon: String::new(),
+                orphan: false,
             });
         }
 
@@ -2060,6 +2088,57 @@ mod tests {
             "the dropped service is pruned from the seed registry"
         );
         drop(inner);
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_marks_an_orphan_on_the_snapshot_and_clears_it_on_adoption() {
+        // A removed-but-still-**running** service stays in the seed registry (nothing
+        // prunes it — that is the whole point of the orphan sigil), so the reconcile
+        // verdict must be folded into the entry's durable `orphan` bit: a later attach
+        // then draws the `!` from the snapshot alone, not just from a live broadcast the
+        // late client never saw. Adoption clears it symmetrically.
+        let (host, _path, _rx, _dir) = started(&["victim"]);
+
+        host.broadcast_reload_result(
+            "config reloaded (1 change(s) applied)".to_string(),
+            Vec::new(),
+            Vec::new(),
+            vec!["victim".into()],
+            Vec::new(),
+            Vec::new(),
+        );
+        {
+            let inner = lock(&host.shared);
+            let victim = inner
+                .services
+                .iter()
+                .find(|s| s.name == "victim")
+                .expect("an orphan stays in the seed registry");
+            assert!(
+                victim.orphan,
+                "the orphaned verdict is durable on the snapshot entry"
+            );
+        }
+
+        // Re-adopting the service clears the bit, so the next snapshot no longer lights `!`.
+        host.broadcast_reload_result(
+            "config reloaded (1 change(s) applied)".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["victim".into()],
+            Vec::new(),
+        );
+        {
+            let inner = lock(&host.shared);
+            let victim = inner
+                .services
+                .iter()
+                .find(|s| s.name == "victim")
+                .expect("the re-adopted service is still in the registry");
+            assert!(!victim.orphan, "adoption clears the durable orphan bit");
+        }
         drop(host);
     }
 
@@ -2276,6 +2355,7 @@ mod tests {
             busy_ms: 0,
             group: String::new(),
             icon: String::new(),
+            orphan: false,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));

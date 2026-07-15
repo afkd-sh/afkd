@@ -1025,6 +1025,10 @@ fn seed_from_snapshot(
             card.trigger_detail.clone_from(&svc.trigger_detail);
             card.group.clone_from(&svc.group);
             card.icon.clone_from(&svc.icon);
+            // A removed-but-running orphan carries its `!` sigil in the snapshot (host
+            // folds the reconcile verdict into the entry), so a cold attach and a reconnect
+            // both light it — not only a client attached at the reload instant.
+            card.orphan = svc.orphan;
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
             // its real start (`started − busy_ms`) so the activity graph shows the ongoing
@@ -1492,6 +1496,7 @@ mod tests {
                     busy_ms: 0,
                     group: "fresh.conf".into(),
                     icon: String::new(),
+                    orphan: false,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1502,6 +1507,7 @@ mod tests {
                     busy_ms: 0,
                     group: "new".into(),
                     icon: "🎯".into(),
+                    orphan: false,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1738,6 +1744,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1763,6 +1770,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: "🚀".into(),
+                orphan: false,
             },
             ServiceState {
                 name: "worker".into(),
@@ -1773,6 +1781,7 @@ mod tests {
                 busy_ms: 5_000,
                 group: "workers.conf".into(),
                 icon: String::new(),
+                orphan: false,
             },
         ];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), false);
@@ -1827,6 +1836,47 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_snapshot_lights_the_orphan_sigil() {
+        // The orphan bit rides the snapshot, so `seed_from_snapshot` seeds it onto the
+        // card. Both the cold attach and the reconnect rebuild flow through this one fn,
+        // so this is the durable proof the `!` survives a snapshot (which the live-only
+        // broadcast could not give a late client). A healthy sibling stays unmarked.
+        let services = vec![
+            ServiceState {
+                name: "orphan".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "afkd.conf".into(),
+                icon: String::new(),
+                orphan: true,
+            },
+            ServiceState {
+                name: "healthy".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "afkd.conf".into(),
+                icon: String::new(),
+                orphan: false,
+            },
+        ];
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), false);
+        assert!(
+            model.cards[0].orphan,
+            "the snapshot's orphan bit lights the sigil on a cold attach / reconnect"
+        );
+        assert!(
+            !model.cards[1].orphan,
+            "a configured sibling stays unmarked"
+        );
+    }
+
+    #[test]
     fn seed_from_snapshot_with_quitting_enters_quitting() {
         let services = vec![ServiceState {
             name: "web".into(),
@@ -1837,6 +1887,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), true);
         assert!(
@@ -2251,6 +2302,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let (ok, quitting) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2392,6 +2444,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: String::new(),
+            orphan: false,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

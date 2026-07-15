@@ -594,6 +594,9 @@ fn service_state(
         busy_ms: 0,
         group: svc.group.clone(),
         icon: svc.icon.clone(),
+        // A boot/added service is never orphaned; the orphan bit is folded in later by
+        // `broadcast_reload_result` when a running service falls out of the config.
+        orphan: false,
     }
 }
 
@@ -1128,6 +1131,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: "🔹".into(),
+            orphan: false,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),
