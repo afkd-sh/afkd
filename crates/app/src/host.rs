@@ -300,6 +300,11 @@ struct Inner {
     /// client seeds the fire at its real start (a drain keeps the marker — a stopping
     /// service may still be firing).
     fire_started_at: HashMap<String, Instant>,
+    /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
+    /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
+    /// **duration** (`uptime_ms`) so the client can anchor the header `up` to the daemon's
+    /// uptime without ever subtracting the two machines' wall clocks (ADR-0060 §3).
+    started_at: Instant,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
     /// Whether the daemon has crossed its drain edge (`BroadcastReporter::draining`). The
@@ -375,6 +380,7 @@ impl SocketHost {
             clients: Vec::new(),
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
+            started_at: Instant::now(),
             next_id: 0,
             quitting: false,
             daemon_log,
@@ -1293,9 +1299,17 @@ fn handle_connection(
         // Seed the drain state too: a client attaching after the drain edge must read
         // `Quitting`, since the `Meta::Quitting` broadcast is transient and never replayed.
         let quitting = inner.quitting;
+        // Cross the daemon's uptime as a duration on its own clock (same `now` and same
+        // daemon `Instant` as `busy_ms` above — one clock, no cross-machine subtraction) so
+        // the client can anchor the header `up` to the daemon it watches.
+        let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
         let snapshot = format!(
             "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Snapshot { services, quitting }))
+            proto::to_line(&Frame::Meta(Meta::Snapshot {
+                services,
+                quitting,
+                uptime_ms
+            }))
         );
         if tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
@@ -2188,6 +2202,28 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_carries_the_daemon_uptime_as_a_bounded_duration() {
+        // The attach snapshot crosses the daemon's uptime measured on the daemon's own
+        // clock (`now − started_at`, stamped at `SocketHost::start`). A client attaching
+        // right after boot reads a small bounded elapsed — a daemon-measured duration, not a
+        // wall-clock start timestamp (mirrors the `busy_ms` bound above).
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { uptime_ms, .. }) => {
+                assert!(
+                    uptime_ms < 60_000,
+                    "a freshly-booted daemon's uptime is bounded; got {uptime_ms}"
+                );
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
     fn a_dead_client_is_pruned_and_never_blocks() {
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -2844,6 +2880,7 @@ mod tests {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
             fire_started_at: HashMap::new(),
+            started_at: Instant::now(),
             next_id: 1,
             quitting: false,
             daemon_log: None,
@@ -2975,6 +3012,7 @@ mod tests {
             clients: vec![Client { id: 0, tx }],
             services: Vec::new(),
             fire_started_at: HashMap::new(),
+            started_at: Instant::now(),
             next_id: 1,
             quitting: false,
             daemon_log: None,

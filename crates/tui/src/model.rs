@@ -1179,6 +1179,16 @@ pub struct DashboardModel {
     /// When the dashboard attached (for the header uptime; the layout subtracts it
     /// from a `now` passed in as data, so the model holds no clock).
     pub started: Instant,
+    /// The anchor the header `up` measures from — `now − up_since`. For a local run this is
+    /// the launch instant (defaulted to [`started`](Self::started) at seed, so the header
+    /// renders identically). Under `afkd top` the app **back-dates** it to the watched
+    /// daemon's boot: the wire carries the daemon's uptime as a *duration* and the client
+    /// reconstructs `up_since = Instant::now() − uptime` on its *own* monotonic clock (via
+    /// [`set_up_since`](Self::set_up_since)), so the header reads the daemon's uptime and
+    /// survives a reconnect — never subtracting one machine's wall clock from another's.
+    /// Kept separate from [`started`](Self::started) so the info-view time-of-day projection
+    /// and the per-card anchor still measure from the true attach instant.
+    pub up_since: Instant,
     /// Seconds since local midnight **at the launch instant** ([`started`](Self::started))
     /// — the wall-clock anchor the info view projects every time of day from (ADR-0034).
     /// The pure core never reads a clock: the app stamps this once at seed via
@@ -1232,6 +1242,7 @@ impl DashboardModel {
             version: env!("CARGO_PKG_VERSION").to_string(),
             config_path: config_path.into(),
             started,
+            up_since: started,
             started_tod: 0,
             cards,
             run_state: RunState::Running,
@@ -1263,6 +1274,15 @@ impl DashboardModel {
     /// post-seed, and hands the value in as data, so the pure core stays clock-free.
     pub fn set_started_tod(&mut self, secs: u32) {
         self.started_tod = secs;
+    }
+
+    /// Back-date the header `up` anchor — [`up_since`](Self::up_since). Under `afkd top` the
+    /// app reconstructs the watched daemon's boot instant on the client's own monotonic
+    /// clock (`Instant::now() − uptime`) and stamps it here post-seed, so the header `up`
+    /// reads the daemon's uptime rather than time-since-attach. Left untouched on a local run
+    /// (it defaults to the launch instant at seed).
+    pub fn set_up_since(&mut self, at: Instant) {
+        self.up_since = at;
     }
 
     /// Override the header version — [`version`](Self::version). The app stamps the

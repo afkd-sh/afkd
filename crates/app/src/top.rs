@@ -192,6 +192,12 @@ struct Attached {
     /// names the daemon it watches rather than the client build. Re-read on every attach,
     /// so a self-updated daemon's new version replaces the old on re-seed.
     daemon: String,
+    /// The watched daemon's uptime at attach, a **duration** measured on the daemon's own
+    /// monotonic clock (ADR-0060 §3). The seed back-dates the header `up` anchor by it, so
+    /// `up` reads the daemon's uptime — and, re-read on every re-attach, jumps to the
+    /// daemon's now-larger uptime rather than resetting to 0. `0` from an older daemon that
+    /// omits the field, which falls the header back to the attach instant.
+    daemon_uptime_ms: u64,
 }
 
 /// Why an [`attach`] attempt failed, and whether it is worth retrying. `retryable`
@@ -273,9 +279,13 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
 /// read fault is **retryable** (the daemon dropped mid-attach).
 fn classify_snapshot(
     reply: Result<Frame, io::Error>,
-) -> Result<(Vec<ServiceState>, bool), AttachError> {
+) -> Result<(Vec<ServiceState>, bool, u64), AttachError> {
     match reply {
-        Ok(Frame::Meta(Meta::Snapshot { services, quitting })) => Ok((services, quitting)),
+        Ok(Frame::Meta(Meta::Snapshot {
+            services,
+            quitting,
+            uptime_ms,
+        })) => Ok((services, quitting, uptime_ms)),
         Ok(_) => Err(AttachError::fatal("daemon did not send an attach snapshot")),
         Err(err) => Err(AttachError::retryable(format!(
             "cannot read the attach snapshot: {err}"
@@ -329,7 +339,8 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         )));
     }
     let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
-    let (services, quitting) = classify_snapshot(read_frame::<Frame>(&mut reader))?;
+    let (services, quitting, daemon_uptime_ms) =
+        classify_snapshot(read_frame::<Frame>(&mut reader))?;
 
     // Streaming reads block from here on (an idle daemon is silent for long stretches).
     let _ = reader.get_ref().set_read_timeout(None);
@@ -339,6 +350,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         services,
         quitting,
         daemon,
+        daemon_uptime_ms,
     })
 }
 
@@ -443,7 +455,13 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
     // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
     // exit 1 — the dashboard needs a real terminal.
-    let mut model = seed_from_snapshot(&first.services, &first.daemon, &target, first.quitting);
+    let mut model = seed_from_snapshot(
+        &first.services,
+        &first.daemon,
+        &target,
+        first.quitting,
+        first.daemon_uptime_ms,
+    );
     let mut shell = match Shell::enter(DEFAULT_SPARK_STYLE, Arc::new(SystemLogClock::new())) {
         Ok(shell) => shell,
         Err(_) => {
@@ -535,6 +553,7 @@ fn run_session(
                         &attached.daemon,
                         target,
                         attached.quitting,
+                        attached.daemon_uptime_ms,
                     );
                     conn = attached;
                 }
@@ -1017,8 +1036,9 @@ fn seed_from_snapshot(
     daemon: &str,
     target: &Target,
     quitting: bool,
+    daemon_uptime_ms: u64,
 ) -> DashboardModel {
-    let started = Instant::now();
+    let now = Instant::now();
     let cards = services
         .iter()
         .map(|svc| {
@@ -1033,26 +1053,40 @@ fn seed_from_snapshot(
             card.orphan = svc.orphan;
             card.badge = badge_from_state(&svc.state);
             // Seed the in-flight marker for a fire already running at attach, back-dated to
-            // its real start (`started − busy_ms`) so the activity graph shows the ongoing
+            // its real start (`now − busy_ms`) so the activity graph shows the ongoing
             // fire from the moment `top` connects — not only fires that begin afterwards. An
             // older daemon sends no `busy_ms`; fall back to the attach instant for a busy
             // card so the graph still moves (it just cannot recover the pre-attach span).
             if svc.busy_ms > 0 {
-                card.in_flight_since = started
+                card.in_flight_since = now
                     .checked_sub(Duration::from_millis(svc.busy_ms))
-                    .or(Some(started));
+                    .or(Some(now));
             } else if matches!(card.badge, Badge::Busy) {
-                card.in_flight_since = Some(started);
+                card.in_flight_since = Some(now);
             }
             card
         })
         .collect();
-    let mut model = DashboardModel::seed(target.label(), started, cards);
+    // `model.started` stays the **attach instant** — the anchor the info-view time-of-day
+    // and the per-card fallback measure from. Only the header `up` back-dates (below), so
+    // the tod projection and busy-fire back-dating above keep reading the attach instant.
+    let mut model = DashboardModel::seed(target.label(), now, cards);
     // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
     let civil = SystemWallClock::new().civil_now("");
     let started_tod =
         u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
     model.set_started_tod(started_tod);
+    // Back-date the header `up` anchor to the watched daemon's boot, reconstructed on the
+    // client's OWN monotonic clock: `up_since = now − daemon_uptime`. The wire carried a
+    // duration measured entirely on the daemon's clock, so the two machines' wall clocks are
+    // never subtracted — a clock-skewed remote daemon still reads the true uptime. Re-derived
+    // on every re-attach, so a reconnect jumps to the daemon's now-larger uptime, not 0. An
+    // older daemon omits the field (`daemon_uptime_ms == 0`) → `up_since = now`, the header
+    // falling back to the attach instant (today's degraded-but-not-broken behaviour).
+    model.set_up_since(
+        now.checked_sub(Duration::from_millis(daemon_uptime_ms))
+            .unwrap_or(now),
+    );
     // Stamp the daemon's wire version so the header names the daemon it watches, not the
     // client build rendering it — re-read on every re-attach (a self-updated daemon).
     model.set_version(daemon);
@@ -1761,6 +1795,7 @@ mod tests {
             "9.9.9",
             &Target::Uds("/tmp/x.sock".into()),
             false,
+            0,
         );
         assert!(
             model.cards[0].trace.is_empty(),
@@ -1794,7 +1829,13 @@ mod tests {
                 orphan: false,
             },
         ];
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), false);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+        );
         assert_eq!(model.cards.len(), 2);
         // A non-draining daemon seeds `Running`, not `Quitting`.
         assert!(!model.is_quitting());
@@ -1875,7 +1916,13 @@ mod tests {
                 orphan: false,
             },
         ];
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), false);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+        );
         assert!(
             model.cards[0].orphan,
             "the snapshot's orphan bit lights the sigil on a cold attach / reconnect"
@@ -1899,10 +1946,124 @@ mod tests {
             icon: String::new(),
             orphan: false,
         }];
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), true);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            true,
+            0,
+        );
         assert!(
             model.is_quitting(),
             "a snapshot with quitting=true seeds the model into Quitting"
+        );
+    }
+
+    /// One minimal seed service — enough to drive `seed_from_snapshot`'s header path.
+    fn uptime_seed_service() -> ServiceState {
+        ServiceState {
+            name: "web".into(),
+            state: "armed".into(),
+            trigger_label: "interval 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+            orphan: false,
+        }
+    }
+
+    /// The header `up` the layout would render for `model` at `now` — `now − up_since`, the
+    /// exact cell the daemon-uptime work targets.
+    fn header_up(model: &DashboardModel) -> Duration {
+        Instant::now().saturating_duration_since(model.up_since)
+    }
+
+    #[test]
+    fn seed_from_snapshot_reads_the_daemon_uptime_not_time_since_attach() {
+        // A client attaching to a daemon up ~1h reads ~1h, not ~0 — the header `up`
+        // anchor is back-dated by the daemon's uptime, so it names the daemon it watches.
+        let services = vec![uptime_seed_service()];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            3_600_000,
+        );
+        let up = header_up(&model);
+        assert!(
+            up >= Duration::from_secs(3600) && up < Duration::from_secs(3600 + 60),
+            "up reads the daemon's ~1h uptime, not time-since-attach; got {up:?}"
+        );
+    }
+
+    #[test]
+    fn reseeding_on_reconnect_does_not_reset_the_uptime() {
+        // `seed_from_snapshot` IS the reconnect reseed path (top.rs:551). Seed once at
+        // 1h, then reseed at the daemon's now-larger 1h2m — the header jumps to the larger
+        // uptime, emphatically not back to ~0 (the reported reset-on-reconnect bug).
+        let services = vec![uptime_seed_service()];
+        let target = Target::Uds("/tmp/sock".into());
+        let mut model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_600_000);
+        assert!(
+            header_up(&model) >= Duration::from_secs(3600),
+            "the initial attach reads the daemon's 1h uptime"
+        );
+        model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_720_000);
+        let up = header_up(&model);
+        assert!(
+            up >= Duration::from_secs(3720),
+            "a reconnect re-seeds to the daemon's now-larger uptime; got {up:?}"
+        );
+        assert!(
+            up > Duration::from_secs(60),
+            "a reconnect does NOT reset up to ~0; got {up:?}"
+        );
+    }
+
+    #[test]
+    fn seed_from_an_older_daemon_falls_back_to_the_attach_instant() {
+        // An older daemon omits `uptime_ms` → it decodes `0` → `up_since = now`, so the
+        // header reads ~0 from the attach instant. Degraded (no daemon uptime), not broken.
+        let services = vec![uptime_seed_service()];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+        );
+        assert!(
+            header_up(&model) < Duration::from_secs(1),
+            "with no daemon uptime the header falls back to the attach instant"
+        );
+    }
+
+    #[test]
+    fn uptime_is_offset_immune_a_local_instant_anchored_to_a_daemon_duration() {
+        // The wire value is a **duration** applied to the client's OWN monotonic
+        // `Instant` (`up_since = Instant::now() − uptime`), never a subtraction of a daemon
+        // wall-clock from a client wall-clock. The `up_since` path reads no wall clock at all
+        // — only `started_tod` does (a different cell) — so a client-vs-daemon wall offset
+        // (NTP drift, a remote `top <ip:port>` host) cannot leak into `up`: the same
+        // `uptime_ms` yields the same `up` regardless of the client's wall clock. Proven here
+        // by feeding a fixed uptime and reading it straight back off the local anchor; the
+        // structural "no wall timestamp on the wire" half is pinned in proto's
+        // `snapshot_wire_shape_is_pinned`.
+        let services = vec![uptime_seed_service()];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            1_800_000,
+        );
+        let up = header_up(&model);
+        assert!(
+            up >= Duration::from_secs(1800) && up < Duration::from_secs(1800 + 60),
+            "up equals the daemon-measured duration, offset-free; got {up:?}"
         );
     }
 
@@ -2314,9 +2475,10 @@ mod tests {
             icon: String::new(),
             orphan: false,
         }];
-        let (ok, quitting) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+        let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
             quitting: false,
+            uptime_ms: 3_600_000,
         })))
         .expect("a snapshot yields its services");
         assert_eq!(ok, services);
@@ -2324,11 +2486,16 @@ mod tests {
             !quitting,
             "a non-draining snapshot classifies quitting=false"
         );
+        assert_eq!(
+            uptime_ms, 3_600_000,
+            "the daemon uptime is carried off the frame"
+        );
 
         // A draining snapshot carries the quitting flag through the classifier.
-        let (_, draining) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+        let (_, draining, _) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
             quitting: true,
+            uptime_ms: 0,
         })))
         .expect("a snapshot yields its services");
         assert!(draining, "a draining snapshot classifies quitting=true");

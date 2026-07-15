@@ -230,7 +230,7 @@ pub fn list_view(
     style: SparkStyle,
     activity_width: usize,
 ) -> ListView {
-    let uptime = now.saturating_duration_since(model.started);
+    let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the
     // drain + its in-flight count (ADR-0026 frame); running/stopped lead with the dot +
     // service count. `●` is the same width-1 idle glyph the rows show; the quit dot is

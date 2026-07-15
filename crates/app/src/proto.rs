@@ -317,6 +317,16 @@ pub enum Meta {
         /// it decodes `false` — additive, no [`PROTO_VERSION`] bump.
         #[serde(default)]
         quitting: bool,
+        /// The attached daemon's uptime, measured **entirely on the daemon's own monotonic
+        /// clock** (`daemon_now − daemon_start`, both the daemon's `Instant`) — never a
+        /// wall-clock timestamp. The client applies this duration to its *own* monotonic
+        /// `Instant` to anchor the header `up`, so the two machines' wall clocks are never
+        /// subtracted from each other: a clock-skewed remote daemon still reads the true
+        /// uptime. `#[serde(default)]` for forward-compat: an older daemon omits it and it
+        /// decodes `0`, so the client falls back to the attach instant — additive, no
+        /// [`PROTO_VERSION`] bump.
+        #[serde(default)]
+        uptime_ms: u64,
     },
     /// The daemon crossed its drain edge (an interrupt arrived; it is stopping after
     /// in-flight work), broadcast **once** to every attached client so `afkd top` reads
@@ -815,6 +825,7 @@ mod tests {
             Frame::Meta(Meta::Snapshot {
                 services: Vec::new(),
                 quitting: false,
+                uptime_ms: 0,
             })
         );
     }
@@ -961,6 +972,7 @@ mod tests {
                 },
             ],
             quitting: false,
+            uptime_ms: 3_600_000,
         });
         assert_eq!(from_line::<Frame>(&to_line(&snapshot)).unwrap(), snapshot);
         let err = Frame::Meta(Meta::Error {
@@ -1057,10 +1069,22 @@ mod tests {
                 orphan: true,
             }],
             quitting: false,
+            uptime_ms: 3_600_000,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true}],"quitting":false}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true}],"quitting":false,"uptime_ms":3600000}"#
+        );
+        // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
+        // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
+        // its own wall-time (the load-bearing no-cross-clock rule).
+        assert!(
+            line.contains("uptime_ms"),
+            "the uptime duration is on the wire"
+        );
+        assert!(
+            !line.contains("started_ms") && !line.contains("started_at"),
+            "no wall-clock start timestamp crosses the wire; got {line}"
         );
     }
 
@@ -1069,7 +1093,9 @@ mod tests {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
         // seed fields default (empty strings, `false`, `busy_ms` `0`, `group` `""`,
         // `orphan` `false`) — the additive `#[serde(default)]` forward-compat rule,
-        // missing-field direction.
+        // missing-field direction. A snapshot line with no top-level `uptime_ms` likewise
+        // decodes `0`, so the header falls back to the attach instant (no crash) — the same
+        // additive discipline, no `PROTO_VERSION` bump.
         let line =
             r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}]}"#;
         assert_eq!(
@@ -1087,6 +1113,7 @@ mod tests {
                     orphan: false,
                 }],
                 quitting: false,
+                uptime_ms: 0,
             })
         );
     }
