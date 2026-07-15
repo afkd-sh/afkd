@@ -928,15 +928,17 @@ pub struct UiState {
     /// wholesale, so a fresh `UiState` is born `false` and the overlay clears with no
     /// explicit teardown. Defaults connected (`false`).
     disconnected: bool,
-    /// The set of **collapsed** group names in the collapsible tree view (ADR-0066).
+    /// The set of **expanded** group names in the collapsible tree view (ADR-0066).
     /// Per-session and client-side: never persisted, never on the wire. A group **absent**
-    /// from the set is expanded, so a fresh `UiState::default()` (an empty set) is fully
-    /// expanded — and because a re-attach reseeds the model wholesale, a reconnect is fully
-    /// expanded too. A top-level (`group none`) service has no group name and never enters
-    /// the set — its collapse keys are inert. Mutated only through
+    /// from the set is collapsed, so a fresh `UiState::default()` (an empty set) is fully
+    /// collapsed — and because a re-attach reseeds the model wholesale, a reconnect boots
+    /// fully collapsed too (a group the user expanded is re-collapsed on reseed; a reload
+    /// fold never touches the set, so an expand survives it — within-session persistence).
+    /// A top-level (`group none`) service has no group name and never enters the set — its
+    /// collapse keys are inert. Mutated only through
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
-    collapsed: BTreeSet<String>,
+    expanded: BTreeSet<String>,
     /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
     /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
     /// `Agent` is collapsed (its tool subtree is opt-in detail), everything else expanded —
@@ -1039,28 +1041,29 @@ impl UiState {
     }
 
     /// Whether `name` is currently collapsed in the tree view (ADR-0066). A group absent
-    /// from the set is expanded.
+    /// from the **expanded** set is collapsed (the default).
     fn is_collapsed(&self, name: &str) -> bool {
-        self.collapsed.contains(name)
+        !self.expanded.contains(name)
     }
 
-    /// Toggle the collapse state of the group `name` (ADR-0066): remove it if present
-    /// (expand), else insert it (collapse).
+    /// Toggle the collapse state of the group `name` (ADR-0066): a present (expanded)
+    /// group is removed (collapse), an absent (collapsed) one is inserted (expand).
     fn toggle_collapse(&mut self, name: String) {
-        if !self.collapsed.remove(&name) {
-            self.collapsed.insert(name);
+        if !self.expanded.remove(&name) {
+            self.expanded.insert(name);
         }
     }
 
-    /// Force the collapse state of the group `name` (ADR-0066): insert it when
-    /// `collapsed`, remove it otherwise. The explicit setter the directional keys
-    /// (`h`/`l`) need — [`toggle_collapse`](Self::toggle_collapse) can only flip, but
-    /// `h` must always collapse and `l` must always expand regardless of the prior state.
+    /// Force the collapse state of the group `name` (ADR-0066): remove it from the
+    /// **expanded** set when `collapsed`, insert it otherwise. The explicit setter the
+    /// directional keys (`h`/`l`) need — [`toggle_collapse`](Self::toggle_collapse) can
+    /// only flip, but `h` must always collapse and `l` must always expand regardless of
+    /// the prior state.
     fn set_collapsed(&mut self, name: String, collapsed: bool) {
         if collapsed {
-            self.collapsed.insert(name);
+            self.expanded.remove(&name);
         } else {
-            self.collapsed.remove(&name);
+            self.expanded.insert(name);
         }
     }
 }
@@ -1164,26 +1167,19 @@ impl DashboardModel {
         model
     }
 
-    /// Place the initial selection on the first **service** row rather than the leading
-    /// group header, so a freshly attached dashboard boots actionable — the operator can
-    /// act on a service straight away, exactly as the pre-tree flat list did. ADR-0066 adds
-    /// group rows to navigate *into*; it does not move where the cursor starts. Falls back
-    /// to row 0 when there are no service rows (an empty model). Called from
-    /// [`seed`](Self::seed), which is also the reconnect reseed path, so a re-attach boots
-    /// the same way. `g`/[`SelectFirst`](UiIntent::SelectFirst) still jumps to row 0 (the
-    /// group), so a group row stays reachable.
+    /// Place the initial selection on the first visible row (row 0), which under the
+    /// collapse-by-default (ADR-0066) is the leading **group header** — its members are
+    /// hidden, so there is no member row to land on, and a group header is itself
+    /// actionable (a group hotkey fans to its members, and `l` expands it). A model whose
+    /// leading row is a top-level `group none` service boots on that service instead —
+    /// still an actionable row. Called from [`seed`](Self::seed), which is also the
+    /// reconnect reseed path, so a re-attach boots the same way. `g`/[`SelectFirst`]
+    /// (UiIntent::SelectFirst) also targets row 0.
     ///
     /// `pub(crate)` so a test that stamps groups onto a bare seed (which happens *after*
-    /// [`seed`](Self::seed) has already run this) can re-boot the selection onto the now-
-    /// present service row.
+    /// [`seed`](Self::seed) has already run this) can re-boot the selection.
     pub(crate) fn select_initial(&mut self) {
-        if let Some(idx) = self
-            .visible_rows()
-            .iter()
-            .position(|r| matches!(r, VisibleRow::Service { .. }))
-        {
-            self.ui.selected = idx;
-        }
+        self.ui.selected = 0;
     }
 
     /// Set the wall-clock anchor — [`started_tod`](Self::started_tod), seconds since
@@ -4436,7 +4432,12 @@ mod tests {
         for card in &mut m.cards {
             card.group = "afkd.conf".to_string();
         }
-        m.select_initial();
+        // Groups default to collapsed (ADR-0066); this legacy suite indexes over the five
+        // visible members, so expand the group and pin the selection to row 1 (the first
+        // member). Production boot lands on the row-0 header instead — proven by
+        // `boot_selection_lands_on_the_first_group_header`, not here.
+        m.ui.set_collapsed("afkd.conf".to_string(), false);
+        m.ui.selected = 1;
         m
     }
 
@@ -4456,6 +4457,11 @@ mod tests {
         m.cards[0].group = "web.conf".to_string();
         m.cards[1].group = "workers.conf".to_string();
         m.cards[2].group = "web.conf".to_string();
+        // Groups default to collapsed (ADR-0066); the bucketing/rollup/collapse suite reads
+        // members and drives explicit collapses from an expanded start, so expand both here.
+        // Collapse-default behaviour is covered by its own fresh seeds.
+        m.ui.set_collapsed("web.conf".to_string(), false);
+        m.ui.set_collapsed("workers.conf".to_string(), false);
         m
     }
 
@@ -4539,6 +4545,9 @@ mod tests {
         m.cards[0].group = "A".to_string();
         m.cards[1].group = String::new(); // top level, written second
         m.cards[2].group = "B".to_string();
+        // Expand both groups so members render (groups default collapsed — ADR-0066).
+        m.ui.set_collapsed("A".to_string(), false);
+        m.ui.set_collapsed("B".to_string(), false);
         m.select_initial();
         let rows = m.visible_rows();
         // Header A, its member a, the top-level loose, header B, its member b.
@@ -4570,7 +4579,9 @@ mod tests {
         );
         m.cards[0].group = "A".to_string();
         m.cards[1].group = String::new(); // top level
-        m.select_initial();
+                                          // Expand A so the layout is `[A, a, loose]` and the top-level row sits at row 2
+                                          // (groups default collapsed — ADR-0066).
+        m.ui.set_collapsed("A".to_string(), false);
         // Select the top-level row (header A row 0, member a row 1, loose row 2).
         m.ui.select_to(2);
         assert!(matches!(
@@ -4584,9 +4595,8 @@ mod tests {
             m.apply_intent(intent);
         }
         assert!(
-            m.ui.collapsed.is_empty(),
-            "a top-level row must never enter the collapse set: {:?}",
-            m.ui.collapsed
+            !m.ui.is_collapsed("A"),
+            "a top-level row's collapse keys must never fold the group above it"
         );
         // The selection stayed on the top-level row (no jump to header A).
         assert_eq!(m.selected_index(), 2);
@@ -4846,14 +4856,168 @@ mod tests {
         }
     }
 
+    /// A fresh grouped seed with the production collapse default (no fixture re-expand),
+    /// so its groups render collapsed and boot lands on the leading header.
+    fn collapsed_grouped() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("s1", "manual", false),
+                CardModel::seed("s2", "manual", false),
+                CardModel::seed("s3", "manual", false),
+            ],
+        );
+        m.cards[0].group = "web.conf".to_string();
+        m.cards[1].group = "web.conf".to_string();
+        m.cards[2].group = "workers.conf".to_string();
+        m.select_initial();
+        m
+    }
+
     #[test]
-    fn selection_defaults_to_the_first_service() {
-        // A fresh dashboard boots on the first *service* row (row 1, after the leading
-        // `afkd.conf` group header), so it is immediately actionable (ADR-0066 adds group
-        // rows to navigate into; it does not move where the cursor starts).
-        let m = five();
-        assert_eq!(m.selected_index(), 1);
-        assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
+    fn boot_selection_lands_on_the_first_group_header() {
+        // With groups collapsed by default the members are hidden, so boot lands on
+        // row 0 — the leading group header — not a member. The header is actionable: a
+        // group hotkey (`ToggleCollapse`) expands it and reveals its members.
+        let mut m = collapsed_grouped();
+        assert_eq!(m.selected_index(), 0);
+        assert!(
+            matches!(m.visible_rows()[0], VisibleRow::Group { .. }),
+            "row 0 is a group header",
+        );
+        assert!(
+            m.selected_card().is_none(),
+            "a group header resolves to no card",
+        );
+        // The header is actionable — a group hotkey expands it and its members appear.
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert!(!m.ui.is_collapsed("web.conf"), "the header expanded");
+        assert!(
+            m.visible_rows()
+                .iter()
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")),
+            "its members now render",
+        );
+    }
+
+    #[test]
+    fn groups_open_collapsed_by_default() {
+        // A freshly seeded dashboard renders every group collapsed — only the group
+        // headers (and any top-level `group none` row) appear, no grouped member. Drift 1:
+        // there is no synthetic ungrouped bucket; a `group none` service is a visible
+        // top-level row.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("s1", "manual", false),
+                CardModel::seed("s2", "manual", false),
+                CardModel::seed("loose", "manual", false),
+                CardModel::seed("s3", "manual", false),
+            ],
+        );
+        m.cards[0].group = "web.conf".to_string();
+        m.cards[1].group = "web.conf".to_string();
+        m.cards[2].group = String::new(); // group none — a top-level row
+        m.cards[3].group = "workers.conf".to_string();
+        m.select_initial();
+        let rows = m.visible_rows();
+        match rows.as_slice() {
+            [VisibleRow::Group {
+                name: "web.conf",
+                collapsed: true,
+                ..
+            }, VisibleRow::Service {
+                card,
+                top_level: true,
+                ..
+            }, VisibleRow::Group {
+                name: "workers.conf",
+                collapsed: true,
+                ..
+            }] => assert_eq!(card.name, "loose"),
+            other => panic!("expected two collapsed headers around a top-level row: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_expanded_group_survives_a_reload() {
+        // A group the user expanded stays expanded across a reload
+        // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState` and
+        // is out of this change's model-only scope). Expand web.conf, fold a new service in a
+        // new group, and assert web.conf is still expanded with its member visible.
+        let mut m = collapsed_grouped();
+        m.apply_intent(UiIntent::SelectFirst); // web.conf header
+        m.apply_intent(UiIntent::ToggleCollapse); // expand it
+        assert!(m
+            .visible_rows()
+            .iter()
+            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")));
+        m.apply(
+            ServiceEvent::Added {
+                service: "s4".into(),
+                trigger_label: "manual".into(),
+                trigger_detail: String::new(),
+                confined: false,
+                group: "new.conf".into(),
+                icon: String::new(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            !m.ui.is_collapsed("web.conf"),
+            "the expand survived the fold"
+        );
+        assert!(
+            m.visible_rows()
+                .iter()
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")),
+            "web.conf's member is still visible",
+        );
+    }
+
+    #[test]
+    fn a_reload_added_group_is_collapsed() {
+        // A reload that adds a service in a brand-new group leaves that group
+        // collapsed — it is simply absent from the expanded set, so no fold-time handling
+        // is needed.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("s1", "manual", false)],
+        );
+        m.cards[0].group = "web.conf".to_string();
+        m.select_initial();
+        m.apply(
+            ServiceEvent::Added {
+                service: "s2".into(),
+                trigger_label: "manual".into(),
+                trigger_detail: String::new(),
+                confined: false,
+                group: "new.conf".into(),
+                icon: String::new(),
+            },
+            Instant::now(),
+        );
+        let rows = m.visible_rows();
+        assert!(
+            rows.iter().any(|r| matches!(
+                r,
+                VisibleRow::Group {
+                    name: "new.conf",
+                    collapsed: true,
+                    ..
+                }
+            )),
+            "the reload-added group renders collapsed",
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s2")),
+            "its member is hidden",
+        );
     }
 
     #[test]

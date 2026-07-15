@@ -766,7 +766,12 @@ mod tests {
         for card in &mut m.cards {
             card.group = "afkd.conf".to_string();
         }
-        m.select_initial();
+        // Groups default to collapsed (ADR-0066); these tests read member rows and pin the
+        // historical boot selection on the first service, so expand the leading header and
+        // step onto its first member.
+        m.select_initial(); // row 0 — the afkd.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m.apply_intent(crate::model::UiIntent::SelectDown); // land on the first service (row 1)
         m
     }
 
@@ -940,6 +945,14 @@ mod tests {
         m.cards[0].group = "web.conf".to_string();
         m.cards[1].group = "workers.conf".to_string();
         m.cards[2].group = "web.conf".to_string();
+        // Groups default to collapsed (ADR-0066); these tests read member rows, so expand
+        // both headers. Expand workers first (while web is still collapsed it sits at row 1),
+        // then web, leaving the selection on the leading header.
+        m.select_initial(); // row 0 — web.conf header
+        m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand workers.conf
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // back to web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand web.conf
         m
     }
 
@@ -1004,6 +1017,11 @@ mod tests {
         let mut m = grouped();
         m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
         m.cards.push(CardModel::seed("loose", "manual", false)); // empty group ⇒ top level
+                                                                 // Collapse web.conf so both headers read the collapsed chevron uniformly (renaming
+                                                                 // s3's group to the fresh `selfdev` already leaves it collapsed by default) — this
+                                                                 // test is about the icon, not the collapse state.
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        m.apply_intent(crate::model::UiIntent::GroupCollapse);
         let v = view(&m, m.started);
         let group_cells: Vec<&str> = v
             .rows
@@ -1011,7 +1029,7 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Group { .. }))
             .map(|r| r.service.as_str())
             .collect();
-        assert_eq!(group_cells, ["⊟ 📜 web.conf", "⊟ 📦 selfdev"]);
+        assert_eq!(group_cells, ["⊞ 📜 web.conf", "⊞ 📦 selfdev"]);
     }
 
     #[test]

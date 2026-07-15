@@ -2779,6 +2779,9 @@ mod tests {
         for card in &mut m.cards {
             card.group = "web.conf".to_string();
         }
+        // Groups default to collapsed (ADR-0066); expand the header so its members render.
+        m.select_initial(); // row 0 — the web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -2819,7 +2822,7 @@ mod tests {
         // A collapsed group with a crashed member paints `✕ Crashed` (red under color)
         // in its State cell — the crash survives the collapse — while a group with no crashed
         // member leaves State blank. Observed on a real `TestBackend`.
-        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        use crate::model::{Badge, CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
@@ -2832,11 +2835,9 @@ mod tests {
         m.cards[0].group = "lunchbox.conf".to_string();
         m.cards[1].group = "lunchbox.conf".to_string();
         m.cards[2].group = "infra.conf".to_string();
-        // A crashed member of lunchbox.conf; collapse the group so the crash must ride the
-        // header alone.
+        // A crashed member of lunchbox.conf; the group is collapsed by default (ADR-0066),
+        // so the crash must ride the header alone.
         m.cards[1].badge = Badge::Crashed;
-        m.apply_intent(UiIntent::SelectFirst); // the lunchbox.conf header (row 0)
-        m.apply_intent(UiIntent::ToggleCollapse);
 
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, true);
@@ -2920,6 +2921,9 @@ mod tests {
         }
         m.cards[0].fires = 100;
         m.cards[1].fires = 57; // sum 157 — the unique count needle
+                               // Groups default to collapsed (ADR-0066); expand so a member connector renders.
+        m.select_initial(); // row 0 — the web.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let h = 12u16;
 
         let wide = render_list_buf(&m, 120, h, false);
@@ -3504,26 +3508,35 @@ mod tests {
             ("deploy_stage", "aaa.conf"), // the longest name, in the first group (row 0)
             ("watch", "bbb.conf"),
         ]);
-        let expanded = service_col_width(&m);
-        // Collapse the first group (its header is row 0), hiding the long-named member.
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::ToggleCollapse);
+        // Groups default collapsed (ADR-0066), so the long-named member is already folded
+        // out of the view at seed.
+        let collapsed = service_col_width(&m);
         let hidden = !m
             .visible_rows()
             .iter()
             .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage"));
         assert!(hidden, "the long-named member is folded out of the view");
+        // Expanding the first group (its header is row 0) reveals the long name but must not
+        // change the width — it was measured over the whole tree all along.
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert!(
+            m.visible_rows().iter().any(
+                |r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage")
+            ),
+            "expanding reveals the long-named member",
+        );
         assert_eq!(
             service_col_width(&m),
-            expanded,
-            "a collapse does not narrow the Service column"
+            collapsed,
+            "expand is a no-op on the width"
         );
-        // Expanding restores nothing — the width was never lost.
+        // Collapsing again narrows nothing — the width was never a property of the view.
         m.apply_intent(UiIntent::ToggleCollapse);
         assert_eq!(
             service_col_width(&m),
-            expanded,
-            "expand is a no-op on the width"
+            collapsed,
+            "a collapse does not narrow the Service column"
         );
     }
 
@@ -3659,6 +3672,9 @@ mod tests {
         let mut m = width_model(&[("plainsvc", false), ("widesvc", false)]);
         m.cards[0].icon = "!".to_string();
         m.cards[1].icon = "🧩🧩🧩".to_string();
+        // Groups default collapsed (ADR-0066); expand so both member rows render.
+        m.select_initial(); // row 0 — the group header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
         // The x where the `manual` Trigger cell begins on every service row.
