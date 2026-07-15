@@ -1290,10 +1290,14 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
 
-/// The content-derived fixed width for the `Service` column: the widest **visible**
-/// service *cell*, padded and clamped to [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`]. It is a
-/// function of the model's visible cards alone (never the terminal width), so the column
-/// cannot grow with the terminal — the flex slack lands in the Activity column instead.
+/// The content-derived fixed width for the `Service` column: the widest service *cell*
+/// over the **whole tree** (every card and every group header, collapse- and
+/// filter-independent — see [`DashboardModel::measure_rows`]), padded and clamped to
+/// [`SERVICE_COL_MIN`]/[`SERVICE_COL_MAX`]. It is a function of the config alone (never the
+/// terminal width, never the view), so the column moves only on a reload or a resize — a
+/// folded group's longest name keeps paying for its column, so collapsing or filtering it
+/// away does not reflow the table (ADR-0066: a view preference never leaves the client).
+/// The flex slack lands in the Activity column instead.
 /// Computed shell-side from the model so it can be resolved **before** [`list_view`] (the
 /// Activity width [`activity_col_width`] depends on it), then passed to both that helper
 /// and [`render_list`], so the two surfaces can never drift. The measured cell is the full
@@ -1309,9 +1313,10 @@ fn service_col_width(model: &DashboardModel) -> u16 {
     // Measure over the whole tree (ADR-0066): a group header cell is `icon + space + name`,
     // a service cell is the `├─ ` indent + icon + space + name + the optional orphan sigil.
     // Both are part of the same content-sized column, so the widest of *either* sets its
-    // width.
+    // width. `measure_rows` is the config (every card, every group expanded), not the view,
+    // so a collapse or filter never narrows the column.
     let widest = model
-        .visible_rows()
+        .measure_rows()
         .into_iter()
         .map(|row| match row {
             VisibleRow::Group { name, .. } => {
@@ -3455,6 +3460,176 @@ mod tests {
         assert_eq!(
             service_col_width(&m),
             SERVICE_INDENT_WIDTH + wide_w + 1 + 3 + SERVICE_COL_PAD
+        );
+    }
+
+    /// Seed a model from `(name, group)` pairs, stamping each card into its named group so
+    /// the tree buckets into several groups (unlike [`width_model`], which forces one short
+    /// group). For the whole-tree width tests: the measured column must not depend on which
+    /// of these groups is collapsed or filtered away.
+    fn grouped_model(cards: &[(&str, &str)]) -> DashboardModel {
+        use crate::model::CardModel;
+        let seeded = cards
+            .iter()
+            .map(|(name, _)| CardModel::seed(*name, "manual", false))
+            .collect();
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded);
+        for (card, (_, group)) in m.cards.iter_mut().zip(cards) {
+            card.group = (*group).to_string();
+        }
+        m
+    }
+
+    #[test]
+    fn service_col_width_ignores_collapse() {
+        // The Service column is measured over the WHOLE tree, so folding away the group that
+        // holds the longest name must not narrow it — column geometry is a property of the
+        // config, not of the current view (ADR-0066: a collapse never leaves the client).
+        let mut m = grouped_model(&[
+            ("deploy_stage", "aaa.conf"), // the longest name, in the first group (row 0)
+            ("watch", "bbb.conf"),
+        ]);
+        let expanded = service_col_width(&m);
+        // Collapse the first group (its header is row 0), hiding the long-named member.
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse);
+        let hidden = !m
+            .visible_rows()
+            .iter()
+            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage"));
+        assert!(hidden, "the long-named member is folded out of the view");
+        assert_eq!(
+            service_col_width(&m),
+            expanded,
+            "a collapse does not narrow the Service column"
+        );
+        // Expanding restores nothing — the width was never lost.
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(
+            service_col_width(&m),
+            expanded,
+            "expand is a no-op on the width"
+        );
+    }
+
+    #[test]
+    fn service_col_width_ignores_filter() {
+        // Same invariant for the `/` filter: a needle that hides the longest-name card does
+        // not narrow the column — the measure reads the full card set, ignoring the needle.
+        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
+        let unfiltered = service_col_width(&m);
+        // A needle matching only the other group filters the long-named card out of the view.
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "bbb".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        let hidden = !m
+            .visible_rows()
+            .iter()
+            .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "deploy_stage"));
+        assert!(hidden, "the long-named card is filtered out of the view");
+        assert_eq!(
+            service_col_width(&m),
+            unfiltered,
+            "a filter does not narrow the Service column"
+        );
+    }
+
+    #[test]
+    fn group_header_width_survives_a_filtered_out_group() {
+        // Group headers are measured from the full group set: a group whose name and every
+        // member fall outside the needle (so its header row is gone entirely) still reserves
+        // its header width. Before the fix this was read off the visible rows, so a vanished
+        // header stopped paying for the column.
+        let long_group = "billing_svc.conf"; // its header dominates the column
+        let mut m = grouped_model(&[("x", long_group), ("y", "b.conf")]);
+        let unfiltered = service_col_width(&m);
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "b.conf".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        let gone = !m
+            .visible_rows()
+            .iter()
+            .any(|r| matches!(r, VisibleRow::Group { name, .. } if *name == long_group));
+        assert!(
+            gone,
+            "the filtered-out group's header is absent from the view"
+        );
+        assert_eq!(
+            service_col_width(&m),
+            unfiltered,
+            "a filtered-out group still holds its header width"
+        );
+    }
+
+    #[test]
+    fn service_col_width_grows_on_reload() {
+        // A reload that adds a longer name IS allowed to move the column — that is a config
+        // change, exactly when a table should relayout (ADR-0028 added seam).
+        use crate::event::ServiceEvent;
+        let mut m = grouped_model(&[("db", "aaa.conf")]);
+        let before = service_col_width(&m);
+        m.apply(
+            ServiceEvent::Added {
+                service: "reconciled_job".into(),
+                trigger_label: "manual".into(),
+                trigger_detail: "manual".into(),
+                confined: false,
+                group: "aaa.conf".into(),
+                icon: DEFAULT_ICON.into(),
+            },
+            m.started,
+        );
+        assert!(
+            service_col_width(&m) > before,
+            "a reload that adds a longer name widens the column"
+        );
+    }
+
+    #[test]
+    fn collapse_does_not_ratchet_the_ring() {
+        // The consequence that motivates the card: `service_w` sizes the sparkline history
+        // ring, a high-water ratchet that never shrinks. Before the fix, collapsing the
+        // longest-name group narrowed `service_w` → widened Activity → deepened the ring, and
+        // expanding did not undo it. A stable whole-tree `service_w` keeps the ring put.
+        const W: u16 = 200;
+        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
+        // The shell's per-frame update (`draw`): size the ring off the measured column.
+        m.set_ring_capacity(ring_capacity_for(W, service_col_width(&m)));
+        let expanded_ring = m.ring_capacity;
+        // Collapse the longest-name group, then run the same per-frame update again.
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse);
+        m.set_ring_capacity(ring_capacity_for(W, service_col_width(&m)));
+        assert_eq!(
+            m.ring_capacity, expanded_ring,
+            "a collapse/expand cycle does not ratchet the ring depth"
+        );
+    }
+
+    #[test]
+    fn activity_width_stable_across_collapse() {
+        // The rendered Activity column is identical whether a group is expanded or collapsed:
+        // with `service_w` fixed, no column right of Service slides. Measured from the header
+        // offsets on a real `TestBackend`, as `resolved_activity_width_matches_the_table_layout`
+        // does, not by counting glyphs.
+        let (w, h) = (120u16, 12u16);
+        let mut m = grouped_model(&[("deploy_stage", "aaa.conf"), ("watch", "bbb.conf")]);
+        let activity = |m: &DashboardModel| {
+            let terminal = render_list_buf(m, w, h, false);
+            let buf = terminal.backend().buffer();
+            let start = header_x(buf, w, h, "Activity").expect("Activity header");
+            let end = header_x(buf, w, h, "Elapsed").expect("Elapsed header");
+            end - start - COLUMN_SPACING as usize
+        };
+        let expanded = activity(&m);
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(
+            activity(&m),
+            expanded,
+            "the Activity column width is identical expanded vs collapsed"
         );
     }
 

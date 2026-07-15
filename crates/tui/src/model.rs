@@ -1337,16 +1337,44 @@ impl DashboardModel {
     /// [`selected_index`]: Self::selected_index
     /// [`selected_card`]: Self::selected_card
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
-        // Walk the visible cards once in config order, building interleaved entries so a
-        // top-level (`group none`) service takes its own first-appearance slot among the
-        // group headers. A named group is find-or-created (skipping `Top` entries); an
-        // empty-group card pushes its own `Top` entry.
+        // A non-empty needle force-expands every surviving group for display, so a match
+        // inside a folded group is shown; the persistent collapse set is left untouched.
+        let filtering = self.ui.filter().needle().is_some_and(|n| !n.is_empty());
+        self.build_rows(self.visible_cards(), filtering)
+    }
+
+    /// The width-measurement basis for the `Service` column: the tree as if **every group
+    /// were expanded and no filter were set**. A pure function of the config — every card
+    /// and every group header, in config order, none dropped by a collapse or filter — so
+    /// column geometry (and the sparkline ring it sizes) moves only on a reload or a
+    /// terminal resize, never on a per-session view preference (collapse/filter). This is
+    /// what `service_col_width` measures; contrast [`visible_rows`](Self::visible_rows),
+    /// which is the *view* (collapsed and filtered). Both share [`build_rows`](Self::build_rows)
+    /// so the two can never drift on how a card buckets into a group or top-level row.
+    /// Recomputed per call, matching [`visible_rows`]'s recompute posture (N is small).
+    pub fn measure_rows(&self) -> Vec<VisibleRow<'_>> {
+        self.build_rows(self.cards.iter(), true)
+    }
+
+    /// Bucket `cards` (config order) into the interleaved group/top-level row sequence
+    /// shared by [`visible_rows`](Self::visible_rows) (the view) and
+    /// [`measure_rows`](Self::measure_rows) (the width basis). A top-level (`group none`)
+    /// service takes its own first-appearance slot among the group headers; a named group is
+    /// find-or-created (skipping `Top` entries); an empty-group card pushes its own `Top`
+    /// entry. When `all_expanded` is set (measurement, or a filtered view force-expanding
+    /// survivors) the collapse set is ignored and every group emits its members; otherwise a
+    /// collapsed group emits only its header.
+    fn build_rows<'a>(
+        &'a self,
+        cards: impl Iterator<Item = &'a CardModel>,
+        all_expanded: bool,
+    ) -> Vec<VisibleRow<'a>> {
         enum Entry<'a> {
             Group(&'a str, Vec<&'a CardModel>),
             Top(&'a CardModel),
         }
         let mut entries: Vec<Entry<'_>> = Vec::new();
-        for card in self.visible_cards() {
+        for card in cards {
             if card.group.is_empty() {
                 entries.push(Entry::Top(card));
                 continue;
@@ -1361,10 +1389,6 @@ impl DashboardModel {
             }
         }
 
-        // A non-empty needle force-expands every surviving group for display, so a match
-        // inside a folded group is shown; the persistent collapse set is left untouched.
-        let filtering = self.ui.filter().needle().is_some_and(|n| !n.is_empty());
-
         let mut rows = Vec::new();
         for entry in entries {
             match entry {
@@ -1374,7 +1398,7 @@ impl DashboardModel {
                     top_level: true,
                 }),
                 Entry::Group(name, members) => {
-                    let collapsed = self.ui.is_collapsed(name) && !filtering;
+                    let collapsed = !all_expanded && self.ui.is_collapsed(name);
                     rows.push(VisibleRow::Group {
                         name,
                         members: members.len(),
