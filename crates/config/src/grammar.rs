@@ -63,7 +63,7 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 128;
 // (ADR-0006 §4/§6).
 
 /// Top-level definition kinds.
-const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
+pub(crate) const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// Step keywords valid inside a workflow/service body. The execution-context
 /// wrappers carry the `in_` prefix (`in_worktree`/`in_sandbox`/`in_parallel`,
 /// ADR-0015 §3); `if`/`times`/`break` stay bare. `worktree` was renamed to
@@ -73,7 +73,7 @@ const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): the two
 /// nullary verbs act on *afkd* itself — `afkd_quit` quits, `afkd_reload` reloads
 /// the config in place; the four operand-taking verbs each act on *one service*.
-const STEP_KEYWORDS: &[&str] = &[
+pub(crate) const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
     "run_cmd",
@@ -141,7 +141,7 @@ enum BagPos {
 /// *defines* a policy, `in_sandbox` (and now the service property, its sugar)
 /// *applies* it. The property is re-added at the **service level only**; `agent`/
 /// `run_agent`/`run_cmd` stay removed (ADR-0015 §3).
-const SERVICE_KEYS: &[&str] = &[
+pub(crate) const SERVICE_KEYS: &[&str] = &[
     "work_dir",
     "trigger",
     "run",
@@ -156,26 +156,26 @@ const SERVICE_KEYS: &[&str] = &[
 ];
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
-const AGENT_KEYS: &[&str] = &["timeout", "worker"];
+pub(crate) const AGENT_KEYS: &[&str] = &["timeout", "worker"];
 /// The override keys a `run_agent NAME { … }` block may carry (ADR-0007 §4.1/§6).
 /// `prompt`/`prompt_file` are the call-site prompt; `timeout` retunes the
 /// deadline; `worker { … }` is a **kindless** prop bag of worker-setting
 /// overrides. Any other top-level key is an unknown-override fault with a "did you
 /// mean …?" hint, exactly as in the agent body.
-const AGENT_OVERRIDE_KEYS: &[&str] = &["prompt", "prompt_file", "timeout", "worker"];
+pub(crate) const AGENT_OVERRIDE_KEYS: &[&str] = &["prompt", "prompt_file", "timeout", "worker"];
 
 /// The props a `run_cmd "…" { … }` prop bag may carry (ADR-0037/ADR-0040, the
 /// minimal ADR-0033 command-step prop-bag slice). `timeout` bounds an awaited
 /// command; `detached` (ADR-0040) launches it in the background and returns. Any
 /// other key is an unknown-property fault with a "did you mean …?" hint, exactly
 /// as in the agent override.
-const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
+pub(crate) const RUN_CMD_KEYS: &[&str] = &["timeout", "detached"];
 
 /// The props a per-service lifecycle verb's optional same-line bag may carry
 /// (ADR-0052 §3): `wait` blocks until the supervisor confirms the action, and
 /// `timeout` bounds that wait. Any other key is an unknown-property fault with a
 /// "did you mean …?" hint, exactly as in the `run_cmd` bag.
-const LIFECYCLE_KEYS: &[&str] = &["wait", "timeout"];
+pub(crate) const LIFECYCLE_KEYS: &[&str] = &["wait", "timeout"];
 
 /// The boolean props each fallible command step declares (ADR-0033 §2). An
 /// undeclared key is recorded as an [`UnknownProperty`] (with a did-you-mean
@@ -183,10 +183,10 @@ const LIFECYCLE_KEYS: &[&str] = &["wait", "timeout"];
 /// as a boolean at parse time. The three filesystem predicates (`path_exists`/
 /// `is_file`/`is_dir`) declare none — an empty bag is a no-op and any key in it
 /// is undeclared.
-const PREDICATE_KEYS: &[&str] = &[];
-const DELETE_FILE_KEYS: &[&str] = &["force"];
-const DELETE_DIR_KEYS: &[&str] = &["recurse", "force"];
-const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
+pub(crate) const PREDICATE_KEYS: &[&str] = &[];
+pub(crate) const DELETE_FILE_KEYS: &[&str] = &["force"];
+pub(crate) const DELETE_DIR_KEYS: &[&str] = &["recurse", "force"];
+pub(crate) const CREATE_DIR_KEYS: &[&str] = &["create_parents"];
 
 /// The typed props parsed out of a `run_cmd` prop bag (ADR-0037/ADR-0040):
 /// `timeout` (default `None` ⇒ no deadline) and `detached` (default `false` ⇒

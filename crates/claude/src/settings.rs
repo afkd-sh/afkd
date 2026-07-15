@@ -79,6 +79,15 @@ const ALLOWED_KEYS: &[&str] = &[
 /// the seam is declaration-driven, so "reads no duration" is a thing a provider *says*.
 pub const DURATION_KEYS: &[&str] = &[];
 
+/// This worker's full `worker { … }` prop-bag vocabulary — the sorted [`ALLOWED_KEYS`].
+/// The one queryable surface tooling needs to prove the grammar highlights every Claude
+/// worker key (the VS Code grammar drift guard); a view of the private table, not a copy.
+pub fn settings_keys() -> Vec<&'static str> {
+    let mut keys = ALLOWED_KEYS.to_vec();
+    keys.sort_unstable();
+    keys
+}
+
 /// A validated per-agent Claude configuration: the plain values the launcher
 /// maps onto `claude` flags. Defaults to "no flags" (an unconfigured agent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -224,6 +224,17 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "comment",
 ];
 
+/// This provider's full settings vocabulary — the sorted union of the trigger's
+/// [`ALLOWED_KEYS`] and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
+/// surface tooling needs to prove the grammar highlights every Trello key (the VS
+/// Code grammar drift guard); a view of the private tables, not a second copy.
+pub fn settings_keys() -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = ALLOWED_KEYS.iter().chain(LIFECYCLE_KEYS).copied().collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 /// Validate `settings` into a [`BoardConfig`], or report the first bad setting.
 pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsError> {
     settings.reject_unknown(ALLOWED_KEYS)?;

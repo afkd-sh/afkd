@@ -211,7 +211,7 @@ impl ProviderRegistry {
 
     /// The registered worker kinds, sorted — the candidate set for a
     /// "did you mean …?" hint on an unknown worker kind.
-    fn worker_kinds(&self) -> Vec<&'static str> {
+    pub(crate) fn worker_kinds(&self) -> Vec<&'static str> {
         let mut kinds: Vec<&'static str> = self.workers.keys().copied().collect();
         kinds.sort_unstable();
         kinds

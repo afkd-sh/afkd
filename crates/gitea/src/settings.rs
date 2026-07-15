@@ -139,6 +139,22 @@ const LIFECYCLE_KEYS: &[&str] = &[
     "comment",
 ];
 
+/// This provider's full settings vocabulary — the sorted union of the issue and
+/// PR-review key sets and the `on_*` block's [`LIFECYCLE_KEYS`]. The one queryable
+/// surface tooling needs to prove the grammar highlights every Gitea key (the VS
+/// Code grammar drift guard); a view of the private tables, not a second copy.
+pub fn settings_keys() -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = ALLOWED_ISSUE_KEYS
+        .iter()
+        .chain(ALLOWED_PR_KEYS)
+        .chain(LIFECYCLE_KEYS)
+        .copied()
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 /// Validate `settings` into a [`GiteaConfig`] for the **issue** trigger, or report
 /// the first bad setting. Allows `source_label`; rejects `author_me`.
 pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> {

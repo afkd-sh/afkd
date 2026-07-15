@@ -59,6 +59,7 @@ mod settings;
 mod suggest;
 mod triggers;
 mod validate;
+mod vocab;
 mod warning;
 
 pub use canon::{canonicalize_durations, SettingsSchema};
@@ -81,4 +82,5 @@ pub use triggers::{
     DailyConfig, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
+pub use vocab::dsl_keywords;
 pub use warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};

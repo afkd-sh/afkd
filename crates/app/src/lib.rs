@@ -4210,6 +4210,171 @@ mod tests {
     }
 
     #[test]
+    fn grammar_covers_the_full_dsl_vocabulary() {
+        // The VS Code syntax grammar is a hand-transcribed second copy of the DSL's
+        // vocabulary; nothing else in the tree reads it, so a new key can ship without
+        // ever touching it and CI stays green (the config just fails to highlight).
+        // This guard closes that gap: it diffs the *union* of every authoritative
+        // keyword/kind/settings-key table — derived from the parser's own consts, via
+        // the `dsl_keywords`/`settings_keys`/`*_kinds` accessors — against the *union*
+        // of literal words in the grammar's vocabulary rules, and reds on any drift in
+        // either direction. Add a keyword to a parser table without patching the JSON
+        // and this goes red; leave a stale/renamed word in the JSON and it goes red too.
+        //
+        // The union (not per-rule) comparison is deliberate: highlighting is
+        // highlighting, so the symptom is "a key fails to colour", which union coverage
+        // catches regardless of which rule a word is grouped under — robust to a
+        // tmLanguage restructure.
+
+        // Deliberate grammar-only tokens, if any ever become necessary (aim: empty).
+        // A future intentional divergence is a one-line, reviewed edit here rather than
+        // a silently loosened test.
+        const ALLOWLIST: &[&str] = &[];
+
+        let grammar_src = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/vscode-afkd/syntaxes/afkd.tmLanguage.json"
+        ))
+        .expect("the VS Code grammar");
+        let grammar: serde_json::Value =
+            serde_json::from_str(&grammar_src).expect("the grammar is valid JSON");
+
+        // Rules that carry *values* or non-vocabulary syntax, not keys/kinds/keywords:
+        // comments, string literals, interpolation namespaces, durations, numbers, and
+        // the `true`/`false` constants. Everything else is a vocabulary rule whose
+        // parenthesised alternations are keyword literals. This by-name list is the one
+        // place the guard couples to the grammar's structure — stable, semantic names.
+        const NON_VOCAB_RULES: &[&str] = &[
+            "comment",
+            "string",
+            "triple-string",
+            "interpolation",
+            "duration",
+            "number",
+            "constant",
+        ];
+
+        // Pull the literal alternatives out of a regex: the contents of each
+        // top-level `(…)` group, split on `|`, keeping only *pure literals* — a
+        // name-capture pattern like `[A-Za-z_][\w-]*` starts with `[` and so is
+        // dropped, and so is any alternative carrying a regex metacharacter. (The
+        // filter must never be loosened to extract capture patterns as vocabulary.)
+        fn is_pure_literal(alt: &str) -> bool {
+            let mut chars = alt.chars();
+            match chars.next() {
+                Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+                _ => return false,
+            }
+            chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }
+        fn literal_words(regex: &str, out: &mut std::collections::BTreeSet<String>) {
+            let chars: Vec<char> = regex.chars().collect();
+            let mut i = 0;
+            let mut depth = 0usize;
+            let mut group = String::new();
+            while i < chars.len() {
+                let c = chars[i];
+                if c == '\\' {
+                    // Skip the escaped char (`\b`, `\s`, an escaped paren, …).
+                    i += 2;
+                    continue;
+                }
+                match c {
+                    '(' => {
+                        if depth == 0 {
+                            group.clear();
+                        }
+                        depth += 1;
+                    }
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            for alt in group.split('|') {
+                                if is_pure_literal(alt) {
+                                    out.insert(alt.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ if depth >= 1 => group.push(c),
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+
+        let repository = grammar["repository"]
+            .as_object()
+            .expect("the grammar has a repository");
+        let mut grammar_words = std::collections::BTreeSet::new();
+        for (name, rule) in repository {
+            if NON_VOCAB_RULES.contains(&name.as_str()) {
+                continue;
+            }
+            for field in ["match", "begin"] {
+                if let Some(regex) = rule.get(field).and_then(|v| v.as_str()) {
+                    literal_words(regex, &mut grammar_words);
+                }
+            }
+        }
+        for token in ALLOWLIST {
+            grammar_words.remove(*token);
+        }
+
+        // The authoritative vocabulary, derived from the parser's own tables: the
+        // config keyword surface, the registry's trigger and worker kinds, and each
+        // provider's settings keys. `skills` is recognised via `take_list` with no
+        // key table, so it is named explicitly here.
+        let registry = ProviderRegistry::builtin();
+        let mut authoritative: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for word in afkd_config::dsl_keywords() {
+            authoritative.insert(word.to_string());
+        }
+        for kind in registry.trigger_kinds() {
+            authoritative.insert(kind.to_string());
+        }
+        for kind in registry.worker_kinds() {
+            authoritative.insert(kind.to_string());
+        }
+        for key in afkd_trello::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        for key in afkd_gitea::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        for key in afkd_gitlab::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        for key in afkd_github::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        for key in afkd_claude::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        for key in afkd_sandbox::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
+        authoritative.insert("skills".to_string());
+
+        // The Proof direction: a parser keyword the grammar does not highlight.
+        let missing: Vec<&String> = authoritative.difference(&grammar_words).collect();
+        assert!(
+            missing.is_empty(),
+            "parser keywords are not highlighted by the VS Code grammar (add them to \
+             tools/vscode-afkd/syntaxes/afkd.tmLanguage.json): {missing:?}"
+        );
+        // The staleness direction: a grammar word the parser no longer recognises.
+        let stale: Vec<&String> = grammar_words.difference(&authoritative).collect();
+        assert!(
+            stale.is_empty(),
+            "the VS Code grammar highlights words the parser does not recognise \
+             (remove them from tools/vscode-afkd/syntaxes/afkd.tmLanguage.json, or \
+             allowlist them in this test if deliberate): {stale:?}"
+        );
+    }
+
+    #[test]
     fn repo_bundled_gitea_skills_are_valid_with_executable_helpers() {
         // The repo's bundled tree: the flat `gitea/` dir carries a SKILL.md with a
         // `description` and executable `list_comments.py` / `post_comment.py` /

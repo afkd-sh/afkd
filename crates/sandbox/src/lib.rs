@@ -66,6 +66,17 @@ const KEY_READ_WRITE: &str = "read_write";
 /// **removed** from the DSL, so it is now just another unknown key here.
 const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
 
+/// This crate's full sandbox-policy vocabulary — the sorted [`ALLOWED_KEYS`] (the
+/// `network`/`read_only`/`read_write` intent keys). The sandbox block is parsed by
+/// the config layer's *generic* settings tree, so the authority for these keys lives
+/// here, not in `afkd-config`; tooling reads this to prove the grammar highlights every
+/// policy key (the VS Code grammar drift guard).
+pub fn settings_keys() -> Vec<&'static str> {
+    let mut keys = ALLOWED_KEYS.to_vec();
+    keys.sort_unstable();
+    keys
+}
+
 /// The `network` values accepted, in privilege order (ADR-0011 §4.1).
 const NETWORK_VALUES: [&str; 3] = ["none", "loopback", "host"];
 

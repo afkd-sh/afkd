@@ -25,30 +25,30 @@ use crate::suggest;
 
 /// The settings keys a `daily` trigger recognizes (ADR-0016 §3); any other is
 /// rejected with a "did you mean …?" hint (ADR-0004 §3 strictness).
-const DAILY_KEYS: &[&str] = &["at", "days", "timezone"];
+pub(crate) const DAILY_KEYS: &[&str] = &["at", "days", "timezone"];
 
 /// The settings keys an `hourly` trigger recognizes (ADR-0016 §3).
-const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
+pub(crate) const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
 
 /// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
 /// with the weekday `days` swapped for a day-of-month `day` list, whose vocabulary
 /// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
-const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
+pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
 
 /// The settings keys a `fswatch` trigger recognizes (ADR-0016 §3). Note there is **no
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
-const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
+pub(crate) const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
 
 /// The settings keys a `none` trigger recognizes: **none**. A `none` service has no
 /// native trigger source — it fires only on the operator's `t` key, so it carries no
 /// schedule and no settings; an empty block is valid and any key inside is rejected.
-const NONE_KEYS: &[&str] = &[];
+pub(crate) const NONE_KEYS: &[&str] = &[];
 
 /// The settings keys a `webhook` trigger recognizes (ADR-0055): the secret `id` (the
 /// capability-URL path segment that both routes and authenticates the request) and the
 /// optional `listen` address the shared server binds. There is **no `token`/`secret`
 /// key** — the `id` *is* the secret; afkd generates nothing.
-const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
+pub(crate) const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
 
 /// The `interval` trigger's duration-typed keys, declared for the
 /// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
