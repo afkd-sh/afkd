@@ -65,17 +65,7 @@ fn run() -> Result<Outcome> {
             render::refusal(&words);
             Ok(Outcome::Usage)
         }
-        Route::Run {
-            path,
-            deprecated_alias,
-            json,
-        } => {
-            // ADR-0029: the bare invocation and the hidden `run` alias share this
-            // arm; the alias prints one stderr deprecation line and is otherwise
-            // byte-for-byte identical (stdout + exit code).
-            if deprecated_alias {
-                render::run_alias_deprecation();
-            }
+        Route::Run { path, json } => {
             // Running is the default action: the headless (console) supervisor — the
             // server/daemon path. `--log-format` governs afkd's *own* records — the
             // headless stdout stream AND the `~/.afkd/daemon.log` file (ADR-0065) —

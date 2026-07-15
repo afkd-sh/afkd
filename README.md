@@ -43,7 +43,7 @@ afkd                     # supervise the services in ~/.afkd/afkd.conf
 ```
 
 Every step narrates itself into a per-service log with a compact `[tag]` — starts,
-results, and region boundaries, each on one line. Below is the plain `afkd run`
+results, and region boundaries, each on one line. Below is the plain `afkd`
 console: a `yymmdd hh:mm:ss.sss` stamp, the aligned `[service]` prefix, then the
 event. `afkd top` renders the *same* events in a live TUI, trimmed for the terminal
 (no service label, time-only stamps) — the same stream, not an identical layout:

@@ -428,30 +428,20 @@ fn path_run_supervises_the_named_config_headlessly() {
 }
 
 #[test]
-fn run_alias_headless_still_deprecates_and_refuses_no_service() {
-    // `afkd run` (the deprecated alias) runs headlessly now; a workflow-only config has
-    // no runnable service, so it prints the deprecation line AND the no-service refusal
-    // and exits 1 — the run returns before any supervisor blocks.
-    let home = home_with_config(r#"workflow w { run_cmd "true" }"#);
-    let child = spawn_bare(&home, &["run"]);
-    let out = reap(child, Duration::from_secs(10));
-    assert_eq!(out.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("`run` is deprecated"), "{err}");
-    assert!(err.contains("No runnable service"), "{err}");
-}
-
-#[test]
-fn run_alias_with_path_headless_deprecates_and_refuses_no_service() {
-    // `afkd run <path>` (no `-i`): deprecation + no-service refusal on a workflow-only
-    // named config, exit 1 (the gate for `-i` is gone — running is the default).
-    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
-    let child = spawn_bare(&dir, &["run", "other.conf"]);
-    let out = reap(child, Duration::from_secs(10));
-    assert_eq!(out.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("`run` is deprecated"), "{err}");
-    assert!(err.contains("No runnable service"), "{err}");
+fn run_word_loads_a_config_named_run_and_faults() {
+    // ADR-0029/ADR-0069: the `run` alias is gone — `run` is no longer a reserved word,
+    // so `afkd run` hands `run` to the positional PATH and tries to load a config file
+    // named `run`. With no such file the run bootstraps then faults through the aligned
+    // findings card (exit 1), naming `run` as the path it tried — a legible
+    // config-not-found banner, not a panic or a bare NotFound. This is the one
+    // user-visible behaviour change of the alias removal.
+    cmd_with_home(&empty_home())
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("run"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -1395,11 +1385,9 @@ fn pid_alive(pid: i32) -> bool {
 #[test]
 fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
     // The config-deprecation warning must reach the normal
-    // load path, not just `validate`. Invoke the implicit run form (bare `afkd`, no
-    // `run` verb) so no `run`-alias deprecation notice is printed (ADR-0029) — and
+    // load path, not just `validate`. Invoke the implicit run form (bare `afkd`) and
     // assert the SPECIFIC config-warning text (naming `on_trigger`/`run` in the
-    // reworded `deprecated key … → use …` form), which discriminates it from the
-    // alias notice even if both were present. A short-lived interval service using the
+    // reworded `deprecated key … → use …` form). A short-lived interval service using the
     // deprecated `on_trigger` alias supervises headlessly; a SIGINT drains it
     // gracefully (exit 0). The warning is emitted by `load` (before the supervisor
     // arms), so it reaches the piped stderr.
@@ -1723,13 +1711,13 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
 }
 
 #[test]
-fn run_with_surplus_argument_is_a_usage_refusal() {
-    // ADR-0018: at most one positional PATH, identical to `validate`/`doctor`; a
-    // second positional is unrecognized input ⇒ exit 2.
+fn surplus_positionals_are_a_usage_refusal() {
+    // ADR-0029: the implicit run takes at most one positional PATH, identical to
+    // `validate`/`doctor`; a second positional is unrecognized input ⇒ exit 2.
     cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
-        .arg("run")
         .arg("a.conf")
         .arg("b.conf")
+        .arg("c.conf")
         .assert()
         .code(2)
         .stderr(predicate::str::contains("refusing unrecognized input"))
@@ -1908,8 +1896,8 @@ fn run_and_doctor_report_all_findings_source_ordered() {
     // A config with TWO faults renders BOTH, in source order (line 1 before line 2),
     // through both a headless run and `doctor` — not just the first error the old
     // single-`Err` banner showed. The `— 2 errors` verdict confirms the accumulating pass
-    // is used. The run arm passes no subcommand (`run` alias would add a deprecation line,
-    // shifting stderr) so it is the plain implicit-run headless path.
+    // is used. The run arm passes no subcommand, so it is the plain implicit-run headless
+    // path (ADR-0029).
     let home = home_with_config(
         "service a { trigger bogus { } run { run_cmd \"true\" } }\n\
          service b { trigger alsobad { } run { run_cmd \"true\" } }\n",

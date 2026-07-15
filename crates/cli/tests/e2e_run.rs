@@ -156,12 +156,12 @@ fn bare_invocation_runs_the_default_config() {
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
 }
 
-/// ADR-0018 — `run PATH` runs an explicitly named config file (not the default
+/// ADR-0029 — `afkd PATH` runs an explicitly named config file (not the default
 /// `afkd.conf`): the service in `other.conf` performs its work, then drains
 /// cleanly on interrupt. Proves the positional is wired through load → supervise.
 #[test]
 fn run_with_an_explicit_path_runs_that_config() {
-    // Seed a NON-default config name so a default-only `run` could not find it.
+    // Seed a NON-default config name so a default-only run could not find it.
     let dir = dir_with_named_config(
         "other.conf",
         r#"
@@ -177,7 +177,7 @@ fn run_with_an_explicit_path_runs_that_config() {
         "#,
     );
 
-    let out = run_observing_with_args(dir.path(), &["run", "other.conf"], DONE);
+    let out = run_observing_with_args(dir.path(), &["other.conf"], DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");

@@ -188,20 +188,6 @@ pub(crate) fn refusal(words: &[String]) {
     eprintln!("afkd: refusing unrecognized input: {}", words.join(" "));
 }
 
-/// The one-line stderr deprecation notice for the hidden `run` alias (ADR-0029).
-/// It is the *sole* intentional difference from a bare invocation — stdout and the
-/// exit code stay byte-for-byte identical — steering the operator to bare `afkd`.
-pub(crate) fn run_alias_deprecation() {
-    eprintln!("{}", run_alias_deprecation_notice());
-}
-
-/// The exact deprecation-notice text, split out so a unit test can pin it without
-/// capturing process stderr (mirrors the [`service_plan_line`] seam).
-pub(crate) fn run_alias_deprecation_notice() -> &'static str {
-    "afkd: `run` is deprecated - invoke afkd directly \
-     (the `run` alias will be removed in a future release)."
-}
-
 /// The run-mode refusal when no runnable service is configured.
 pub(crate) fn no_service() {
     eprintln!("No runnable service is configured.");
@@ -1149,7 +1135,7 @@ mod tests {
     #[test]
     fn commands_section_lists_validate_doctor_only() {
         // ADR-0029: `validate` and `doctor` are the only public command words; the
-        // hidden `run` alias and the `help` flag are not command rows.
+        // `help` flag is not a command row.
         let text = plain("0.1.0");
         let commands = text
             .split("COMMANDS")
@@ -1673,29 +1659,13 @@ mod tests {
     }
 
     #[test]
-    fn run_alias_deprecation_notice_uses_a_plain_hyphen() {
-        // The stderr deprecation notice reads with a plain hyphen, not an em dash
-        // (the UI-string sweep), while still steering the operator to bare `afkd`.
-        let notice = run_alias_deprecation_notice();
-        assert!(notice.contains("is deprecated"), "{notice:?}");
-        assert!(
-            !notice.contains('—'),
-            "no em dash in the deprecation notice: {notice:?}"
-        );
-    }
-
-    #[test]
     fn the_stderr_notice_entry_points_emit_without_faulting() {
-        // The bare-stderr notices (`refusal`/`no_service`/`run_alias_deprecation`) are
-        // the operator-facing lines main.rs prints on its refusal/usage paths. Drive
-        // each so its body is not dead; the exact wording is pinned by the `_notice`
-        // helper above and end-to-end in the CLI integration tests. Each writes the
-        // string its helper composed.
+        // The bare-stderr notices (`refusal`/`no_service`) are the operator-facing
+        // lines main.rs prints on its refusal/usage paths. Drive each so its body is
+        // not dead; the exact wording is pinned end-to-end in the CLI integration
+        // tests.
         refusal(&["--frob".to_string(), "bar".to_string()]);
         no_service();
-        run_alias_deprecation();
-        // The composed string the notice prints is stable and non-empty.
-        assert!(run_alias_deprecation_notice().contains("deprecated"));
     }
 
     // --- the unified `validate` findings card (errors + warnings) --------------

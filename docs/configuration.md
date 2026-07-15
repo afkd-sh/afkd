@@ -553,8 +553,8 @@ service deploy {
 
 A service with **no native trigger source** — it never fires on a schedule or a
 poll. A `none` service arms and sits idle until the operator fires it by hand with
-the **`t`** key on the selected service in the interactive dashboard (`afkd run
--i`). This is the way to express "run only when I say so, on no schedule at all":
+the **`t`** key on the selected service in the live dashboard (`afkd top`,
+ADR-0060). This is the way to express "run only when I say so, on no schedule at all":
 every other trigger needs *some* cadence, whereas `none` has none.
 
 `none` takes **no settings** — the block is optional, so both forms are legal:

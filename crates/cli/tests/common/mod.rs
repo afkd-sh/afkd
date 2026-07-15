@@ -635,18 +635,11 @@ pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Outp
     out
 }
 
-/// The run/observe/drain cycle with explicit `args` — e.g. `run PATH` (ADR-0018).
-///
-/// Bare `afkd` already carries the run intent, so a leading `run` alias word is dropped
-/// (the alias/routing distinction is a concern the sentinel corpus never asserts — it is
-/// covered in `args.rs`/`cli.rs`); any trailing `[PATH]` is preserved. It then runs
-/// through [`run_observing_headless`]. Panics if the sentinel never appears.
+/// The run/observe/drain cycle with explicit `args` — e.g. an explicit `[PATH]`
+/// (ADR-0029). Bare `afkd` already carries the run intent; the `args` are passed
+/// straight through to [`run_observing_headless`]. Panics if the sentinel never appears.
 pub fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Output {
-    let stripped: &[&str] = match args.split_first() {
-        Some((&"run", rest)) => rest,
-        _ => args,
-    };
-    run_observing_headless(dir, stripped, sentinel, libc::SIGINT)
+    run_observing_headless(dir, args, sentinel, libc::SIGINT)
 }
 
 /// The per-run transcripts a service left under `<root>/.afkd/runs/<service>/`

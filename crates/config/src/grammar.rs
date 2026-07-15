@@ -7947,7 +7947,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     /// `run`); each rendered message says "deprecated key" and names both keys. The
     /// config still loads (non-fatal).
     #[test]
-    fn each_deprecated_alias_records_one_specific_warning() {
+    fn each_deprecated_key_records_one_specific_warning() {
         let (_, warnings) =
             load_with_warnings(r#"service s { trigger interval { } root "/tmp" }"#).unwrap();
         assert_eq!(

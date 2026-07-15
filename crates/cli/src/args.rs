@@ -3,8 +3,8 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate` and `doctor` are the only public command words, and `run` is a
-//! hidden, deprecated alias for the implicit run. Help is the idiomatic
+//! `validate` and `doctor` are the only public command words, and the bare
+//! invocation is the only way to run. Help is the idiomatic
 //! `-h`/`--help` flag, not a command. The **first** bare value is reserved-word-
 //! or-positional-`PATH`: a word we do not recognize is the config `PATH` for the
 //! implicit run, **not** a refusal (so `afkd srvices` runs `./srvices` and faults
@@ -24,17 +24,13 @@ pub(crate) enum Route {
     Version,
     /// The working mode, the **default action** (ADR-0029): load + validate config,
     /// then supervise services **headlessly** (the server/daemon path). Reached by a
-    /// bare `afkd` (optionally with a `[PATH]`) and by the hidden, deprecated `run`
-    /// alias. Takes the same optional positional `PATH` as `validate`/`doctor`
-    /// (`None` ⇒ the default `afkd.conf`). The live dashboard is a separate client
-    /// (`afkd top`, ADR-0060), not a flag on the run.
+    /// bare `afkd` (optionally with a `[PATH]`) — the only way to run. Takes the same
+    /// optional positional `PATH` as `validate`/`doctor` (`None` ⇒ the default
+    /// `afkd.conf`). The live dashboard is a separate client (`afkd top`, ADR-0060),
+    /// not a flag on the run.
     Run {
         /// The optional positional config path.
         path: Option<String>,
-        /// True iff the literal `run` alias word was typed (ADR-0029). The bare
-        /// invocation and the alias produce an otherwise identical `Run`; this flag
-        /// drives the one-line stderr deprecation notice for the alias only.
-        deprecated_alias: bool,
         /// Whether `--log-format=json` was given (ADR-0059): the headless run emits
         /// one JSON object per line instead of the plain console stream.
         json: bool,
@@ -73,8 +69,6 @@ pub(crate) enum Route {
 /// An internal classification step toward the public [`Route`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
-    /// The hidden, deprecated `run` alias for the implicit run (ADR-0029).
-    Run,
     /// Offline validation (`validate`).
     Validate,
     /// Host-readiness diagnosis (`doctor`).
@@ -98,15 +92,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut help = false;
     let mut version = false;
     // The single chosen command word, if any. Only the FIRST bare value is
-    // classified as a command (`validate`/`doctor`, or the hidden `run` alias);
-    // `None` ⇒ the implicit run (ADR-0029). A later command-looking word is just a
-    // positional or a surplus, never a second command.
+    // classified as a command (`validate`/`doctor`); `None` ⇒ the implicit run
+    // (ADR-0029). A later command-looking word is just a positional or a surplus,
+    // never a second command.
     let mut command: Option<Command> = None;
     // Whether the first bare value has been seen yet — the reserved-word-wins rule
     // (ADR-0029) only applies to that first value.
     let mut first_value_seen = false;
     // The optional positional argument (the PATH). Kept generic at parse time; the
-    // implicit run / `run` / `validate` / `doctor` each consume it.
+    // implicit run / `validate` / `doctor` each consume it.
     let mut positional: Option<String> = None;
     // The `--log-format` flag (ADR-0059), run-only: `console` (default) or `json`.
     // `seen` records its spelling for the `validate`/`doctor` misuse refusal; `json`
@@ -136,12 +130,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 let word = val.to_string_lossy().into_owned();
                 if !first_value_seen {
                     // First-word-wins (ADR-0029): the first bare value is a reserved
-                    // command word, the hidden `run` alias, or — for anything else —
-                    // the positional config PATH for the implicit run (the
-                    // `./validate` escape hatch and the typo-runs consequence).
+                    // command word, or — for anything else — the positional config
+                    // PATH for the implicit run (the `./validate` escape hatch and the
+                    // typo-runs consequence).
                     first_value_seen = true;
                     match word.as_str() {
-                        "run" => command = Some(Command::Run),
                         "validate" => command = Some(Command::Validate),
                         "doctor" => command = Some(Command::Doctor),
                         "status" => command = Some(Command::Status),
@@ -162,9 +155,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
     }
 
-    // `--log-format` is valid for the implicit run (no command word) and the hidden
-    // `run` alias (ADR-0059/0029); with `validate`/`doctor`/`status`/`top` it is
-    // unrecognized input, refused with the flag name.
+    // `--log-format` is valid for the implicit run (no command word, ADR-0059/0029);
+    // with `validate`/`doctor`/`status`/`top` it is unrecognized input, refused with
+    // the flag name.
     if matches!(
         command,
         Some(
@@ -201,17 +194,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         return Ok(Route::Version);
     }
     match command {
-        // The hidden `run` alias and the implicit run (no command word) both produce
-        // a `Run`; only the alias carries `deprecated_alias: true` (ADR-0029). Each
-        // takes the same optional PATH.
-        Some(Command::Run) => Ok(Route::Run {
-            path: positional,
-            deprecated_alias: true,
-            json,
-        }),
+        // No command word ⇒ the implicit run (ADR-0029), carrying its optional PATH.
         None => Ok(Route::Run {
             path: positional,
-            deprecated_alias: false,
             json,
         }),
         Some(Command::Validate) => Ok(Route::Validate(positional)),
@@ -240,39 +225,26 @@ mod tests {
 
     #[test]
     fn no_args_routes_bare_run() {
-        // ADR-0029: a bare `afkd` classifies as the implicit run with no path and not
-        // the deprecated alias. The parser stays a pure classifier.
+        // ADR-0029: a bare `afkd` classifies as the implicit run with no path. The
+        // parser stays a pure classifier.
         assert_eq!(
             route(&[]),
             Route::Run {
                 path: None,
-                deprecated_alias: false,
                 json: false
             }
         );
     }
 
     #[test]
-    fn run_word_with_no_path_defaults() {
-        // The hidden `run` alias (ADR-0029) routes like a bare run, flagged deprecated.
+    fn run_word_is_now_a_positional_path() {
+        // ADR-0029/ADR-0069: `run` is no longer a reserved word (the deprecated alias
+        // was removed), so the bare word `run` falls to the implicit run's config PATH
+        // — afkd will try to load a file named `run` and fault on load.
         assert_eq!(
             route(&["run"]),
             Route::Run {
-                path: None,
-                deprecated_alias: true,
-                json: false
-            }
-        );
-    }
-
-    #[test]
-    fn run_word_with_path_carries_it() {
-        // The `run` alias carries its path, like the implicit run.
-        assert_eq!(
-            route(&["run", "other.conf"]),
-            Route::Run {
-                path: Some("other.conf".into()),
-                deprecated_alias: true,
+                path: Some("run".into()),
                 json: false
             }
         );
@@ -299,7 +271,6 @@ mod tests {
             route(&["--log-format=json"]),
             Route::Run {
                 path: None,
-                deprecated_alias: false,
                 json: true
             }
         );
@@ -307,7 +278,6 @@ mod tests {
             route(&["--log-format", "json", "other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                deprecated_alias: false,
                 json: true
             }
         );
@@ -315,7 +285,6 @@ mod tests {
             route(&["--log-format=console"]),
             Route::Run {
                 path: None,
-                deprecated_alias: false,
                 json: false
             }
         );
@@ -491,22 +460,12 @@ mod tests {
     }
 
     #[test]
-    fn run_with_two_paths_is_unrecognized() {
-        // The `run` alias takes at most one positional PATH; a surplus refuses.
-        assert_eq!(
-            route(&["run", "a.conf", "b.conf"]),
-            Route::Unrecognized(vec!["b.conf".into()])
-        );
-    }
-
-    #[test]
     fn bare_path_runs_that_config() {
         // ADR-0029: a lone non-reserved value is the implicit run's config PATH.
         assert_eq!(
             route(&["other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                deprecated_alias: false,
                 json: false
             }
         );
@@ -520,7 +479,6 @@ mod tests {
             route(&["./validate"]),
             Route::Run {
                 path: Some("./validate".into()),
-                deprecated_alias: false,
                 json: false
             }
         );
@@ -533,28 +491,6 @@ mod tests {
             route(&["a.conf", "b.conf"]),
             Route::Unrecognized(vec!["b.conf".into()])
         );
-    }
-
-    #[test]
-    fn run_alias_is_flagged_deprecated() {
-        // The ONLY behavioral difference of the alias: `run` is flagged deprecated
-        // while a bare invocation is not (otherwise identical routes).
-        let bare = route(&[]);
-        let alias = route(&["run"]);
-        assert!(matches!(
-            alias,
-            Route::Run {
-                deprecated_alias: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            bare,
-            Route::Run {
-                deprecated_alias: false,
-                ..
-            }
-        ));
     }
 
     #[test]
@@ -571,7 +507,6 @@ mod tests {
             route(&["help"]),
             Route::Run {
                 path: Some("help".into()),
-                deprecated_alias: false,
                 json: false
             }
         );
@@ -591,7 +526,6 @@ mod tests {
             route(&["frobnicate"]),
             Route::Run {
                 path: Some("frobnicate".into()),
-                deprecated_alias: false,
                 json: false
             }
         );
@@ -608,9 +542,9 @@ mod tests {
 
     #[test]
     fn unrecognized_wins_over_valid_words() {
-        // A refusal takes precedence even when a known word is also present. An
-        // unknown *switch* alongside `run` always refuses (a bare word after `run`
-        // is now its PATH, ADR-0018, so the offender here is the switch).
+        // A refusal takes precedence even when a valid PATH word is also present. Here
+        // `run` is an ordinary positional PATH (ADR-0029), so the unknown *switch* is
+        // the sole offender and refuses.
         assert_eq!(
             route(&["run", "--bogus"]),
             Route::Unrecognized(vec!["--bogus".into()])
