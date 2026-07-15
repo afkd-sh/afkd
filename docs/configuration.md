@@ -4,6 +4,11 @@ afkd is configured by one small declarative config file. By default that file
 is `~/.afkd/afkd.conf` (resolved under `$AFKD_HOME`, else `$HOME`), but any
 path can be passed positionally to the bare invocation, `validate`, or `doctor`.
 
+A config may begin with a `#!/usr/bin/env afkd` shebang: `#` is a line comment,
+so the line is invisible to the DSL, and a bare path is a run — so with the
+executable bit set (`chmod +x afkd.conf`) the file runs directly (`./afkd.conf`).
+The shebang also lets editors detect the filetype by content rather than name.
+
 This page is the reference for the config vocabulary. It is **vendor-blind by
 construction**: the config layer names no model, tool, or backend and reads no
 secret. The body of a `trigger`, `worker`, or `sandbox` block is a generic

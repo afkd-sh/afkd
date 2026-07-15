@@ -14,7 +14,8 @@
         "id": "afkd",
         "aliases": ["afkd", "afkd config"],
         "filenames": ["afkd.conf", "agents.conf"],
-        "filenamePatterns": ["*.afkd.conf", "*.afkd"],
+        "filenamePatterns": ["*.afkd.conf", "*.afkd", "**/.afkd/*.conf"],
+        "firstLine": "^#!.*\\bafkd\\b",
         "configuration": "./language-configuration.json"
       }
     ],

@@ -44,6 +44,10 @@ afkd --help
 terminal (the server path), and `afkd top` attaches the dashboard to it (ADR-0060).
 There is no interactive-run flag.
 
+A config may carry a `#!/usr/bin/env afkd` shebang on its first line: `#` is a
+comment, so the line is invisible to the parser, and a bare path is a run — so with
+the executable bit set the config runs directly (`./afkd.conf`).
+
 The daemon tees its own transcript to `<afkd-home>/.afkd/daemon.log`, rotated on
 each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the

@@ -15,9 +15,15 @@ TextMate grammar for the afkd configuration DSL (`workflow` / `service` / `agent
 ## File association
 
 Bound to the DSL's real filenames — `afkd.conf`, `agents.conf` — plus `*.afkd.conf`
-and `*.afkd`. It deliberately does **not** claim all `*.conf`, which is shared with
-many unrelated formats. For a one-off file, set the language manually via the VS Code
-status-bar language picker (bottom right), or add a modeline-free
+and `*.afkd`, and every `*.conf` under any `.afkd/` directory (`**/.afkd/*.conf`, so
+the whole live `~/.afkd/` set is claimed, not just the root). It deliberately does
+**not** claim all `*.conf`, which is shared with many unrelated formats.
+
+A config outside those paths — a copy in a repo, or a file in `/tmp` — is still
+matched by `firstLine` (`^#!.*\bafkd\b`) if it opens with a `#!/usr/bin/env afkd`
+shebang; `#` is a comment to the parser, so the shebang is invisible to the DSL. For
+a one-off file with neither a matching path nor a shebang, set the language manually
+via the VS Code status-bar language picker (bottom right), or add a
 `"files.associations"` entry in your workspace settings.
 
 ## Install
