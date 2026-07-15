@@ -1041,8 +1041,10 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
 /// Assemble one run-tree row (ADR-0068) as a single full-width [`Line`]: the dim
 /// [`gutter`](crate::treeview::gutter) (guides/connector/chevron/icon), the label
 /// ([`tree_label_style`] — normal, bold+white when selected — the pure layer already
-/// budget-truncated it), a pad span, then the right-flushed rail cells (`OUT`/`TOOK` dim,
-/// `ST` the only hue). The rail is measured from the very spans that draw it and the pad
+/// budget-truncated it), a pad span carrying the same label selection style (so no dim
+/// gutter runs through a selected row's band), then the right-flushed rail cells
+/// (`OUT`/`TOOK` dim, brightening with the label when selected; `ST` the only hue). The
+/// rail is measured from the very spans that draw it and the pad
 /// fills `pane_w − gutter − label − rail`, so `ST` lands on the fixed right column and the
 /// label can never overwrite the rail (the budget floored it short).
 fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
@@ -1058,7 +1060,7 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, color: bool) -> Line<'static> {
     let mut spans = vec![
         Span::styled(gutter, gutter_style(color)),
         Span::styled(row.label.clone(), tree_label_style(row.selected, color)),
-        Span::raw(" ".repeat(pad)),
+        Span::styled(" ".repeat(pad), tree_label_style(row.selected, color)),
     ];
     spans.extend(rail);
     Line::from(spans)
@@ -1083,16 +1085,24 @@ fn tree_body_line(body: &BodyRow, color: bool) -> Line<'static> {
 /// The rail spans for a row (ADR-0068): the present `OUT`/`TOOK` cells (empty when the
 /// narrow pane shed them) and the always-present `ST` cell, joined by two-space gaps —
 /// exactly the layout the pure [`rail_width`](crate::treeview) measured. `OUT`/`TOOK` are
-/// dim; `ST` carries the one row hue via [`status_cell`].
+/// dim **unless the row is selected**, when they brighten to the label's band via
+/// [`rail_cell_style`]; `ST` carries the one row hue via [`status_cell`] (bolding, but
+/// keeping its hue, when selected). So the selected row reads as one bright band.
 fn tree_rail_spans(row: &TreeRow, color: bool) -> Vec<Span<'static>> {
     let mut cells: Vec<Span<'static>> = Vec::new();
     if !row.out_cell.is_empty() {
-        cells.push(Span::styled(row.out_cell.clone(), out_style(color)));
+        cells.push(Span::styled(
+            row.out_cell.clone(),
+            rail_cell_style(row.selected, color),
+        ));
     }
     if !row.took_cell.is_empty() {
-        cells.push(Span::styled(row.took_cell.clone(), took_style(color)));
+        cells.push(Span::styled(
+            row.took_cell.clone(),
+            rail_cell_style(row.selected, color),
+        ));
     }
-    cells.push(status_cell(row.status, row.recovered, color));
+    cells.push(status_cell(row.status, row.recovered, row.selected, color));
     // Join the present cells with the two-space rail gap.
     let mut spans = Vec::with_capacity(cells.len() * 2);
     for (i, cell) in cells.into_iter().enumerate() {
@@ -1106,11 +1116,12 @@ fn tree_rail_spans(row: &TreeRow, color: bool) -> Vec<Span<'static>> {
 
 /// The `ST` cell for a row: the [`status_glyph`] styled by [`status_style`] (green/red/
 /// yellow, degrading to bold/dim under `NO_COLOR`) — the only coloured cell on the row, so
-/// the failing `✗` is the thing the eye lands on (ADR-0068).
-fn status_cell(status: NodeStatus, recovered: bool, color: bool) -> Span<'static> {
+/// the failing `✗` is the thing the eye lands on (ADR-0068). A `selected` row bolds it
+/// (band moves as one) while keeping its hue.
+fn status_cell(status: NodeStatus, recovered: bool, selected: bool, color: bool) -> Span<'static> {
     Span::styled(
         status_glyph(status, recovered).to_string(),
-        status_style(status, recovered, color),
+        status_style(status, recovered, selected, color),
     )
 }
 
@@ -1536,11 +1547,14 @@ fn fails_style(fail_count: u64, color: bool) -> Style {
 /// failure (`✗`) or a recovered marker (`↻`) **bolds**, every quieter status **dims** — so
 /// the `NO_COLOR` render still reads. When `color`, the hue layers on additively: `Ok`
 /// green, `Failed`/`Killed` red, recovered yellow, and `Skipped`/`Running`/`Unknown` a
-/// dim gray. All `Color` decisions live here, never on the neutral [`TreeRow`]. **Pure** —
+/// dim gray. All `Color` decisions live here, never on the neutral [`TreeRow`]. A `selected`
+/// row also bolds (so the highlighted band moves as one), but keeps its hue. **Pure** —
 /// unit-tested without a terminal.
-fn status_style(status: NodeStatus, recovered: bool, color: bool) -> Style {
+fn status_style(status: NodeStatus, recovered: bool, selected: bool, color: bool) -> Style {
     let loud = recovered || matches!(status, NodeStatus::Failed | NodeStatus::Killed);
-    let base = if loud {
+    // A selected row bolds `ST` too — so the highlighted band moves as one — but keeps its
+    // hue: selection changes weight, never the row's green/red/yellow signal.
+    let base = if loud || selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::default().add_modifier(Modifier::DIM)
@@ -1558,17 +1572,18 @@ fn status_style(status: NodeStatus, recovered: bool, color: bool) -> Style {
     }
 }
 
-/// The style for a run-tree row's `OUT` rail cell (ADR-0068): **dim**, no hue, regardless
-/// of `color` — the rail's cost/size is quiet metadata; `ST` is the only coloured cell on
-/// the row (§4), so the failing status is what the eye lands on. Beside [`took_style`].
-fn out_style(_color: bool) -> Style {
-    Style::default().add_modifier(Modifier::DIM)
-}
-
-/// The style for a run-tree row's `TOOK` rail cell (ADR-0068): **dim**, no hue, regardless
-/// of `color` — the twin of [`out_style`] (`ST` owns the row's only hue).
-fn took_style(_color: bool) -> Style {
-    Style::default().add_modifier(Modifier::DIM)
+/// The style for a run-tree row's `OUT`/`TOOK` rail cells (ADR-0068). Unselected: **dim**,
+/// no hue — the rail's cost/size is quiet metadata. Selected: the label's own selection
+/// style ([`tree_label_style`] — **bold**, plus `White` under `color`), so the whole row's
+/// brightness moves together and there is no dim gutter through the highlighted band. The
+/// `White` is a *selection* brightness (shared with the label), not a status hue: `ST`
+/// remains the only cell carrying green/red/yellow (§4).
+fn rail_cell_style(selected: bool, color: bool) -> Style {
+    if selected {
+        tree_label_style(true, color)
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
+    }
 }
 
 /// The style for a run-tree row's **gutter** (guides/connector/chevron/icon, ADR-0068):
@@ -5037,27 +5052,228 @@ mod tests {
 
     #[test]
     fn the_rail_cells_are_dim_and_only_st_carries_a_hue() {
-        // OUT/TOOK are dim with no fg for either color value; ST is the only cell that
-        // takes a fg, and only when color is on — under NO_COLOR it degrades to bold/dim.
+        // On an *un*selected row, OUT/TOOK are dim with no fg for either color value;
+        // ST is the only cell that takes a fg, and only when color is on — under NO_COLOR
+        // it degrades to bold/dim. (A selected row brightens the band — see the selection
+        // tests — but the White it takes is a selection brightness, not a status hue.)
         for color in [false, true] {
-            assert_eq!(out_style(color).fg, None, "OUT never sets a fg");
-            assert_eq!(took_style(color).fg, None, "TOOK never sets a fg");
-            assert!(out_style(color).add_modifier.contains(Modifier::DIM));
-            assert!(took_style(color).add_modifier.contains(Modifier::DIM));
+            assert_eq!(
+                rail_cell_style(false, color).fg,
+                None,
+                "OUT/TOOK never set a fg"
+            );
+            assert!(rail_cell_style(false, color)
+                .add_modifier
+                .contains(Modifier::DIM));
         }
-        // ST: a fg only under color; a failure still bolds under NO_COLOR (distinguishable).
-        assert_eq!(status_style(NodeStatus::Ok, false, false).fg, None);
+        // ST (unselected): a fg only under color; a failure still bolds under NO_COLOR.
+        assert_eq!(status_style(NodeStatus::Ok, false, false, false).fg, None);
         assert_eq!(
-            status_style(NodeStatus::Ok, false, true).fg,
+            status_style(NodeStatus::Ok, false, false, true).fg,
             Some(Color::Green),
             "ST is the one coloured cell"
         );
         assert!(
-            status_style(NodeStatus::Failed, false, false)
+            status_style(NodeStatus::Failed, false, false, false)
                 .add_modifier
                 .contains(Modifier::BOLD),
             "a failure stays distinguishable under NO_COLOR"
         );
+    }
+
+    /// The style `Modifier` at `(x, y)` in a render buffer — twin of [`cell_fg`], reading
+    /// weight (`BOLD`/`DIM`) so the selection tests can prove the band moves by brightness.
+    fn cell_mod(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Modifier {
+        buf.cell((x, y))
+            .map(|c| c.modifier)
+            .unwrap_or_else(Modifier::empty)
+    }
+
+    /// The first column of row `y` whose glyph equals `g`, or `None` — a leftward twin of
+    /// [`glyph_col`], used to land on a rail cell's own column (e.g. `$` for OUT).
+    fn first_glyph_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, g: &str) -> Option<u16> {
+        (0..w).find(|&x| glyph(buf, x, y) == g)
+    }
+
+    /// The starting column of the (ASCII, single-width) text `needle` on row `y`, or `None`
+    /// — the leftmost `x` whose consecutive cells spell it. Used to land on a label (`root`)
+    /// or a rail cell (`$0.73`, `47.2s`) by content rather than a fragile column guess.
+    fn text_col(buf: &ratatui::buffer::Buffer, y: u16, w: u16, needle: &str) -> Option<u16> {
+        let want: Vec<String> = needle.chars().map(|c| c.to_string()).collect();
+        (0..w).find(|&x| {
+            want.iter()
+                .enumerate()
+                .all(|(i, c)| glyph(buf, x + i as u16, y) == *c)
+        })
+    }
+
+    #[test]
+    fn selected_rail_matches_selected_label_brightness() {
+        // On the selected row, the OUT (`$`) and TOOK (`47.2s`) rail cells render at the
+        // same brightness as the selected label — BOLD, not DIM, sharing the label's White fg
+        // — while a non-selected row's rail cells stay dim.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        // Pre-order 1,2 → the root (selected by default) at y=2, the child at y=3.
+        let label_x = text_col(buf, 2, w, "root").expect("a label on the selected row");
+        let out_x = first_glyph_col(buf, 2, w, "$").expect("an OUT `$` on the selected row");
+        let took_x = first_glyph_col(buf, 2, w, "4").expect("a TOOK `47.2s` on the selected row");
+        for (name, x) in [("OUT", out_x), ("TOOK", took_x)] {
+            assert!(
+                cell_mod(buf, x, 2).contains(Modifier::BOLD),
+                "the selected {name} cell is bold"
+            );
+            assert!(
+                !cell_mod(buf, x, 2).contains(Modifier::DIM),
+                "the selected {name} cell is not dim"
+            );
+            assert_eq!(
+                cell_fg(buf, x, 2),
+                cell_fg(buf, label_x, 2),
+                "the selected {name} cell shares the label's brightness (White)"
+            );
+        }
+        // The non-selected child row's rail cells stay dim (a Cmd leaf carries no `$` cost,
+        // so probe its always-present TOOK `47.2s`).
+        let child_took = first_glyph_col(buf, 3, w, "4").expect("a TOOK on the child row");
+        assert!(
+            cell_mod(buf, child_took, 3).contains(Modifier::DIM),
+            "a non-selected row's TOOK cell stays dim"
+        );
+    }
+
+    #[test]
+    fn selected_st_keeps_hue_and_bolds() {
+        // The selected row's ST keeps its hue and bolds; the unselected ST dims.
+        assert_eq!(
+            status_style(NodeStatus::Ok, false, true, true).fg,
+            Some(Color::Green),
+            "a selected Ok ST keeps its green hue"
+        );
+        assert!(
+            status_style(NodeStatus::Ok, false, true, true)
+                .add_modifier
+                .contains(Modifier::BOLD),
+            "a selected ST bolds"
+        );
+        assert!(
+            status_style(NodeStatus::Ok, false, false, true)
+                .add_modifier
+                .contains(Modifier::DIM),
+            "an unselected quiet ST dims"
+        );
+        // Render check: the selected row's `✓` is green + bold, a non-selected `✓` is dim.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        let ok = status_glyph(NodeStatus::Ok, false);
+        let sel_st = glyph_col(buf, 2, w, ok).expect("the selected row's ST");
+        let unsel_st = glyph_col(buf, 3, w, ok).expect("the child row's ST");
+        assert_eq!(
+            cell_fg(buf, sel_st, 2),
+            Some(Color::Green),
+            "ST keeps its hue"
+        );
+        assert!(
+            cell_mod(buf, sel_st, 2).contains(Modifier::BOLD)
+                && !cell_mod(buf, sel_st, 2).contains(Modifier::DIM),
+            "the selected ST bolds"
+        );
+        assert!(
+            cell_mod(buf, unsel_st, 3).contains(Modifier::DIM),
+            "the non-selected ST dims"
+        );
+    }
+
+    #[test]
+    fn selected_rail_visible_under_no_color() {
+        // Under NO_COLOR the selected row's OUT/TOOK/ST read by weight — all
+        // BOLD with no fg — while the non-selected row's stay DIM.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, false);
+        let buf = term.backend().buffer();
+        let ok = status_glyph(NodeStatus::Ok, false);
+        let out_x = first_glyph_col(buf, 2, w, "$").expect("an OUT `$` on the selected row");
+        let took_x = first_glyph_col(buf, 2, w, "4").expect("a TOOK on the selected row");
+        let st_x = glyph_col(buf, 2, w, ok).expect("the selected row's ST");
+        for (name, x) in [("OUT", out_x), ("TOOK", took_x), ("ST", st_x)] {
+            assert!(
+                cell_mod(buf, x, 2).contains(Modifier::BOLD),
+                "the selected {name} cell is bold under NO_COLOR"
+            );
+            assert_eq!(
+                cell_fg(buf, x, 2),
+                Some(Color::Reset),
+                "the selected {name} cell sets no fg under NO_COLOR"
+            );
+        }
+        let child_took = first_glyph_col(buf, 3, w, "4").expect("a TOOK on the child row");
+        assert!(
+            cell_mod(buf, child_took, 3).contains(Modifier::DIM),
+            "a non-selected row's rail stays dim under NO_COLOR"
+        );
+    }
+
+    #[test]
+    fn cursor_move_moves_whole_highlight() {
+        // Moving the cursor moves the whole highlight — in each frame the selected row's
+        // label AND rail are bold while every unselected row's label is default and its rail
+        // dim. No row ever shows a bright label with a dim rail, and the band follows the
+        // cursor from the root (y=2) to the child (y=3).
+        use crate::model::UiIntent;
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let mut m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let (w, h) = (80u16, 24u16);
+        let ok = status_glyph(NodeStatus::Ok, false);
+        // (selected-row-y across the two frames): frame 0 selects the root, frame 1 the child.
+        for (frame, sel_y) in [(0u16, 2u16), (1, 3)] {
+            if frame == 1 {
+                m.apply_intent(UiIntent::TreeCursorDown);
+            }
+            let term = render_tree_buf(&m, w, h, true);
+            let buf = term.backend().buffer();
+            for y in [2u16, 3u16] {
+                let label = if y == 2 { "root" } else { "step" };
+                let label_x = text_col(buf, y, w, label).expect("a label");
+                let st_x = glyph_col(buf, y, w, ok).expect("an ST");
+                // The always-present TOOK `47.2s` is the rail probe (a Cmd leaf has no `$`).
+                let rail_x = first_glyph_col(buf, y, w, "4").expect("a TOOK on the rail");
+                if y == sel_y {
+                    assert!(
+                        cell_mod(buf, label_x, y).contains(Modifier::BOLD),
+                        "frame {frame}: the selected row's label is bold"
+                    );
+                    assert!(
+                        cell_mod(buf, rail_x, y).contains(Modifier::BOLD)
+                            && cell_mod(buf, st_x, y).contains(Modifier::BOLD),
+                        "frame {frame}: the selected row's rail is bold with its label"
+                    );
+                } else {
+                    assert!(
+                        !cell_mod(buf, label_x, y).contains(Modifier::BOLD),
+                        "frame {frame}: an unselected label is not bold"
+                    );
+                    assert!(
+                        cell_mod(buf, rail_x, y).contains(Modifier::DIM),
+                        "frame {frame}: an unselected rail stays dim"
+                    );
+                }
+                // The core invariant: never a bright label over a dim rail.
+                let label_bright = cell_mod(buf, label_x, y).contains(Modifier::BOLD);
+                let rail_dim = cell_mod(buf, rail_x, y).contains(Modifier::DIM);
+                assert!(
+                    !(label_bright && rail_dim),
+                    "frame {frame} row {y}: a bright label must never sit over a dim rail"
+                );
+            }
+        }
     }
 
     /// Like [`render_list_buf`] but renders at a caller-chosen `now` (rather than
