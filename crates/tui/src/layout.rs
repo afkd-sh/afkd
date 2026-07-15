@@ -196,6 +196,12 @@ pub struct ListView {
     /// `afkd top` and from the local build otherwise. The shell renders it ahead of the
     /// header line.
     pub version: String,
+    /// The client version, present **only on skew** — `Some(client)` when the rendering
+    /// binary's own version differs from [`version`](Self::version) (a mismatched `afkd
+    /// top` client), else `None`. The shell renders it as a dim `top <version> · ` segment
+    /// right after `afkd <version> · `, so a skewed client is visible without dressing up
+    /// the normal patch-apart steady state as an error.
+    pub top_version: Option<String>,
     /// The global header line (running state · service count · uptime · config path).
     pub header: String,
     /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
@@ -416,8 +422,13 @@ pub fn list_view(
 
     let (footer, footer_is_legend) = footer(model, &rows, selected, now);
 
+    // Surface the client version only on skew: an `afkd top` client whose own build
+    // differs from the daemon it watches. Equal versions leave the header unchanged.
+    let top_version = (model.version != model.client_version).then(|| model.client_version.clone());
+
     ListView {
         version: model.version.clone(),
+        top_version,
         header,
         rows,
         selected,
@@ -835,6 +846,38 @@ mod tests {
         m.set_version("9.9.9");
         let v = view(&m, m.started);
         assert_eq!(v.version, "9.9.9");
+    }
+
+    #[test]
+    fn no_top_version_when_daemon_and_client_match() {
+        // A local run (or a matched `afkd top`) has `version == client_version`, so the
+        // layout carries no skew segment — the header stays the plain `afkd <ver>`.
+        let m = model();
+        let v = view(&m, m.started);
+        assert_eq!(
+            m.version, m.client_version,
+            "the default seed is not skewed"
+        );
+        assert_eq!(v.top_version, None);
+    }
+
+    #[test]
+    fn skew_carries_the_client_version_not_the_wire_version() {
+        // `afkd top` stamps the daemon's wire version onto `version`; the layout surfaces
+        // the skew segment as the rendering binary's **own** compile-time version (the
+        // untouched `client_version`), never re-read from the wire. Pinned across both skew
+        // directions — daemon behind (`0.0.1`) and daemon ahead (`9.9.9`).
+        for daemon in ["9.9.9", "0.0.1"] {
+            let mut m = model();
+            m.set_version(daemon);
+            let v = view(&m, m.started);
+            assert_eq!(v.version, daemon, "the daemon token is the wire version");
+            assert_eq!(
+                v.top_version.as_deref(),
+                Some(env!("CARGO_PKG_VERSION")),
+                "the skew segment is the client's own compile-time version"
+            );
+        }
     }
 
     #[test]

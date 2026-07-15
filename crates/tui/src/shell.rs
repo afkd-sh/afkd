@@ -697,6 +697,17 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
     Style::default().fg(fg)
 }
 
+/// The style for the header's `top <version>` skew segment: **dim** when `color` is on,
+/// plain when off. afkd patch-bumps on every commit, so a skewed client is the normal
+/// steady state, not an alarm — the segment stays dim (never a status fg), and degrades
+/// under `NO_COLOR` to plain legible text like the rest of the header.
+fn skew_style(color: bool) -> Style {
+    if !color {
+        return Style::default();
+    }
+    Style::default().add_modifier(Modifier::DIM)
+}
+
 /// Split a key-legend string into styled spans, whitening each bracketed key while
 /// keeping the brackets and the surrounding prose in `base`. This is the lone seam that
 /// turns the pure builders' `[key] label` strings into the accented legend (the key
@@ -821,14 +832,28 @@ fn render_list(
     // renders plain. `split_once` falls back to the whole header if there is no space, so no
     // `unwrap` is introduced — and with color off the dot span is plain, leaving the title
     // byte-for-byte today's.
-    let prefix = format!("afkd {} · ", view.version);
+    let mut prefix = vec![Span::raw(format!("afkd {} · ", view.version))];
+    // On version skew the client build follows the daemon token as a dim `top <ver> · `
+    // segment (the daemon stays the unlabeled leading token). Absent otherwise, so an
+    // equal-version header is byte-for-byte unchanged.
+    if let Some(client) = &view.top_version {
+        prefix.push(Span::styled(format!("top {client} · "), skew_style(color)));
+    }
     let title = match view.header.split_once(' ') {
-        Some((dot, rest)) => Line::from(vec![
-            Span::raw(prefix),
-            Span::styled(dot.to_string(), header_accent_style(run_state, color)),
-            Span::raw(format!(" {rest} ")),
-        ]),
-        None => Line::from(format!("{prefix}{} ", view.header)),
+        Some((dot, rest)) => {
+            let mut spans = prefix;
+            spans.push(Span::styled(
+                dot.to_string(),
+                header_accent_style(run_state, color),
+            ));
+            spans.push(Span::raw(format!(" {rest} ")));
+            Line::from(spans)
+        }
+        None => {
+            let mut spans = prefix;
+            spans.push(Span::raw(format!("{} ", view.header)));
+            Line::from(spans)
+        }
     };
 
     // The footer wraps to as many lines as its legend needs at this width (ADR-0036:
@@ -5659,6 +5684,91 @@ mod tests {
         assert!(
             row0.starts_with("afkd 9.9.9 · "),
             "the header prefix renders the model's (daemon's) version: {row0:?}"
+        );
+    }
+
+    #[test]
+    fn skew_style_is_dim_and_degrades_under_no_color() {
+        // The `top <ver>` skew segment is dim (never a status fg), so a few-patches-apart
+        // client — the normal steady state — does not read as an alarm. Under NO_COLOR it
+        // degrades to plain, legible text like the rest of the header.
+        let dim = skew_style(true);
+        assert!(
+            dim.add_modifier.contains(Modifier::DIM),
+            "the skew segment is dim when color is on"
+        );
+        assert_eq!(
+            dim.fg, None,
+            "the skew segment carries no status foreground"
+        );
+        assert_eq!(
+            skew_style(false),
+            Style::default(),
+            "NO_COLOR degrades the skew segment to plain text"
+        );
+    }
+
+    #[test]
+    fn equal_versions_leave_the_header_without_a_top_segment() {
+        // No skew: the model's daemon version equals its client version (a local run, or a
+        // matched `afkd top`), so the header is byte-for-byte the plain `afkd <ver>` prefix
+        // with no `top` segment.
+        let (w, h) = (120u16, 24u16);
+        let terminal = render_list_buf(&one_service_model(), w, h, false);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        assert!(
+            row0.starts_with(HEADER_PREFIX.trim_end()),
+            "an equal-version header keeps the plain prefix: {row0:?}"
+        );
+        assert!(
+            !row0.contains(" top "),
+            "no skew segment when versions match: {row0:?}"
+        );
+    }
+
+    #[test]
+    fn version_skew_paints_a_dim_top_segment_at_both_directions() {
+        // On skew the daemon token stays the unlabeled leading `afkd <daemon>`; the client
+        // build follows as `top <client>`. The client number is the rendering binary's own
+        // compile-time version (never re-read from the wire), so it is the crate env even
+        // as the daemon token swaps below and above it.
+        let (w, h) = (120u16, 24u16);
+        let client = env!("CARGO_PKG_VERSION");
+
+        for daemon in ["9.9.9", "0.0.1"] {
+            let mut m = one_service_model();
+            m.set_version(daemon);
+            let terminal = render_list_buf(&m, w, h, false);
+            let buf = terminal.backend().buffer();
+            let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+            assert!(
+                row0.starts_with(&format!("afkd {daemon} · top {client} · ")),
+                "daemon token first, then the client build: {row0:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skew_top_segment_renders_dim_under_color() {
+        // Whole-buf under color: the `top` label glyph carries the DIM modifier (not a
+        // status foreground), proving the styled span reaches the frame.
+        let (w, h) = (120u16, 24u16);
+        let mut m = one_service_model();
+        m.set_version("9.9.9");
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        let top_col = row0.find("top ").expect("the skew segment is present") as u16;
+        let cell = buf.cell((top_col, 0)).expect("cell in bounds");
+        assert!(
+            cell.modifier.contains(Modifier::DIM),
+            "the skew segment paints dim"
+        );
+        assert_eq!(
+            cell.fg,
+            Color::Reset,
+            "the skew segment carries no status fg"
         );
     }
 

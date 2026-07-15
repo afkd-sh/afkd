@@ -1172,8 +1172,15 @@ pub struct DashboardModel {
     /// The version shown in the header prefix (`afkd <version> · `). Defaults to the
     /// local build ([`env!("CARGO_PKG_VERSION")`]); overwritten by `afkd top` via
     /// [`set_version`](Self::set_version) with the daemon's wire version, so the header
-    /// names the daemon it watches rather than the client rendering it.
+    /// names the daemon it watches rather than the client rendering it. Distinct from
+    /// [`client_version`](Self::client_version), which stays the local build.
     pub version: String,
+    /// The rendering binary's own compile-time version ([`env!("CARGO_PKG_VERSION")`]),
+    /// seeded once and never overwritten — unlike [`version`](Self::version), which
+    /// `afkd top` restamps with the daemon's wire version. The header surfaces this as a
+    /// dim `top <version>` segment only when it differs from `version` (i.e. a skewed
+    /// `afkd top` client), so the operator sees which build is rendering.
+    pub client_version: String,
     /// The config path the run loaded (shown in the header).
     pub config_path: String,
     /// When the dashboard attached (for the header uptime; the layout subtracts it
@@ -1240,6 +1247,7 @@ impl DashboardModel {
         }
         let mut model = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            client_version: env!("CARGO_PKG_VERSION").to_string(),
             config_path: config_path.into(),
             started,
             up_since: started,
