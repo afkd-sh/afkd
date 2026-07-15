@@ -670,22 +670,27 @@ pub(crate) fn footer() -> String {
         .to_string()
 }
 
-/// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue); the
-/// metadata-rail card may refine the table.
+/// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
+///
+/// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
+/// terminal paints, so the right-flushed rail (OUT/TOOK/ST) lands on one column on
+/// every row. The genuine width-2 emoji (`🤖 🔧 🌿`) already paint 2; every width-1
+/// symbol carries a trailing VS15 (`\u{fe0e}`) forcing *text* presentation, so an
+/// emoji-presentation-default terminal paints 1 (measured) instead of 2. `wf` is ASCII.
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Workflow => "wf",
         NodeKind::Agent => "🤖",
-        NodeKind::Cmd => "⚙",
+        NodeKind::Cmd => "⚙\u{fe0e}",
         NodeKind::Tool => "🔧",
-        NodeKind::Sandbox => "⬢",
+        NodeKind::Sandbox => "⬢\u{fe0e}",
         NodeKind::Worktree => "🌿",
-        NodeKind::Guard => "⊘",
-        NodeKind::Parallel => "∥",
-        NodeKind::Repeat => "⟳",
-        NodeKind::Sleep => "⏱",
-        NodeKind::Fs => "✎",
-        NodeKind::Lifecycle => "⚑",
+        NodeKind::Guard => "⊘\u{fe0e}",
+        NodeKind::Parallel => "∥\u{fe0e}",
+        NodeKind::Repeat => "⟳\u{fe0e}",
+        NodeKind::Sleep => "⏱\u{fe0e}",
+        NodeKind::Fs => "✎\u{fe0e}",
+        NodeKind::Lifecycle => "⚑\u{fe0e}",
     }
 }
 
@@ -693,15 +698,19 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
 /// recovered marker `↻`. A `Killed` folds into the failure `✗` (a kill is a non-success);
 /// `Running`/`Unknown` both read `⋯` (no known terminal outcome — never a false `✓`/`✗`).
 /// The shell's `status_style` owns the hue on top of this.
+///
+/// Each glyph carries a trailing VS15 (`\u{fe0e}`): it sits *in* the `ST` cell, so an
+/// emoji-presentation terminal painting `✓`/`✗` 2 columns wide would over-fill the rail
+/// and shift it. VS15 forces text presentation (painted 1 == measured 1, alignment-safe).
 pub fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
     if recovered {
-        return "↻";
+        return "↻\u{fe0e}";
     }
     match status {
-        NodeStatus::Ok => "✓",
-        NodeStatus::Failed | NodeStatus::Killed => "✗",
-        NodeStatus::Skipped => "⊘",
-        NodeStatus::Running | NodeStatus::Unknown => "⋯",
+        NodeStatus::Ok => "✓\u{fe0e}",
+        NodeStatus::Failed | NodeStatus::Killed => "✗\u{fe0e}",
+        NodeStatus::Skipped => "⊘\u{fe0e}",
+        NodeStatus::Running | NodeStatus::Unknown => "⋯\u{fe0e}",
     }
 }
 
@@ -843,7 +852,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, NodeStatus::Failed);
         assert!(!rows[0].recovered);
-        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "✗");
+        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "✗\u{fe0e}");
     }
 
     #[test]
@@ -867,14 +876,14 @@ mod tests {
             rows[0].recovered,
             "the subtree failed but the run came back green"
         );
-        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "↻");
+        assert_eq!(status_glyph(rows[0].status, rows[0].recovered), "↻\u{fe0e}");
 
         // Expanded, the same parent shows its own `Ok` (`✓`), never recovered.
         let rows = flatten(&tree, &none(), None);
         let root = rows.iter().find(|r| r.id == 1).unwrap();
         assert_eq!(root.status, NodeStatus::Ok);
         assert!(!root.recovered);
-        assert_eq!(status_glyph(root.status, root.recovered), "✓");
+        assert_eq!(status_glyph(root.status, root.recovered), "✓\u{fe0e}");
     }
 
     #[test]
@@ -918,9 +927,33 @@ mod tests {
         );
     }
 
+    /// The rail is right-flushed by `unicode_width`, so it lands on one column only if
+    /// every glyph's *measured* width equals what the terminal *paints*. A glyph is
+    /// alignment-safe iff it is one of:
+    ///   - all-ASCII (`wf`, painted 1:1);
+    ///   - a genuine width-2 emoji (measured 2 == painted 2, e.g. `🤖 🔧 🌿`);
+    ///   - a width-1 symbol forced to *text* presentation with a trailing VS15
+    ///     (`\u{fe0e}`), so an emoji-presentation-default terminal paints 1, not 2.
+    ///
+    /// This structurally forbids a bare width-1 non-ASCII glyph — the exact class that
+    /// misaligns the rail — so re-introducing an un-suffixed `✎`/`⚙`/`✓` fails here.
+    fn assert_alignment_safe(g: &str) {
+        let w = UnicodeWidthStr::width(g);
+        let ascii = g.is_ascii();
+        let wide_emoji = w == 2;
+        let text_forced = g.ends_with('\u{fe0e}') && w == 1;
+        assert!(
+            ascii || wide_emoji || text_forced,
+            "glyph {g:?} (measured width {w}) is not alignment-safe: it must be ASCII, a \
+             width-2 emoji, or a width-1 symbol suffixed with VS15 (text presentation)",
+        );
+        assert!(!g.is_empty(), "the render never blanks a row: {g:?}");
+    }
+
     #[test]
-    fn every_kind_and_status_maps_to_a_single_width_glyph() {
-        // Each kind icon and status glyph is non-empty (the render never blanks a row).
+    fn every_tree_glyph_is_alignment_safe() {
+        // Enforce measured == painted for every kind icon and status glyph, using the
+        // same `UnicodeWidthStr::width` the renderer's pad math reads.
         for kind in [
             NodeKind::Workflow,
             NodeKind::Agent,
@@ -935,19 +968,19 @@ mod tests {
             NodeKind::Fs,
             NodeKind::Lifecycle,
         ] {
-            assert!(!kind_glyph(kind).is_empty());
+            assert_alignment_safe(kind_glyph(kind));
         }
-        assert_eq!(status_glyph(NodeStatus::Ok, false), "✓");
-        assert_eq!(status_glyph(NodeStatus::Failed, false), "✗");
-        assert_eq!(status_glyph(NodeStatus::Killed, false), "✗");
-        assert_eq!(status_glyph(NodeStatus::Skipped, false), "⊘");
-        assert_eq!(status_glyph(NodeStatus::Running, false), "⋯");
-        assert_eq!(status_glyph(NodeStatus::Unknown, false), "⋯");
-        assert_eq!(
-            status_glyph(NodeStatus::Ok, true),
-            "↻",
-            "recovered overrides"
-        );
+        for status in [
+            NodeStatus::Ok,
+            NodeStatus::Failed,
+            NodeStatus::Killed,
+            NodeStatus::Skipped,
+            NodeStatus::Running,
+            NodeStatus::Unknown,
+        ] {
+            assert_alignment_safe(status_glyph(status, false));
+        }
+        assert_alignment_safe(status_glyph(NodeStatus::Ok, true)); // recovered `↻`
     }
 
     #[test]

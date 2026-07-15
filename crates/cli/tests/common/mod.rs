@@ -331,12 +331,13 @@ impl CapturedTui {
             .contents()
     }
 
-    /// The distinct screen **columns** any cell of glyph `g` occupies, ascending. Lets a
-    /// width-dependent-layout test assert column *alignment* directly against the vt100
-    /// grid — e.g. a right-flushed rail's status glyph landing on one column at every tree
-    /// depth — which the trailing-blank-trimmed [`screen`](Self::screen) string cannot show.
+    /// The distinct screen **columns** any cell whose *base* character is `g` occupies,
+    /// ascending. Lets a width-dependent-layout test assert column *alignment* directly
+    /// against the vt100 grid — e.g. a right-flushed rail's status glyph landing on one
+    /// column at every tree depth — which the trailing-blank-trimmed [`screen`](Self::screen)
+    /// string cannot show. Matches on the base char so a trailing VS15 (`\u{fe0e}`, the
+    /// text-presentation selector the tree glyphs carry) doesn't defeat the lookup.
     pub fn glyph_columns(&self, g: char) -> Vec<u16> {
-        let target = g.to_string();
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
         let (rows, cols) = screen.size();
@@ -345,7 +346,7 @@ impl CapturedTui {
             for c in 0..cols {
                 if screen
                     .cell(r, c)
-                    .is_some_and(|cell| cell.contents() == target)
+                    .is_some_and(|cell| cell.contents().starts_with(g))
                 {
                     set.insert(c);
                 }

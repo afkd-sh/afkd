@@ -4938,10 +4938,39 @@ mod tests {
         let buf = term.backend().buffer();
         // Body rows start at y=2 (after the pinned title and its blank spacer). Pre-order:
         // 1,2,3,4,5,6,7 → node 2 (depth 1) at y=3, node 6 (depth 5) at y=7.
-        let d1 = glyph_col(buf, 3, w, "✓").expect("a status glyph on the depth-1 row");
-        let d5 = glyph_col(buf, 7, w, "✓").expect("a status glyph on the depth-5 row");
+        let ok = status_glyph(NodeStatus::Ok, false);
+        let d1 = glyph_col(buf, 3, w, ok).expect("a status glyph on the depth-1 row");
+        let d5 = glyph_col(buf, 7, w, ok).expect("a status glyph on the depth-5 row");
         assert_eq!(d1, d5, "ST lands on the same column at depth 1 and depth 5");
         assert_eq!(d1, w - 1, "the rail is right-flushed to the pane edge");
+    }
+
+    #[test]
+    fn the_rail_st_lands_on_one_column_across_kinds() {
+        // A root with one child of each kind whose icon width differs — the width-2
+        // `🤖` (Agent) and the VS15-forced width-1 `⚙`/`✎`/`⬢` (Cmd/Fs/Sandbox). The `ST`
+        // glyph lands on the *same* right-flushed column on every row regardless of which
+        // kind icon it carries (measured == painted, so the pad math holds for all).
+        use afkd_engine::trace::NodeKind::{Agent, Cmd, Fs, Sandbox, Workflow};
+        let m = tree_model(&[
+            (Workflow, 1, None, "root"),
+            (Agent, 2, Some(1), "agent"),
+            (Cmd, 3, Some(1), "cmd"),
+            (Fs, 4, Some(1), "fs"),
+            (Sandbox, 5, Some(1), "sandbox"),
+        ]);
+        let (w, h) = (80u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        // Pre-order 1,2,3,4,5 → the four children on consecutive rows y=3..7.
+        let ok = status_glyph(NodeStatus::Ok, false);
+        let cols: Vec<u16> = (3..7)
+            .map(|y| glyph_col(buf, y, w, ok).expect("a status glyph on each kind's row"))
+            .collect();
+        assert!(
+            cols.iter().all(|&c| c == w - 1),
+            "ST is right-flushed on every kind's row: {cols:?}"
+        );
     }
 
     #[test]
@@ -4971,7 +5000,7 @@ mod tests {
         );
         assert!(row.contains("47.2s"), "the TOOK cell survives: {row:?}");
         assert_eq!(
-            glyph_col(buf, 7, w, "✓"),
+            glyph_col(buf, 7, w, status_glyph(NodeStatus::Ok, false)),
             Some(w - 1),
             "the ST glyph is right-flushed, unmoved by the long label"
         );
