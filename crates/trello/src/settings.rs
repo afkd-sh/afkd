@@ -1270,7 +1270,7 @@ mod tests {
         // The claim/done hooks were hard-renamed (from the `start`/`finish`
         // verbs, and `claim` again from `pick`) with no back-compat alias, so
         // feeding a retired key must now fault as unknown rather than be
-        // silently accepted. The legacy names are assembled from fragments so
+        // silently accepted. The retired names are assembled from fragments so
         // the retired tokens do not survive literally in the tree (keeping it
         // grep-clean).
         for verb in ["start", "finish", "pick"] {

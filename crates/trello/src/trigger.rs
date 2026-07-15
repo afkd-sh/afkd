@@ -77,7 +77,8 @@ const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
 /// The default settle period waited after posting a claim before re-reading.
 const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
 
-// --- Scratch-directory layout (referenced by these constants, never spelled inline). ---
+// --- Scratch-directory layout (internal spellings, referenced
+// by these constants, never spelled inline). ---
 
 /// The Markdown brief written at the scratch directory's root (becomes the
 /// agent's prompt via a `prompt file` step referencing it by its literal path).
@@ -88,8 +89,8 @@ pub const TASK_FILE: &str = "task.md";
 /// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
 const RUN_LOG_FILE: &str = "run.log";
 
-// --- Environment merged into the worker child (credential + locator
-// names). ---
+// --- Environment merged into the worker child (credential + locator names are
+// internal). ---
 
 /// Env var carrying the board API key to the worker child.
 pub const ENV_API_KEY: &str = "TRELLO_API_KEY";
@@ -1187,8 +1188,9 @@ fn is_ran(text: &str) -> bool {
 }
 
 /// The delivery boundary stamped on an `[afkd-ran]` marker's text, if present.
-/// `None` for a non-marker, or a marker with no parseable `upto=` field (a
-/// legacy marker predating the stamp — the caller falls back to its post time).
+/// `None` for a non-marker, or a marker whose `upto=` field is missing or
+/// unparseable (a garbled or truncated marker — the caller then bounds the
+/// delta by its post time).
 fn ran_upto(text: &str) -> Option<SystemTime> {
     let t = text.trim_start();
     if !t.starts_with(RAN_MARKER) {
@@ -1201,8 +1203,9 @@ fn ran_upto(text: &str) -> Option<SystemTime> {
 }
 
 /// The high-water mark set by prior `[afkd-ran]` markers: the newest delivery
-/// boundary they carry (a legacy marker without a stamp falls back to its own
-/// post time). `None` when no prior marker exists — the first run.
+/// boundary they carry (a marker whose `upto=` cannot be parsed still bounds
+/// the delta by its own post time, so afkd never re-delivers feedback on a
+/// garbled marker). `None` when no prior marker exists — the first run.
 fn watermark_of(comments: &[Comment]) -> Option<SystemTime> {
     comments
         .iter()
@@ -1912,13 +1915,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ran_marker_without_upto_falls_back_to_post_time() {
-        // A bare `[afkd-ran]` (no `upto=` stamp, e.g. one written before this
-        // change) still bounds the delta by its own post time, so an upgrade does
-        // not re-action feedback already delivered.
+    fn unparseable_ran_marker_falls_back_to_post_time() {
+        // A `[afkd-ran]` whose `upto=` is truncated away (a clipped Trello body,
+        // or a hand-edited comment) still bounds the delta by its own post time,
+        // so afkd never re-delivers feedback already accounted for on a garbled
+        // marker.
         let comments = [
             comment("h1", "old", 100),
-            comment("ranX", RAN_MARKER, 200),
+            comment("ranX", &format!("{RAN_MARKER} owner=afkd-1 upto="), 200),
             comment("h2", "new", 300),
         ];
         let fb = feedback_comments(&comments);
