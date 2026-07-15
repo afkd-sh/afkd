@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::*;
 
-/// `on_trigger { run_workflow NAME }` dispatches to the named top-level workflow
+/// `run { run_workflow NAME }` dispatches to the named top-level workflow
 /// and runs its body in the same context: the workflow's `run_cmd`s produce the
 /// artifact and touch the marker. (The engine seam pins the same-context
 /// semantics; this proves dispatch through the whole binary.)
@@ -32,7 +32,7 @@ fn on_trigger_run_workflow_executes_the_named_workflow() {
 
         service worker {
           trigger interval { every 100ms }
-          on_trigger { run_workflow build }
+          run { run_workflow build }
         }
         "#,
     );
@@ -58,7 +58,7 @@ fn in_env_binding_is_visible_to_run_cmd() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_env { GREETING "hello" } {
                 run_cmd "printf '%s' \"$GREETING\" > env.txt"
@@ -94,7 +94,7 @@ fn in_env_binding_reaches_every_times_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_env { K "v" } {
                 times 2 { run_cmd "printf '%s' \"$K\" >> out" }
@@ -128,7 +128,7 @@ fn in_env_binding_reaches_every_parallel_branch() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_env { K "v" } {
                 in_parallel {
@@ -182,7 +182,7 @@ fn in_env_binding_crosses_the_sandbox_push() {
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_env { K "v" } {
                 in_sandbox locked { run_cmd "printf '%s' \"$K\" > out" }
@@ -216,7 +216,7 @@ fn run_agent_referencing_a_defined_agent_validates() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger { run_agent helper }
+          run { run_agent helper }
         }
         "#,
     );
@@ -248,7 +248,7 @@ fn run_cmd_timeout_cuts_short_a_wedged_command() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f slept.marker" {
               run_cmd "touch slept.marker"
               run_cmd "sleep 30" { timeout 300ms }
@@ -283,7 +283,7 @@ fn if_is_file_true_branch_runs_when_the_path_is_present() {
         service worker {
           init { run_cmd "echo seed > present.txt" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if is_file "present.txt" {
                 run_cmd "echo yes > out.txt"
@@ -314,7 +314,7 @@ fn if_is_file_false_branch_skips_when_the_path_is_absent() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if is_file "absent.txt" {
                 run_cmd "echo should_not_run > out.txt"
@@ -349,7 +349,7 @@ fn path_exists_holds_for_a_directory_where_is_file_does_not() {
         service worker {
           init { run_cmd "mkdir -p adir && echo seed > afile" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if path_exists "afile" && path_exists "adir" {
                 run_cmd "echo both > both.txt"
@@ -395,7 +395,7 @@ fn create_dir_makes_the_directory() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               create_dir "made"
               run_cmd "touch done.marker"
@@ -427,7 +427,7 @@ fn delete_dir_recurse_removes_a_non_empty_tree() {
             run_cmd "touch tree/sub/leaf"
           }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               delete_dir "tree" { recurse true }
               run_cmd "touch done.marker"
@@ -468,7 +468,7 @@ fn run_agent_referencing_an_undefined_agent_is_deferred_to_runtime_not_load() {
         r#"
         service worker {
           trigger interval { every 1s }
-          on_trigger { run_agent ghost }
+          run { run_agent ghost }
         }
         "#,
     );
@@ -495,7 +495,7 @@ fn if_else_runs_the_else_branch_when_the_guard_is_false() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if is_file "absent.txt" {
                 run_cmd "echo then > then.txt"
@@ -538,7 +538,7 @@ fn if_not_negates_the_guard() {
         service worker {
           init { run_cmd "echo seed > present.txt" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if not is_file "absent.txt" {
                 run_cmd "echo ran > negated.txt"
@@ -588,7 +588,7 @@ fn boolean_expression_guards_compose_and_short_circuit() {
         service worker {
           init { run_cmd "echo seed > seed.txt" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               if is_file "seed.txt" && not is_file "absent.txt" {
                 run_cmd "echo and > and.txt"
@@ -646,7 +646,7 @@ fn fail_step_aborts_the_run_with_its_reason() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f before.marker" {
               run_cmd "touch before.marker"
               fail "boom"
@@ -694,7 +694,7 @@ fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
 
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f wf_before.marker" {
               run_workflow boom
               run_cmd "touch after_call.marker"
@@ -800,7 +800,7 @@ fn run_cmd_detached_does_not_block_the_sequence() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "until test -f release.marker; do :; done; touch child.marker" { detached true }
               run_cmd "touch after.marker"
@@ -837,7 +837,7 @@ fn run_cmd_detached_child_outlives_the_step() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "until test -f gate.marker; do :; done; touch child.marker" { detached true }
               run_cmd "touch gate.marker"

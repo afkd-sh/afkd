@@ -35,7 +35,7 @@ fn in_worktree_writes_do_not_leak_into_the_main_checkout() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo outside > outside.txt"
               in_worktree HEAD {

@@ -39,7 +39,7 @@ fn gitea_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger gitea_pr_review {{
             base_url "{base}"
             repo "acme/widgets"
@@ -48,7 +48,7 @@ fn gitea_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),
@@ -63,7 +63,7 @@ fn github_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigge
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger github_pr_review {{
             host "{base}"
             repo "acme/widgets"
@@ -72,7 +72,7 @@ fn github_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigge
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),
@@ -86,7 +86,7 @@ fn gitlab_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigge
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger gitlab_mr_review {{
             base_url "{base}"
             project "acme/widgets"
@@ -95,7 +95,7 @@ fn gitlab_review_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigge
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),

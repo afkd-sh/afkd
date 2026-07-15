@@ -723,7 +723,7 @@ pub fn sandbox_confinement_usable() -> bool {
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_sandbox locked { run_cmd "touch done.marker" }
             }

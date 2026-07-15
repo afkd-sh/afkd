@@ -34,7 +34,7 @@ fn interval_service_performs_observable_work() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -57,7 +57,7 @@ fn times_runs_its_body_exactly_n_times() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 3 { run_cmd "echo x >> count.txt" }
               run_cmd "touch done.marker"
@@ -81,7 +81,7 @@ fn break_exits_the_loop_after_one_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 10 {
                 run_cmd "echo tick >> count.txt"
@@ -109,7 +109,7 @@ fn in_parallel_runs_all_branches_then_joins() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_parallel {
                 run_cmd "echo a > a.txt"
@@ -140,7 +140,7 @@ fn bare_invocation_runs_the_default_config() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -167,7 +167,7 @@ fn run_with_an_explicit_path_runs_that_config() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -195,7 +195,7 @@ fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f before.txt" {
               run_cmd "echo before > before.txt"
               run_cmd "false"
@@ -229,7 +229,7 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger { sleep 3600s }
+          run { sleep 3600s }
         }
         "#,
     );
@@ -264,7 +264,7 @@ fn daily_trigger_fires_on_the_scheduled_day_boundary() {
         r#"
         service worker {
           trigger daily { at "13:00"; timezone "UTC" }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -293,7 +293,7 @@ fn hourly_trigger_fires_on_each_hour_boundary() {
         r#"
         service worker {
           trigger hourly { at ":00"; timezone "UTC" }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -321,7 +321,7 @@ fn times_loop_breaks_early_mid_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 5 {
                 run_cmd "echo pre >> pre.txt"
@@ -381,7 +381,7 @@ fn worktree_sandbox_and_parallel_nest_together() {
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo outside > outside.txt"
               in_worktree HEAD {
@@ -466,7 +466,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo outside > outside.txt"
               in_env { K "v" } {
@@ -646,7 +646,7 @@ fn times_loop_wraps_in_parallel_each_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 2 {
                 in_parallel {
@@ -696,7 +696,7 @@ fn times_loop_wraps_in_worktree_each_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 2 {
                 run_cmd "echo x >> count.txt"
@@ -745,7 +745,7 @@ fn times_loop_wraps_in_env_each_iteration() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               times 2 {
                 in_env { K "v" } {
@@ -883,7 +883,7 @@ fn in_parallel_branches_are_times_loops() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_parallel {
                 times 3 { run_cmd "echo a >> a.txt" }
@@ -1044,7 +1044,7 @@ fn in_parallel_branches_are_env_scopes() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_parallel {
                 in_env { K "v" } { run_cmd "test \"$K\" = v && echo a > a.txt" }
@@ -1103,7 +1103,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo hello-from-the-run"
               run_cmd "touch done.marker"
@@ -1171,7 +1171,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo hello-from-the-run"
               in_parallel { run_cmd "echo branch-a"; run_cmd "echo branch-b" }
@@ -1358,7 +1358,7 @@ fn run_ensures_the_skills_tier_and_spares_a_user_file() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"

@@ -22,7 +22,7 @@ fn included_definitions_are_spliced_and_run() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo from-include > spliced.txt"
               run_cmd "touch done.marker"

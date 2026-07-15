@@ -17,7 +17,7 @@ fn guarded_service(name: &str) -> String {
     format!(
         r#"service {name} {{
              trigger interval {{ every 100ms }}
-             on_trigger {{
+             run {{
                if run_cmd "test ! -f {name}.marker" {{ run_cmd "touch {name}.marker" }}
              }}
            }}"#
@@ -717,7 +717,7 @@ fn afkd_quit_drains_and_exits_zero() {
     let dir = dir_with_config(
         r#"service r {
              trigger interval { every 100ms }
-             on_trigger {
+             run {
                if run_cmd "test ! -f fired.marker" {
                  run_cmd "touch fired.marker"
                  afkd_quit
@@ -787,7 +787,7 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
         r#"
         service worker {
           trigger interval { every 200ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f started.marker" {
               run_cmd "touch started.marker"
               run_cmd "echo $$ > child.pid; exec sleep 300"

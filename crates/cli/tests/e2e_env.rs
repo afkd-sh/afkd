@@ -25,7 +25,7 @@ fn service_level_env_baseline_reaches_run_cmd() {
         service worker {
           env { GREETING "hello" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "printf '%s' \"$GREETING\" > env.txt"
               run_cmd "touch done.marker"
@@ -56,7 +56,7 @@ fn scratch_dir_exported_to_run_cmd_on_interval() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "printf '%s' \"$AFKD_SCRATCH_DIR\" > scratch.txt"
               if run_cmd "test -d \"$AFKD_SCRATCH_DIR\"" {
@@ -100,7 +100,7 @@ fn step_in_env_overrides_service_env_baseline() {
         service worker {
           env { GREETING "service" }
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               in_env { GREETING "step" } {
                 run_cmd "printf '%s' \"$GREETING\" > inside.txt"

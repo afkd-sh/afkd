@@ -3004,8 +3004,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("afkd-validate-mt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("no-trigger.conf");
-        std::fs::write(&path, r#"service s { on_trigger { run_cmd "true" } }"#)
-            .expect("write config");
+        std::fs::write(&path, r#"service s { run { run_cmd "true" } }"#).expect("write config");
         let err = validate(&path).expect_err("a service with no trigger must fail validation");
         assert!(
             matches!(err, ConfigError::ServiceWithoutTrigger { ref name, .. } if name == "s"),
@@ -3027,9 +3026,9 @@ mod tests {
             &good,
             r#"
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { every "2m..3m" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -3041,9 +3040,9 @@ mod tests {
             &bad,
             r#"
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { every "2m..2m" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -3072,9 +3071,9 @@ mod tests {
             r#"
             agent bot { worker claude { model fable } }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { run_agent bot { prompt "x" } }
+              run { run_agent bot { prompt "x" } }
             }
             "#,
         )
@@ -3122,9 +3121,9 @@ mod tests {
             r#"
             sparkline_style fancy
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -3152,9 +3151,9 @@ mod tests {
             r#"
             agent bot { worker claude { effort ludicrous } }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { run_agent bot { prompt "x" } }
+              run { run_agent bot { prompt "x" } }
             }
             "#,
         )
@@ -3180,9 +3179,9 @@ mod tests {
             &path,
             r#"
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger monthly { day 1 15 last; at "09:00"; timezone "Europe/Amsterdam" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -3208,9 +3207,9 @@ mod tests {
             &path,
             r#"
             service month_end {
-              root "/repo"
+              work_dir "/repo"
               trigger monthly { day 31; at "09:00" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -3254,9 +3253,9 @@ mod tests {
             r#"
             sandbox bad { network none; enforcement required }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { in_sandbox bad { run_cmd "true" } }
+              run { in_sandbox bad { run_cmd "true" } }
             }
             "#,
         )
@@ -3326,8 +3325,8 @@ mod tests {
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
             "runs_dir \"/central\"\n\
-             service alpha {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n\
-             service beta {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  on_trigger { run_cmd \"true\" }\n}\n",
+             service alpha {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  run { run_cmd \"true\" }\n}\n\
+             service beta {\n  work_dir \"/srv/shared\"\n  trigger interval { every 1s }\n  run { run_cmd \"true\" }\n}\n",
         );
         let home = std::path::Path::new("/home/ignored");
         let alpha = &config.services[0];
@@ -3386,9 +3385,9 @@ mod tests {
         let cfg = load_src(
             r#"
             service work {
-              root "/repo"
+              work_dir "/repo"
               trigger trello { board "https://trello.com/b/X/y" }
-              on_trigger { run_cmd "a"; run_cmd "b" }
+              run { run_cmd "a"; run_cmd "b" }
             }
             service tick {
               trigger interval { every 5s }
@@ -3487,7 +3486,7 @@ mod tests {
                 on_done { add_member "self" }
                 on_fail { add_member "marisa" }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3521,7 +3520,7 @@ mod tests {
                 on_done { remove_member "self" }
                 on_fail { remove_member "marisa" }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3554,7 +3553,7 @@ mod tests {
                     token "t"
                     require_member {operand}
                   }}
-                  on_trigger {{ run_cmd "a" }}
+                  run {{ run_cmd "a" }}
                 }}
                 "#
             ));
@@ -3586,7 +3585,7 @@ mod tests {
                     token "t"
                     require_label {operand}
                   }}
-                  on_trigger {{ run_cmd "a" }}
+                  run {{ run_cmd "a" }}
                 }}
                 "#
             ));
@@ -3616,7 +3615,7 @@ mod tests {
                     token "t"
                     discuss_with {operand}
                   }}
-                  on_trigger {{ run_cmd "a" }}
+                  run {{ run_cmd "a" }}
                 }}
                 "#
             ));
@@ -3643,16 +3642,16 @@ mod tests {
     fn build_services_drives_both_interval_and_trello() {
         let cfg = load_src(
             r#"
-            service tick { trigger interval { every 5s } on_trigger { run_cmd "true" } }
+            service tick { trigger interval { every 5s } run { run_cmd "true" } }
             service board {
-              root "/repo"
+              work_dir "/repo"
               trigger trello {
                 board "https://trello.com/b/X/y"
                 api_key "k"
                 token "t"
                 on_claim { move_to "In Progress" }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3728,7 +3727,7 @@ mod tests {
         let cfg = load_src(
             r#"
             service issues {
-              root "/repo"
+              work_dir "/repo"
               trigger gitea {
                 base_url "https://gitea.example.com"
                 repo "acme/widgets"
@@ -3737,10 +3736,10 @@ mod tests {
                 on_claim { assign_me; label_add "afkd/claimed" }
                 on_done { close }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             service reviews {
-              root "/repo"
+              work_dir "/repo"
               trigger gitea_pr_review {
                 base_url "https://gitea.example.com"
                 repo "acme/widgets"
@@ -3748,7 +3747,7 @@ mod tests {
                 author_me
                 on_fail { label_remove "afkd/claimed"; unassign }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3765,7 +3764,7 @@ mod tests {
         // A bad setting under each Gitea kind is a load-time InvalidSetting tagged
         // with that kind — the same provider-validation path interval/trello take.
         let issue = load_src(
-            r#"service s { root "/r"; trigger gitea { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger gitea { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
@@ -3779,7 +3778,7 @@ mod tests {
         // `source_label` is an issue-only key: under the PR-review kind it is an
         // unknown setting, tagged with that kind.
         let pr = load_src(
-            r#"service s { root "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under gitea_pr_review");
@@ -3819,7 +3818,7 @@ mod tests {
         let cfg = load_src(
             r#"
             service issues {
-              root "/repo"
+              work_dir "/repo"
               trigger gitlab {
                 base_url "https://gitlab.example.com"
                 project "group/widgets"
@@ -3828,10 +3827,10 @@ mod tests {
                 on_claim { assign_me; label_add "afkd::claimed" }
                 on_done { close }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             service reviews {
-              root "/repo"
+              work_dir "/repo"
               trigger gitlab_mr_review {
                 base_url "https://gitlab.example.com"
                 project "group/widgets"
@@ -3839,7 +3838,7 @@ mod tests {
                 author_me
                 on_fail { label_remove "afkd::claimed"; unassign }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3857,7 +3856,7 @@ mod tests {
         let cfg = load_src(
             r#"
             service issues {
-              root "/repo"
+              work_dir "/repo"
               trigger github {
                 host "github.com"
                 repo "acme/widgets"
@@ -3866,17 +3865,17 @@ mod tests {
                 on_claim { assign_me; label_add "afkd/claimed" }
                 on_done { close }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             service reviews {
-              root "/repo"
+              work_dir "/repo"
               trigger github_pr_review {
                 repo "acme/widgets"
                 token "PAT"
                 author_me
                 on_fail { label_remove "afkd/claimed"; unassign }
               }
-              on_trigger { run_cmd "a" }
+              run { run_cmd "a" }
             }
             "#,
         );
@@ -3893,7 +3892,7 @@ mod tests {
         // A bad setting under the intake kind is a load-time InvalidSetting tagged
         // with that kind; `source_label` is rejected under the review kind.
         let issue = load_src(
-            r#"service s { root "/r"; trigger gitlab { project "g/w" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger gitlab { project "g/w" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
@@ -3905,7 +3904,7 @@ mod tests {
             "got {err:?}"
         );
         let mr = load_src(
-            r#"service s { root "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&mr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under gitlab_mr_review");
@@ -3921,7 +3920,7 @@ mod tests {
         // A bad setting under the intake kind is a load-time InvalidSetting tagged
         // with that kind; `source_label` is rejected under the review kind.
         let issue = load_src(
-            r#"service s { root "/r"; trigger github { repo "a/b" bogus "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger github { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
@@ -3933,7 +3932,7 @@ mod tests {
             "got {err:?}"
         );
         let pr = load_src(
-            r#"service s { root "/r"; trigger github_pr_review { repo "a/b" source_label "x" } on_trigger { run_cmd "t" } }"#,
+            r#"service s { work_dir "/r"; trigger github_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
         let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected source_label to be rejected under github_pr_review");
@@ -4170,7 +4169,7 @@ mod tests {
         // from the provider, not spelled here) and leaves an unknown kind unmapped
         // (no skills concept), and (b) resolves the project search root under
         // `<service root>/.afkd/skills`.
-        let cfg = load_src(r#"service s { root "/repo"; trigger interval { } }"#);
+        let cfg = load_src(r#"service s { work_dir "/repo"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         assert_eq!(
             prep.staging_subdir(afkd_claude::WORKER_KIND),
@@ -4213,7 +4212,8 @@ mod tests {
         .expect("copy list_comments.py");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let cfg =
+            load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -4250,7 +4250,8 @@ mod tests {
         .expect("copy list_comments.py");
 
         let prior = swap_afkd_home(afkd_home.path().to_str(), other_home.path().to_str());
-        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let cfg =
+            load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -4285,7 +4286,7 @@ mod tests {
 
         let prior = swap_home(Some(home.to_str().expect("utf8 home")));
         let src = format!(
-            r#"service s {{ root "{}"; trigger interval {{ }} }}"#,
+            r#"service s {{ work_dir "{}"; trigger interval {{ }} }}"#,
             project.display()
         );
         let cfg = load_src(&src);
@@ -4313,7 +4314,8 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let cfg =
+            load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -4350,7 +4352,8 @@ mod tests {
         .expect("write");
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
-        let cfg = load_src(r#"service s { root "/no-project-skills-here"; trigger interval { } }"#);
+        let cfg =
+            load_src(r#"service s { work_dir "/no-project-skills-here"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         let fs = afkd_system::RealFileSystem::new();
         let resolved = prep.resolve(&["trello".into()], &fs);
@@ -4415,14 +4418,14 @@ mod tests {
         let cfg = load_src(
             r#"
             service report {
-              root "/repo"
+              work_dir "/repo"
               trigger daily { at "09:00" "17:00"; days mon tue wed thu fri; timezone "Europe/Amsterdam" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             service sweep {
-              root "/repo"
+              work_dir "/repo"
               trigger hourly { at ":15" ":45"; between "08:00" "20:00" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         );
@@ -4438,8 +4441,7 @@ mod tests {
     fn build_services_rejects_a_bad_daily_time() {
         // A malformed `at` time is a load-time InvalidSetting tagged to the daily
         // kind — the same provider-validation path interval/trello take.
-        let cfg =
-            load_src(r#"service r { trigger daily { at "9:00" } on_trigger { run_cmd "true" } }"#);
+        let cfg = load_src(r#"service r { trigger daily { at "9:00" } run { run_cmd "true" } }"#);
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a bad daily time to fail validation");
@@ -4457,7 +4459,7 @@ mod tests {
     fn build_services_rejects_an_hourly_without_at() {
         // `at` is required for hourly; its absence is an InvalidSetting.
         let cfg = load_src(
-            r#"service r { trigger hourly { between "08:00" "20:00" } on_trigger { run_cmd "true" } }"#,
+            r#"service r { trigger hourly { between "08:00" "20:00" } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
@@ -4476,9 +4478,9 @@ mod tests {
         // even though the watched root may be absent on the building host).
         let cfg = load_src(
             r#"service docs {
-                root "/tmp/afkd-watch-example"
+                work_dir "/tmp/afkd-watch-example"
                 trigger fswatch { paths "content"; events modify; debounce 200ms }
-                on_trigger { run_cmd "true" }
+                run { run_cmd "true" }
             }"#,
         );
         let process_groups = ChildProcessGroups::new();
@@ -4493,7 +4495,7 @@ mod tests {
         // An unknown `events` token is an InvalidSetting tagged to the watch kind —
         // the same provider-validation path the other triggers take.
         let cfg = load_src(
-            r#"service r { root "/tmp"; trigger fswatch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
+            r#"service r { work_dir "/tmp"; trigger fswatch { paths "x"; events touch } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
@@ -4509,7 +4511,7 @@ mod tests {
     fn build_services_rejects_a_watch_without_paths() {
         // `paths` is required for watch; its absence is an InvalidSetting.
         let cfg = load_src(
-            r#"service r { root "/tmp"; trigger fswatch { debounce 1s } on_trigger { run_cmd "true" } }"#,
+            r#"service r { work_dir "/tmp"; trigger fswatch { debounce 1s } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
@@ -4574,7 +4576,7 @@ mod tests {
             agent coder { worker claude { effort low } }
             service tick {
               trigger interval { }
-              on_trigger { run_agent coder { worker { effort ludicrous } } }
+              run { run_agent coder { worker { effort ludicrous } } }
             }
             "#,
         );
@@ -4600,7 +4602,7 @@ mod tests {
             agent coder { worker claude { effort low; model sonnet } }
             service tick {
               trigger interval { }
-              on_trigger { run_agent coder { prompt """ship it"""; worker { model opus } } }
+              run { run_agent coder { prompt """ship it"""; worker { model opus } } }
             }
             "#,
         );
@@ -4621,7 +4623,7 @@ mod tests {
             agent coder { worker claude { effort low } }
             service tick {
               trigger interval { }
-              on_trigger { run_agent ghost { worker { model opus } } }
+              run { run_agent ghost { worker { model opus } } }
             }
             "#,
         );
@@ -4646,7 +4648,7 @@ mod tests {
             agent coder { worker claude { effort low } }
             service tick {
               trigger interval { }
-              on_trigger {
+              run {
                 in_parallel { run_agent coder { worker { model opus } } }
               }
             }
@@ -4690,11 +4692,11 @@ mod tests {
             workflow ship { in_sandbox repo-only { run_cmd "true" } }
             service applies {
               trigger interval { }
-              on_trigger { run_workflow ship }
+              run { run_workflow ship }
             }
             service defines_only {
               trigger interval { }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         );
@@ -4715,7 +4717,7 @@ mod tests {
             r#"
             sandbox bad { network none; enforcement required }
             workflow w { in_sandbox bad { run_cmd "true" } }
-            service s { root "/repo"; trigger interval { } on_trigger { run_workflow w } }
+            service s { work_dir "/repo"; trigger interval { } run { run_workflow w } }
             "#,
         );
         let process_groups = ChildProcessGroups::new();
@@ -4753,7 +4755,7 @@ mod tests {
             agent coder { worker claude { } }
             service tick {
               trigger interval { }
-              on_trigger { run_agent coder { prompt "hi" } }
+              run { run_agent coder { prompt "hi" } }
             }
             "#,
         );
@@ -4779,9 +4781,9 @@ mod tests {
             r#"
             sandbox repo-only { network none; read_write "/repo" }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         );
@@ -4806,7 +4808,7 @@ mod tests {
         let reqs = gather_for(
             r#"
             sandbox repo-only { network none }
-            service s { trigger interval { } on_trigger { run_cmd "true" } }
+            service s { trigger interval { } run { run_cmd "true" } }
             "#,
         );
         assert!(
@@ -4822,8 +4824,7 @@ mod tests {
         // No claude worker, no sandbox: nothing to probe. Triggers declare nothing
         // (they do not implement `DeclaresHostNeeds`, their only dependency is the
         // network, out of scope) — the SoC payoff (silence by omission).
-        let reqs =
-            gather_for(r#"service tick { trigger interval { } on_trigger { run_cmd "true" } }"#);
+        let reqs = gather_for(r#"service tick { trigger interval { } run { run_cmd "true" } }"#);
         assert!(
             reqs.is_empty(),
             "interval-only config declares nothing: {reqs:?}"
@@ -4838,14 +4839,14 @@ mod tests {
             r#"
             sandbox repo-only { network none }
             service a {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             service b {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         );
@@ -4879,9 +4880,9 @@ mod tests {
             r#"
             agent a {{ worker claude {{ skills forge other }} }}
             service s {{
-              root "{}"
+              work_dir "{}"
               trigger interval {{ }}
-              on_trigger {{ run_agent a {{ prompt "x" }} }}
+              run {{ run_agent a {{ prompt "x" }} }}
             }}
             "#,
             tmp.path().display()
@@ -4920,9 +4921,9 @@ mod tests {
             r#"
             agent a {{ worker claude {{ skills broken }} }}
             service s {{
-              root "{}"
+              work_dir "{}"
               trigger interval {{ }}
-              on_trigger {{ run_agent a {{ prompt "x" }} }}
+              run {{ run_agent a {{ prompt "x" }} }}
             }}
             "#,
             tmp.path().display()
@@ -5120,7 +5121,7 @@ from . import helper
             &path,
             r#"
             agent coder { worker claude { } }
-            service s { trigger interval { } on_trigger { run_agent coder { prompt "hi" } } }
+            service s { trigger interval { } run { run_agent coder { prompt "hi" } } }
             "#,
         )
         .expect("write config");
@@ -5711,7 +5712,7 @@ from . import helper
         // path `run`/`validate` take, against the retained (no-confiner) chokepoint.
         let path = temp_config(
             "ready",
-            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::new();
         match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
@@ -5735,9 +5736,9 @@ from . import helper
             r#"
             sandbox repo-only { network none; read_write "/repo" }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { every "1s" }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         );
@@ -5755,7 +5756,7 @@ from . import helper
         // policy composes to identity and the installed confiner is never consulted.
         let path = temp_config(
             "unconfined-on-confiner",
-            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
         match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
@@ -5775,9 +5776,9 @@ from . import helper
             r#"
             sandbox repo-only { network none; read_write "/repo" }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { every "1s" }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         );
@@ -5835,11 +5836,11 @@ from . import helper
     #[test]
     fn reconcile_new_id_is_added() {
         // A brand-new id (not in old, not running) is `added` (inserted as Stopped).
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
         let new = load_src(
             r#"
-            service a { trigger interval { } on_trigger { run_cmd "x" } }
-            service b { trigger interval { } on_trigger { run_cmd "y" } }
+            service a { trigger interval { } run { run_cmd "x" } }
+            service b { trigger interval { } run { run_cmd "y" } }
             "#,
         );
         let r = reconcile(&old, &new, &running(&["a"]));
@@ -5855,7 +5856,7 @@ from . import helper
         // `4→6` adds `bosse (5)`, `bosse (6)`; `6→3` drops `bosse (4..6)`.
         let svc = |n: usize| {
             format!(
-                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
             )
         };
         let four = cor(&svc(4));
@@ -5873,8 +5874,8 @@ from . import helper
 
     #[test]
     fn reconcile_present_in_both_replaces_recipe() {
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x2" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x2" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.replaced, vec!["a"]);
         assert!(r.added.is_empty() && r.orphaned.is_empty());
@@ -5885,15 +5886,15 @@ from . import helper
         // An id removed from the config but still running is `orphaned` (kept running).
         let old = load_src(
             r#"
-            service a { trigger interval { } on_trigger { run_cmd "x" } }
-            service b { trigger interval { } on_trigger { run_cmd "y" } }
+            service a { trigger interval { } run { run_cmd "x" } }
+            service b { trigger interval { } run { run_cmd "y" } }
             "#,
         );
         let old = ConfigOfRecord {
             config: old,
             ..Default::default()
         };
-        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
         let r = reconcile(&old, &new, &running(&["a", "b"]));
         assert_eq!(r.orphaned, vec!["b"]);
         assert_eq!(r.replaced, vec!["a"]);
@@ -5909,15 +5910,15 @@ from . import helper
     fn reconcile_removed_stopped_id_is_dropped() {
         let old = load_src(
             r#"
-            service a { trigger interval { } on_trigger { run_cmd "x" } }
-            service b { trigger interval { } on_trigger { run_cmd "y" } }
+            service a { trigger interval { } run { run_cmd "x" } }
+            service b { trigger interval { } run { run_cmd "y" } }
             "#,
         );
         let old = ConfigOfRecord {
             config: old,
             ..Default::default()
         };
-        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.dropped, vec!["b"]);
         assert!(
@@ -5931,8 +5932,8 @@ from . import helper
     fn reconcile_transitional_removed_id_is_orphaned_not_dropped() {
         // A removed service caught mid-transition (Starting/Stopping) is `is_running_badge`,
         // so it lands in the running set → `orphaned`, never a second `dropped` variant.
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
-        let new = load_src(r#"service z { trigger interval { } on_trigger { run_cmd "y" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let new = load_src(r#"service z { trigger interval { } run { run_cmd "y" } }"#);
         // `a` is running (a Starting/Stopping badge is in the running set by membership).
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.orphaned, vec!["a"]);
@@ -5946,12 +5947,12 @@ from . import helper
     fn reconcile_returning_id_adopts_the_orphan_without_duplicate() {
         // A returning id (back in the config) that is still running as an orphan is
         // `adopted` (re-bound), never `added` — so no duplicate is inserted.
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
         // `b` is running (a prior orphan) but absent from old.cor.config; the reload re-adds it.
         let new = load_src(
             r#"
-            service a { trigger interval { } on_trigger { run_cmd "x" } }
-            service b { trigger interval { } on_trigger { run_cmd "y" } }
+            service a { trigger interval { } run { run_cmd "x" } }
+            service b { trigger interval { } run { run_cmd "y" } }
             "#,
         );
         let r = reconcile(&old, &new, &running(&["a", "b"]));
@@ -5975,10 +5976,10 @@ from . import helper
 
     /// `a` alone, and `a` beside `b` — the two configs the stash tests reload between,
     /// orphaning `b` and (maybe) re-adopting it.
-    const ONLY_A: &str = r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#;
+    const ONLY_A: &str = r#"service a { trigger interval { } run { run_cmd "x" } }"#;
     const A_AND_B: &str = r#"
-        service a { trigger interval { } on_trigger { run_cmd "x" } }
-        service b { trigger interval { } on_trigger { run_cmd "y" } }
+        service a { trigger interval { } run { run_cmd "x" } }
+        service b { trigger interval { } run { run_cmd "y" } }
         "#;
 
     /// The reload that orphans a still-running `b`, and the cor it installs: the stash now
@@ -6048,8 +6049,8 @@ from . import helper
     #[test]
     fn reconcile_effective_def_drift_via_the_service_block_marks_stale() {
         // An edit to a running service's own body drifts its effective def → stale.
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "EDITED" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let new = load_src(r#"service a { trigger interval { } run { run_cmd "EDITED" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.stale, vec!["a"]);
         assert_eq!(
@@ -6074,14 +6075,14 @@ from . import helper
         // references it — even though the service blocks themselves are byte-identical.
         let old = cor(r#"
             agent shared { worker claude { model opus } }
-            service a { trigger interval { } on_trigger { run_agent shared } }
-            service b { trigger interval { } on_trigger { run_agent shared } }
+            service a { trigger interval { } run { run_agent shared } }
+            service b { trigger interval { } run { run_agent shared } }
             "#);
         let new = load_src(
             r#"
             agent shared { worker claude { model sonnet } }
-            service a { trigger interval { } on_trigger { run_agent shared } }
-            service b { trigger interval { } on_trigger { run_agent shared } }
+            service a { trigger interval { } run { run_agent shared } }
+            service b { trigger interval { } run { run_agent shared } }
             "#,
         );
         let r = reconcile(&old, &new, &running(&["a", "b"]));
@@ -6102,11 +6103,10 @@ from . import helper
         // a running service). Its one observable reload effect is the summary's changed
         // count, not the `*` badge: the running instance never reads `autostart`, so it
         // is not stale and a restart would accomplish nothing (ADR-0028 amendment).
-        let old = cor(
-            r#"service svc { autostart true; trigger interval { } on_trigger { run_cmd "x" } }"#,
-        );
+        let old =
+            cor(r#"service svc { autostart true; trigger interval { } run { run_cmd "x" } }"#);
         let new = load_src(
-            r#"service svc { autostart false; trigger interval { } on_trigger { run_cmd "x" } }"#,
+            r#"service svc { autostart false; trigger interval { } run { run_cmd "x" } }"#,
         );
         let r = reconcile(&old, &new, &running(&["svc"]));
         assert_eq!(r.replaced, vec!["svc"]);
@@ -6128,8 +6128,8 @@ from . import helper
     #[test]
     fn reconcile_unchanged_running_service_is_not_stale() {
         // An identical reload of a running service is replaced but NOT stale (no drift).
-        let old = cor(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } on_trigger { run_cmd "x" } }"#);
+        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.replaced, vec!["a"]);
         assert!(

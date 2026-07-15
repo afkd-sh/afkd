@@ -1630,7 +1630,7 @@ mod tests {
             service s {
               trigger interval { every 1s }
               trigger interval { every 2s }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -1652,7 +1652,7 @@ mod tests {
 
     #[test]
     fn service_without_trigger_is_reported() {
-        let err = load(r#"service svc { root /tmp; on_trigger { run_cmd "true" } }"#).unwrap_err();
+        let err = load(r#"service svc { work_dir /tmp; run { run_cmd "true" } }"#).unwrap_err();
         match err {
             ConfigError::ServiceWithoutTrigger { name, .. } => assert_eq!(name, "svc"),
             other => panic!("expected service-without-trigger, got {other:?}"),
@@ -1695,7 +1695,7 @@ mod tests {
             sandbox repo-only { network none }
             service s {
               trigger interval { }
-              on_trigger { in_sandbox repo-onlyy { run_cmd "true" } }
+              run { in_sandbox repo-onlyy { run_cmd "true" } }
             }
             "#,
         )
@@ -1724,7 +1724,7 @@ mod tests {
             sandbox repo-only { network none; read_write "/repo" }
             service s {
               trigger interval { }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         )
@@ -2414,7 +2414,7 @@ mod tests {
             service s {
               trigger interval { }
               env { }
-              on_trigger { in_env { } { run_cmd "true" } }
+              run { in_env { } { run_cmd "true" } }
             }
             "#,
         )
@@ -2449,7 +2449,7 @@ mod tests {
             r#"
             service s {
               trigger interval { }
-              on_trigger {
+              run {
                 in_parallel { break }
               }
             }
@@ -2836,12 +2836,10 @@ mod tests {
 
     #[test]
     fn collecting_an_empty_but_written_block_satisfies_the_requirement() {
-        // The D1 distinction: an empty-but-*written* `run { }` / `on_trigger { }` /
-        // bare `worker` does NOT fire `MissingRequiredBlock` — only a wholly-absent
-        // block does.
+        // The D1 distinction: an empty-but-*written* `run { }` / bare `worker`
+        // does NOT fire `MissingRequiredBlock` — only a wholly-absent block does.
         for src in [
             "service s { trigger interval { } run { } }\n",
-            "service s { trigger interval { } on_trigger { } }\n",
             "agent a { worker }\n",
             "agent a { worker k { } }\n",
         ] {
@@ -2914,7 +2912,7 @@ mod tests {
               autostart false
               trigger interval { every 1h }
               init { run_cmd "setup" }
-              on_trigger { run_cmd "work" }
+              run { run_cmd "work" }
               cleanup { run_cmd "teardown" }
             }
             "#,
@@ -2942,8 +2940,8 @@ mod tests {
         // Decision #3: `instances 1` and an absent key both yield a single service
         // named `bosse` (no suffix) with NO injected `AFKD_INSTANCE` var.
         for src in [
-            r#"service bosse { instances 1; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
-            r#"service bosse { trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+            r#"service bosse { instances 1; trigger interval { every 1h } run { run_cmd "x" } }"#,
+            r#"service bosse { trigger interval { every 1h } run { run_cmd "x" } }"#,
         ] {
             let cfg = load(src).unwrap();
             assert_eq!(cfg.services.len(), 1, "for {src:?}");
@@ -2968,7 +2966,7 @@ mod tests {
         // hop is already covered by the service_env baseline test in the system crate,
         // since these are ordinary `service_env` bindings.
         let cfg = load(
-            r#"service bosse { instances 3; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+            r#"service bosse { instances 3; trigger interval { every 1h } run { run_cmd "x" } }"#,
         )
         .unwrap();
         for (idx, svc) in cfg.services.iter().enumerate() {
@@ -2987,7 +2985,7 @@ mod tests {
         // boundary values `1` and `super::MAX_INSTANCES` load cleanly.
         for n in [0, super::MAX_INSTANCES + 1] {
             let src = format!(
-                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
             );
             match load(&src).unwrap_err() {
                 ConfigError::InvalidInstances { value, .. } => assert_eq!(value, n.to_string()),
@@ -2996,7 +2994,7 @@ mod tests {
         }
         for n in [1, super::MAX_INSTANCES] {
             let src = format!(
-                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} on_trigger {{ run_cmd "x" }} }}"#
+                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
             );
             assert!(load(&src).is_ok(), "instances {n} should be accepted");
         }
@@ -3007,7 +3005,7 @@ mod tests {
         // Drift-A guard: the bounds fault renders a numeric message, NOT the
         // boolean-hardcoded `InvalidServiceProp` one ("isn't a boolean").
         let err = load(
-            r#"service bosse { instances 0; trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+            r#"service bosse { instances 0; trigger interval { every 1h } run { run_cmd "x" } }"#,
         )
         .unwrap_err();
         let msg = err.card_message();
@@ -3021,11 +3019,11 @@ mod tests {
         // `InvalidInstances` fault (parse-shape reuses the same variant).
         for (src, value) in [
             (
-                r#"service bosse { instances abc trigger interval { every 1h } on_trigger { run_cmd "x" } }"#,
+                r#"service bosse { instances abc trigger interval { every 1h } run { run_cmd "x" } }"#,
                 "abc",
             ),
             (
-                "service bosse { instances\n trigger interval { every 1h } on_trigger { run_cmd \"x\" } }",
+                "service bosse { instances\n trigger interval { every 1h } run { run_cmd \"x\" } }",
                 "",
             ),
         ] {
@@ -3048,7 +3046,7 @@ mod tests {
              instances 3\n\
              trigger interval { every 1h }\n\
              env { 1bad \"v\" }\n\
-             on_trigger { run_cmd \"x\" }\n\
+             run { run_cmd \"x\" }\n\
              }\n",
         );
         let bad: Vec<_> = outcome
@@ -3065,8 +3063,8 @@ mod tests {
         // pre-expansion by the existing duplicate-name guard — no new collision code.
         let err = load(
             r#"
-            service bosse { instances 2; trigger interval { every 1h } on_trigger { run_cmd "x" } }
-            service bosse { trigger interval { every 1h } on_trigger { run_cmd "y" } }
+            service bosse { instances 2; trigger interval { every 1h } run { run_cmd "x" } }
+            service bosse { trigger interval { every 1h } run { run_cmd "y" } }
             "#,
         )
         .unwrap_err();

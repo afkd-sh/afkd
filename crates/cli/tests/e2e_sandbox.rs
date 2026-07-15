@@ -26,7 +26,7 @@ fn in_sandbox_referencing_a_defined_sandbox_validates() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox locked { run_cmd "true" }
           }
         }
@@ -51,7 +51,7 @@ fn in_sandbox_referencing_an_undefined_sandbox_is_rejected() {
         r#"
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox missing { run_cmd "true" }
           }
         }
@@ -86,9 +86,9 @@ fn sandbox_with_read_write_read_only_and_network_none_validates() {
         }
 
         service worker {
-          root "/repo"
+          work_dir "/repo"
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox locked { run_cmd "true" }
           }
         }
@@ -117,7 +117,7 @@ fn sandbox_all_network_modes_validate() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox off  { run_cmd "true" }
             in_sandbox lo   { run_cmd "true" }
             in_sandbox open { run_cmd "true" }
@@ -146,7 +146,7 @@ fn sandbox_unknown_network_mode_is_rejected() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox bad { run_cmd "true" }
           }
         }
@@ -178,7 +178,7 @@ fn sandbox_unknown_key_is_rejected() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox bad { run_cmd "true" }
           }
         }
@@ -211,7 +211,7 @@ fn nested_in_sandbox_scopes_validate() {
 
         service worker {
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox outer {
               in_sandbox inner { run_cmd "true" }
             }
@@ -243,9 +243,9 @@ fn sandbox_overlapping_read_write_then_read_only_validates() {
         }
 
         service worker {
-          root "/repo"
+          work_dir "/repo"
           trigger interval { every 1s }
-          on_trigger {
+          run {
             in_sandbox carve { run_cmd "true" }
           }
         }

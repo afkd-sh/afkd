@@ -953,7 +953,7 @@ mod tests {
         // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
         // sole caller after ADR-0060 [D3].
         let config = load_src(
-            r#"service s { root "/repo"; trigger interval { every "1s" } on_trigger { run_cmd "true" } }"#,
+            r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         match crate::build_first(&config, None, None, LogFormat::Console).expect("builds") {
             FirstBuild::Ready { .. } => {}
@@ -980,7 +980,7 @@ mod tests {
     /// service's info-view trigger detail (ADR-0034), the `afkd top` attach seed value.
     fn detail_of(trigger_body: &str) -> String {
         let src = format!(
-            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+            r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
         );
         let config = load_src(&src);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
@@ -991,7 +991,7 @@ mod tests {
     /// service's compact dashboard-row trigger label.
     fn label_of(trigger_body: &str) -> String {
         let src = format!(
-            r#"service s {{ root "/repo"; trigger {trigger_body} on_trigger {{ run_cmd "true" }} }}"#
+            r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
         );
         let config = load_src(&src);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(detail_of(r#"none { }"#), "none");
         assert_eq!(label_of(r#"none { }"#), "none");
         // Braceless form loads and renders the same.
-        let config = load_src(r#"service s { trigger none on_trigger { run_cmd "true" } }"#);
+        let config = load_src(r#"service s { trigger none run { run_cmd "true" } }"#);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         assert_eq!(trigger_detail(svc), "none");
         assert_eq!(trigger_label(svc), "none");

@@ -772,7 +772,7 @@ mod tests {
         let outcome = collect_include(
             "include \"child.conf\"\n",
             "service s {\n  trigger interval { }\n  \
-             on_trigger { in_sandbox missingg { run_cmd \"true\" } }\n}\n",
+             run { in_sandbox missingg { run_cmd \"true\" } }\n}\n",
         );
         let finding = find_error(&outcome, |e| {
             matches!(e, ConfigError::UnknownSandbox { .. })
@@ -1098,7 +1098,7 @@ mod tests {
             r#"sandbox s { network none } "#,
             r#"agent a { worker k { model opus } } "#,
             r#"workflow w { times 2 { if is_file "p" { in_sandbox s { run_cmd "x" } } else { break } } } "#,
-            r#"service svc { trigger interval { every 1h } on_trigger { run_agent a { prompt "go" } } }"#,
+            r#"service svc { trigger interval { every 1h } run { run_agent a { prompt "go" } } }"#,
         );
         assert_eq!(load(spaced).unwrap(), load(&glue_braces(spaced)).unwrap());
     }

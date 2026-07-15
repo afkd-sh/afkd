@@ -100,7 +100,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -163,7 +163,7 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
         r#"
         service svc {
           trigger interval { every 200ms }
-          on_trigger {
+          run {
             run_cmd "echo SIB''LINGOUT"
             run_cmd "echo FAI''LOUT; false"
           }
@@ -231,11 +231,11 @@ fn top_group_key_fans_out_to_every_member() {
         r#"
         service alpha {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         service beta {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -301,7 +301,7 @@ fn top_two_clients_concurrently_control_a_service() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -377,7 +377,7 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -412,7 +412,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
         top { password "s3cret" }
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -456,7 +456,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         service a {
           init { run_cmd "touch a.marker" }
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -483,12 +483,12 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         service a {
           init { run_cmd "touch a.marker" }
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         service b {
           init { run_cmd "touch b.marker" }
           trigger interval { every 2h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     )
@@ -542,11 +542,11 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
         r#"
         service victim {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         service keep {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -571,7 +571,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
         r#"
         service keep {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     )
@@ -613,7 +613,7 @@ fn top_ctrl_r_regroups_a_running_service() {
         service svc {
           group "alpha"
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -642,7 +642,7 @@ fn top_ctrl_r_regroups_a_running_service() {
         service svc {
           group "omega"
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     )
@@ -697,7 +697,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
         r#"
         service a {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -762,7 +762,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -847,11 +847,11 @@ fn top_renders_both_service_rows() {
         r#"
         service alpha {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         service beta {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -879,7 +879,7 @@ fn top_start_key_starts_a_stopped_service() {
         service svc {
           autostart false
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -917,7 +917,7 @@ fn top_restart_key_restarts_a_service() {
         service svc {
           init { run_cmd "touch armed.marker" }
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -960,7 +960,7 @@ fn top_trigger_key_fires_a_none_service_once() {
         r#"
         service svc {
           trigger none
-          on_trigger { run_cmd "echo fired >> fires.log" }
+          run { run_cmd "echo fired >> fires.log" }
         }
         "#,
     );
@@ -1028,7 +1028,7 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -1098,7 +1098,7 @@ fn top_log_view_opens_and_renders_the_service_log() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -1158,7 +1158,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
         }
         service svc {
           trigger interval { every 200ms }
-          on_trigger { run_workflow greet }
+          run { run_workflow greet }
         }
         "#,
     );
@@ -1212,7 +1212,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         r#"
         service svc {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             run_cmd "touch drain.sentinel"
             run_cmd "sleep 300"
           }
@@ -1455,7 +1455,7 @@ fn top_info_view_opens_and_renders_the_service_detail() {
         r#"
         service svc {
           trigger interval { every 1h }
-          on_trigger { run_cmd "true" }
+          run { run_cmd "true" }
         }
         "#,
     );
@@ -1526,7 +1526,7 @@ fn top_folds_a_run_tree_from_the_wire() {
         }
         service svc {
           trigger interval { every 100ms }
-          on_trigger { run_workflow wf }
+          run { run_workflow wf }
         }
         "#,
     );

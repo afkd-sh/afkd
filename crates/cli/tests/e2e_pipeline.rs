@@ -83,7 +83,7 @@ fn pipeline_config(dir: &Path, forge: &Loopback, lifecycle: &str, body: &str) ->
         agent poster {{ worker claude {{ }} }}
 
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger gitea {{
             base_url "{base}"
             repo "acme/widgets"
@@ -92,7 +92,7 @@ fn pipeline_config(dir: &Path, forge: &Loopback, lifecycle: &str, body: &str) ->
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {body} }}
+          run {{ {body} }}
         }}
         "#,
         root = dir.display(),

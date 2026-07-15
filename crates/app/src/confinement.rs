@@ -265,9 +265,9 @@ mod tests {
             r#"
             sandbox repo-only { network none; read_write "/repo" }
             service s {
-              root "/repo"
+              work_dir "/repo"
               trigger interval { }
-              on_trigger { in_sandbox repo-only { run_cmd "true" } }
+              run { in_sandbox repo-only { run_cmd "true" } }
             }
             "#,
         );

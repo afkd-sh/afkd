@@ -4173,7 +4173,7 @@ mod tests {
             service s {
               trigger interval { }
               env { FOO "bar"; BAZ "qux" }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -4238,8 +4238,7 @@ mod tests {
     fn env_is_a_recognized_service_key_and_absent_means_empty() {
         // A service declaring no `env` block carries an empty baseline — exactly
         // today's service.
-        let cfg =
-            load(r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         assert!(cfg.services[0].env.is_empty());
     }
 
@@ -4409,8 +4408,7 @@ mod tests {
 
     #[test]
     fn service_defaults_root_to_current_dir_and_carries_a_trigger() {
-        let cfg =
-            load(r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         let svc = &cfg.services[0];
         assert_eq!(svc.root, std::path::PathBuf::from("."));
         assert_eq!(svc.trigger.kind, "interval");
@@ -4428,8 +4426,7 @@ mod tests {
         // definition may be named with a quoted string, letting a name carry
         // spaces and parens that a bare word cannot express.
         let cfg =
-            load(r#"service "bosse (2)" { trigger interval { } on_trigger { run_cmd "true" } }"#)
-                .unwrap();
+            load(r#"service "bosse (2)" { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         assert_eq!(cfg.services[0].name, "bosse (2)");
 
         // A second definition kind, and a bare-vs-quoted equivalence for a plain
@@ -4452,9 +4449,8 @@ mod tests {
     fn quoted_name_keeps_an_interpolation_marker_verbatim() {
         // Slice 1 does no substitution: an `@{…}` marker inside a quoted name is
         // stored literally, ready for the later ADR-0061 loop pass.
-        let cfg =
-            load(r#"service "@{repo}_pr" { trigger interval { } on_trigger { run_cmd "true" } }"#)
-                .unwrap();
+        let cfg = load(r#"service "@{repo}_pr" { trigger interval { } run { run_cmd "true" } }"#)
+            .unwrap();
         assert_eq!(cfg.services[0].name, "@{repo}_pr");
     }
 
@@ -4468,7 +4464,7 @@ mod tests {
             service s {
               init { run_cmd "mkdir -p .cache" }
               trigger interval { every 1h }
-              on_trigger { run_workflow ship }
+              run { run_workflow ship }
               cleanup { delete_file ".cache/.lock" }
             }
             "#,
@@ -4502,8 +4498,7 @@ mod tests {
     fn service_init_and_cleanup_default_empty_when_absent() {
         // A service declaring only `on_trigger` leaves `init`/`cleanup` empty — the
         // shape of every pre-ADR-0012 service (ADR-0012 §2).
-        let cfg =
-            load(r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         let svc = &cfg.services[0];
         assert!(svc.init.is_empty());
         assert!(svc.cleanup.is_empty());
@@ -4791,8 +4786,7 @@ mod tests {
     /// today's always-armed service.
     #[test]
     fn service_without_autostart_defaults_true() {
-        let cfg =
-            load(r#"service s { trigger interval { } on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         assert!(cfg.services[0].autostart);
     }
 
@@ -4802,7 +4796,7 @@ mod tests {
     fn autostart_true_parses_true() {
         for token in ["true", "yes", "1", "on"] {
             let src = format!(
-                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
             assert!(load(&src).unwrap().services[0].autostart, "for {token}");
         }
@@ -4813,7 +4807,7 @@ mod tests {
     fn autostart_false_parses_false() {
         for token in ["false", "no", "0", "off"] {
             let src = format!(
-                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
             assert!(!load(&src).unwrap().services[0].autostart, "for {token}");
         }
@@ -4831,10 +4825,10 @@ mod tests {
             ("false", false),
         ] {
             let bare = format!(
-                r#"service s {{ autostart {token}; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
             let quoted = format!(
-                r#"service s {{ autostart "{token}"; trigger interval {{ }} on_trigger {{ run_cmd "true" }} }}"#
+                r#"service s {{ autostart "{token}"; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
             let bare_v = load(&bare).unwrap().services[0].autostart;
             let quoted_v = load(&quoted).unwrap().services[0].autostart;
@@ -4851,11 +4845,11 @@ mod tests {
     fn autostart_bad_value_is_a_load_error() {
         for (src, value) in [
             (
-                r#"service s { autostart maybe trigger interval { } on_trigger { run_cmd "true" } }"#,
+                r#"service s { autostart maybe trigger interval { } run { run_cmd "true" } }"#,
                 "maybe",
             ),
             (
-                "service s { autostart\n trigger interval { } on_trigger { run_cmd \"true\" } }",
+                "service s { autostart\n trigger interval { } run { run_cmd \"true\" } }",
                 "",
             ),
         ] {
@@ -5202,7 +5196,7 @@ mod tests {
             service s {
               sandbox repo-only
               trigger interval { }
-              on_trigger { run_cmd "true" }
+              run { run_cmd "true" }
             }
             "#,
         )
@@ -5461,7 +5455,7 @@ mod tests {
     #[test]
     fn service_unclosed_at_eof_reports_the_opening_line() {
         // EOF inside a service body reports the unclosed block at its open brace.
-        let err = load("service s {\n  root \"/x\"\n").unwrap_err();
+        let err = load("service s {\n  work_dir \"/x\"\n").unwrap_err();
         assert!(
             matches!(err, ConfigError::UnclosedBlock { line: 1 }),
             "got {err:?}"
@@ -5748,7 +5742,7 @@ mod tests {
             r#"workflow w { in_parallel { run_cmd "x" } }"#,
             r#"workflow w { break }"#,
             r#"sandbox s { network none }"#,
-            r#"service s { trigger interval { every 1h } init { break } on_trigger { break } cleanup { break } }"#,
+            r#"service s { trigger interval { every 1h } init { break } run { break } cleanup { break } }"#,
             // value + block
             r#"workflow w { times 3 { break } }"#,
             r#"sandbox s { }
@@ -5898,9 +5892,8 @@ workflow w { in_sandbox s { break } }"#,
         assert_eq!(cfg.agents[0].worker_kind, "k");
         assert!(cfg.agents[0].settings.is_empty());
         // Service lifecycle bodies, each empty.
-        let cfg =
-            load("service s { trigger interval { every 1h } init { } on_trigger { } cleanup { } }")
-                .unwrap();
+        let cfg = load("service s { trigger interval { every 1h } init { } run { } cleanup { } }")
+            .unwrap();
         assert!(cfg.services[0].init.is_empty());
         assert!(cfg.services[0].on_trigger.is_empty());
         assert!(cfg.services[0].cleanup.is_empty());
@@ -5964,22 +5957,22 @@ workflow w { in_sandbox s { break } }"#,
     #[test]
     fn none_trigger_brace_optional_both_forms_parse() {
         // Inline braceless: `trigger none` immediately before `on_trigger`, no separator.
-        let cfg = load(r#"service s { trigger none on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger none run { run_cmd "true" } }"#).unwrap();
         assert_eq!(cfg.services[0].trigger.kind, "none");
         assert!(cfg.services[0].trigger.settings.is_empty());
         assert!(!cfg.services[0].on_trigger.is_empty());
 
         // Braced empty block, then a following key.
-        let cfg = load(r#"service s { trigger none { } on_trigger { run_cmd "true" } }"#).unwrap();
+        let cfg = load(r#"service s { trigger none { } run { run_cmd "true" } }"#).unwrap();
         assert_eq!(cfg.services[0].trigger.kind, "none");
         assert!(cfg.services[0].trigger.settings.is_empty());
 
         // Braceless, newline-separated (the ordinary multi-line form).
-        let cfg = load("service s {\ntrigger none\non_trigger { run_cmd \"true\" }\n}").unwrap();
+        let cfg = load("service s {\ntrigger none\nrun { run_cmd \"true\" }\n}").unwrap();
         assert_eq!(cfg.services[0].trigger.kind, "none");
 
         // Braceless trigger as the last statement (followed only by the service `}`).
-        let cfg = load("service s { on_trigger { break }\ntrigger none }").unwrap();
+        let cfg = load("service s { run { break }\ntrigger none }").unwrap();
         assert_eq!(cfg.services[0].trigger.kind, "none");
     }
 
@@ -6672,7 +6665,7 @@ workflow w { in_sandbox s { break } }"#,
             ConfigError::DuplicateBlock { .. }
         ));
         assert!(matches!(
-            load("service s { on_trigger { break } }").unwrap_err(),
+            load("service s { run { break } }").unwrap_err(),
             ConfigError::ServiceWithoutTrigger { .. }
         ));
     }

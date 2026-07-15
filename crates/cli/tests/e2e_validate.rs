@@ -498,7 +498,7 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
     assert_eq!(validate(broken.path()).2, Some(1));
 
     // `doctor` over a wire-time-invalid config (an unknown trigger kind) still fails.
-    let doc = dir_with_config("service s { trigger bogus { } on_trigger { run_cmd \"true\" } }\n");
+    let doc = dir_with_config("service s { trigger bogus { } run { run_cmd \"true\" } }\n");
     let out = run_subcommand(doc.path(), "doctor");
     assert_ne!(
         out.status.code(),

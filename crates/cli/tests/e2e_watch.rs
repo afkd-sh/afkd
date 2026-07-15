@@ -33,7 +33,7 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
             events   create modify
             debounce 50ms
           }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo fired > result.txt"
               run_cmd "touch done.marker"
@@ -92,7 +92,7 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
             events   modify
             debounce 50ms
           }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "echo modified > result.txt"
               run_cmd "touch done.marker"
@@ -148,7 +148,7 @@ fn watch_trigger_ignores_changes_outside_the_watched_paths() {
             events   create modify
             debounce 50ms
           }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               run_cmd "touch done.marker"
             }

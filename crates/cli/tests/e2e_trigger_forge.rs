@@ -36,7 +36,7 @@ fn gitea_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str)
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger gitea {{
             base_url "{base}"
             repo "acme/widgets"
@@ -45,7 +45,7 @@ fn gitea_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str)
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),
@@ -545,7 +545,7 @@ fn trello_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger trello {{
             base_url "{base}"
             board "https://trello.com/b/BID/x"
@@ -555,7 +555,7 @@ fn trello_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),
@@ -828,7 +828,7 @@ fn github_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger github {{
             host "{base}"
             repo "acme/widgets"
@@ -837,7 +837,7 @@ fn github_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),
@@ -954,7 +954,7 @@ fn gitlab_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
     format!(
         r#"
         service worker {{
-          root "{root}"
+          work_dir "{root}"
           trigger gitlab {{
             base_url "{base}"
             project "acme/widgets"
@@ -963,7 +963,7 @@ fn gitlab_config(dir: &Path, forge: &Loopback, lifecycle: &str, on_trigger: &str
             poll_interval 100ms
             {lifecycle}
           }}
-          on_trigger {{ {on_trigger} }}
+          run {{ {on_trigger} }}
         }}
         "#,
         root = dir.display(),

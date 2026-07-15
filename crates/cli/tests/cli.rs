@@ -261,7 +261,7 @@ fn bare_run_supervises_headlessly_and_drains_on_sigint() {
     // services HEADLESSLY — the server/daemon path. The interval service fires and
     // touches its marker; a SIGINT then drains the supervisor gracefully (exit 0).
     let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let child = spawn_bare(&home, &[]);
     let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
@@ -284,7 +284,7 @@ fn bare_run_drains_gracefully_on_sigterm() {
     // Headless daemon hardening: SIGTERM (what `systemctl stop` sends) drains the
     // supervisor gracefully, exactly like SIGINT — a stop is clean, not a hard kill.
     let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let child = spawn_bare(&home, &[]);
     let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
@@ -309,7 +309,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     // label, and clobber the shared status/journal, so the second refuses (exit 1) with
     // the single-instance message + the running pid while the first keeps running.
     let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     );
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a fire lands).
@@ -413,7 +413,7 @@ fn path_run_supervises_the_named_config_headlessly() {
     // service fires, then a SIGINT drains it (exit 0).
     let dir = dir_with(&[(
         "other.conf",
-        r#"service s { trigger interval { every 100ms } on_trigger { run_cmd "touch ran.marker" } }"#,
+        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
     )]);
     let child = spawn_bare(&dir, &["other.conf"]);
     let fired = wait_path(&dir.path().join("ran.marker"), Duration::from_secs(10));
@@ -665,7 +665,7 @@ fn validate_returns_immediately_without_polling() {
     // service and require it to terminate well within a short budget — a `run`
     // would block here until interrupted.
     let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
     );
     let mut child = Daemon::new(
         StdCommand::new(bin_path())
@@ -733,7 +733,7 @@ fn validate_surfaces_config_deprecation_warnings_to_stderr() {
 #[test]
 fn doctor_on_a_valid_config_succeeds_with_readiness_summary() {
     cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
     ))
     .arg("doctor")
     .assert()
@@ -833,7 +833,7 @@ fn doctor_exits_3_when_a_needed_tool_is_absent() {
     cmd_with_home(&home_with_config(
         r#"
         agent coder { worker claude { } }
-        service s { trigger interval { } on_trigger { run_agent coder { prompt "hi" } } }
+        service s { trigger interval { } run { run_agent coder { prompt "hi" } } }
         "#,
     ))
     .env("PATH", empty.path())
@@ -858,7 +858,7 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
     let home = home_with_config(
         r#"
         agent coder { worker claude { } }
-        service s { trigger interval { } on_trigger { run_agent coder { prompt "hi" } } }
+        service s { trigger interval { } run { run_agent coder { prompt "hi" } } }
         "#,
     );
     // A broken `claude` on PATH: resolvable (+x) but unrunnable (no valid format),
@@ -915,9 +915,9 @@ fn home_with_skill_declared_python3() -> TempDir {
             r#"
             agent a {{ worker claude {{ skills tg }} }}
             service s {{
-              root "{root}"
+              work_dir "{root}"
               trigger interval {{ }}
-              on_trigger {{ run_agent a {{ prompt "x" }} }}
+              run {{ run_agent a {{ prompt "x" }} }}
             }}
             "#,
             root = home.path().display(),
@@ -1001,9 +1001,9 @@ fn home_declaring_trello_skill() -> TempDir {
             r#"
             agent a {{ worker claude {{ skills trello }} }}
             service s {{
-              root "{root}"
+              work_dir "{root}"
               trigger interval {{ }}
-              on_trigger {{ run_agent a {{ prompt "x" }} }}
+              run {{ run_agent a {{ prompt "x" }} }}
             }}
             "#,
             root = home.path().display(),
@@ -1130,7 +1130,7 @@ fn doctor_returns_immediately_without_polling() {
     // Like `validate`, `doctor` is `run` MINUS the supervisor: it must NOT block
     // in the polling loop even on a config with an interval service.
     let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
     );
     let mut child = Daemon::new(
         StdCommand::new(bin_path())
@@ -1442,7 +1442,7 @@ fn second_interrupt_forces_exit_130() {
     // before it blocks on the sleep, so the first SIGINT is only sent once a fire is
     // genuinely in flight (and the supervisor's signal handlers are installed).
     let home = home_with_config(
-        r#"service slow { trigger interval { every 1s } on_trigger { run_cmd "touch inflight.marker; sleep 30" } }"#,
+        r#"service slow { trigger interval { every 1s } run { run_cmd "touch inflight.marker; sleep 30" } }"#,
     );
     let child = spawn_bare(&home, &[]);
 
@@ -1479,7 +1479,7 @@ fn first_sigint_drains_in_flight_fire_and_runs_cleanup_then_exits_zero() {
         r#"
         service worker {
           trigger interval { every 200ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f started.marker" {
               run_cmd "touch started.marker"
               run_cmd "sleep 1"
@@ -1527,7 +1527,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
         r#"
         service worker {
           trigger interval { every 200ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f started.marker" {
               run_cmd "touch started.marker"
               run_cmd "echo $$ > child.pid; exec sleep 30"
@@ -1852,10 +1852,7 @@ fn run_with_unknown_definition_kind_is_reported() {
 #[test]
 fn run_with_service_without_trigger_is_reported() {
     assert_run_fault(
-        &[(
-            "afkd.conf",
-            r#"service s { on_trigger { run_cmd "true" } }"#,
-        )],
+        &[("afkd.conf", r#"service s { run { run_cmd "true" } }"#)],
         "has no trigger",
     );
 }

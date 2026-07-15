@@ -43,7 +43,7 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
 
           trigger interval { every 100ms }
 
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               is_file "seed.txt"
               run_cmd "cat seed.txt >> log.txt"
@@ -90,7 +90,7 @@ fn delete_file_force_true_on_a_missing_path_is_a_noop() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f done.marker" {
               delete_file "nope.txt" { force true }
               run_cmd "touch done.marker"
@@ -125,7 +125,7 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f started.marker" {
               run_cmd "touch started.marker"
               run_cmd "sleep 30"
@@ -171,7 +171,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
         r#"
         service worker {
           trigger interval { every 1h }
-          on_trigger { run_cmd "touch never.marker" }
+          run { run_cmd "touch never.marker" }
           cleanup { run_cmd "touch cleanup.marker" }
         }
         "#,
@@ -209,12 +209,12 @@ fn a_single_interrupt_drains_every_service() {
         r#"
         service alpha {
           trigger interval { every 100ms }
-          on_trigger { if run_cmd "test ! -f alpha.done" { run_cmd "touch alpha.done" } }
+          run { if run_cmd "test ! -f alpha.done" { run_cmd "touch alpha.done" } }
           cleanup { run_cmd "touch alpha.cleanup" }
         }
         service beta {
           trigger interval { every 100ms }
-          on_trigger { if run_cmd "test ! -f beta.done" { run_cmd "touch beta.done" } }
+          run { if run_cmd "test ! -f beta.done" { run_cmd "touch beta.done" } }
           cleanup { run_cmd "touch beta.cleanup" }
         }
         "#,
@@ -248,7 +248,7 @@ fn run_cmd_timeout_faults_the_fire_but_the_service_keeps_running() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          on_trigger {
+          run {
             if run_cmd "test ! -f slept.marker" {
               run_cmd "touch slept.marker"
               run_cmd "sleep 30" { timeout 300ms }
