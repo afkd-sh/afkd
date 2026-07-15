@@ -478,6 +478,10 @@ fn headless_reload(
             for name in &result.added {
                 if let Some(recipe) = recipes.get(name) {
                     control.send(ServiceControl::Insert(Box::new(recipe.clone())));
+                    // Seed the status snapshot with the same resolved `autostart` that
+                    // decides the `Start` below, so `afkd status` lists the add at once —
+                    // the parked `Insert` emits no reporter event to seed it lazily.
+                    reporter.seed_status(name, recipe.autostart);
                     if recipe.autostart {
                         control.send(ServiceControl::Start {
                             name: name.clone(),
@@ -515,6 +519,7 @@ fn headless_reload(
                 ));
             }
             for name in &result.dropped {
+                reporter.drop_status(name);
                 log_detail(&format!("service `{name}` removed from config"));
             }
 
@@ -871,6 +876,22 @@ impl HeadlessReporter {
     fn mark_exited(&self, reason: &str) {
         if let Some(status) = self.status() {
             status.mark_exited(reason);
+        }
+    }
+
+    /// Seed a reload-added service into the status snapshot (ADR-0059) so `afkd status`
+    /// lists it immediately, matching boot — no-op when the run has no status handle.
+    fn seed_status(&self, name: &str, autostart: bool) {
+        if let Some(status) = self.status() {
+            status.seed_service(name, autostart);
+        }
+    }
+
+    /// Remove a reload-dropped service from the status snapshot — no-op when the run has
+    /// no status handle.
+    fn drop_status(&self, name: &str) {
+        if let Some(status) = self.status() {
+            status.remove_service(name);
         }
     }
 }

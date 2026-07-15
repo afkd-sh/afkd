@@ -339,6 +339,114 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     );
 }
 
+/// A parked (`autostart false`) guarded interval service. It never fires on its own
+/// (autostart off), so it exercises the reload-seed path: it must appear in `afkd
+/// status` without ever touching its marker.
+fn parked_service(name: &str) -> String {
+    format!(
+        r#"service {name} {{
+             autostart false
+             trigger interval {{ every 100ms }}
+             run {{
+               if run_cmd "test ! -f {name}.marker" {{ run_cmd "touch {name}.marker" }}
+             }}
+           }}"#
+    )
+}
+
+#[test]
+fn reload_seeds_added_and_removes_dropped_in_status() {
+    // The reload-added service surfaces in `afkd status` immediately, parked or not, and a
+    // dropped service is purged — the status snapshot is kept in step with the config on a
+    // live reload, matching boot. Boot config: `a` (autostart, keeps the daemon alive) +
+    // `b` + `d` (both parked). Reload adds `c` (parked), keeps `b`, drops `d`.
+    let dir = dir_with_config(&format!(
+        "{}\n{}\n{}",
+        guarded_service("a"),
+        parked_service("b"),
+        parked_service("d"),
+    ));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "service `a` must fire before the reload"
+    );
+
+    // Rewrite: drop `d`, add `c`, keep `a`+`b`. SIGHUP to reload in place.
+    write_sibling(
+        dir.path(),
+        "afkd.conf",
+        &format!(
+            "{}\n{}\n{}",
+            guarded_service("a"),
+            parked_service("b"),
+            parked_service("c"),
+        ),
+    );
+    signal_child(&child, libc::SIGHUP);
+
+    // A parked add has no marker to wait on, so poll `afkd status` until `c` lands.
+    let status = || {
+        let out = std::process::Command::new(bin_path())
+            .env("HOME", dir.path())
+            .env_remove("AFKD_HOME")
+            .arg("status")
+            .output()
+            .expect("run afkd status");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut stdout = status();
+    while !status_lists(&stdout, "c") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        stdout = status();
+    }
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+
+    // The added parked service `c` is listed, coarse state `stopped`, without a fire.
+    let c_line = status_line(&stdout, "c").unwrap_or_else(|| panic!("`c` not listed: {stdout}"));
+    assert!(
+        c_line.contains("stopped"),
+        "reload-added parked `c` shows coarse state stopped: {c_line}"
+    );
+    // The reload-added `c` and the boot-config parked `b` render identically bar name.
+    let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
+    assert_eq!(
+        &b_line[22..],
+        &c_line[22..],
+        "reload-added `c` matches boot-parked `b` bar the name:\n  b={b_line}\n  c={c_line}"
+    );
+    // The dropped service `d` is gone from the snapshot.
+    assert!(
+        !status_lists(&stdout, "d"),
+        "dropped service `d` must be purged from status: {stdout}"
+    );
+    // No parked service ever fired — the seed is pure snapshot bookkeeping.
+    for parked in ["b", "c", "d"] {
+        assert!(
+            !dir.path().join(format!("{parked}.marker")).exists(),
+            "parked service `{parked}` must not have fired"
+        );
+    }
+    assert_eq!(out.status.code(), Some(0), "the daemon drained cleanly");
+}
+
+/// Whether `afkd status` output lists a service named `name` (a service line, not a
+/// header substring): `name` appears left-justified in the 20-wide name column.
+fn status_lists(stdout: &str, name: &str) -> bool {
+    status_line(stdout, name).is_some()
+}
+
+/// The `afkd status` service line for `name` (`format!("  {name:<20} ...")`), if present.
+fn status_line(stdout: &str, name: &str) -> Option<String> {
+    stdout
+        .lines()
+        .find(|l| l.starts_with(&format!("  {name:<20} ")))
+        .map(str::to_string)
+}
+
 #[test]
 fn log_format_json_emits_one_json_object_per_line() {
     // ADR-0059: `--log-format=json` renders each service line as a JSON object on

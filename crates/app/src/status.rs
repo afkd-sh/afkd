@@ -83,6 +83,19 @@ struct StatusModel {
     services: BTreeMap<String, ServiceState>,
 }
 
+/// The initial coarse state a seeded service enters with. Boot seeds every service
+/// `starting` (parked ones settle to `stopped` via the `service_paused(true)` edge
+/// `arm_all` emits); a reload-added service has no such edge, so it is seeded at its
+/// settled state directly — `starting` if autostart, else `stopped`. Shared so the
+/// boot seed and the reload seed can't drift.
+fn seed_state(autostart: bool) -> &'static str {
+    if autostart {
+        "starting"
+    } else {
+        "stopped"
+    }
+}
+
 impl StatusModel {
     fn new(pid: u32, config_path: &Path, service_names: &[String]) -> Self {
         let now = now_ms();
@@ -315,6 +328,33 @@ impl StatusHandle {
             m.exit_reason = Some(reason.to_string());
         });
     }
+
+    /// A reload added `name`: seed a fresh entry at its initial coarse state so `afkd
+    /// status` lists it immediately — parked or not — matching a boot-config service of
+    /// the same shape. The engine's `Insert` emits no reporter event for a parked add,
+    /// so without this seed the service would only surface lazily on its first fire (a
+    /// parked one never fires). A fresh insert is the right semantics: an added service
+    /// names one not yet in the snapshot.
+    pub fn seed_service(&self, name: &str, autostart: bool) {
+        self.update(|m| {
+            m.services.insert(
+                name.to_string(),
+                ServiceState {
+                    state: seed_state(autostart).to_string(),
+                    ..Default::default()
+                },
+            );
+        });
+    }
+
+    /// A reload dropped `name` (removed and not running): remove its entry so the
+    /// snapshot's service set stays in step with the config. An *orphaned* service
+    /// (removed but still running) keeps its live entry and is not passed here.
+    pub fn remove_service(&self, name: &str) {
+        self.update(|m| {
+            m.services.remove(name);
+        });
+    }
 }
 
 // --- the read side: `afkd status` -----------------------------------------
@@ -479,6 +519,110 @@ mod tests {
         // cleared once the fire completes.
         assert_eq!(svc["busy_ms"], 1500);
         assert!(svc["fire_started_ms"].is_null());
+    }
+
+    /// Read back the on-disk snapshot and return the service object named `name`, if any.
+    fn read_service(path: &Path, name: &str) -> Option<serde_json::Value> {
+        let json = std::fs::read_to_string(path).expect("status written");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        v["services"]
+            .as_array()
+            .expect("services array")
+            .iter()
+            .find(|s| s["name"] == name)
+            .cloned()
+    }
+
+    #[test]
+    fn seed_service_parked_is_stopped() {
+        // A reload-added parked service is seeded at its settled coarse state (`stopped`)
+        // with zero counters, so `afkd status` lists it immediately without a fire.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
+
+        handle.seed_service("b", false);
+
+        let svc = read_service(&path, "b").expect("b seeded");
+        assert_eq!(svc["state"], "stopped");
+        assert_eq!(svc["fires"], 0);
+        assert_eq!(svc["failures"], 0);
+        assert_eq!(svc["errors"], 0);
+    }
+
+    #[test]
+    fn seed_service_autostart_is_starting() {
+        // An autostart reload-add is seeded `starting` — the same initial state boot uses
+        // — and settles to `idle` via the `service_armed` fold its `Start` triggers.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
+
+        handle.seed_service("b", true);
+
+        assert_eq!(
+            read_service(&path, "b").expect("b seeded")["state"],
+            "starting"
+        );
+    }
+
+    #[test]
+    fn remove_service_drops_the_entry() {
+        // A reload that drops a service removes it from the snapshot; survivors stay.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["a".to_string(), "b".to_string()],
+        );
+
+        handle.remove_service("b");
+
+        assert!(read_service(&path, "a").is_some(), "survivor kept");
+        assert!(read_service(&path, "b").is_none(), "dropped entry gone");
+    }
+
+    #[test]
+    fn reload_added_parked_matches_boot_parked() {
+        // Parity: a reload-added parked service and a boot-config parked service of
+        // the same shape are byte-identical in status.json bar their name. The boot-parked
+        // net state is modelled by its settling edge (`paused(true)`), which the boot path
+        // emits via `arm_all`.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["boot".to_string()],
+        );
+        handle.paused("boot", true);
+        handle.seed_service("reload", false);
+
+        let mut boot = read_service(&path, "boot").expect("boot present");
+        let mut reload = read_service(&path, "reload").expect("reload present");
+        boot["name"] = serde_json::Value::Null;
+        reload["name"] = serde_json::Value::Null;
+        assert_eq!(
+            boot, reload,
+            "parked reload-add matches boot-parked bar name"
+        );
+    }
+
+    #[test]
+    fn lazy_create_still_works_without_seed() {
+        // A service that fires before any explicit seed is still lazily created by the
+        // state-event path; `armed` lands it at `idle`.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
+
+        handle.armed("z");
+
+        assert_eq!(
+            read_service(&path, "z").expect("z lazily created")["state"],
+            "idle"
+        );
     }
 
     #[test]
