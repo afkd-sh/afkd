@@ -16,8 +16,9 @@ sketches or shell transcripts, not configs.
 ## 1. What afkd is
 
 afkd is a Linux supervisor for a set of named **services**. Each service has
-exactly one **trigger** (a clock, a filesystem watch, a work-tracker poll, or
-nothing at all) and a body of **steps** that run when the trigger fires. A step may
+exactly one **trigger** (a clock, a filesystem watch, an inbound HTTP webhook, a
+work-tracker poll, or nothing at all) and a body of **steps** that run when the
+trigger fires. A step may
 be a shell command, or a coding agent — afkd launches the agent, bounds it with a
 deadline, and can confine everything it does inside an OS sandbox. One config file
 declares the triggers, the steps, the agents, and the sandboxes; afkd does the
@@ -29,15 +30,24 @@ scheduling, serialization, logging, and teardown.
 
 ```text
 afkd [PATH]            supervise the config headlessly (the server/daemon path)
+afkd [PATH] --log-format json   the same run, one JSON object per log line
 afkd top [<ip:port>]   attach the live terminal dashboard to a running daemon
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
+afkd status            report whether a daemon is up for this home, per-service
+afkd unpack-skills     write every bundled skill into <afkd-home>/.afkd/skills
 afkd --version
 afkd --help
 ```
 
-**Running requires `-i`.** There is no headless mode: a bare `afkd` prints a usage
-hint and exits 2 without reading any config.
+**A bare `afkd` is the headless daemon** — it supervises the config with no
+terminal (the server path), and `afkd top` attaches the dashboard to it (ADR-0060).
+There is no interactive-run flag.
+
+The daemon tees its own transcript to `<afkd-home>/.afkd/daemon.log`, rotated on
+each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
+stream and the file to one JSON object per line; the default is `console`, and the
+flag is run-only (`validate`/`doctor`/`status`/`top`/`unpack-skills` reject it).
 
 When `PATH` is omitted, afkd reads `~/.afkd/afkd.conf` — resolved under
 `$AFKD_HOME` when that is set, else `$HOME`. The run path creates and seeds that
@@ -151,6 +161,18 @@ Consts are global and order-independent across every included file, immutable (a
 duplicate name is an error), and resolved statically — an undefined name or a
 reference cycle is a load-time error, never a runtime surprise.
 
+The `@{…}` interpolation form has two **reserved namespaces** beside a plain const
+name — a prefix inside the braces routes the lookup elsewhere:
+
+- **`@{env:NAME}`** reads the process environment (ADR-0056) — see the next
+  subsection.
+- **`@{MAP:key}`** reads one row of a top-level `map` outside a `foreach` — see
+  "Maps and `foreach`" below.
+
+A third, `@{run:…}`, is substituted at *run end* rather than at load and is legal
+only in a lifecycle `comment` — see §5. The prefix carries a colon, so a plain
+`@{env}` or `@{run}` still resolves an ordinary const of that name.
+
 ```conf
 const REPO  "/srv/widgets"
 const TRUST "/usr" "/etc/ssl"
@@ -168,13 +190,68 @@ service build {
 }
 ```
 
-### Environment variables are **not** expanded by the DSL
+### Shell `$VAR` vs. DSL `@{env:NAME}`
 
-`$HOME` in a config value is the five characters `$HOME`. afkd performs no
-environment substitution. What *does* expand `$HOME` is the shell that
-`run_cmd` hands its command to — so `run_cmd "echo $HOME"` prints your home
-directory, while `work_dir "$HOME/repo"` is a literal, and wrong. Use `const` for
-config-side reuse, and let the shell do shell things.
+Two different substitutions, on two different sides of the fence:
+
+- **`$VAR` is the shell's.** `$HOME` written as a config value is the five literal
+  characters `$HOME` — the DSL never touches it. What *does* expand it is the shell
+  that `run_cmd` hands its command to, so `run_cmd "echo $HOME"` prints your home
+  directory, while `work_dir "$HOME/repo"` stays a literal, and is wrong.
+- **`@{env:NAME}` is the DSL's** (ADR-0056). Inside a string, `"@{env:HOME}"`
+  interpolates the environment variable `HOME` at load time — so `work_dir
+  "@{env:HOME}/repo"` is the anchored path you meant. Two hard rules: the reference
+  only works **inside a quoted string** (a bare `@{env:HOME}` atom is a parse
+  error), and an **unset or empty** variable is a load error (`UndefinedEnv`),
+  never a silent empty string.
+
+So for config-side reuse reach for `@{env:NAME}` or a `const`, and let the shell do
+shell things inside a `run_cmd`.
+
+```conf
+service home_backup {
+  work_dir "@{env:HOME}"
+  trigger daily { at "04:00" }
+  run { run_cmd "tar czf /srv/backups/home.tgz ." }
+}
+```
+
+### Maps and `foreach`
+
+A `map NAME { … }` is a top-level keyed table, and `foreach … in NAME { … }`
+stamps a block or a step sequence once per row — together they template a family
+of near-identical services from one table (ADR-0061).
+
+- **`map NAME { key atom… }`** — each line is a row whose **first atom is the row's
+  unique key**; the rest are the row's values. Every row must carry the **same
+  number of atoms** (arity is fixed by the map and checked against the consuming
+  `foreach`). An empty map, a bare key with no values, and a duplicate map name are
+  all load errors. A map named `env` or `run` warns — it shadows a reserved
+  namespace.
+- **`foreach k v… in NAME { … }`** binds one loop variable per atom in a row —
+  `k` to the key, then one name per value — and stamps its body once per row. At
+  the top level the body holds **definitions** (a `service`, `agent`, …); inside a
+  workflow or lifecycle body it holds **steps**. The loop variables read back with
+  the `@{var}` sigil, which falls through to the const namespace, so a row value and
+  a `const` interpolate the same way. A templated **definition name must be
+  quoted**: `service "@{k}"`, never `service @{k}`.
+- **`@{MAP:key}`** reads a single row's values outside any loop — `map`-name,
+  colon, row key.
+
+```conf
+map sites {
+  blog "/srv/blog" "blog.example.com"
+  shop "/srv/shop" "shop.example.com"
+}
+
+foreach name dir host in sites {
+  service "deploy-@{name}" {
+    work_dir "@{dir}"
+    trigger interval { every 1h }
+    run { run_cmd "rsync -a ./ @{host}:/var/www" }
+  }
+}
+```
 
 ---
 
@@ -188,6 +265,10 @@ config-side reuse, and let the shell do shell things.
 | `sandbox NAME { … }`      | a named OS confinement policy                           |
 | `include "file"`          | splice another config file (relative to the includer)   |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
+| `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
+| `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row     |
+| `top { … }`               | client-side settings for the `afkd top` dashboard       |
+| `bind { … }`              | host-side settings: expose the daemon over TCP          |
 | `sparkline_style <style>` | process-wide: the dashboard sparkline glyphs            |
 | `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
 
@@ -198,6 +279,14 @@ path (bare or quoted, with `@{HOME}` expansion) naming the central root every
 service's `<service>/<run-name>/` run tree — its `run.log` and scratch — is written
 under; it defaults to `<afkd-home>/.afkd/runs`. Declaring either twice, anywhere in
 the include tree, is an error.
+
+`top { … }` and `bind { … }` configure the daemon/client split (ADR-0060) rather
+than any service. The config core recognizes the blocks but no key inside them; the
+wiring reads a small vocabulary — the `bind` host block takes `listen`
+(`host:port`) and `password`, and the `top` client block takes `endpoint`
+(`ip:port`) and `password` for attaching to a remote daemon over TCP. A local
+`afkd top` over the per-home socket needs neither. This is a config manual, not an
+operations guide — for the transport, see ADR-0060.
 
 ### `service`
 
@@ -286,10 +375,10 @@ twice in a block is an error. Values are literal (§3).
 
 ## 5. Triggers
 
-Exactly one per service. Thirteen kinds are registered; naming any other is a
+Exactly one per service. Fourteen kinds are registered; naming any other is a
 config error with a "did you mean …?" hint.
 
-Core: `interval`, `daily`, `hourly`, `monthly`, `fswatch`, `none`.
+Core: `interval`, `daily`, `hourly`, `monthly`, `fswatch`, `webhook`, `none`.
 Work-source: `trello`, `gitea`, `gitea_pr_review`, `github`, `github_pr_review`,
 `gitlab`, `gitlab_mr_review`.
 
@@ -430,6 +519,33 @@ service rebuild_docs {
 }
 ```
 
+### `webhook`
+
+Fires when an HTTP request hits a capability URL carrying the trigger's secret
+(ADR-0055). afkd runs one small inbound server per `listen` address and routes by
+the `id` in the path, so a service fires only for a caller that already knows its
+secret.
+
+| Key      | Type            | Required | Default            |
+|----------|-----------------|----------|--------------------|
+| `id`     | secret string   | **yes**  | —                  |
+| `listen` | `host:port`     | no       | `127.0.0.1:8787`   |
+
+`id` is the secret embedded in the URL; a short one still loads but warns
+(`WeakWebhookId`) — use a long, unguessable value. Services on the same `listen`
+address share one server and are told apart by their `id`.
+
+```conf
+service doorbell {
+  work_dir "/srv/app"
+  trigger webhook {
+    id     "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+    listen "127.0.0.1:8787"
+  }
+  run { run_cmd "./rebuild.sh" }
+}
+```
+
 ### `trello`
 
 Polls a board list, claims one card at a time, and moves the card as work starts,
@@ -459,9 +575,18 @@ The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
 | `add_label "<name>"`                  | add a label by name, creating it if absent    |
 | `add_member "<name>"`                 | add a member; `self` names the authenticated member |
 | `remove_member "<name>"`              | remove a member; `self` names the authenticated member; idempotent |
+| `comment "<text>"`                    | post a comment on the card; may carry `@{run:…}` facts |
 
 `move_to` carries the destination list as its own value and the position in a
 nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both legal.
+
+**Run-fact interpolation — `@{run:…}`.** A `comment` string may name what the run
+just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, and `@{run:turns}` are
+substituted at run end. Unlike every other reference these resolve at *run time*,
+not at load — so they are legal **only in a moment with a run behind them**
+(`on_done`, `on_fail`, and gitea's `on_needs_input`). A `@{run:…}` in `on_claim`,
+or an unknown key like `@{run:bogus}`, is a hard load error. `comment` and its
+`@{run:…}` facts work the same way on the forge triggers below.
 
 Without `require_member`, the poll claims the card at the head of `pick_from`. With
 it, the poll claims the **first eligible** card — the first one that member is
@@ -481,7 +606,7 @@ service board {
     poll_interval  30s
 
     on_claim { move_to "In Progress" { at top }; add_member self }
-    on_done  { move_to "Review" { at top }; mark_complete }
+    on_done  { move_to "Review" { at top }; mark_complete; comment "Done in @{run:duration}." }
     on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
   }
   run { run_cmd "./work-the-card.sh" }
@@ -518,8 +643,9 @@ only `gitea` has `org`.
 `on_needs_input` is a fourth lifecycle block that **only `gitea` has**. It is
 rejected by every other trigger, including `gitea_pr_review`.
 
-**Forge lifecycle actions are not trello's.** All six forge triggers take the same
-five, and they share no spelling with the trello set:
+**Forge lifecycle actions are mostly not trello's.** All six forge triggers take
+the same six, and — apart from `comment` — they share no spelling with the trello
+set:
 
 | Action                  | Effect                                    |
 |-------------------------|-------------------------------------------|
@@ -528,6 +654,7 @@ five, and they share no spelling with the trello set:
 | `label_add "<name>"`    | add a label by name                       |
 | `label_remove "<name>"` | remove a label by name                    |
 | `close`                 | close the issue                           |
+| `comment "<text>"`      | post a comment; may carry `@{run:…}` facts |
 
 An issue is up for grabs when it is assigned to the bot the `token` authenticates
 as, or when it carries the optional `source_label`; either signal suffices.
@@ -1077,9 +1204,11 @@ DSL.
 
 ## 11. Common mistakes
 
-1. **Expecting the DSL to expand `$VAR`.** It does not. `work_dir "$HOME/repo"` is
-   a literal path with a dollar sign in it. Use `const` and `@{NAME}`, or let the
-   shell inside `run_cmd` expand it.
+1. **Confusing shell `$VAR` with the DSL's `@{env:NAME}`.** A `$VAR` in a config
+   value is literal — `work_dir "$HOME/repo"` keeps the dollar sign in it. The DSL
+   *does* expand the environment, but only through `"@{env:HOME}"` inside a string;
+   `$VAR` is expanded by the shell inside a `run_cmd`. Use `@{env:NAME}` or a
+   `const` config-side, and `$VAR` only inside a command.
 2. **A relative `work_dir`.** If you write the key, the value must be absolute;
    even `work_dir "."` is a load error. Omit it or give an absolute path.
 3. **Blocking in `run`.** A foreground command that never returns wedges the
@@ -1122,6 +1251,7 @@ DSL.
 ## 12. Further reading
 
 - `docs/configuration.md` — the same vocabulary with more rationale and prose.
-- `examples/gallery/` — twenty focused, single-feature configs, one per construct.
+- `examples/gallery/` — 27 focused configs, each isolating one feature, plus a
+  `shared-agents.conf` fragment the include example splices.
 - `examples/afkd.conf`, `examples/agents.conf` — fuller reference configs.
 - `docs/adr/` — the design decisions behind every construct.

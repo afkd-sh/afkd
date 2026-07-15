@@ -63,6 +63,10 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "sandbox",
             "include",
             "const",
+            "map",
+            "foreach",
+            "bind",
+            "top",
             "sparkline_style",
             "runs_dir",
         ],
@@ -141,7 +145,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "create_parents",
         ],
     ),
-    // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — all **thirteen**
+    // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — all **fourteen**
     // registered trigger kinds. NOT `config_corpus.rs`'s `REGISTERED_TRIGGER_KINDS`,
     // which is a 7-element list scoped to that corpus's fixtures; the registry is
     // the source of truth here.
@@ -153,6 +157,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "hourly",
             "monthly",
             "fswatch",
+            "webhook",
             "none",
             "trello",
             "gitea",
@@ -163,6 +168,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "gitlab_mr_review",
         ],
     ),
+    // `crates/config/src/triggers.rs` `WEBHOOK_KEYS` (ADR-0055).
+    ("triggers.rs: WEBHOOK_KEYS", &["id", "listen"]),
     // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — the registered
     // worker kinds (`afkd_claude::WORKER_KIND`).
     ("factories.rs: registered worker kinds", &["claude"]),
@@ -198,6 +205,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "add_label",
             "add_member",
             "remove_member",
+            "comment",
         ],
     ),
     // `crates/gitea/src/settings.rs`, `crates/github/src/settings.rs`, and
@@ -229,6 +237,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "label_add",
             "label_remove",
             "close",
+            "comment",
         ],
     ),
     // `crates/claude/src/settings.rs` `ALLOWED_KEYS`.
@@ -313,13 +322,23 @@ const NON_KEY_TOKENS: &[&str] = &[
     "afkd",
     "validate",
     "doctor",
+    "status", // `afkd status` — a read-only diagnostic subcommand
+    // `--log-format` values (`crates/cli/src/args.rs`); `json` never lexes as a
+    // lowercase span in the prose, `console` does.
+    "console",
+    // `top`/`bind` block keys read by the daemon/client wiring, not config-core
+    // parser keys (`crates/app/src/host.rs`, ADR-0060); `listen` is a real webhook
+    // key and lives in the inventory instead.
+    "endpoint",
+    "password",
     // TUI keys the doc names (`crates/tui/src/help.rs`). `s` is above as a unit.
     "t",
     "r",
     "x", // Markdown fence info strings the doc talks about.
     "conf",
-    "text", // Metasyntax: `times <n>`.
-    "n",    // External vocabulary the prose quotes.
+    "text", // Metasyntax: `times <n>` and a `foreach k v…` loop variable.
+    "n",
+    "k", // External vocabulary the prose quotes.
     "mkdir",
     "rmdir",
     "bwrap",
