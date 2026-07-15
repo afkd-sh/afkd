@@ -154,6 +154,7 @@ pub fn run_headless(
     // raises the inbox to drain on an `afkd_quit` request.
     let reporter = Arc::new(HeadlessReporter::new(
         Arc::clone(&inbox),
+        Arc::clone(&listener),
         Arc::clone(&daemon),
     ));
 
@@ -753,6 +754,10 @@ struct HeadlessReporter {
     pending_rearm: Mutex<HashMap<String, Box<SupervisedService>>>,
     /// The interrupt inbox an `afkd_quit` request raises to begin the drain.
     inbox: Arc<InterruptInbox>,
+    /// The signal listener an `afkd_reload` request feeds — the SAME coalescing
+    /// reload channel a SIGHUP / the wire `reload` uses, so the reload lands on
+    /// `headless_reload` (reconcile + `broadcast_reload_result`) unchanged.
+    listener: Arc<SignalListener>,
     /// The control sender, set once the supervisor is built, so a deferred re-arm can
     /// reach it. `OnceLock` because the reporter is constructed before the sender exists.
     control: OnceLock<ControlSender>,
@@ -767,11 +772,16 @@ struct HeadlessReporter {
 }
 
 impl HeadlessReporter {
-    fn new(inbox: Arc<InterruptInbox>, daemon: Arc<DaemonLog>) -> Self {
+    fn new(
+        inbox: Arc<InterruptInbox>,
+        listener: Arc<SignalListener>,
+        daemon: Arc<DaemonLog>,
+    ) -> Self {
         Self {
             running: Mutex::new(HashSet::new()),
             pending_rearm: Mutex::new(HashMap::new()),
             inbox,
+            listener,
             control: OnceLock::new(),
             status: OnceLock::new(),
             daemon,
@@ -931,6 +941,15 @@ impl Reporter for HeadlessReporter {
         // headless).
         self.inbox.raise();
     }
+
+    fn reload_requested(&self, _service: &str) {
+        // Feed the coalescing reload channel — the SAME call the wire `reload_trigger`
+        // closure makes (a SIGHUP raises it too). The main loop parks on `next_reload`,
+        // wakes with `Wake::Reload`, and runs `headless_reload` (reconcile +
+        // `broadcast_reload_result`) between fires (ADR-0028). Non-blocking: the in-flight
+        // step that ran `afkd_reload` finishes against its original config.
+        self.listener.request_reload();
+    }
 }
 
 #[cfg(test)]
@@ -959,6 +978,38 @@ mod tests {
             FirstBuild::Ready { .. } => {}
             FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
         }
+    }
+
+    #[test]
+    fn afkd_reload_feeds_the_existing_coalescing_reload_channel() {
+        // `afkd_reload`'s reporter hop enqueues onto the SAME coalescing reload
+        // channel a SIGHUP / the wire `reload` feed — not a new command. Build a
+        // reporter over a real `SignalListener`, drive `reload_requested`, and prove a
+        // reload became readable via `next_reload`. Run `next_reload` on a joined thread
+        // so a missing enqueue (a blocking recv that never returns) fails the test
+        // instead of hanging it.
+        let listener = Arc::new(SignalListener::install().expect("install"));
+        let reporter = HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::clone(&listener),
+            Arc::new(DaemonLog::disabled()),
+        );
+
+        reporter.reload_requested("svc");
+
+        let handle = {
+            let listener = Arc::clone(&listener);
+            thread::spawn(move || listener.next_reload())
+        };
+        let start = std::time::Instant::now();
+        while !handle.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "reload_requested did not enqueue a reload on the listener's channel",
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        handle.join().expect("next_reload thread");
     }
 
     #[test]

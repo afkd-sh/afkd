@@ -123,6 +123,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "afkd_restart",
             "afkd_trigger",
             "afkd_quit",
+            "afkd_reload",
         ],
     ),
     // `crates/config/src/grammar.rs` `RUN_CMD_KEYS` / `LIFECYCLE_KEYS` and the

@@ -338,6 +338,7 @@ impl StripSpans for Step {
             Step::CreateDir { path: _, props } => props.strip_spans(),
             Step::Break { line } => *line = 0,
             Step::AfkdQuit { line } => *line = 0,
+            Step::AfkdReload { line } => *line = 0,
             Step::AfkdLifecycle {
                 action: _,
                 target,

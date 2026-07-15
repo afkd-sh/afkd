@@ -44,6 +44,7 @@ Two kinds of example live here:
 | [`24-constants.conf`](gallery/24-constants.conf) | `const NAME value…` + the `@NAME` / `@{NAME}` references — name a value once and splice/interpolate it everywhere. |
 | [`25-service-instances.conf`](gallery/25-service-instances.conf) | `instances N` + `AFKD_INSTANCE` — materialize N independent copies of one service definition. |
 | [`26-file-guards.conf`](gallery/26-file-guards.conf) | `path_exists` / `is_dir` / `create_dir` — branch on on-disk state and make directories idempotently. |
+| [`27-config-reload.conf`](gallery/27-config-reload.conf) | `afkd_reload` — watch the config file and reload it in place; re-read + reconcile without draining and bouncing the process. |
 
 > **fragment note:** [`shared-agents.conf`](gallery/shared-agents.conf) is not a
 > numbered lesson but the include *fragment* that `12-include.conf` pulls in — it

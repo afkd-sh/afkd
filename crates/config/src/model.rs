@@ -243,6 +243,26 @@ pub enum Step {
         /// Source line of the `afkd_quit` keyword (unused at execution).
         line: usize,
     },
+    /// Reload the daemon's config in place: re-read + reconcile, keep the process
+    /// and every other service's in-flight run alive (ADR-0028). A **nullary
+    /// keyword step** modelled on [`Step::AfkdQuit`]: `afkd_reload` parses to this
+    /// with no operands and no block. It is daemon-wide (reload is process-global,
+    /// no target) and the light, config-only tool — unlike [`Step::AfkdQuit`]'s
+    /// full drain-and-bounce, it applies a config-only change without a restart.
+    ///
+    /// Execution **enqueues** a reload onto the existing coalescing channel (the
+    /// one SIGHUP / the wire `reload` feed) and returns without blocking; the main
+    /// loop applies it between fires. The in-flight run finishes against the config
+    /// it started with — a service reloading the config that defines its own
+    /// running workflow would be a reentrancy hazard — and the new config takes
+    /// effect on the next fire.
+    ///
+    /// `line` is carried purely for the codebase's per-construct line idiom
+    /// (like `AfkdQuit`); it plays no part in execution.
+    AfkdReload {
+        /// Source line of the `afkd_reload` keyword (unused at execution).
+        line: usize,
+    },
     /// Drive **one service's** lifecycle from a running body (ADR-0052 §3):
     /// `afkd_start` / `afkd_stop` / `afkd_restart` / `afkd_trigger`, each taking a
     /// `self | <name>` operand and an optional same-line `{ wait; timeout }` bag.

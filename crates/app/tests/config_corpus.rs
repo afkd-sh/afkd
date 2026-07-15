@@ -210,6 +210,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
         Step::AfkdQuit { .. } => "afkd_quit",
+        Step::AfkdReload { .. } => "afkd_reload",
         Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
@@ -276,6 +277,7 @@ fn collect_steps<'a>(
             | Step::Sleep { .. }
             | Step::Break { .. }
             | Step::AfkdQuit { .. }
+            | Step::AfkdReload { .. }
             | Step::AfkdLifecycle { .. }
             | Step::Fail { .. } => {}
         }

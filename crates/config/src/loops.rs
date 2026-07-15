@@ -578,7 +578,10 @@ fn subst_step(step: &mut Step, binding: &Binding) {
             interp(path, binding);
             subst_settings(props, binding);
         }
-        Step::Break { .. } | Step::AfkdQuit { .. } | Step::Sleep { .. } => {}
+        Step::Break { .. }
+        | Step::AfkdQuit { .. }
+        | Step::AfkdReload { .. }
+        | Step::Sleep { .. } => {}
         Step::AfkdLifecycle { target, .. } => {
             // A `Named` operand is a definition-name reference (an `afkd_trigger
             // "@{repo}"` sibling, §13); `self` is a reserved literal.

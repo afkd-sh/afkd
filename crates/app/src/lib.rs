@@ -1038,6 +1038,7 @@ fn collect_reachable_refs<'a>(
             | Step::CreateDir { path: _, props: _ }
             | Step::Break { line: _ }
             | Step::AfkdQuit { line: _ }
+            | Step::AfkdReload { line: _ }
             | Step::AfkdLifecycle {
                 action: _,
                 target: _,
@@ -2771,6 +2772,10 @@ mod tests {
             file: "gallery/26-file-guards.conf",
             disposition: Disposition::Standalone(&["interval"]),
         },
+        ExpectedConfig {
+            file: "gallery/27-config-reload.conf",
+            disposition: Disposition::Standalone(&["fswatch"]),
+        },
     ];
 
     /// The `examples/` root, anchored at the crate so the walk is hermetic — the
@@ -2837,6 +2842,9 @@ mod tests {
                 // body is this step alone, and it must count as a non-empty action set
                 // (ADR-0049).
                 | Step::AfkdQuit { .. }
+                // `afkd_reload` is a terminal action leaf too: a service whose only body
+                // step reloads the config still has a non-empty action set (ADR-0028).
+                | Step::AfkdReload { .. }
                 // A per-service lifecycle verb is a terminal action leaf too: a service
                 // whose only body step is `afkd_stop self` has a non-empty action set
                 // (ADR-0052).

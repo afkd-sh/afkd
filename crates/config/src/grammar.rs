@@ -70,9 +70,9 @@ const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// `in_worktree` (ADR-0015 §3): a config still using `worktree` faults as an
 /// unknown step with no "did you mean …?" hint (the rename is past the
 /// near-typo bound, and the parser does not remember former keywords). The
-/// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): nullary
-/// `afkd_quit` quits *afkd*; the four operand-taking verbs each act
-/// on *one service*.
+/// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): the two
+/// nullary verbs act on *afkd* itself — `afkd_quit` quits, `afkd_reload` reloads
+/// the config in place; the four operand-taking verbs each act on *one service*.
 const STEP_KEYWORDS: &[&str] = &[
     "run_agent",
     "run_workflow",
@@ -85,6 +85,7 @@ const STEP_KEYWORDS: &[&str] = &[
     "create_dir",
     "break",
     "afkd_quit",
+    "afkd_reload",
     "afkd_start",
     "afkd_stop",
     "afkd_restart",
@@ -1897,6 +1898,11 @@ impl<'t> Productions<'t> {
             // renamed by ADR-0052 §2). Any "only meaningful under a live supervisor"
             // judgement is a validate/runtime concern, not a grammar one.
             "afkd_quit" => Ok(Step::AfkdQuit { line }),
+            // `afkd_reload` parses to `Step::AfkdReload` wherever it appears — a
+            // nullary keyword step like `afkd_quit`, with no operand and no block
+            // (reload is process-global, so there is no target). Applying the
+            // reload is a runtime concern, not a grammar one.
+            "afkd_reload" => Ok(Step::AfkdReload { line }),
             // The four per-service lifecycle verbs (ADR-0052 §3), one shape:
             // `keyword <self|name> { wait <bool>; timeout <dur> }?`. Parse stays
             // purely structural — `afkd_start self`, an unknown service name, and a
@@ -6836,6 +6842,52 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert!(matches!(steps(&out)[0], Step::AfkdQuit { .. }));
     }
 
+    /// ADR-0028: `afkd_reload` is a nullary keyword step like `afkd_quit` — it
+    /// parses to `Step::AfkdReload` on its own, and mid-body between two steps it
+    /// needs no separator (it is value-less, so no missing-separator fault).
+    #[test]
+    fn afkd_reload_parses_as_a_nullary_step() {
+        assert!(matches!(steps("afkd_reload")[0], Step::AfkdReload { .. }));
+
+        let body = steps("run_cmd \"echo hi\"\nafkd_reload\nbreak");
+        assert!(
+            matches!(
+                body.as_slice(),
+                [
+                    Step::RunCmd { .. },
+                    Step::AfkdReload { .. },
+                    Step::Break { .. }
+                ]
+            ),
+            "afkd_reload parses cleanly between two steps: {body:?}"
+        );
+    }
+
+    /// Reload is process-global (no target), so `afkd_reload` takes no operand: a
+    /// trailing word is parsed as its own step keyword and rejected (unknown step),
+    /// so the whole config fails to load.
+    #[test]
+    fn afkd_reload_rejects_an_operand() {
+        assert!(
+            load("workflow w { afkd_reload web }").is_err(),
+            "an operand after afkd_reload must fail to load"
+        );
+    }
+
+    /// The keyword string is not compiler-checked: `ser_step` and the `parse_step`
+    /// arm are independent literals. `AfkdReload` is excluded from `arb_step` (its
+    /// parser-filled `line` would not survive the `line: 0` round-trip), so the
+    /// `wellformed_configs_roundtrip` proptest never pins them against each other —
+    /// this test does.
+    #[test]
+    fn afkd_reload_round_trips_through_the_serializer() {
+        let mut out = String::new();
+        ser_step(&Step::AfkdReload { line: 0 }, &mut out);
+        assert_eq!(out, "afkd_reload");
+
+        assert!(matches!(steps(&out)[0], Step::AfkdReload { .. }));
+    }
+
     // --- The per-service lifecycle verbs (ADR-0052 §3) ------------------------
 
     /// The steps of workflow `w` whose body is `body`, loaded beside a service
@@ -7352,6 +7404,11 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             // so the proptest never reaches this arm; it is pinned instead by the
             // dedicated `afkd_quit_round_trips_through_the_serializer`.
             Step::AfkdQuit { .. } => out.push_str("afkd_quit"),
+            // Like `Step::AfkdQuit`, `afkd_reload` is excluded from `arb_step` (the
+            // parser-filled `line` would not survive the `line: 0` round-trip), so
+            // the proptest never reaches this arm; it is pinned instead by the
+            // dedicated `afkd_reload_round_trips_through_the_serializer`.
+            Step::AfkdReload { .. } => out.push_str("afkd_reload"),
             // Excluded from `arb_step` for two reasons: the parser-filled `line`
             // would not survive the `line: 0` round-trip, and a generated `Named`
             // operand would name no service, tripping the `UnknownService` check the

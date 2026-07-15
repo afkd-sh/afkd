@@ -780,6 +780,13 @@ impl Reporter for BroadcastReporter {
         self.inner.quit_requested(service);
     }
 
+    fn reload_requested(&self, service: &str) {
+        // Forward only — the inner `HeadlessReporter` enqueues onto the existing
+        // coalescing reload channel, and the reload's verdicts already reach clients
+        // via `broadcast_reload_result`; no new per-service wire frame is needed.
+        self.inner.reload_requested(service);
+    }
+
     fn draining(&self) {
         self.inner.draining();
         // The daemon crossed its drain edge: stamp the shared fact (so a client attaching

@@ -625,6 +625,7 @@ of steps.
 | `afkd_restart <self\|name>`    | stop one service and re-arm it                        |
 | `afkd_trigger <self\|name>`    | force one run of a service, as `t` does               |
 | `afkd_quit`                    | drain **afkd itself** and exit 0; the process manager relaunches it |
+| `afkd_reload`                  | reload the config in place — re-read + reconcile, keep the process (and other runs) alive |
 
 ### `run_cmd`
 
@@ -728,6 +729,14 @@ service running the step. `afkd_start`/`afkd_restart` complete when the service 
 `afkd_quit` is a **different step**. It takes no operand and drains the whole afkd
 daemon, then exits 0; the process manager (`Restart=always`) relaunches it into the
 freshly-installed binary. Do not reach for `afkd_restart` expecting that.
+
+`afkd_reload` is the **light, config-only** sibling of `afkd_quit`: nullary too, but
+instead of draining and bouncing the process it re-reads the config and reconciles it
+in place (the same reconcile SIGHUP / `afkd top`'s `ctrl-r` drive), keeping the process
+and every other service's in-flight run alive. Reach for it after a run edits its own
+config (no binary change); reach for `afkd_quit`/`afkd_restart` only when the binary
+itself changed. The reload is enqueued and applied between fires — the in-flight run
+finishes against the config it started with, and the next fire sees the new one.
 
 ```conf
 service watchdog {

@@ -958,6 +958,7 @@ sequence of steps. The complete set of step keywords:
 | `afkd_restart <self\|name>`   | stop **one service** and re-arm it                         |
 | `afkd_trigger <self\|name>`   | force one run of a service, as pressing `[t]` does         |
 | `afkd_quit`                   | drain the **whole daemon** and exit 0; the process manager relaunches it |
+| `afkd_reload`                 | reload the config in place — re-read + reconcile, keeping the process (and other runs) alive |
 | `foreach k v… in NAME { … }`  | stamp the body once per entry of map `NAME` (see [Maps and foreach](#maps-and-foreach)) |
 
 Notes:
@@ -991,6 +992,14 @@ Notes:
   name only — a `self` start is meaningless, and rejected at load, as is an operand
   naming no service. Don't confuse them with **`afkd_quit`**, which takes
   no operand and quits *afkd itself* (the process manager relaunches it).
+- **`afkd_reload`** is nullary too, but the light, config-only sibling of
+  `afkd_quit`: instead of draining and bouncing the process it re-reads the config
+  and reconciles it in place (the same reconcile a SIGHUP or `afkd top`'s `ctrl-r`
+  drives), keeping the process and every other service's in-flight run alive. Reach
+  for it after a run edits its own config with no binary change; reach for
+  `afkd_quit`/`afkd_restart` only when the binary itself changed. The reload is
+  enqueued and applied **between fires** — the in-flight run finishes against the
+  config it started with, and the next fire sees the new one.
 - A `self` action **defers**: it is queued and runs once the current body has
   returned, so `afkd_stop self` finishes the run (through `cleanup`) and then parks
   the service. A parked service stays parked across a reload, until an `afkd_start`.

@@ -74,6 +74,73 @@ fn sighup_reloads_and_adds_a_new_service() {
 }
 
 #[test]
+fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
+    // A service that edits its OWN config then runs `afkd_reload` picks up the
+    // change on the next fire, with no process restart. Service `a` (guarded) runs once:
+    // it rewrites `afkd.conf` to ALSO define `b`, then runs `afkd_reload`. The step only
+    // enqueues onto the existing reload channel — the reload applies between fires (the
+    // in-flight `a` fire finishes against its original config, so `b` cannot fire until
+    // afterward), and `b` then arms and fires (its marker appears). This drives the real
+    // binary, so the whole interp → reporter → reload-channel → `headless_reload` path is
+    // *observed*, not asserted. A final SIGINT drains cleanly (exit 0).
+
+    // `a`'s guarded body: touch its marker, swap in the two-service config, then reload —
+    // once. Identical across both configs, so the reload adopts `a` unchanged and only
+    // adds `b` (and `a`'s guard keeps it from re-editing after the swap).
+    let editing_a = r#"service a {
+             trigger interval { every 100ms }
+             run {
+               if run_cmd "test ! -f a.marker" {
+                 run_cmd "touch a.marker"
+                 run_cmd "cp .afkd/next.conf .afkd/afkd.conf"
+                 afkd_reload
+               }
+             }
+           }"#;
+
+    let dir = dir_with_config(editing_a);
+    // Stage the post-reload config (`a` unchanged + a new `b`) as a sibling for `a`'s
+    // body to copy over `afkd.conf`.
+    write_sibling(
+        dir.path(),
+        "next.conf",
+        &format!("{}\n{}", editing_a, guarded_service("b")),
+    );
+    let child = spawn_headless(dir.path(), &[]);
+
+    // `a` runs first — its marker proves the supervisor is up and the editing fire ran.
+    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    assert!(a_fired, "service `a` must fire and edit the config");
+
+    // The `afkd_reload` step inserts and starts `b`; its marker proves the new service
+    // armed on the next fire — the edit took effect without a process restart.
+    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        b_fired,
+        "afkd_reload must reconcile the edited config and start `b`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
+    );
+
+    // The DSL reload drives the SAME reconcile + verdict broadcast a
+    // SIGHUP does, so the daemon log records the reload outcome — recoverable from the
+    // file, not just stderr.
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    assert!(
+        log.contains("reload:") && log.contains("added and started service `b`"),
+        "the reload outcome is recorded in the log: {log}"
+    );
+}
+
+#[test]
 fn a_reload_command_over_the_socket_reconciles_config() {
     // ADR-0060 §2: a `reload` command over the control socket drives the SAME headless
     // reconcile a SIGHUP does. Start with service `a`, rewrite the config to ALSO define

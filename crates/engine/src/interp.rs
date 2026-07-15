@@ -263,9 +263,11 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
             fail_message(reason.as_deref(), *line, file),
             String::new(),
         ),
-        Step::Break { .. } | Step::AfkdQuit { .. } | Step::InEnv { .. } | Step::ForEach { .. } => {
-            return None
-        }
+        Step::Break { .. }
+        | Step::AfkdQuit { .. }
+        | Step::AfkdReload { .. }
+        | Step::InEnv { .. }
+        | Step::ForEach { .. } => return None,
     })
 }
 
@@ -318,6 +320,7 @@ fn step_label(step: &Step) -> &'static str {
         Step::CreateDir { .. } => "create_dir",
         Step::Break { .. } => "break",
         Step::AfkdQuit { .. } => "afkd_quit",
+        Step::AfkdReload { .. } => "afkd_reload",
         Step::AfkdLifecycle { action, .. } => action.keyword(),
         Step::InWorktree { .. } => "in_worktree",
         Step::InSandbox { .. } => "in_sandbox",
@@ -1106,6 +1109,17 @@ impl<'a> Interpreter<'a> {
                 // path `q` uses. The daemon drains and exits 0; the process manager
                 // (`Restart=always`) relaunches it into the freshly-installed binary.
                 ctx.report.quit_requested();
+                Flow::proceed()
+            }
+            Step::AfkdReload { .. } => {
+                // Raise reload intent onto the existing coalescing channel (the one
+                // SIGHUP / the wire `reload` feed) and return immediately. The step
+                // must NOT reconcile inline: a body reloading the config that defines
+                // its own running workflow would swap the world mid-fire — a
+                // reentrancy hazard. It only breadcrumbs; the main loop applies the
+                // reload between fires (ADR-0028), so the in-flight run finishes
+                // against its original config and the new one lands on the next fire.
+                ctx.report.reload_requested();
                 Flow::proceed()
             }
             Step::AfkdLifecycle {
@@ -2882,6 +2896,40 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec!["quit_requested:svc".to_string()],
+        );
+        assert_eq!(p.commands.seen(), vec!["after"]);
+    }
+
+    #[test]
+    fn afkd_reload_raises_intent_and_proceeds_without_blocking() {
+        // ADR-0028: `afkd_reload` breadcrumbs reload intent (onto the existing
+        // coalescing channel) and returns `Proceed` immediately — it must NOT
+        // reconcile inline (a body reloading the config that defines it is a
+        // reentrancy hazard), so the sequence continues against its original config.
+        use crate::report::ReportHandle;
+        use crate::testutil::RecordingReporter;
+        use std::sync::Arc;
+        let p = Parts::new();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let c = ctx().with_report(ReportHandle::new(reporter, "svc"));
+        let signal = p.interp().run(
+            &[
+                Step::AfkdReload { line: 0 },
+                Step::RunCmd {
+                    cmd: "after".into(),
+                    timeout: None,
+                    detached: false,
+                },
+            ],
+            &c,
+        );
+        assert_eq!(signal, Signal::Proceed);
+        // Exactly one reload_requested breadcrumb, and the step did not stop the
+        // sequence — the following command still ran (no inline reconcile/block).
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["reload_requested:svc".to_string()],
         );
         assert_eq!(p.commands.seen(), vec!["after"]);
     }

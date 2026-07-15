@@ -2694,6 +2694,7 @@ mod alphabet {
                 file: _,
             } => "fail", // not semantic: control flow only
             Step::AfkdQuit { line: _ } => "afkd_quit",     // not semantic: daemon control
+            Step::AfkdReload { line: _ } => "afkd_reload", // not semantic: daemon control
             // The four `afkd_start`/`afkd_stop`/`afkd_restart`/`afkd_trigger` verbs are one
             // variant. Its `target` names a *service*, which is not a shared resource an
             // effective def closes over.
@@ -2771,6 +2772,7 @@ mod alphabet {
                 | Step::CreateDir { path: _, props: _ }
                 | Step::Break { line: _ }
                 | Step::AfkdQuit { line: _ }
+                | Step::AfkdReload { line: _ }
                 | Step::AfkdLifecycle {
                     action: _,
                     target: _,

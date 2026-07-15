@@ -100,6 +100,18 @@ pub trait Reporter: Send + Sync {
         let _ = service;
     }
 
+    /// The `afkd_reload` step ran and raised **daemon-wide** reload intent
+    /// (ADR-0028): the live reporter enqueues a reload onto the existing coalescing
+    /// channel (the one SIGHUP / the wire `reload` feed), and the main loop applies
+    /// it — re-read + reconcile + `broadcast_reload_result` — between fires, not
+    /// inside the step. `service` is the service whose body ran the step, carried
+    /// only for the bound-name idiom; the intent is process-wide, not per-service.
+    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
+    /// compiling untouched — only the live `HeadlessReporter` overrides it.
+    fn reload_requested(&self, service: &str) {
+        let _ = service;
+    }
+
     /// The run crossed the Phase-1 → Phase-2 **drain edge**: an interrupt arrived and
     /// the supervisor is now stopping after in-flight work. Fired **once** per run, at
     /// the single boundary every drain crosses — SIGINT, SIGTERM, `systemctl stop`, and
@@ -172,6 +184,7 @@ impl Reporter for NoopReporter {
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
     fn quit_requested(&self, _service: &str) {}
+    fn reload_requested(&self, _service: &str) {}
     fn draining(&self) {}
     fn service_busy_started(&self, _service: &str) {}
     fn service_busy(&self, _service: &str, _elapsed: Duration) {}
@@ -277,6 +290,11 @@ impl ReportHandle {
     /// Forward [`Reporter::quit_requested`] for the bound service.
     pub fn quit_requested(&self) {
         self.reporter.quit_requested(&self.service);
+    }
+
+    /// Forward [`Reporter::reload_requested`] for the bound service.
+    pub fn reload_requested(&self) {
+        self.reporter.reload_requested(&self.service);
     }
 
     /// Forward [`Reporter::service_busy_started`] for the bound service.

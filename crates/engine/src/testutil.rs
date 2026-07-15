@@ -1132,6 +1132,11 @@ impl Reporter for RecordingReporter {
         // it does not perturb the drain-spanning exact-match vectors.
         lock(&self.events).push(format!("quit_requested:{service}"));
     }
+    fn reload_requested(&self, service: &str) {
+        // Fires only on the `afkd_reload` step, never on a drain, so recording
+        // it does not perturb the drain-spanning exact-match vectors.
+        lock(&self.events).push(format!("reload_requested:{service}"));
+    }
     fn service_busy(&self, _service: &str, _elapsed: Duration) {
         // Inert here: a non-empty `init`/`cleanup` body emits this on every lifecycle
         // run — recording it would splice a `busy:svc` entry into the exact-match event
