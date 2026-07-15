@@ -460,7 +460,10 @@ fn headless_reload(
             // (a comment, a reflow, or `every 1m` rewritten `every 60s` is not a change),
             // compared span-blind and duration-blind through the same `BuiltinSchema`.
             if behaves_the_same(&new, &cor.config, &BuiltinSchema) {
-                narrate("config reloaded - no changes".to_string());
+                // All-zero verdicts *is* the honest summary of a `behaves_the_same`
+                // reload; route it through `reload_summary` so the no-op wording is
+                // owned in one place and can't drift from the applied arm's.
+                narrate(reload_summary(0, 0, 0, 0, 0));
                 return;
             }
             let recipes: HashMap<String, SupervisedService> = services
@@ -549,10 +552,13 @@ fn headless_reload(
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
 
-            let changes = result.added.len()
-                + result.stale.len()
-                + result.orphaned.len()
-                + result.dropped.len();
+            let msg = reload_summary(
+                result.added.len(),
+                result.changed.len(),
+                result.dropped.len(),
+                result.orphaned.len(),
+                result.adopted.len(),
+            );
             *cor = ConfigOfRecord {
                 config: *new,
                 recipes,
@@ -562,13 +568,49 @@ fn headless_reload(
             // than the message-only `narrate`, so the client renders the reconcile outcome —
             // `!` for an orphan, a full card for an added service — not just a footer flash.
             // (A double flash is avoided: this arm does not call `narrate`.)
-            let msg = format!("config reloaded ({changes} change(s) applied)");
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
             if let Some(host) = host {
                 host.broadcast_reload_result(msg, added, changed, orphaned, adopted, dropped);
             }
         }
+    }
+}
+
+/// Render the one-line reload verdict summary that lands in the daemon log and the
+/// `afkd top` footer flash. Names the non-zero verdicts instead of one opaque total, so
+/// a pure metadata edit reads `config reloaded: 1 changed` rather than the old (and, for
+/// a `changed`-class drift, misleadingly zero) `(N change(s) applied)`.
+///
+/// The counts fold the reconcile verdicts into operator-legible words: `stale` is the
+/// *running* subset of `changed` (`stale ⊆ changed`), so it is not named separately —
+/// `changed` is the full drift set already. `removed` is `dropped` (a removed,
+/// not-running service); `orphaned` (removed but still running) stays its own verdict.
+/// Verdicts are listed in a fixed order and zero ones are dropped; all-zero — a genuine
+/// no-op reload — reads `config reloaded (no changes)`. This is the single owner of that
+/// no-op text (both the fast path and the applied arm route through here).
+fn reload_summary(
+    added: usize,
+    changed: usize,
+    removed: usize,
+    orphaned: usize,
+    adopted: usize,
+) -> String {
+    let parts: Vec<String> = [
+        (added, "added"),
+        (changed, "changed"),
+        (removed, "removed"),
+        (orphaned, "orphaned"),
+        (adopted, "adopted"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, word)| format!("{n} {word}"))
+    .collect();
+    if parts.is_empty() {
+        "config reloaded (no changes)".to_string()
+    } else {
+        format!("config reloaded: {}", parts.join(", "))
     }
 }
 
@@ -1172,5 +1214,66 @@ mod tests {
         // compact row label and the expanded info-view detail name the same cadence.
         assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
         assert!(detail_of(r#"interval { every "1h" }"#).contains("every 1h"));
+    }
+
+    #[test]
+    fn reload_summary_names_changed_for_a_group_edit() {
+        // A metadata-only edit (a service's `group`) drifts through `result.changed`
+        // — not add/remove — so the summary must name `changed`, not report "0 changes".
+        // Tie a real reconcile drift to the message: two one-service configs differing
+        // only in `group`, reconciled, feed the five verdict lengths into `reload_summary`.
+        let old = load_src(
+            r#"service s { group "g1"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
+        );
+        let new = load_src(
+            r#"service s { group "g2"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
+        );
+        let cor = ConfigOfRecord {
+            config: old,
+            ..Default::default()
+        };
+        let result = reconcile(&cor, &new, &HashSet::new(), &BuiltinSchema);
+        let msg = reload_summary(
+            result.added.len(),
+            result.changed.len(),
+            result.dropped.len(),
+            result.orphaned.len(),
+            result.adopted.len(),
+        );
+        assert_eq!(msg, "config reloaded: 1 changed");
+    }
+
+    #[test]
+    fn reload_summary_reads_no_changes_when_all_zero() {
+        // A genuine no-op reload (all verdicts zero) reads "no changes" — the same
+        // string both no-op routes emit (the `behaves_the_same` fast path and the applied
+        // arm both route through `reload_summary`).
+        assert_eq!(
+            reload_summary(0, 0, 0, 0, 0),
+            "config reloaded (no changes)"
+        );
+    }
+
+    #[test]
+    fn reload_summary_lists_only_nonzero_verdicts() {
+        // A mixed reload names each non-zero verdict in fixed order and drops the zero
+        // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
+        assert_eq!(
+            reload_summary(1, 2, 1, 0, 0),
+            "config reloaded: 1 added, 2 changed, 1 removed"
+        );
+        // The trailing verdicts, with all the leading ones dropped: proves the order holds
+        // and zeros are elided regardless of position.
+        assert_eq!(
+            reload_summary(0, 0, 0, 1, 1),
+            "config reloaded: 1 orphaned, 1 adopted"
+        );
+    }
+
+    #[test]
+    fn reload_summary_output_is_one_line() {
+        // The summary feeds a one-line daemon-log line and the `afkd top` footer flash,
+        // so it must never carry a newline for any verdict mix.
+        assert!(!reload_summary(1, 2, 1, 1, 1).contains('\n'));
     }
 }

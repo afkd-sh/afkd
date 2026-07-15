@@ -1131,11 +1131,10 @@ pub(crate) struct Reconcile {
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
     /// Every id whose effective definition drifted (the `stale` running subset plus the
-    /// stopped/adopted ones). Part of the reconcile contract (and asserted by the
-    /// reconcile tests); ADR-0060 [D3] retired the interactive reader that flashed a
-    /// per-card "changed" badge — headless acts on `stale` (the running subset) — so the
-    /// full set has no non-test reader. Annotated rather than dropped.
-    #[allow(dead_code)]
+    /// stopped/adopted ones). Drives the reload summary's `changed` count: a metadata edit
+    /// on a stopped service — or a `group`/`icon` regroup on a running one — is a `changed`
+    /// drift that earns no `*` marker (that is `stale`), but the summary must still name it,
+    /// so the count reads the full set here, not the running subset.
     pub changed: Vec<String>,
     /// The orphan-def stash for the config-of-record this reload is about to install:
     /// the surviving entries of `old.orphan_defs` plus the freshly `orphaned` ids, each

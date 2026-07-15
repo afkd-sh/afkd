@@ -501,11 +501,12 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "Ctrl-R never reloaded the daemon (b.marker did not appear); last screen:\n{}",
         tui.screen()
     );
-    // The reload outcome flashes the change count in the footer (the AC end-to-end over
-    // the real socket): a short leading substring, since the vt100 grid truncates to width.
+    // The reload outcome flashes the verdict summary in the footer (the AC end-to-end over
+    // the real socket): adding one service `b` reads `config reloaded: 1 added`, and
+    // `1 added` is in the leading span the vt100 grid keeps when it truncates to width.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("change(s) applied")),
-        "Ctrl-R never flashed the change count in the footer; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("1 added")),
+        "Ctrl-R never flashed the reload verdict summary in the footer; last screen:\n{}",
         tui.screen()
     );
     // The added service's row appears with its real trigger label — `2h`, which only `b`
