@@ -6,35 +6,16 @@
 //! structured data a note is about, and the `Display` impl owns the **canonical
 //! one-line message**, exactly as [`ConfigError`](crate::ConfigError) phrases a
 //! fault once: presentation layers only print the `Display`, they never re-phrase
-//! it. The variants cover a deprecated `service` key, a sandbox scope that widens
-//! against its enclosing policy, an empty `workflow`, an unrecognized worker `model`,
-//! a `monthly` day-of-month that overshoots short months (ADR-0048), and a `monthly`
-//! ordinal weekday that does the same (ADR-0054).
+//! it. The variants cover a sandbox scope that widens against its enclosing policy,
+//! an empty `workflow`, an unrecognized worker `model`, a `monthly` day-of-month
+//! that overshoots short months (ADR-0048), and a `monthly` ordinal weekday that
+//! does the same (ADR-0054).
 
 use std::path::PathBuf;
 
 /// A non-fatal note surfaced by a successful configuration load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigWarning {
-    /// A `service` block used a deprecated key spelling that still loads: `root`
-    /// (preferred `work_dir`) or `on_trigger` (preferred `run`). One warning is
-    /// recorded per deprecated key per service, the same per-occurrence
-    /// granularity the config layer records faults with.
-    DeprecatedServiceKey {
-        /// The deprecated key as written (`root` or `on_trigger`).
-        deprecated: &'static str,
-        /// The preferred key to switch to (`work_dir` or `run`).
-        preferred: &'static str,
-        /// Name of the service the deprecated key appeared in.
-        service: String,
-        /// Line the deprecated key appears on.
-        line: usize,
-        /// The **actual source file** the deprecated key was written in, resolved
-        /// through `include`s (stamped in [`crate::resolve`]). Per-file line numbers
-        /// mean two occurrences can share a `line` while living in different files;
-        /// this disambiguates them so a warning renders a usable `path:line`.
-        file: PathBuf,
-    },
     /// An inner sandbox scope **widens** relative to the composed (meet) policy of
     /// its enclosing scopes: it asks for access the enclosing scopes do not grant,
     /// so the meet silently ignores or strips it (ADR-0011 §2, "composition can only
@@ -56,7 +37,7 @@ pub enum ConfigWarning {
         /// line locates the policy, as `reject_unknown_in_sandbox_refs` does).
         line: usize,
         /// The inner sandbox definition's source file, stamped through `include`s
-        /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
+        /// (like [`ConfigWarning::EmptyWorkflow`]'s `file`).
         file: PathBuf,
     },
     /// A `workflow` with zero steps: a harmless no-op (nothing runs when it is
@@ -172,7 +153,7 @@ pub enum ConfigWarning {
         /// Line of the `map <namespace>` keyword.
         line: usize,
         /// The source file the `map` was written in, stamped through `include`s
-        /// (like [`ConfigWarning::DeprecatedServiceKey`]'s `file`).
+        /// (like [`ConfigWarning::EmptyWorkflow`]'s `file`).
         file: PathBuf,
     },
 }
@@ -268,8 +249,7 @@ impl ConfigWarning {
     /// data, the clickable location a rendering layer left-aligns into a column.
     pub fn location(&self) -> String {
         match self {
-            ConfigWarning::DeprecatedServiceKey { file, line, .. }
-            | ConfigWarning::SandboxWidening { file, line, .. }
+            ConfigWarning::SandboxWidening { file, line, .. }
             | ConfigWarning::EmptyWorkflow { file, line, .. }
             | ConfigWarning::UnknownModel { file, line, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
@@ -289,8 +269,7 @@ impl ConfigWarning {
     /// on any variant, so the seam need not match on the variant.
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
-            ConfigWarning::DeprecatedServiceKey { file, .. }
-            | ConfigWarning::SandboxWidening { file, .. }
+            ConfigWarning::SandboxWidening { file, .. }
             | ConfigWarning::EmptyWorkflow { file, .. }
             | ConfigWarning::UnknownModel { file, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
@@ -303,12 +282,11 @@ impl ConfigWarning {
 
     /// The **located-free** worded body for the unified findings card (the mixed
     /// error+warning card the `validate` surface renders when errors are present).
-    /// Phrased once here, so the renderer only measures/pads/prefixes. A
-    /// deprecation names its key/service; an empty workflow names itself; a widening
-    /// carries its full sentence (it has no `→ fix`, so it reads as one long body).
+    /// Phrased once here, so the renderer only measures/pads/prefixes. An empty
+    /// workflow names itself; a widening carries its full sentence (it has no
+    /// `→ fix`, so it reads as one long body).
     pub fn card_body(&self) -> String {
         match self {
-            ConfigWarning::DeprecatedServiceKey { .. } => self.deprecation_note(),
             ConfigWarning::EmptyWorkflow { name, .. } => format!("empty workflow `{name}`"),
             ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
@@ -342,12 +320,11 @@ impl ConfigWarning {
         }
     }
 
-    /// The `→ fix` hint for the unified findings card. A deprecation names the
-    /// preferred spelling; an empty workflow and a widening carry no one-line fix
-    /// (the renderer then omits the `→` column for them).
+    /// The `→ fix` hint for the unified findings card. An empty workflow and a
+    /// widening carry no one-line fix (the renderer then omits the `→` column for
+    /// them).
     pub fn card_fix(&self) -> String {
         match self {
-            ConfigWarning::DeprecatedServiceKey { .. } => self.fix_note(),
             ConfigWarning::EmptyWorkflow { .. } | ConfigWarning::SandboxWidening { .. } => {
                 String::new()
             }
@@ -379,49 +356,6 @@ impl ConfigWarning {
                 }
             },
         }
-    }
-
-    /// The canonical worded body: ``deprecated key `<dep>` in `<svc>` ``. Phrased
-    /// once, here, so a rendering layer can align columns without re-wording. Only
-    /// meaningful for a [`ConfigWarning::DeprecatedServiceKey`] (the aligned
-    /// deprecation card); a widening warning renders wholesale via [`Display`] and
-    /// never reaches this — an empty string for it (the rendering layer partitions
-    /// by variant first).
-    pub fn deprecation_note(&self) -> String {
-        let ConfigWarning::DeprecatedServiceKey {
-            deprecated,
-            service,
-            ..
-        } = self
-        else {
-            return String::new();
-        };
-        format!("deprecated key `{deprecated}` in `{service}`")
-    }
-
-    /// The canonical worded fix: ``use `<preferred>` ``. The `→ <fix>` a rendering
-    /// layer appends after the aligned body. Deprecation-only (see
-    /// [`Self::deprecation_note`]); empty for other variants.
-    pub fn fix_note(&self) -> String {
-        let ConfigWarning::DeprecatedServiceKey { preferred, .. } = self else {
-            return String::new();
-        };
-        format!("use `{preferred}`")
-    }
-
-    /// The `<dep>→<preferred>` mapping this warning represents, for a summary
-    /// caveat listing the distinct deprecations a run encountered. Deprecation-only
-    /// (see [`Self::deprecation_note`]); empty for other variants.
-    pub fn mapping(&self) -> String {
-        let ConfigWarning::DeprecatedServiceKey {
-            deprecated,
-            preferred,
-            ..
-        } = self
-        else {
-            return String::new();
-        };
-        format!("{deprecated}→{preferred}")
     }
 
     /// The location-free sentence a [`ConfigWarning::SandboxWidening`] renders (names
@@ -501,17 +435,6 @@ fn skipped_months(days: &[u8]) -> Vec<&'static str> {
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // Composed from the same worded pieces a rendering layer aligns, so the
-            // wording lives in exactly one place: `<file>:<line>  deprecated key `X`
-            // in `svc`  → use `Y``. The `⚠` glyph and column alignment are the
-            // rendering layer's to add — never re-worded, only decorated.
-            ConfigWarning::DeprecatedServiceKey { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.deprecation_note(),
-                self.fix_note(),
-            ),
             // The widening message names both scopes (`inner`, `outer`) and the
             // widening axis. The three shapes read, respectively:
             //   … sandbox `inner` widens network to `host` inside `outer` (`none`) — the meet keeps `none`
@@ -540,7 +463,7 @@ impl std::fmt::Display for ConfigWarning {
             }
             // A monthly overshoot reads `<file>:<line>  monthly day `31` in `svc`
             // overshoots short months  → day 31 does not occur in Feb/Apr/Jun/Sep/Nov;
-            // those months are skipped` — the `DeprecatedServiceKey` body→fix shape,
+            // those months are skipped` — the body→fix shape,
             // composed from the same pieces the aligned card reuses via
             // `card_body`/`card_fix`, so the two surfaces stay in lockstep. The ordinal
             // sibling takes the same shape with a month-independent fix tail.
@@ -580,36 +503,9 @@ impl std::fmt::Display for ConfigWarning {
 mod tests {
     use super::*;
 
-    /// The canonical wording lives here once: `<path>:<line>` locates the key in its
-    /// source file, the body names the deprecated key and its service, and the fix
-    /// names the preferred spelling. No `⚠`/alignment (those are the rendering
-    /// layer's), and the words no longer read "is deprecated".
-    #[test]
-    fn deprecated_service_key_renders_the_canonical_message() {
-        let w = ConfigWarning::DeprecatedServiceKey {
-            deprecated: "on_trigger",
-            preferred: "run",
-            service: "watcher".to_string(),
-            line: 3,
-            file: PathBuf::from("watcher.conf"),
-        };
-        assert_eq!(
-            w.to_string(),
-            "watcher.conf:3  deprecated key `on_trigger` in `watcher`  → use `run`",
-        );
-        // The accessors expose the same worded pieces the rendering layer aligns.
-        assert_eq!(w.location(), "watcher.conf:3");
-        assert_eq!(
-            w.deprecation_note(),
-            "deprecated key `on_trigger` in `watcher`"
-        );
-        assert_eq!(w.fix_note(), "use `run`");
-        assert_eq!(w.mapping(), "on_trigger→run");
-    }
-
     /// The wording is an AC (the message names both scopes and the widening axis), so
     /// each of the three shapes is pinned verbatim. `location()` is the shared
-    /// `<file>:<line>`; the deprecation-only accessors are empty for this variant.
+    /// `<file>:<line>`.
     #[test]
     fn sandbox_widening_renders_each_shape() {
         // Network: an inner `host` under an outer `none`.
@@ -629,10 +525,6 @@ mod tests {
              (`none`) — the meet keeps `none`",
         );
         assert_eq!(net.location(), "afkd.conf:5");
-        // A widening warning is not a deprecation — the aligned-card accessors are empty.
-        assert_eq!(net.deprecation_note(), "");
-        assert_eq!(net.fix_note(), "");
-        assert_eq!(net.mapping(), "");
 
         // Fs (stricter): inner `rw` over an outer that grants the same path `ro`.
         let fs_strict = ConfigWarning::SandboxWidening {
@@ -695,10 +587,6 @@ mod tests {
             "selfdev.conf:45  unrecognized model `fable` in agent `selfdev_critic` \
              — forwarded to the worker as-is  → did you mean `claude-fable-5`?",
         );
-        // A widening/deprecation accessor never fires for this variant.
-        assert_eq!(with_hint.deprecation_note(), "");
-        assert_eq!(with_hint.fix_note(), "");
-
         // No near match ⇒ no `→ fix` (and the `Display` drops the ` → …` tail).
         let no_hint = ConfigWarning::UnknownModel {
             agent: "a".to_string(),
@@ -740,9 +628,6 @@ mod tests {
             "afkd.conf:12  monthly day `29 31` in `month_end` overshoots short months  \
              → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped",
         );
-        // The deprecation-only accessors never fire for this variant.
-        assert_eq!(w.deprecation_note(), "");
-        assert_eq!(w.fix_note(), "");
 
         // A `day 30` overshoot is only skipped in February.
         let d30 = ConfigWarning::MonthlyDayOvershoot {
@@ -783,10 +668,6 @@ mod tests {
             "afkd.conf:12  monthly day `fifth-mon fifth-fri` in `sweep` overshoots short \
              months  → a fifth weekday does not occur in every month; those months are skipped",
         );
-        // The deprecation-only accessors never fire for this variant.
-        assert_eq!(w.deprecation_note(), "");
-        assert_eq!(w.fix_note(), "");
-        assert_eq!(w.mapping(), "");
 
         // A single token reads the same way — the fix text is month-independent, so it
         // does not vary with the token set the way `MonthlyDayOvershoot`'s does.
@@ -858,8 +739,6 @@ mod tests {
             "afkd.conf:4  webhook id in `deploy` is short (10 chars) — a weak id is an \
              unauthenticated trigger  → use a random id of at least 32 characters",
         );
-        assert_eq!(w.deprecation_note(), "");
-        assert_eq!(w.fix_note(), "");
     }
 
     /// The weak-id nudge is produced by the app factory with an empty `file`, stamped at
@@ -901,9 +780,6 @@ mod tests {
             "afkd.conf:1  map named `env` shadows the environment namespace  → \
              a @{env:…} key falls through to the real environment; rename to avoid confusion",
         );
-        assert_eq!(w.deprecation_note(), "");
-        assert_eq!(w.fix_note(), "");
-        assert_eq!(w.mapping(), "");
     }
 
     /// The `map run` shadow warning (ADR-0064) shares the shape but names the

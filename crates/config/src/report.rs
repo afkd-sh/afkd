@@ -70,8 +70,8 @@ pub struct LoadOutcome {
     pub config: Option<Config>,
     /// Every accumulated fault, in discovery order (parse-phase then semantic-phase).
     pub errors: Vec<Finding>,
-    /// Non-fatal warnings the load raised (deprecations, sandbox widening, empty
-    /// workflows), in discovery order.
+    /// Non-fatal warnings the load raised (sandbox widening, empty workflows), in
+    /// discovery order.
     pub warnings: Vec<ConfigWarning>,
     /// Whether a fatal fault cut the scan short before EOF (the count is not
     /// exhaustive).

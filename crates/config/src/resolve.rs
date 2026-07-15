@@ -82,16 +82,16 @@ impl ConfigLoaderBuilder {
     /// Load and validate the configuration, returning the first fault on error.
     ///
     /// Walks the include graph into one merged unvalidated config, then runs the
-    /// semantic validation pass over it. Any non-fatal deprecation warnings are
-    /// dropped — use [`Self::load_with_warnings`] to receive them.
+    /// semantic validation pass over it. Any non-fatal warnings are dropped — use
+    /// [`Self::load_with_warnings`] to receive them.
     pub fn load(self) -> Result<Config, ConfigError> {
         self.run().map(|(cfg, _warnings)| cfg)
     }
 
     /// Load and validate the configuration, returning the validated [`Config`]
-    /// **and** any non-fatal [`ConfigWarning`]s a successful load raised (currently
-    /// deprecated `service`-key spellings). Warnings ride only the `Ok` path: a
-    /// fatal config returns `Err` and drops them.
+    /// **and** any non-fatal [`ConfigWarning`]s a successful load raised (e.g. a
+    /// sandbox widening). Warnings ride only the `Ok` path: a fatal config returns
+    /// `Err` and drops them.
     pub fn load_with_warnings(self) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
         self.run()
     }
@@ -411,9 +411,9 @@ impl Walk<'_> {
 }
 
 /// Stamp the including `file`'s path onto every file-flat signal `parsed` carries —
-/// the unknown properties, duplicate blocks, missing-required blocks, and deprecated
-/// keys the grammar recorded with a `PathBuf::new()` placeholder — and extend `raw`
-/// with them, returning the file's items for the caller to splice in source order.
+/// the unknown properties, duplicate blocks, and missing-required blocks the grammar
+/// recorded with a `PathBuf::new()` placeholder — and extend `raw` with them,
+/// returning the file's items for the caller to splice in source order.
 ///
 /// Shared by both splice paths ([`Walk`] and [`CollectingWalk`]) so the (now larger)
 /// stamping cannot drift. Only the `include` recursion differs between the two (one
@@ -432,13 +432,6 @@ fn stamp_flat_signals(raw: &mut RawConfig, parsed: grammar::ParsedFile, file: &P
     for mut mb in parsed.missing_required {
         mb.file = file.to_path_buf();
         raw.missing_required.push(mb);
-    }
-    // Stamp each deprecation with the including file — the same seam `stamp_fail_file`
-    // fills `Step::Fail`'s file slot at, and the only place the file identity is
-    // available (a flat list, so a straight loop suffices — no step-body recursion).
-    for mut dep in parsed.deprecations {
-        dep.file = file.to_path_buf();
-        raw.deprecations.push(dep);
     }
     parsed.items
 }
@@ -483,7 +476,7 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             order,
         }),
         Item::Sandbox(mut sb) => {
-            // Stamp the including file, like a deprecation, so a diagnostic pointing
+            // Stamp the including file, like the flat signals, so a diagnostic pointing
             // at the sandbox def (the widening warning) renders a usable `path:line`
             // even across includes.
             sb.file = file.to_path_buf();
@@ -665,39 +658,33 @@ mod tests {
     }
 
     #[test]
-    fn splice_stamps_deprecations_with_the_including_file() {
-        // Two services using the deprecated `root` key on the SAME
-        // per-file line (line 1) but in DIFFERENT included files must carry
-        // different `file`s — the flat per-file line number alone hides which file
-        // to edit. `splice` stamps each deprecation with its including file.
+    fn splice_stamps_flat_signals_with_the_including_file() {
+        // The bug the `file`-stamping seam guards: two services with an unknown
+        // service key on the SAME per-file line (line 1) but in DIFFERENT included
+        // files must carry different `file`s — the flat per-file line number alone
+        // hides which file to edit. `stamp_flat_signals` stamps each recorded signal
+        // with its including file. (`UnknownProperty` rides the exact flat-signals
+        // loop the retired deprecation records once did.)
         let loader = MemoryLoader::new()
             .with("main.conf", "include \"a.conf\"\ninclude \"b.conf\"\n")
-            .with("a.conf", r#"service sa { trigger interval { } root "/a" }"#)
-            .with("b.conf", r#"service sb { trigger interval { } root "/b" }"#);
-        let (_, warnings) = ConfigLoader::builder()
+            .with("a.conf", r#"service sa { trigger interval { } frob "x" }"#)
+            .with("b.conf", r#"service sb { trigger interval { } frob "x" }"#);
+        let outcome = ConfigLoader::builder()
             .loader(loader)
             .root("main.conf")
-            .load_with_warnings()
-            .unwrap();
-        assert_eq!(warnings.len(), 2, "one per deprecated occurrence");
-        match (&warnings[0], &warnings[1]) {
-            (
-                ConfigWarning::DeprecatedServiceKey {
-                    line: la, file: fa, ..
-                },
-                ConfigWarning::DeprecatedServiceKey {
-                    line: lb, file: fb, ..
-                },
-            ) => {
-                // Same per-file line, different source files — the disambiguation.
-                assert_eq!(*la, 1);
-                assert_eq!(*lb, 1);
-                assert_eq!(fa, std::path::Path::new("a.conf"));
-                assert_eq!(fb, std::path::Path::new("b.conf"));
-                assert_ne!(fa, fb);
-            }
-            other => panic!("expected two deprecation warnings, got {other:?}"),
-        }
+            .load_collecting();
+        let unknowns: Vec<&crate::Finding> = outcome
+            .errors
+            .iter()
+            .filter(|f| matches!(f.error, ConfigError::UnknownProperty { .. }))
+            .collect();
+        assert_eq!(unknowns.len(), 2, "one per unknown-key occurrence");
+        // Same per-file line, different source files — the disambiguation.
+        assert_eq!(unknowns[0].error.line(), Some(1));
+        assert_eq!(unknowns[1].error.line(), Some(1));
+        assert_eq!(unknowns[0].file, std::path::Path::new("a.conf"));
+        assert_eq!(unknowns[1].file, std::path::Path::new("b.conf"));
+        assert_ne!(unknowns[0].file, unknowns[1].file);
     }
 
     /// Drive a collecting load over a two-file include graph (`main.conf` includes

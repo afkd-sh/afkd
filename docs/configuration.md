@@ -335,13 +335,7 @@ service rebuild_docs {
 }
 ```
 
-> **Deprecated aliases.** `work_dir` and `run` were formerly spelled `root` and
-> `on_trigger`. The old spellings still load — with a deprecation warning telling
-> you to switch — so existing configs keep working; migrate at your leisure.
-> Setting both a preferred key and its old alias in one service (`work_dir` +
-> `root`, or `run` + `on_trigger`) is a hard error.
-
-> **Removed keys.** A `steps` block (renamed to `on_trigger`, now `run`) no longer
+> **Removed keys.** A `steps` block (now `run`) no longer
 > exists — it faults as an unknown service key. The per-service `sandbox NAME`
 > property, once removed, is **back** (ADR-0015 §2) as strict sugar over an
 > outermost `in_sandbox NAME` around each lifecycle body; it introduces no new
@@ -511,7 +505,7 @@ trigger fswatch {
 
 Fires when an **authenticated inbound HTTP request** arrives — the way to trigger a
 service from the outside on demand, exactly as `interval` fires on a timer. It is a
-**doorbell**: a valid request fires the service's `on_trigger` body and the request
+**doorbell**: a valid request fires the service's `run` body and the request
 body is **ignored entirely**, so no external data ever reaches the agent.
 
 | Key      | Value              | Notes                                                     |

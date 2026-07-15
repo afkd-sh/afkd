@@ -574,7 +574,7 @@ fn validate_on_a_valid_config_succeeds_with_confirmation() {
     .code(0)
     .stdout(predicate::str::contains("afkd.conf"))
     .stdout(predicate::str::contains("valid"))
-    // A clean config prints the verdict with no deprecation card.
+    // A clean config prints the verdict with no warning card.
     .stderr(predicate::str::contains("⚠").not());
 }
 
@@ -590,7 +590,7 @@ fn validate_with_an_explicit_path_validates_that_file() {
     .assert()
     .code(0)
     .stdout(predicate::str::contains("other.conf: valid"))
-    // No deprecation card for a config with no deprecated keys.
+    // No warning card for a clean config.
     .stderr(predicate::str::contains("⚠").not());
 }
 
@@ -685,31 +685,25 @@ fn validate_returns_immediately_without_polling() {
 }
 
 #[test]
-fn validate_surfaces_config_deprecation_warnings_to_stderr() {
-    // A config using the deprecated `root`/`on_trigger`
-    // aliases still validates (exit 0) — the warning is non-fatal — and the reformatted
-    // card reaches stderr: the `⚠` glyph, the `deprecated key … → use …` body naming
-    // both keys and both replacements, and the `⚠ N deprecated keys (…)` caveat. The
-    // `✓ … valid` verdict rides stdout. The old "is deprecated" wording is gone.
+fn validate_rejects_the_retired_service_key_aliases() {
+    // The `root`/`on_trigger` aliases were removed (no back-compat before 1.0): a config
+    // using `root` now **fails** to load (exit 1), rendering an `unknown property` finding
+    // to stderr with **no** did-you-mean (`root` is edit-distance 7 from `work_dir`, past
+    // the suggestion bound of 2), so the fix column is absent. `root` sits as the last key
+    // so its value's terminator does not manufacture a spurious separator fault, leaving
+    // the unknown-property banner the sole finding.
     cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } root "/tmp"; on_trigger { run_cmd "true" } }"#,
+        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } root "/tmp" }"#,
     ))
     .arg("validate")
     .assert()
-    .code(0)
-    .stdout(predicate::str::contains("✓"))
-    .stdout(predicate::str::contains("afkd.conf: valid"))
-    .stderr(predicate::str::contains("⚠"))
-    .stderr(predicate::str::contains("deprecated key"))
-    .stderr(predicate::str::contains("`on_trigger`"))
-    .stderr(predicate::str::contains("`run`"))
-    .stderr(predicate::str::contains("`root`"))
-    .stderr(predicate::str::contains("`work_dir`"))
-    .stderr(predicate::str::contains("→ use"))
+    .code(1)
+    .stdout(predicate::str::contains("invalid"))
     .stderr(predicate::str::contains(
-        "2 deprecated keys (root→work_dir, on_trigger→run)",
+        "unknown property `root` in service block",
     ))
-    .stderr(predicate::str::contains("is deprecated").not());
+    // No rename-bridging hint: the unknown-key finding carries no `→` fix column.
+    .stderr(predicate::str::contains("→").not());
 }
 
 // --- doctor mode (ADR-0014 Slice A): validate + an (empty) readiness pass --
@@ -1380,47 +1374,6 @@ fn pid_alive(pid: i32) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
-}
-
-#[test]
-fn implicit_run_surfaces_config_deprecation_warning_on_the_load_path() {
-    // The config-deprecation warning must reach the normal
-    // load path, not just `validate`. Invoke the implicit run form (bare `afkd`) and
-    // assert the SPECIFIC config-warning text (naming `on_trigger`/`run` in the
-    // reworded `deprecated key … → use …` form). A short-lived interval service using the
-    // deprecated `on_trigger` alias supervises headlessly; a SIGINT drains it
-    // gracefully (exit 0). The warning is emitted by `load` (before the supervisor
-    // arms), so it reaches the piped stderr.
-    let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } on_trigger { run_cmd "true" } }"#,
-    );
-    let child = spawn_bare(&home, &[]);
-
-    // The warning is printed by `load`, before the supervisor installs signal handlers;
-    // sync on the status snapshot (written only after they install, ADR-0059) so the
-    // SIGINT drains rather than killing by default disposition.
-    assert!(
-        wait_path(
-            &home.path().join(".afkd").join("status.json"),
-            Duration::from_secs(10),
-        ),
-        "the supervisor armed before the stop"
-    );
-    kill_with(&child, libc::SIGINT);
-
-    let out = reap(child, Duration::from_secs(10));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "graceful drain exits 0; stderr={stderr}"
-    );
-    // The specific config-warning text reached the load path, in the shared reworded
-    // form (the same `Display` the run/load surface prints — proving the wording is
-    // centralized, not validate-only).
-    assert!(stderr.contains("`on_trigger`"), "stderr={stderr}");
-    assert!(stderr.contains("use `run`"), "stderr={stderr}");
-    assert!(stderr.contains("deprecated key"), "stderr={stderr}");
 }
 
 #[test]

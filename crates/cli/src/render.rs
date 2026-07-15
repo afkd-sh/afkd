@@ -255,8 +255,8 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
 /// stdout — `subject` is the file(s) the errors live in, never the clean root (see
 /// [`verdict_subject`]).
 /// With **no error** it is the `✓ path: valid` verdict, and any warnings render through
-/// the existing per-kind cards (deprecation card + caveat, widening lines, empty-workflow
-/// nudges) — keeping a deprecation-only config byte-for-byte unchanged (AC D).
+/// the existing per-kind cards (widening lines, empty-workflow nudges) — keeping a
+/// warnings-only config byte-for-byte unchanged (AC D).
 ///
 /// The glyphs and column alignment live **here** (the presentation layer); the *wording*
 /// is composed from the config core's own accessors, never re-phrased.
@@ -282,10 +282,9 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
     }
 
     // No errors ⇒ the `✓ valid` path. Warnings (if any) render **byte-for-byte** the
-    // existing warning card — deprecation card + widening lines + caveat — plus the new
-    // empty-workflow nudges (empty for a deprecation-only config, so the byte-for-byte
-    // lock still holds). Routing warnings-only through the old path, not the mixed
-    // renderer, is what preserves the regression lock (AC D).
+    // existing warning cards — widening lines plus the empty-workflow nudges. Routing
+    // warnings-only through the old path, not the mixed renderer, is what preserves the
+    // regression lock (AC D).
     let _ = write_warning_notices(&mut stderr_stream(), &report.warnings);
     let verdict = valid_verdict(path);
     let mut out = stdout_stream();
@@ -390,7 +389,7 @@ fn card_widths(rows: &[CardRow]) -> (usize, usize) {
 
 /// The unified aligned findings card as plain strings — errors (`✗`) and warnings
 /// (`⚠`) interleaved in source order, with the `location` and `→ fix` columns aligned
-/// across the **whole mixed set** (exactly the deprecation card's idiom). A row whose
+/// across the **whole mixed set**. A row whose
 /// fault has no one-line fix omits the `→` column. Colour-free, so a unit test pins the
 /// bytes; the colour writer ([`write_findings_card`]) reuses the same rows.
 ///
@@ -424,7 +423,7 @@ fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
 }
 
 /// Left-pad `s` to `width` display cells, counting `char`s (the multi-byte-safe
-/// padding the readiness/deprecation cards use).
+/// padding the readiness/findings cards use).
 fn pad(s: &str, width: usize) -> String {
     let n = s.chars().count();
     if n >= width {
@@ -492,15 +491,11 @@ fn write_findings_card(
 
 /// Write the warnings-only `✓` path's notices to a color-aware sink, colouring each
 /// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
-/// in the established stderr order, the deprecation card, widening lines, empty-workflow
-/// nudges, unknown-model lines, monthly-overshoot lines, weak-webhook-id lines,
-/// map-env-shadow lines, then the deprecation caveat (if any). On a piped/non-TTY sink
-/// this is the byte-for-byte plain block those helpers
-/// return (AC D), the same way [`write_findings_card`] degrades.
+/// in the established stderr order, the widening lines, empty-workflow nudges,
+/// unknown-model lines, monthly-overshoot lines, weak-webhook-id lines, and
+/// map-env-shadow lines. On a piped/non-TTY sink this is the byte-for-byte plain block
+/// those helpers return (AC D), the same way [`write_findings_card`] degrades.
 fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
-    for line in deprecation_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
     for line in widening_lines(warnings) {
         write_severity_line(out, &line)?;
     }
@@ -518,9 +513,6 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     }
     for line in map_named_reserved_lines(warnings) {
         write_severity_line(out, &line)?;
-    }
-    if let Some(caveat) = deprecation_caveat(warnings) {
-        write_severity_line(out, &caveat)?;
     }
     Ok(())
 }
@@ -585,7 +577,7 @@ fn plural(n: usize) -> &'static str {
 
 /// Render each [`ConfigWarning::EmptyWorkflow`] as a standalone `  ⚠ <message>` line
 /// (its own [`Display`] owns the wording), for the warnings-only `✓` path. Empty for a
-/// config with no empty workflows, so a deprecation-only config's output is byte-for-byte
+/// config with no empty workflows, so a config that raises none is byte-for-byte
 /// unchanged (AC D). Mirrors [`widening_lines`].
 pub(crate) fn empty_workflow_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
@@ -604,7 +596,7 @@ pub(crate) fn valid_verdict(path: &str) -> String {
 
 /// The `checked N files:` header and one indented full path per file — the include
 /// closure the verdict above actually covered, in walk order. Returns the strings so a
-/// unit test pins them exactly (mirrors [`deprecation_lines`]).
+/// unit test pins them exactly (mirrors [`widening_lines`]).
 ///
 /// Empty — no header, no list — in two cases, which is the whole guard both the
 /// `validate` and `doctor` verdicts share:
@@ -626,51 +618,11 @@ pub(crate) fn checked_files_lines(files: &[PathBuf], stopped_early: bool) -> Vec
     lines
 }
 
-/// Render the deprecation warnings as an aligned card: one `⚠ <path:line>  <deprecated
-/// key … in …>  → use <preferred>` line per occurrence, with the `path:line` and the
-/// `deprecated key` body each padded into a column so the `→ use` fixes line up
-/// vertically across the **whole set**. Empty input renders no lines.
-///
-/// Alignment is a set-level property (the columns are the max widths over every
-/// warning), which is why this takes the whole slice rather than formatting one
-/// warning at a time. The wording is [`ConfigWarning`]'s to phrase (via its
-/// accessors); this only measures, pads, and prefixes the glyph.
-pub(crate) fn deprecation_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    // The aligned card is deprecation-only: a `SandboxWidening` renders wholesale via
-    // its own `Display` ([`widening_lines`]) and its `deprecation_note`/`fix_note` are
-    // empty, so it must be partitioned out here or it would inject blank cells and
-    // skew the column widths.
-    let deps: Vec<&ConfigWarning> = warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::DeprecatedServiceKey { .. }))
-        .collect();
-    let w1 = deps
-        .iter()
-        .map(|w| w.location().chars().count())
-        .max()
-        .unwrap_or(0);
-    let w2 = deps
-        .iter()
-        .map(|w| w.deprecation_note().chars().count())
-        .max()
-        .unwrap_or(0);
-    deps.iter()
-        .map(|w| {
-            format!(
-                "  ⚠ {loc:<w1$}  {note:<w2$}  → {fix}",
-                loc = w.location(),
-                note = w.deprecation_note(),
-                fix = w.fix_note(),
-            )
-        })
-        .collect()
-}
-
 /// Render each [`ConfigWarning::SandboxWidening`] as a standalone `  ⚠ <message>`
 /// line, the message wholly owned by the warning's own [`Display`] (which names both
-/// scopes and the widening axis). Unlike the deprecation card these need no column
-/// alignment — each is a full sentence — so this just prefixes the glyph. Empty when
-/// no widening warnings are present.
+/// scopes and the widening axis). These need no column alignment — each is a full
+/// sentence — so this just prefixes the glyph. Empty when no widening warnings are
+/// present.
 pub(crate) fn widening_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
@@ -753,36 +705,6 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
-/// The `⚠ N deprecated keys (<distinct mappings>)` caveat summarizing the warnings:
-/// `N` is the total count and the parenthetical lists the distinct
-/// deprecated→preferred mappings actually present, deduplicated in first-encounter
-/// order. `None` when there are no warnings (the caveat only appears when N ≥ 1).
-pub(crate) fn deprecation_caveat(warnings: &[ConfigWarning]) -> Option<String> {
-    // Deprecation-only summary: count and list the `DeprecatedServiceKey` mappings,
-    // ignoring any `SandboxWidening` (which carries no deprecation mapping and gets
-    // its own per-line rendering). No deprecations ⇒ no caveat, even if widening
-    // warnings are present.
-    let deps: Vec<&ConfigWarning> = warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::DeprecatedServiceKey { .. }))
-        .collect();
-    if deps.is_empty() {
-        return None;
-    }
-    let mut mappings: Vec<String> = Vec::new();
-    for w in &deps {
-        let mapping = w.mapping();
-        if !mappings.contains(&mapping) {
-            mappings.push(mapping);
-        }
-    }
-    Some(format!(
-        "⚠ {} deprecated keys ({})",
-        deps.len(),
-        mappings.join(", ")
-    ))
-}
-
 /// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
 /// not-ready verdicts. The caller derives the exit code from the report's own
 /// `is_ready()` (0 / 3) and hands the same report here; this renderer derives every
@@ -845,7 +767,7 @@ fn write_report(
 
 /// The aligned readiness check rows — one `{glyph} {label}  [{target}  → ]{detail}`
 /// line per finding, returning strings so a unit test pins them exactly (mirrors
-/// [`deprecation_lines`]). Empty input renders no lines.
+/// [`widening_lines`]). Empty input renders no lines.
 ///
 /// The glyph is `✓` when the check passed the gate (`is_ready()`) and `✗` otherwise
 /// — the fixed-position left column a reader scans for faults. The `label` column is
@@ -1482,128 +1404,10 @@ mod tests {
         assert!(text.contains("\u{1b}[1m"), "expected a bold SGR escape");
     }
 
-    /// A `DeprecatedServiceKey` warning fixture for the card renderers.
-    fn dep(
-        file: &str,
-        line: usize,
-        deprecated: &'static str,
-        preferred: &'static str,
-        service: &str,
-    ) -> ConfigWarning {
-        ConfigWarning::DeprecatedServiceKey {
-            deprecated,
-            preferred,
-            service: service.to_string(),
-            line,
-            file: std::path::PathBuf::from(file),
-        }
-    }
-
-    #[test]
-    fn deprecation_lines_pins_the_card_layout() {
-        // The exact per-occurrence line shape — `⚠`, `path:line`, the
-        // `deprecated key … in …` body, and the `→ use …` fix.
-        let warnings = vec![
-            dep("a.conf", 3, "root", "work_dir", "web"),
-            dep("b.conf", 12, "on_trigger", "run", "worker"),
-        ];
-        let lines = deprecation_lines(&warnings);
-        assert_eq!(
-            lines,
-            vec![
-                "  ⚠ a.conf:3   deprecated key `root` in `web`           → use `work_dir`"
-                    .to_string(),
-                "  ⚠ b.conf:12  deprecated key `on_trigger` in `worker`  → use `run`".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn deprecation_lines_disambiguate_same_line_in_different_files() {
-        // Two occurrences on the SAME per-file line but in DIFFERENT files
-        // render with DISTINCT `path:line` prefixes — the bug being fixed.
-        let warnings = vec![
-            dep("a.conf", 1, "root", "work_dir", "sa"),
-            dep("b.conf", 1, "root", "work_dir", "sb"),
-        ];
-        let lines = deprecation_lines(&warnings);
-        assert!(lines[0].contains("a.conf:1"), "{}", lines[0]);
-        assert!(lines[1].contains("b.conf:1"), "{}", lines[1]);
-        assert_ne!(lines[0], lines[1]);
-    }
-
-    #[test]
-    fn deprecation_lines_align_the_arrow_and_body_columns() {
-        // With deliberately unequal `path:line` and service-name widths, the
-        // `→` and the body column start at the same byte offset on every line.
-        let warnings = vec![
-            dep("short.conf", 1, "root", "work_dir", "x"),
-            dep(
-                "a-much-longer-file.conf",
-                200,
-                "on_trigger",
-                "run",
-                "a-long-service-name",
-            ),
-        ];
-        let lines = deprecation_lines(&warnings);
-        let arrow_offsets: Vec<usize> = lines
-            .iter()
-            .map(|l| l.find('→').expect("each line has an arrow"))
-            .collect();
-        assert_eq!(
-            arrow_offsets[0], arrow_offsets[1],
-            "the `→` column is shared across the set: {lines:?}"
-        );
-        // The body column (after the `⚠ path:line  ` prefix) also aligns: the
-        // "deprecated key" body starts at the same offset on every line.
-        let body_offsets: Vec<usize> = lines
-            .iter()
-            .map(|l| l.find("deprecated key").expect("each line names the key"))
-            .collect();
-        assert_eq!(body_offsets[0], body_offsets[1], "{lines:?}");
-    }
-
-    #[test]
-    fn a_single_warning_still_renders_sensibly() {
-        // An isolated warning aligns to its own widths (no panic, no padding
-        // artifacts) and still carries the glyph, body, and fix.
-        let lines = deprecation_lines(&[dep("only.conf", 9, "root", "work_dir", "svc")]);
-        assert_eq!(
-            lines,
-            vec!["  ⚠ only.conf:9  deprecated key `root` in `svc`  → use `work_dir`".to_string()]
-        );
-    }
-
     #[test]
     fn valid_verdict_carries_the_check_glyph_and_path() {
         // The verdict line is `✓ <path>: valid`.
         assert_eq!(valid_verdict("other.conf"), "✓ other.conf: valid");
-    }
-
-    #[test]
-    fn deprecation_caveat_lists_distinct_deduped_mappings_in_encounter_order() {
-        // `N` is the total count; the parenthetical lists the DISTINCT
-        // deprecated→preferred mappings in first-encounter order, deduplicated even
-        // though `root` appears twice.
-        let warnings = vec![
-            dep("a.conf", 1, "root", "work_dir", "sa"),
-            dep("a.conf", 5, "on_trigger", "run", "sa"),
-            dep("b.conf", 1, "root", "work_dir", "sb"),
-        ];
-        assert_eq!(
-            deprecation_caveat(&warnings),
-            Some("⚠ 3 deprecated keys (root→work_dir, on_trigger→run)".to_string())
-        );
-    }
-
-    #[test]
-    fn a_clean_config_renders_no_card_and_no_caveat() {
-        // Empty warnings ⇒ no `⚠` lines and no caveat (the caveat only appears
-        // when N ≥ 1); the verdict is still produced by its own helper.
-        assert!(deprecation_lines(&[]).is_empty());
-        assert_eq!(deprecation_caveat(&[]), None);
-        assert_eq!(valid_verdict("clean.conf"), "✓ clean.conf: valid");
     }
 
     /// A `SandboxWidening` warning fixture (network shape) for the widening renderer.
@@ -1634,28 +1438,6 @@ mod tests {
                     .to_string(),
             ]
         );
-    }
-
-    #[test]
-    fn the_two_warning_kinds_are_partitioned_by_renderer() {
-        // A mixed set must not cross-contaminate: the deprecation CARD counts and
-        // renders only the `DeprecatedServiceKey`s (a widening's empty note/mapping
-        // would otherwise skew the aligned columns / caveat), while `widening_lines`
-        // renders only the `SandboxWidening`s.
-        let warnings = vec![
-            dep("a.conf", 3, "root", "work_dir", "web"),
-            widen("b.conf", 7),
-        ];
-        // The card + caveat see one deprecation only.
-        assert_eq!(deprecation_lines(&warnings).len(), 1);
-        assert_eq!(
-            deprecation_caveat(&warnings),
-            Some("⚠ 1 deprecated keys (root→work_dir)".to_string())
-        );
-        // The widening renderer sees one widening only.
-        let widened = widening_lines(&warnings);
-        assert_eq!(widened.len(), 1);
-        assert!(widened[0].contains("widens network"), "{}", widened[0]);
     }
 
     #[test]
@@ -1701,10 +1483,15 @@ mod tests {
                 },
             ),
         ];
-        let warnings = vec![dep("afkd.conf", 27, "root", "work_dir", "s")];
+        let warnings = vec![ConfigWarning::MonthlyDayOvershoot {
+            service: "s".into(),
+            days: vec![31],
+            line: 27,
+            file: std::path::PathBuf::from("afkd.conf"),
+        }];
         let rows = findings_rows(&errors, &warnings, "afkd.conf");
         assert_eq!(rows.len(), 3);
-        // Source order by line: 11 (step), 22 (trigger), 27 (deprecation).
+        // Source order by line: 11 (step), 22 (trigger), 27 (monthly overshoot).
         assert!(
             rows[0].contains("afkd.conf:11") && rows[0].contains('✗'),
             "{rows:?}"
@@ -1829,7 +1616,7 @@ mod tests {
             vec!["  ⚠ afkd.conf:4  empty workflow `w`".to_string()]
         );
         // A non-empty-workflow warning contributes nothing here.
-        assert!(empty_workflow_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+        assert!(empty_workflow_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]
@@ -1852,13 +1639,13 @@ mod tests {
             ]
         );
         // A slice with no monthly overshoot contributes nothing.
-        assert!(monthly_overshoot_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+        assert!(monthly_overshoot_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]
     fn monthly_overshoot_lines_renders_the_ordinal_variant() {
         // The ordinal sibling (ADR-0054) lands on the same `⚠` surface as the numeric
-        // one, with its month-independent fix tail; a deprecation still contributes none.
+        // one, with its month-independent fix tail; a widening still contributes none.
         let w = ConfigWarning::MonthlyOrdinalOvershoot {
             service: "sweep".into(),
             tokens: vec!["fifth-mon".into()],
@@ -1873,10 +1660,7 @@ mod tests {
                     .to_string()
             ]
         );
-        assert_eq!(
-            monthly_overshoot_lines(&[w, dep("a.conf", 1, "root", "work_dir", "s")]).len(),
-            1
-        );
+        assert_eq!(monthly_overshoot_lines(&[w, widen("a.conf", 1)]).len(), 1);
     }
 
     #[test]
@@ -1912,7 +1696,7 @@ mod tests {
             ]
         );
         // A slice with no reserved-map shadow contributes nothing.
-        assert!(map_named_reserved_lines(&[dep("a.conf", 1, "root", "work_dir", "s")]).is_empty());
+        assert!(map_named_reserved_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]
@@ -1926,7 +1710,7 @@ mod tests {
                 line: 5,
             },
         )];
-        let warnings = vec![dep("afkd.conf", 7, "root", "work_dir", "s")];
+        let warnings = vec![widen("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
         write_findings_card(&mut ansi, &errors, &warnings, "afkd.conf").expect("write");
@@ -1963,7 +1747,7 @@ mod tests {
         for (line, code) in [
             ("✗ afkd.conf: invalid — 1 error", "\u{1b}[31m"),
             (
-                "  ⚠ afkd.conf:7  deprecated key `root` in `web`",
+                "  ⚠ afkd.conf:7  sandbox `loose` widens network to `host`",
                 "\u{1b}[33m",
             ),
             ("✓ afkd.conf: valid", "\u{1b}[32m"),
@@ -1983,9 +1767,9 @@ mod tests {
     #[test]
     fn warning_notices_colour_the_glyph() {
         // AC D: the warnings-only `✓` path colours each `⚠` yellow (33), and a `NoColor`
-        // sink emits the byte-for-byte plain block (deprecation card + caveat) — the
+        // sink emits the byte-for-byte plain block the per-kind helpers return — the
         // regression lock the old per-kind `eprintln!` loops held.
-        let warnings = vec![dep("afkd.conf", 7, "root", "work_dir", "web")];
+        let warnings = vec![widen("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
         write_warning_notices(&mut ansi, &warnings).expect("write");
@@ -1995,8 +1779,7 @@ mod tests {
         let mut plain = NoColor::new(Vec::new());
         write_warning_notices(&mut plain, &warnings).expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
-        let mut expected = deprecation_lines(&warnings);
-        expected.push(deprecation_caveat(&warnings).expect("a deprecation caveat"));
+        let expected = widening_lines(&warnings);
         assert_eq!(plain, format!("{}\n", expected.join("\n")));
     }
 

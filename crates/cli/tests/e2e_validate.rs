@@ -116,18 +116,18 @@ fn a_fatal_structural_fault_reports_one_finding_stopped_early() {
 #[test]
 fn errors_and_warnings_interleave_in_source_order() {
     // AC C: errors (`✗`) and warnings (`⚠`) render in ONE block sorted by `file:line`,
-    // NOT "all errors then all warnings". A deprecation on line 3 sits BETWEEN the two
-    // empty-sandbox errors on lines 1 and 7.
+    // NOT "all errors then all warnings". An empty-workflow warning on line 2 sits
+    // BETWEEN the two empty-sandbox errors on lines 1 and 3.
     let dir = dir_with_config(
         "sandbox a { }\n\
-         service s {\n  root \"/tmp\"\n  trigger interval { }\n  run { }\n}\n\
+         workflow w { }\n\
          sandbox b { }\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
-    // Interleaved by source line: sandbox a (1) < deprecated `root` (3) < sandbox b (7).
+    // Interleaved by source line: sandbox a (1) < empty workflow (2) < sandbox b (3).
     let a = at(&stderr, "sandbox `a` is empty");
-    let b = at(&stderr, "deprecated key `root`");
+    let b = at(&stderr, "empty workflow `w`");
     let c = at(&stderr, "sandbox `b` is empty");
     assert!(a < b && b < c, "not interleaved by source order:\n{stderr}");
     assert!(
@@ -471,19 +471,18 @@ fn doctor_names_the_same_closure_under_the_verdict_it_shares() {
 }
 
 #[test]
-fn a_warnings_only_config_keeps_the_deprecation_card_and_stays_valid() {
-    // AC D regression lock: a deprecation-only config still verdicts `✓ valid` (exit 0)
-    // with the aligned deprecation card + caveat on stderr — the byte-for-byte path.
-    let dir =
-        dir_with_config("service s { trigger interval { } on_trigger { run_cmd \"true\" } }\n");
+fn a_warnings_only_config_keeps_the_warning_card_and_stays_valid() {
+    // AC D regression lock: a warnings-only config still verdicts `✓ valid` (exit 0)
+    // with the `⚠` warning card on stderr — the byte-for-byte `✓`-path. An empty
+    // workflow is a non-fatal nudge, so the load stays clean of errors.
+    let dir = dir_with_config("workflow w { }\n");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        stderr.contains("deprecated key `on_trigger` in `s`") && stderr.contains("→ use `run`"),
+        stderr.contains("⚠") && stderr.contains("empty workflow `w`"),
         "{stderr}"
     );
-    assert!(stderr.contains("deprecated keys"), "the caveat: {stderr}");
 }
 
 #[test]

@@ -248,10 +248,9 @@ not just an emoji, and is interpolable like `group`. It is measured with
 wider than 8 display cells is a load error. Unlike `group`, an icon is cosmetic —
 recolouring a running service is a metadata change, not a re-identification.
 
-> **Deprecated spellings.** `work_dir` was once `root`, and `run` was once
-> `on_trigger`. Both old names still load, with a warning; writing a key and its
-> alias in one service is a hard error. `steps` was removed outright and now faults
-> as an unknown key. Do not use any of the three.
+> **Removed spellings.** `work_dir` was once `root`, `run` was once `on_trigger`,
+> and the per-fire body was once `steps`. All three old names were removed outright
+> and now fault as unknown service keys — there is no alias and no did-you-mean.
 
 ### `agent`
 

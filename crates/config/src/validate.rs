@@ -88,10 +88,10 @@ pub(crate) fn validate(raw: RawConfig) -> Result<(Config, Vec<ConfigWarning>), C
 /// carries the included file, not the root.
 pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     // The required/optional matrix (AC F) is enforced **on the validate surface**: a
-    // service without a `run`/`on_trigger` body, an agent without `worker`, an empty
-    // `sandbox`. Run first (borrowing `raw`) so `collect_semantic` can then consume it.
-    // Each iterates a slice whose elements may come from different files, so the file
-    // is stamped per-signal (`MissingBlock.file` / `Sandbox.file`), not one batch.
+    // service without a `run` body, an agent without `worker`, an empty `sandbox`. Run
+    // first (borrowing `raw`) so `collect_semantic` can then consume it. Each iterates
+    // a slice whose elements may come from different files, so the file is stamped
+    // per-signal (`MissingBlock.file` / `Sandbox.file`), not one batch.
     let mut matrix_findings: Vec<Finding> = Vec::new();
     reject_missing_required_blocks(&raw.missing_required, &mut matrix_findings);
     reject_empty_sandboxes(&raw.sandboxes, &mut matrix_findings);
@@ -184,15 +184,11 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     let bind = collapse_bind(raw.binds, &mut errors);
     let top = collapse_top(raw.tops, &mut errors);
 
-    // Warnings ride alongside: lower each recorded deprecated-key occurrence, add the
-    // empty-workflow nudges, then the sandbox-widening warnings. On the first-`Err`
-    // path [`validate`] discards them when any error was raised; on the collecting
-    // path they surface even beside errors (a warnings-only config stays `✓`).
-    let mut warnings: Vec<ConfigWarning> = raw
-        .deprecations
-        .into_iter()
-        .map(lower_deprecation)
-        .collect();
+    // Warnings ride alongside: the sandbox-widening warnings, then the empty-workflow
+    // nudges and the map-reserved shadow. On the first-`Err` path [`validate`] discards
+    // them when any error was raised; on the collecting path they surface even beside
+    // errors (a warnings-only config stays `✓`).
+    let mut warnings: Vec<ConfigWarning> = Vec::new();
     warnings.extend(collect_sandbox_widening_warnings(
         &raw.workflows,
         &services,
@@ -240,19 +236,6 @@ fn extend_located(out: &mut Vec<Finding>, file: &Path, batch: Vec<ConfigError>) 
         file: file.to_path_buf(),
         error,
     }));
-}
-
-/// Lower one recorded [`DeprecatedKey`](crate::grammar::DeprecatedKey) into its
-/// public [`ConfigWarning`]. A pure field carry-over — the canonical wording lives
-/// in [`ConfigWarning`]'s `Display`, phrased once (as faults are).
-fn lower_deprecation(dep: crate::grammar::DeprecatedKey) -> ConfigWarning {
-    ConfigWarning::DeprecatedServiceKey {
-        deprecated: dep.deprecated,
-        preferred: dep.preferred,
-        service: dep.service,
-        line: dep.line,
-        file: dep.file,
-    }
 }
 
 /// The empty-workflow nudges for a config: one [`ConfigWarning::EmptyWorkflow`] per
@@ -407,8 +390,8 @@ fn reject_unknown_properties(
 }
 
 /// Turn each recorded [`MissingBlock`](crate::grammar::MissingBlock) signal (D1) into
-/// a [`ConfigError::MissingRequiredBlock`]: a `service` without a `run`/`on_trigger`
-/// body, or an `agent` without a `worker` block. Keyed on the parse-recorded "written"
+/// a [`ConfigError::MissingRequiredBlock`]: a `service` without a `run` body, or an
+/// `agent` without a `worker` block. Keyed on the parse-recorded "written"
 /// signal, so an empty-but-written block records nothing and never fires here.
 fn reject_missing_required_blocks(
     missing: &[crate::grammar::MissingBlock],
@@ -918,8 +901,8 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
     }
 }
 
-/// Reject the first service that **declared** a `work_dir` (or the deprecated alias
-/// `root`) whose value is not absolute. A working location must be absolute: a
+/// Reject the first service that **declared** a `work_dir` whose value is not
+/// absolute. A working location must be absolute: a
 /// relative path has no well-defined anchor, so it is a latent CWD-dependent footgun,
 /// and the hermetic load-time check (ADR-0010) canonicalizes nothing. It is a pure
 /// value-shape rule (`Path::is_absolute()`), the sandbox absolute-path rule's twin
@@ -1584,15 +1567,14 @@ mod tests {
     }
 
     #[test]
-    fn unknown_property_suggestion_points_at_the_preferred_keys() {
-        // Typos are steered toward the PREFERRED spellings — a near-miss of
+    fn unknown_property_suggestion_points_at_the_valid_keys() {
+        // Typos are steered toward the valid service keys — a near-miss of
         // `work_dir` suggests `work_dir`, a near-miss of `run` suggests `run`.
         let err = load(r#"service s { trigger interval { } work_dr "/x" }"#).unwrap_err();
         assert_eq!(err.suggestion(), Some("work_dir"));
         let err = load(r#"service s { trigger interval { } rn "/x" }"#).unwrap_err();
         assert_eq!(err.suggestion(), Some("run"));
-        // The deprecated `root` is no longer a candidate, so a `rooot` typo no
-        // longer resolves to it (it steers elsewhere, never to `root`).
+        // `root` is not a service key, so a `rooot` typo never resolves to it.
         let err = load(r#"service s { trigger interval { } rooot "/x" }"#).unwrap_err();
         assert_ne!(err.suggestion(), Some("root"));
     }
@@ -2056,31 +2038,9 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_root_alias_is_rejected() {
-        // The deprecated `root` alias lowers to the same field, so a relative `root`
-        // faults with the same variant (reporting the canonical `work_dir` spelling).
-        let err = load(r#"service s { root "rel/dir"; trigger interval { } }"#).unwrap_err();
-        match err {
-            ConfigError::RelativeServiceWorkDir { service, path, .. } => {
-                assert_eq!(service, "s");
-                assert_eq!(path, "rel/dir");
-            }
-            other => panic!("expected relative-service-work-dir, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn an_absolute_work_dir_loads_cleanly() {
         // An absolute declared `work_dir` passes the absoluteness rule.
         let cfg = load(r#"service s { work_dir "/srv/app"; trigger interval { } }"#).unwrap();
-        assert_eq!(cfg.services.len(), 1);
-    }
-
-    #[test]
-    fn an_absolute_root_alias_loads_cleanly() {
-        // The absolute-`root` path is equivalently clean (and the deprecation-warning
-        // path is unaffected).
-        let cfg = load(r#"service s { root "/srv/app"; trigger interval { } }"#).unwrap();
         assert_eq!(cfg.services.len(), 1);
     }
 

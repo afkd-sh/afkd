@@ -10,8 +10,7 @@
 use std::path::PathBuf;
 
 use crate::grammar::{
-    DeprecatedKey, DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService,
-    UnknownProperty,
+    DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService, UnknownProperty,
 };
 use crate::model::{
     Agent, BindSetting, RunsDirSetting, Sandbox, SparklineStyleSetting, TopSetting, Workflow,
@@ -59,10 +58,6 @@ pub(crate) struct RawConfig {
     /// Repeated single-instance blocks (`worker`/`trigger`) recorded across every
     /// file, in encounter order, for [`crate::validate`] to reject.
     pub duplicate_blocks: Vec<DuplicateBlock>,
-    /// Deprecated-but-accepted service keys (`root`/`on_trigger`) recorded across
-    /// every file, in encounter order, for [`crate::validate`] to lower into the
-    /// non-fatal [`ConfigWarning`](crate::ConfigWarning)s a successful load returns.
-    pub deprecations: Vec<DeprecatedKey>,
     /// Wholly-absent required blocks recorded across every file, in encounter order,
     /// for [`crate::validate`] to turn into `MissingRequiredBlock` faults (D1).
     pub missing_required: Vec<MissingBlock>,

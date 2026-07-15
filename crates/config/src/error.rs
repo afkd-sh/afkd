@@ -397,27 +397,6 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A single `service` block set both a preferred key and its deprecated alias —
-    /// `work_dir` together with `root`, or `run` together with `on_trigger`. The two
-    /// spell the same thing, so writing both is ambiguous (which lowering wins?); it
-    /// is a hard, eager fault rather than a silent last-wins. The two pairs are
-    /// independent: `work_dir` with `on_trigger` (one preferred, one deprecated) is
-    /// legal and warns for the alias only.
-    #[error(
-        "service `{service}`: `{preferred}` and its deprecated alias `{deprecated}` \
-         cannot both be set (line {line})"
-    )]
-    ConflictingServiceKeys {
-        /// Name of the service that set both keys.
-        service: String,
-        /// The preferred key of the conflicting pair (`work_dir` or `run`).
-        preferred: &'static str,
-        /// The deprecated alias of the conflicting pair (`root` or `on_trigger`).
-        deprecated: &'static str,
-        /// Line of the second key that completed the conflict.
-        line: usize,
-    },
-
     /// A service-level property carried a value that failed to parse — currently the
     /// `autostart` boolean given a non-boolean (`maybe`), a quoted value, or none at
     /// all (ADR-0043). A load-time error rather than a silent default, matching the
@@ -1063,7 +1042,6 @@ impl ConfigError {
             | ConfigError::BadEnvName { line, .. }
             | ConfigError::DuplicateEnvKey { line, .. }
             | ConfigError::InvalidStepProp { line, .. }
-            | ConfigError::ConflictingServiceKeys { line, .. }
             | ConfigError::InvalidServiceProp { line, .. }
             | ConfigError::InvalidInstances { line, .. }
             | ConfigError::InvalidIcon { line, .. }
@@ -1220,14 +1198,6 @@ impl ConfigError {
                 expected,
                 ..
             } => format!("{step} {prop} `{value}` isn't a {expected}"),
-            ConfigError::ConflictingServiceKeys {
-                service,
-                preferred,
-                deprecated,
-                ..
-            } => {
-                format!("service `{service}`: `{preferred}` and its alias `{deprecated}` conflict")
-            }
             ConfigError::InvalidServiceProp { prop, value, .. } => {
                 format!("{prop} `{value}` isn't a boolean")
             }
@@ -1429,7 +1399,6 @@ impl ConfigError {
                 "boolean" => "use yes/no/true/false".to_string(),
                 _ => String::new(),
             },
-            ConfigError::ConflictingServiceKeys { preferred, .. } => format!("keep `{preferred}`"),
             ConfigError::InvalidServiceProp { .. } => "use yes/no/true/false".to_string(),
             ConfigError::InvalidInstances { .. } => {
                 format!("set instances to 1–{}", crate::validate::MAX_INSTANCES)
@@ -1803,12 +1772,6 @@ mod tests {
                 prop: "timeout".into(),
                 value: "30x".into(),
                 expected: "duration".into(),
-                line: 1,
-            },
-            ConfigError::ConflictingServiceKeys {
-                service: "s".into(),
-                preferred: "work_dir",
-                deprecated: "root",
                 line: 1,
             },
             ConfigError::InvalidServiceProp {

@@ -67,11 +67,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "runs_dir",
         ],
     ),
-    // `crates/config/src/grammar.rs` `SERVICE_KEYS`, plus the two deprecated
-    // aliases handled by their own match arms (`root`, `on_trigger`). The doc must
-    // name the aliases to warn against them.
+    // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
     (
-        "grammar.rs: SERVICE_KEYS + deprecated aliases",
+        "grammar.rs: SERVICE_KEYS",
         &[
             "work_dir",
             "trigger",
@@ -84,8 +82,6 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "instances",
             "group",
             "icon",
-            "root",
-            "on_trigger",
         ],
     ),
     // `crates/config/src/grammar.rs` `AGENT_KEYS`, and `skills`, which the grammar
@@ -331,6 +327,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     // do not exist. `docs/configuration.md` uses the same device for `recursive`.
     "recursive",     // `watch` has no such key — depth is the `glob`'s job
     "steps",         // removed service key (ADR-0012 §3)
+    "root",          // removed service-key alias of `work_dir` (ADR-0069)
+    "on_trigger",    // removed service-key alias of `run` (ADR-0069)
     "from",          // `in_worktree` takes a bare revision, not `from <rev>`
     "remove_label",  // forges spell it `label_remove`; trello has no `remove_label`
     "add_labels",    // a GitLab REST field name, not a config key

@@ -358,13 +358,6 @@ fn two_definitions_of_one_kind_swapped_drift_nothing() {
 }
 
 #[test]
-fn a_deprecated_key_alias_drifts_nothing() {
-    // `root` and `on_trigger` lower to the same fields as `work_dir` and `run`.
-    assert_formatting_only(A1, &A1.replace("work_dir \"/repo\"", "root \"/repo\""));
-    assert_formatting_only(A1, &A1.replace("  run {", "  on_trigger {"));
-}
-
-#[test]
 fn a_const_reference_versus_its_literal_drifts_nothing() {
     // `@CONST` substitutes textually at load, so both spellings load the same atoms.
     assert_formatting_only(A1, &A1.replace("run_cmd \"@{MSG}\"", "run_cmd \"hello\""));
@@ -1151,7 +1144,7 @@ fn a_reordered_settings_block_still_drifts() {
 // [`surface`].
 //
 // The *style* alphabet is the anti-false-**positive** ceiling, symmetrically: a rewrite the
-// renderer cannot produce is one no property can prove harmless. It carries fourteen axes, and
+// renderer cannot produce is one no property can prove harmless. It carries thirteen axes, and
 // they do not all assert the same thing — a rewrite that permutes a definition vector is
 // still a no-op for every service, but it is not the same `Config`. That is why P1 is two
 // properties, and which axis is asserted under which is a compile-time contract as well, in
@@ -1365,11 +1358,11 @@ mod gen {
     /// How a [`GenConfig`] is written out. Every axis is a *semantic no-op rewrite*: two
     /// styles of one graph describe the same services, reaching the same definitions.
     ///
-    /// Thirteen of the fourteen preserve `behaves_the_same`. Twelve of those preserve the
+    /// Twelve of the thirteen preserve `behaves_the_same`. Eleven of those preserve the
     /// narrower `semantically_eq` outright; [`duration_millis`] preserves it only *after* the
     /// schema canonicalizes provider-declared durations (an opaque `every 1m` written
     /// `every 60000ms` is not span-equal, but is the same cadence), which is what makes it a
-    /// `Preserving` axis under the reload's real notion of equality. The fourteenth,
+    /// `Preserving` axis under the reload's real notion of equality. The thirteenth,
     /// [`rotate`], permutes the definition vectors, so the two `Config`s are **not** equal
     /// even though no service drifts — which is exactly why P1 is two properties. Which axis
     /// lands in which is a compile-time contract, in [`super::style_axes`].
@@ -1392,8 +1385,6 @@ mod gen {
         /// `\r\n` line endings. The lexer folds `\r` into horizontal whitespace, so CRLF
         /// leaves the token stream untouched.
         pub crlf: bool,
-        /// The deprecated spellings: `root` for `work_dir`, `on_trigger` for `run`.
-        pub aliases: bool,
         pub const_form: ConstForm,
         pub order: Order,
         pub files: Files,
@@ -1787,8 +1778,8 @@ mod gen {
     ///
     /// Every definition carries its own name (`sandbox sb1 { … }`), so an axis that moves a
     /// statement — [`Order`], [`Files`], [`Style::rotate`] — never renames anything: the two
-    /// renderings describe the same services reaching the same definitions, and twelve of
-    /// the fourteen axes describe the very same [`Config`](afkd_config::Config) (the thirteenth,
+    /// renderings describe the same services reaching the same definitions, and eleven of
+    /// the thirteen axes describe the very same [`Config`](afkd_config::Config) (the twelfth,
     /// [`Style::duration_millis`], one canonicalization away from it).
     pub fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
         split_files(definitions(cfg, st), st)
@@ -1801,10 +1792,8 @@ mod gen {
     /// and [`Style::rotate`].
     fn definitions(cfg: &GenConfig, st: &Style) -> Vec<Stmt> {
         let cx = &Ctx { cfg, st };
-        let (work_dir_key, run_key) = match st.aliases {
-            true => ("root", "on_trigger"),
-            false => ("work_dir", "run"),
-        };
+        let work_dir_key = "work_dir";
+        let run_key = "run";
 
         let consts: Vec<Stmt> = cfg
             .consts
@@ -3082,7 +3071,6 @@ mod style_axes {
             inline_blocks,
             trailing_ws,
             crlf,
-            aliases,
             const_form,
             order,
             files,
@@ -3132,14 +3120,6 @@ mod style_axes {
                     crlf,
                     "a line ending: `\\r` folds into horizontal whitespace, so CRLF leaves \
                      the token stream identical",
-                ),
-            ),
-            (
-                "aliases",
-                preserving(
-                    aliases,
-                    "`root` and `on_trigger` lower to the very same `Service` fields as \
-                     `work_dir` and `run`; the deprecation is a diagnostic, not a meaning",
                 ),
             ),
             (
@@ -3400,7 +3380,6 @@ mod props {
             ),
             (
                 any::<bool>(),
-                any::<bool>(),
                 const_form,
                 order,
                 files,
@@ -3412,7 +3391,7 @@ mod props {
             .prop_map(
                 |(
                     (indent, semicolons, comments, blank_lines, inline_blocks, trailing_ws),
-                    (crlf, aliases, const_form, order, files, duration_millis, env_reverse, rotate),
+                    (crlf, const_form, order, files, duration_millis, env_reverse, rotate),
                 )| Style {
                     indent,
                     semicolons,
@@ -3421,7 +3400,6 @@ mod props {
                     inline_blocks,
                     trailing_ws,
                     crlf,
-                    aliases,
                     const_form,
                     order,
                     files,
@@ -3432,7 +3410,7 @@ mod props {
             )
     }
 
-    /// The thirteen axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
+    /// The twelve axes [`super::style_axes`] calls `Preserving`: every rewrite that leaves
     /// the config behaving the same (equal outright, or equal once the schema canonicalizes
     /// the `duration_millis` axis's respelled durations).
     fn arb_preserving_style() -> impl Strategy<Value = Style> {
@@ -3442,7 +3420,7 @@ mod props {
         })
     }
 
-    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all thirteen others:
+    /// The one axis [`super::style_axes`] calls `Reordering`, crossed with all twelve others:
     /// each definition group rotated left by one.
     fn arb_reordering_style() -> impl Strategy<Value = Style> {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
@@ -3573,12 +3551,12 @@ mod props {
 
     /// The generator is the largest new surface here, and a renderer bug would make the
     /// properties pass vacuously (or fail for the wrong reason). Pin it deterministically:
-    /// [`rich_config`] must load under **every** combination of the thirteen `Preserving`
-    /// axes, and all 49 152 must describe the same config.
+    /// [`rich_config`] must load under **every** combination of the twelve `Preserving`
+    /// axes, and all 24 576 must describe the same config.
     ///
     /// `rotate` is excluded — it is the one axis that does *not* preserve the config, and
     /// `a_reordering_style_permutes_the_definition_vectors` is its deterministic anchor.
-    /// The other thirteen are crossed exhaustively rather than sampled, because the
+    /// The other twelve are crossed exhaustively rather than sampled, because the
     /// interactions are where a renderer breaks: a trailing comment inside an inline block,
     /// a CRLF ending on a line the trailing-whitespace pass just extended, a bare `@C1`
     /// spliced into a `model` that a split file no longer holds, a duration written `<n>ms`
@@ -3598,9 +3576,9 @@ mod props {
         const ORDERS: [Order; 2] = [Order::Source, Order::Interleaved];
         const FILES: [Files; 2] = [Files::Single, Files::Split];
 
-        // A mixed-radix decode over the thirteen axes: 4·2·4·2·2·2·2·2·3·2·2·2·2 = 49 152, and
+        // A mixed-radix decode over the twelve axes: 4·2·4·2·2·2·2·3·2·2·2·2 = 24 576, and
         // the map is a bijection, so every combination appears exactly once.
-        let styles: Vec<Style> = (0..49_152usize)
+        let styles: Vec<Style> = (0..24_576usize)
             .map(|n| {
                 let mut rest = n;
                 let mut take = |radix: usize| {
@@ -3616,7 +3594,6 @@ mod props {
                     inline_blocks: take(2) == 1,
                     trailing_ws: take(2) == 1,
                     crlf: take(2) == 1,
-                    aliases: take(2) == 1,
                     const_form: CONST_FORMS[take(3)],
                     order: ORDERS[take(2)],
                     files: FILES[take(2)],
@@ -3805,9 +3782,9 @@ mod props {
         assert_eq!(seen, EMITTED.iter().copied().collect());
     }
 
-    /// The baseline every deterministic test renders against: one file, no comments, no
-    /// aliases, source order, braced consts. Any one style suffices as a baseline — the
-    /// 49 152-combination test above is what proves the others agree with it — and every
+    /// The baseline every deterministic test renders against: one file, no comments,
+    /// source order, braced consts. Any one style suffices as a baseline — the
+    /// 24 576-combination test above is what proves the others agree with it — and every
     /// axis's non-baseline values are the table in [`axis_variants`].
     fn plain() -> Style {
         Style {
@@ -3818,7 +3795,6 @@ mod props {
             inline_blocks: false,
             trailing_ws: false,
             crlf: false,
-            aliases: false,
             const_form: ConstForm::Braced,
             order: Order::Source,
             files: Files::Single,
@@ -3888,7 +3864,6 @@ mod props {
                 }],
             ),
             ("crlf", vec![Style { crlf: true, ..p }]),
-            ("aliases", vec![Style { aliases: true, ..p }]),
             (
                 "const_form",
                 vec![
@@ -4045,13 +4020,12 @@ mod props {
         }
         /// One of [`Style`]'s boolean axes, named, so a failure says which.
         type Flag = (&'static str, fn(&Style) -> bool);
-        let flags: [Flag; 9] = [
+        let flags: [Flag; 8] = [
             ("semicolons", |s| s.semicolons),
             ("blank_lines", |s| s.blank_lines),
             ("inline_blocks", |s| s.inline_blocks),
             ("trailing_ws", |s| s.trailing_ws),
             ("crlf", |s| s.crlf),
-            ("aliases", |s| s.aliases),
             ("duration_millis", |s| s.duration_millis),
             ("env_reverse", |s| s.env_reverse),
             ("rotate", |s| s.rotate),
