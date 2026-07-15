@@ -69,8 +69,9 @@ const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
 /// wrappers carry the `in_` prefix (`in_worktree`/`in_sandbox`/`in_parallel`,
 /// ADR-0015 §3); `if`/`times`/`break` stay bare. `worktree` was renamed to
 /// `in_worktree` (ADR-0015 §3): a config still using `worktree` faults as an
-/// unknown step, earning an `in_worktree` "did you mean …?" hint. The `afkd_`
-/// prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): nullary
+/// unknown step with no "did you mean …?" hint (the rename is past the
+/// near-typo bound, and the parser does not remember former keywords). The
+/// `afkd_` prefix marks the daemon/service lifecycle verbs (ADR-0052 §3): nullary
 /// `afkd_quit` quits *afkd*; the four operand-taking verbs each act
 /// on *one service*.
 const STEP_KEYWORDS: &[&str] = &[
@@ -112,32 +113,6 @@ pub(crate) const COMMAND_KEYWORDS: &[&str] = &[
     "delete_dir",
     "create_dir",
 ];
-
-/// Step keywords removed by a **rename**, paired with their replacement. Every
-/// rename here is further apart than [`crate::suggest`]'s distance bound
-/// (`file_exists` → `is_file` is eight edits), so without this table the old
-/// spelling would fault with an empty fix column.
-///
-/// `worktree` → `in_worktree` (ADR-0015 §3) is deliberately **absent**: it
-/// landed long enough ago that no config still carries it, and an unbounded
-/// table would grow without end.
-const RENAMED_STEPS: &[(&str, &str)] = &[
-    ("file_exists", "is_file"),
-    ("dir_exists", "is_dir"),
-    ("afkd_quit_and_restart", "afkd_quit"),
-];
-
-/// The "did you mean …?" candidate for an unrecognized step `word`, from either
-/// the [`RENAMED_STEPS`] migration table or — failing that — the nearest
-/// `candidates` entry within [`crate::suggest`]'s typo bound. Renames win: an
-/// exact migration hint beats a coincidental near-match.
-fn step_suggestion(word: &str, candidates: &[&str]) -> Option<String> {
-    RENAMED_STEPS
-        .iter()
-        .find(|(old, _)| *old == word)
-        .map(|(_, new)| (*new).to_string())
-        .or_else(|| crate::suggest::nearest(word, candidates))
-}
 
 /// Where a command step is being parsed, which is what decides whether a
 /// following `{` is its prop bag (ADR-0053 §5). Chosen once per guard by
@@ -2200,7 +2175,7 @@ impl<'t> Productions<'t> {
             // calibrated against it).
             "foreach" => self.parse_step_foreach(line, owner),
             _ => Err(ConfigError::UnknownStep {
-                suggestion: step_suggestion(&w, STEP_KEYWORDS),
+                suggestion: crate::suggest::nearest(&w, STEP_KEYWORDS),
                 word: w,
                 line,
                 owner: owner.to_string(),
@@ -2661,12 +2636,11 @@ impl<'t> Productions<'t> {
         }
         // Not a command keyword. Classify the leading-token shape so the wording
         // layer can diagnose the specific fault: a bareword that isn't a guard
-        // command steers toward the nearest guard command (a "did you mean …?", or
-        // its replacement when the word is a renamed keyword); the removed
-        // bare-string form and a degenerate guard carry no candidate.
+        // command steers toward the nearest guard command (a "did you mean …?");
+        // the removed bare-string form and a degenerate guard carry no candidate.
         let (lead, found, suggestion) = match self.cur.peek().map(|t| t.kind.clone()) {
             Some(TokKind::Word(w)) => {
-                let suggestion = step_suggestion(&w, COMMAND_KEYWORDS);
+                let suggestion = crate::suggest::nearest(&w, COMMAND_KEYWORDS);
                 (GuardLead::Word, describe(&TokKind::Word(w)), suggestion)
             }
             Some(TokKind::Str(s)) => (GuardLead::Str, describe(&TokKind::Str(s)), None),
@@ -3800,55 +3774,6 @@ mod tests {
         }
     }
 
-    /// D1/D2: the removed spellings are a **hard break** — they no longer parse —
-    /// but `RENAMED_STEPS` steers each one to its replacement, so the fault carries
-    /// an exact migration hint rather than an empty fix column (both renames are far
-    /// outside `suggest::nearest`'s edit bound).
-    #[test]
-    fn removed_predicates_fault_as_unknown_steps_hinting_the_replacement() {
-        for (old, new) in [
-            ("file_exists", "is_file"),
-            ("dir_exists", "is_dir"),
-            ("afkd_quit_and_restart", "afkd_quit"),
-        ] {
-            match load(&format!(r#"workflow w {{ {old} "p" }}"#)).unwrap_err() {
-                ConfigError::UnknownStep {
-                    word, suggestion, ..
-                } => {
-                    assert_eq!(word, old);
-                    assert_eq!(suggestion.as_deref(), Some(new));
-                }
-                other => panic!("expected unknown-step for {old}, got {other:?}"),
-            }
-        }
-    }
-
-    /// D2: the hint reaches the *guard* diagnostic too — a removed predicate in
-    /// guard position is a `GuardNotCommand` whose fix names the replacement ahead
-    /// of the guard-command list.
-    #[test]
-    fn removed_predicate_in_guard_position_hints_the_replacement() {
-        let err = load(r#"workflow w { if file_exists "p" { break } }"#).unwrap_err();
-        match &err {
-            ConfigError::GuardNotCommand {
-                lead,
-                found,
-                suggestion,
-                ..
-            } => {
-                assert_eq!(*lead, GuardLead::Word);
-                assert_eq!(found, "file_exists");
-                assert_eq!(suggestion.as_deref(), Some("is_file"));
-            }
-            other => panic!("expected GuardNotCommand, got {other:?}"),
-        }
-        assert_eq!(
-            err.fix_note(),
-            "did you mean `is_file`? guard commands: run_cmd, path_exists, is_file, \
-             is_dir, delete_file, delete_dir, create_dir"
-        );
-    }
-
     /// A non-boolean prop value is a hard `InvalidStepProp` naming the bad
     /// value and `expected: "boolean"`; every accepted token loads.
     #[test]
@@ -3995,10 +3920,19 @@ mod tests {
     #[test]
     fn worktree_keyword_now_faults_as_an_unknown_step() {
         // ADR-0015 §3 renamed `worktree` to `in_worktree`: the old keyword is no
-        // longer a step, so it faults as unknown.
+        // longer a step, so it faults as unknown with **no** "did you mean …?"
+        // hint — the rename adds the `in_` prefix (three edits), past the
+        // near-typo bound. This is not a special case: per ADR-0069 the parser
+        // remembers no former keyword, so *every* removed spelling faults this
+        // way. This test is the regression lock for that rule.
         let err = load("workflow w {\n  worktree origin/main { }\n}\n").unwrap_err();
         match err {
-            ConfigError::UnknownStep { word, .. } => assert_eq!(word, "worktree"),
+            ConfigError::UnknownStep {
+                word, suggestion, ..
+            } => {
+                assert_eq!(word, "worktree");
+                assert!(suggestion.is_none(), "no migration hint: {suggestion:?}");
+            }
             other => panic!("expected unknown-step, got {other:?}"),
         }
     }
