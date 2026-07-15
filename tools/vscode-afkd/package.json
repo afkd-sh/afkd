@@ -23,7 +23,7 @@
       {
         "language": "afkd",
         "scopeName": "source.afkd",
-        "path": "./afkd.tmLanguage.json"
+        "path": "./syntaxes/afkd.tmLanguage.json"
       }
     ]
   }
