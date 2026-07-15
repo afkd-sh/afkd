@@ -878,6 +878,163 @@ fn top_ctrl_r_regroups_a_running_service() {
     );
 }
 
+/// ADR-0066 amendment over the wire: a `group none` service renders at the **top level**
+/// of the tree — no header above it, no `├─`/`└─` connector, its icon at column 0 — a peer
+/// of the group headers. Its grouped sibling still renders under its own `📦 chores`
+/// header. The top-level row is a real, actionable service: selecting it and sending `x`
+/// stops only it, leaving the grouped sibling `Idle` (it is its own target, not a group).
+#[test]
+fn top_group_none_renders_a_service_at_the_top_level() {
+    let dir = dir_with_config(
+        r#"
+        service groomed {
+          group "chores"
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service nightly {
+          group none
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // `groomed` settles under its `chores` header; `nightly` settles at the top level.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("chores")
+            && s.contains("groomed")
+            && s.contains("nightly")
+            && s.matches("Idle").count() >= 2),
+        "the client never rendered both services Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The top-level `nightly` row leads with its icon at column 0 (no connector, no header),
+    // while the grouped `groomed` is connector-indented under `chores`. No synthetic
+    // `(ungrouped)` bucket survives.
+    let screen = tui.screen();
+    assert!(
+        !screen.contains("(ungrouped)"),
+        "a synthetic `(ungrouped)` bucket rendered; last screen:\n{screen}"
+    );
+    let nightly_line = screen
+        .lines()
+        .find(|l| l.contains("nightly"))
+        .expect("a nightly row");
+    assert!(
+        nightly_line.trim_start().starts_with("🔹 nightly"),
+        "the top-level `nightly` row is not drawn at column 0; line: {nightly_line:?}"
+    );
+    assert!(
+        !nightly_line.contains("├─") && !nightly_line.contains("└─"),
+        "the top-level `nightly` row carries a tree connector; line: {nightly_line:?}"
+    );
+    let groomed_line = screen
+        .lines()
+        .find(|l| l.contains("groomed"))
+        .expect("a groomed row");
+    assert!(
+        groomed_line.contains("├─") || groomed_line.contains("└─"),
+        "the grouped `groomed` row lost its tree connector; line: {groomed_line:?}"
+    );
+
+    // Select the top-level row (boot lands on `groomed`; one `j` steps down to `nightly`) and
+    // `x` it. Only `nightly` settles `Stopped` — it is its own service target, not a group.
+    tui.send(b"j");
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let nightly_stopped = s
+                .lines()
+                .any(|l| l.contains("nightly") && l.contains("Stopped"));
+            let groomed_idle = s
+                .lines()
+                .any(|l| l.contains("groomed") && l.contains("Idle"));
+            nightly_stopped && groomed_idle
+        }),
+        "`x` on the top-level row did not stop only `nightly`; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// ADR-0066 amendment regression: a reload that **adds** a service must land it under its
+/// `.conf` group header, **not** at the top level. The `ServiceEvent::Added` event carries
+/// the added service's real group, so an empty group (top level) only ever comes from the
+/// `group none` sentinel — never a reconcile gap. A daemon runs `alpha` under the default
+/// `afkd.conf` group; the config is rewritten to add `bravo`; `Ctrl-R` adds it, and the
+/// client renders `bravo` connector-indented under the same header — never at column 0.
+#[test]
+fn top_reload_added_service_lands_under_its_header_not_top_level() {
+    let dir = dir_with_config(
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // `alpha` settles under its file-derived `afkd.conf` header (a connectored member).
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("alpha") && (l.contains("├─") || l.contains("└─")))),
+        "the client never rendered `alpha` under a group header; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Add `bravo` (default group ⇒ the `afkd.conf` basename) and reload.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service alpha {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service bravo {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config to add bravo");
+
+    tui.send(b"\x12");
+    // The reload-added `bravo` lands under the `afkd.conf` header, connector-indented — the
+    // `Added` event carried its real group, so it is never hoisted to the top level.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("bravo") && (l.contains("├─") || l.contains("└─")))),
+        "the reload-added `bravo` never rendered under its group header; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("(ungrouped)"),
+        "the reload-added service hoisted into a synthetic `(ungrouped)` bucket; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// A daemon runs service `a`; the client attaches; the on-disk config is rewritten to a
 /// garbage tree and `Ctrl-R` is sent. The daemon rejects the build, keeps the last-good
 /// config running, and broadcasts the fault — which lands in the client footer as `reload

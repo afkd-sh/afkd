@@ -35,8 +35,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{
-    card_icon, group_display_name, group_icon, list_view, Column, ListView, Row, RowKind,
-    COLUMN_ORDER,
+    card_icon, group_icon, list_view, Column, ListView, Row, RowKind, COLUMN_ORDER,
 };
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, DashboardModel, RunState, UiIntent, VisibleRow, RING_CAPACITY_FLOOR};
@@ -1319,13 +1318,18 @@ fn service_col_width(model: &DashboardModel) -> u16 {
                 // safe path), a space, and the name.
                 2 + UnicodeWidthStr::width(group_icon(name)) as u16
                     + 1
-                    + group_display_name(name).chars().count() as u16
+                    + name.chars().count() as u16
             }
-            VisibleRow::Service { card, .. } => {
+            VisibleRow::Service {
+                card, top_level, ..
+            } => {
                 // The `<icon> ` prefix sits between the indent and the name, measured with
                 // `unicode-width` (the same measure `list_view` renders and `validate`
-                // caps against), so a multi-cell icon reserves exactly its rendered width.
-                let mut cells = SERVICE_INDENT_WIDTH
+                // caps against), so a multi-cell icon reserves exactly its rendered width. A
+                // top-level (`group none`) row has no `├─ ` connector, so it reserves no
+                // indent — the measure branches on `top_level` exactly as the render does.
+                let indent = if top_level { 0 } else { SERVICE_INDENT_WIDTH };
+                let mut cells = indent
                     + UnicodeWidthStr::width(card_icon(card)) as u16
                     + 1
                     + card.name.chars().count() as u16;
@@ -3183,7 +3187,7 @@ mod tests {
             );
         }
         let v = list_view(&m, t, DEFAULT_SPARK_STYLE, 16);
-        // Row 0 is the `(ungrouped)` header; the service row carries the count.
+        // The bare seed has no group, so `svc` is a top-level row; find it and read the count.
         let row = v
             .rows
             .iter()
@@ -3317,8 +3321,7 @@ mod tests {
 
     /// A deliberately short group name for [`width_model`]: `📦 g` measures four cells, well
     /// under `SERVICE_COL_MIN`, so the group header never dominates the measured width — the
-    /// service *cells* set it, keeping the short/medium/long name cases meaningful (ADR-0066;
-    /// otherwise the default `(ungrouped)` header, 14 cells, would swamp them).
+    /// service *cells* set it, keeping the short/medium/long name cases meaningful (ADR-0066).
     const WIDTH_GROUP: &str = "g";
 
     /// Seed a model from `(name, orphan)` pairs, for the width helper. Every card is stamped

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{RawMap, RawService};
+use crate::grammar::{RawGroup, RawMap, RawService};
 use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
     Service, SparklineStyleSetting, Step, TopSetting, Workflow,
@@ -555,8 +555,14 @@ fn lower_services(
         };
         // ADR-0066: default the dashboard group to the basename of the defining
         // `.conf` file. Read `svc.file` immutably here, before it is moved into the
-        // `Located` wrapper below; an explicit `group NAME` wins verbatim.
-        let group = svc.group.unwrap_or_else(|| basename_of(&svc.file));
+        // `Located` wrapper below; an explicit `group NAME` wins verbatim, and the
+        // bare-word `group none` sentinel lowers to the empty top-level group (ADR-0066
+        // amendment — `""` renders as a peer of the group headers, in no bucket).
+        let group = match svc.group {
+            RawGroup::Named(g) => g,
+            RawGroup::None => String::new(),
+            RawGroup::Absent => basename_of(&svc.file),
+        };
         // Default the icon to 🔹 when the service names none; an explicit `icon STRING`
         // wins verbatim but is checked for the layout-hostile shapes (control chars,
         // zero-width, wider than the cap) with the fault located at the service's origin

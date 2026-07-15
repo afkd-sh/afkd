@@ -305,7 +305,7 @@ operations guide — for the transport, see ADR-0060.
 | `autostart`  | boolean             | no       | `true`                        |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
-| `group`      | string (interpolable) | no     | defining `.conf` basename     |
+| `group`      | string (interpolable), or `none` | no | defining `.conf` basename |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
 A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
@@ -332,6 +332,14 @@ under that fragment's name. The value is interpolable, so `group "@{PREFIX}-x"`
 and a `group` inside a foreach loop both substitute. A custom `group` that names the
 same string as another service's file-derived default simply merges into one
 bucket — no error, no warning.
+
+The bare word `group none` opts a service **out** of every bucket: it renders at
+the **top level** of the `afkd top` tree — no group header, no `├─`/`└─` connector,
+drawn as a peer of the group headers in config order (a `group none` service written
+between two grouped ones sits between their headers). It is a parse-time keyword, so
+a quoted `group "none"` is a literal group *named* `none`, and an interpolation that
+resolves to `none` (`group "@{X}"`) stays a literal group — interpolation can never
+produce the top-level sentinel.
 
 `icon STRING` sets the service's `afkd top` icon, rendered as `<icon> <name>` in
 the service cell (a 2-cell icon is what pushes member names past their group's

@@ -276,6 +276,10 @@ prints that transcript to your terminal as before.
 | `?`         | Toggle the help overlay                            |
 | `q`         | Quit (detach; the daemon keeps running)            |
 
+A service declared `group none` renders at the top level of the tree, in no bucket;
+the collapse keys (`Enter` / `Space` / `h` / `l`) are inert on it — it has no group
+to fold.
+
 ---
 
 ## Contributing

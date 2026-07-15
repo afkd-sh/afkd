@@ -154,6 +154,11 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
     "group",
     "icon",
 ];
+/// The bare-word `group` sentinel that opts a service **out** of every bucket,
+/// rendering it at the top level of the `afkd top` tree (ADR-0066 amendment,
+/// 2026-07-15). Recognized only as a `TokKind::Word` — a quoted `group "none"` is
+/// a literal group named `none`.
+pub(crate) const GROUP_NONE: &str = "none";
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
 pub(crate) const AGENT_KEYS: &[&str] = &["timeout", "worker"];
@@ -437,6 +442,24 @@ pub(crate) struct RawForEach {
     pub order: usize,
 }
 
+/// The parse-time state of a service's `group` operand (ADR-0066 amendment,
+/// 2026-07-15). Three states, because the bare-word `group none` is a **sentinel**
+/// distinct from both an absent key and an explicit value:
+///
+/// - `Absent` — no `group` line; lowering defaults it to the defining `.conf`
+///   basename.
+/// - `None` — the bare-word `group none` sentinel; lowering yields the empty
+///   top-level group (`""`), the opt-out from every bucket.
+/// - `Named(s)` — an explicit bare/quoted/interpolable value. A quoted
+///   `group "none"` lands here (a literal group named `none`), so interpolation
+///   can never *produce* the sentinel — it is a parse-time decision on token kind.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RawGroup {
+    Absent,
+    None,
+    Named(String),
+}
+
 /// A service as parsed, before semantic validation.
 ///
 /// The trigger is optional here: the "a service must have a trigger" rule is a
@@ -480,11 +503,12 @@ pub(crate) struct RawService {
     /// when the service names none; strict sugar over an outermost `in_sandbox NAME`
     /// desugared by the app layer.
     pub sandbox: Option<String>,
-    /// The dashboard group this service renders under (`group NAME`, ADR-0066), or
-    /// `None` when the service names none — lowering then defaults it to the basename
-    /// of the defining `.conf` file. An optional interpolable scalar, the same posture
+    /// The dashboard group this service renders under (`group NAME`, ADR-0066): a
+    /// three-state parse-time value (see [`RawGroup`]). `Absent` lowers to the basename
+    /// of the defining `.conf` file; `None` (the bare-word `group none` sentinel) lowers
+    /// to the empty top-level group; `Named` is an interpolable scalar, the same posture
     /// as `sandbox`.
-    pub group: Option<String>,
+    pub group: RawGroup,
     /// The service's `afkd top` icon (`icon STRING`), or `None` when the service names
     /// none — lowering then defaults it to 🔹. A free interpolable scalar; unlike
     /// `group` it is cosmetic, not identity. `validate` rejects control chars, an
@@ -1001,10 +1025,11 @@ impl<'t> Productions<'t> {
         // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
         let mut sandbox: Option<String> = None;
         let mut saw_sandbox: Option<usize> = None;
-        // ADR-0066: the optional `group NAME` dashboard bucket; absent ⇒ `None`, which
-        // lowering defaults to the defining `.conf` basename. A second `group` line is
+        // ADR-0066: the optional `group NAME` dashboard bucket; absent ⇒ `RawGroup::Absent`,
+        // which lowering defaults to the defining `.conf` basename. The bare-word
+        // `group none` sentinel is `RawGroup::None` (top level). A second `group` line is
         // a duplicate service key, recorded like a repeated `sandbox`.
-        let mut group: Option<String> = None;
+        let mut group = RawGroup::Absent;
         let mut saw_group: Option<usize> = None;
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
         // which lowering defaults to 🔹. A second `icon` line is a duplicate service
@@ -1145,25 +1170,42 @@ impl<'t> Productions<'t> {
                             ),
                         }
                     }
-                    // ADR-0066: the whole-service `group NAME` bucket — a NAME read
-                    // through `read_opt_value`, so a bare or quoted value is accepted;
-                    // only a truly-absent operand (newline/`;`/`}`/EOF) yields `None`
-                    // and is rejected as a hard `InvalidServiceProp`, mirroring the
-                    // `sandbox` scalar idiom above. A second `group` line is recorded
-                    // as a duplicate, turned into a `DuplicateBlock` by `validate`.
+                    // ADR-0066: the whole-service `group NAME` bucket. The operand's token
+                    // *kind* is peeked before it is read: a bare-word `none` is the
+                    // top-level sentinel (`RawGroup::None`, ADR-0066 amendment), while a
+                    // quoted `"none"` (a `TokKind::Str`) reads as a literal group named
+                    // `none`. This is the one DSL seam where quotedness is load-bearing —
+                    // the sentinel is a parse-time decision, so interpolation can never
+                    // produce it. Otherwise a NAME is read through `read_opt_value` (bare or
+                    // quoted); only a truly-absent operand (newline/`;`/`}`/EOF) is rejected
+                    // as a hard `InvalidServiceProp`, mirroring the `sandbox` scalar idiom
+                    // above. A second `group` line is recorded as a duplicate, turned into a
+                    // `DuplicateBlock` by `validate`.
                     "group" => {
                         self.cur.bump();
-                        let raw = read_opt_value(&mut self.cur);
-                        let Some(value) = raw else {
-                            return Err(ConfigError::InvalidServiceProp {
-                                prop: "group",
-                                value: String::new(),
-                                line: tok.line,
-                            });
+                        // A bare-word `none` — and only a bare word, not a quoted `"none"` —
+                        // is the top-level sentinel. The `matches!` ends the peek borrow
+                        // before `bump`.
+                        let is_none_sentinel = matches!(
+                            self.cur.peek().map(|t| &t.kind),
+                            Some(TokKind::Word(w)) if w == GROUP_NONE
+                        );
+                        let parsed = if is_none_sentinel {
+                            self.cur.bump();
+                            RawGroup::None
+                        } else {
+                            let Some(value) = read_opt_value(&mut self.cur) else {
+                                return Err(ConfigError::InvalidServiceProp {
+                                    prop: "group",
+                                    value: String::new(),
+                                    line: tok.line,
+                                });
+                            };
+                            RawGroup::Named(value)
                         };
                         match saw_group {
                             None => {
-                                group = Some(value);
+                                group = parsed;
                                 saw_group = Some(tok.line);
                             }
                             Some(first_line) => self
@@ -6572,6 +6614,31 @@ workflow w { in_sandbox s { break } }"#,
             load("service s { trigger interval { } group }").unwrap_err(),
             ConfigError::InvalidServiceProp { .. }
         ));
+    }
+
+    /// ADR-0066 amendment: the bare-word `group none` sentinel lowers to the empty
+    /// top-level group (`""`), while a **quoted** `group "none"` is a literal group named
+    /// `none`. The distinction is a parse-time decision on the operand's token *kind*, so
+    /// interpolation can never *produce* the sentinel — a `@CONST` or env expansion that
+    /// resolves to `none` stays a literal group named `none`.
+    #[test]
+    fn group_none_sentinel_vs_a_literal_group_named_none() {
+        // Bare `none` ⇒ the sentinel ⇒ the empty top-level group.
+        let cfg = load("service s { trigger interval { } group none }").unwrap();
+        assert_eq!(cfg.services[0].group, "");
+
+        // Quoted `"none"` ⇒ a literal group named `none`, NOT the sentinel.
+        let cfg = load("service s { trigger interval { } group \"none\" }").unwrap();
+        assert_eq!(cfg.services[0].group, "none");
+
+        // A `@CONST` resolving to `none` stays a literal group named `none` — the sentinel
+        // is a parse-time decision, so interpolation cannot reach it.
+        let cfg = load(
+            "const N none\n\
+             service s { trigger interval { } group \"@{N}\" }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].group, "none");
     }
 
     /// The service-level `icon STRING` property mirrors `group`'s scalar idiom — a known

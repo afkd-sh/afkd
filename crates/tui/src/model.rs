@@ -547,23 +547,29 @@ pub enum UiIntent {
 /// [`selected_card`]: DashboardModel::selected_card
 #[derive(Debug, Clone, Copy)]
 pub enum VisibleRow<'a> {
-    /// A group header: its name (`""` for the synthetic ungrouped bucket), how many
-    /// members it holds under the active filter, and whether it is collapsed.
+    /// A group header: its name, how many members it holds under the active filter, and
+    /// whether it is collapsed. A group name is never empty — an empty-group service
+    /// (`group none`) is a [`VisibleRow::Service`] top-level row, not a header.
     Group {
-        /// The group name; the empty string is the synthetic `(ungrouped)` bucket.
+        /// The group name (always non-empty).
         name: &'a str,
         /// How many **visible** (filtered) member services the group holds.
         members: usize,
         /// Whether the group is collapsed (its members hidden).
         collapsed: bool,
     },
-    /// A service row nested under a group. `last` marks the final visible member of its
-    /// group, so the renderer draws a `└─` connector instead of `├─`.
+    /// A service row. Usually nested under a group; `last` marks the final visible member
+    /// of its group, so the renderer draws a `└─` connector instead of `├─`. When
+    /// `top_level` (a `group none` service, ADR-0066 amendment) it has no parent group and
+    /// is drawn at column 0 like a header — no connector, no indent; `last` is then moot.
     Service {
         /// The card this row renders.
         card: &'a CardModel,
-        /// Whether this is the last visible member of its group.
+        /// Whether this is the last visible member of its group. Ignored when `top_level`.
         last: bool,
+        /// Whether this service is in **no** bucket (`group none`): drawn at the top level
+        /// as a peer of the group headers, with no connector and no indent.
+        top_level: bool,
     },
 }
 
@@ -926,8 +932,8 @@ pub struct UiState {
     /// Per-session and client-side: never persisted, never on the wire. A group **absent**
     /// from the set is expanded, so a fresh `UiState::default()` (an empty set) is fully
     /// expanded — and because a re-attach reseeds the model wholesale, a reconnect is fully
-    /// expanded too. The synthetic `(ungrouped)` bucket is keyed by the empty string, so it
-    /// collapses like any other group. Mutated only through
+    /// expanded too. A top-level (`group none`) service has no group name and never enters
+    /// the set — its collapse keys are inert. Mutated only through
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
     collapsed: BTreeSet<String>,
@@ -1161,7 +1167,11 @@ impl DashboardModel {
     /// [`seed`](Self::seed), which is also the reconnect reseed path, so a re-attach boots
     /// the same way. `g`/[`SelectFirst`](UiIntent::SelectFirst) still jumps to row 0 (the
     /// group), so a group row stays reachable.
-    fn select_initial(&mut self) {
+    ///
+    /// `pub(crate)` so a test that stamps groups onto a bare seed (which happens *after*
+    /// [`seed`](Self::seed) has already run this) can re-boot the selection onto the now-
+    /// present service row.
+    pub(crate) fn select_initial(&mut self) {
         if let Some(idx) = self
             .visible_rows()
             .iter()
@@ -1306,16 +1316,18 @@ impl DashboardModel {
     /// The flattened tree rows (ADR-0066) currently visible: one [`VisibleRow::Group`]
     /// header per group, followed — unless the group is collapsed — by one
     /// [`VisibleRow::Service`] per member, in config order. Groups appear in **first-member
-    /// config order** (no sorting); members keep config order within a group. Empty-group
-    /// cards (reload-added services, and the bare unit-test seed) bucket into a trailing
-    /// synthetic `(ungrouped)` group keyed by the empty string, ordered after every real
-    /// group. The `/` filter applies via [`visible_cards`], matching **service and group
-    /// names** (ADR-0064): a group with no matching member and a non-matching name does
-    /// not appear. A **non-empty** needle also transiently force-expands every surviving
-    /// group (its rows read `collapsed: false`) so a match inside a folded group is
-    /// shown — this overrides the collapse set for display only, never mutating it, so
-    /// clearing the filter restores the user's true collapse state. An empty needle (`/`
-    /// just pressed) does not force-expand: the collapse state stands.
+    /// config order** (no sorting); members keep config order within a group. An
+    /// **empty-group** card (`group none`, ADR-0066 amendment) is instead a **top-level
+    /// peer row** — a bare [`VisibleRow::Service`] with `top_level: true` and no header
+    /// above it, taking its place in the same first-appearance sequence (so a `group none`
+    /// service written between two project files sits between their headers). The `/`
+    /// filter applies via [`visible_cards`], matching **service and group names**
+    /// (ADR-0064): a group with no matching member and a non-matching name does not appear.
+    /// A **non-empty** needle also transiently force-expands every surviving group (its
+    /// rows read `collapsed: false`) so a match inside a folded group is shown — this
+    /// overrides the collapse set for display only, never mutating it, so clearing the
+    /// filter restores the user's true collapse state. An empty needle (`/` just pressed)
+    /// does not force-expand: the collapse state stands.
     ///
     /// This is the sequence selection indexes over ([`selected_index`], [`selected_card`],
     /// the `apply_intent` clamping) and the layout renders `#`-numbered `1..N` over its
@@ -1325,21 +1337,28 @@ impl DashboardModel {
     /// [`selected_index`]: Self::selected_index
     /// [`selected_card`]: Self::selected_card
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
-        // Bucket the visible cards by group, keeping real groups in first-member order and
-        // holding empty-group cards aside for a trailing `(ungrouped)` bucket.
-        let mut groups: Vec<(&str, Vec<&CardModel>)> = Vec::new();
-        let mut ungrouped: Vec<&CardModel> = Vec::new();
+        // Walk the visible cards once in config order, building interleaved entries so a
+        // top-level (`group none`) service takes its own first-appearance slot among the
+        // group headers. A named group is find-or-created (skipping `Top` entries); an
+        // empty-group card pushes its own `Top` entry.
+        enum Entry<'a> {
+            Group(&'a str, Vec<&'a CardModel>),
+            Top(&'a CardModel),
+        }
+        let mut entries: Vec<Entry<'_>> = Vec::new();
         for card in self.visible_cards() {
             if card.group.is_empty() {
-                ungrouped.push(card);
-            } else if let Some(entry) = groups.iter_mut().find(|(k, _)| *k == card.group.as_str()) {
-                entry.1.push(card);
-            } else {
-                groups.push((card.group.as_str(), vec![card]));
+                entries.push(Entry::Top(card));
+                continue;
             }
-        }
-        if !ungrouped.is_empty() {
-            groups.push(("", ungrouped));
+            let existing = entries.iter_mut().find_map(|e| match e {
+                Entry::Group(k, members) if *k == card.group.as_str() => Some(members),
+                _ => None,
+            });
+            match existing {
+                Some(members) => members.push(card),
+                None => entries.push(Entry::Group(card.group.as_str(), vec![card])),
+            }
         }
 
         // A non-empty needle force-expands every surviving group for display, so a match
@@ -1347,20 +1366,30 @@ impl DashboardModel {
         let filtering = self.ui.filter().needle().is_some_and(|n| !n.is_empty());
 
         let mut rows = Vec::new();
-        for (name, members) in groups {
-            let collapsed = self.ui.is_collapsed(name) && !filtering;
-            rows.push(VisibleRow::Group {
-                name,
-                members: members.len(),
-                collapsed,
-            });
-            if !collapsed {
-                let last = members.len() - 1;
-                for (i, card) in members.into_iter().enumerate() {
-                    rows.push(VisibleRow::Service {
-                        card,
-                        last: i == last,
+        for entry in entries {
+            match entry {
+                Entry::Top(card) => rows.push(VisibleRow::Service {
+                    card,
+                    last: true,
+                    top_level: true,
+                }),
+                Entry::Group(name, members) => {
+                    let collapsed = self.ui.is_collapsed(name) && !filtering;
+                    rows.push(VisibleRow::Group {
+                        name,
+                        members: members.len(),
+                        collapsed,
                     });
+                    if !collapsed {
+                        let last = members.len() - 1;
+                        for (i, card) in members.into_iter().enumerate() {
+                            rows.push(VisibleRow::Service {
+                                card,
+                                last: i == last,
+                                top_level: false,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1368,8 +1397,9 @@ impl DashboardModel {
     }
 
     /// Fold the **visible** members of the group named `name` into a [`GroupRollup`]
-    /// (ADR-0066/ADR-0064) — the empty string is the synthetic `(ungrouped)` bucket,
-    /// matching how [`visible_rows`](Self::visible_rows) buckets. Re-derived from the model
+    /// (ADR-0066/ADR-0064). A group name is never empty — a `group none` service is a
+    /// top-level row, not a member of any group, so it contributes to no rollup.
+    /// Re-derived from the model
     /// by name rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
     /// only the member count), matching `visible_rows`'s recompute-per-call posture — N is
     /// small. See [`GroupRollup`] for the aggregation rules (notably the
@@ -1440,10 +1470,11 @@ impl DashboardModel {
 
     /// The cards an operator key acts on given the current selection (ADR-0064) — the seam
     /// that turns "the selected row" into "the cards a group op targets". A selected
-    /// **service** row is its one card; a selected **group** header is every member of that
-    /// group, re-derived by name exactly as [`group_rollup`](Self::group_rollup) does (so it
-    /// holds for the `""` ungrouped bucket and for a **collapsed** group — collapse hides
-    /// rows, never [`visible_cards`](Self::visible_cards)); an empty model is `vec![]`.
+    /// **service** row is its one card (including a top-level `group none` row — its own
+    /// target); a selected **group** header is every member of that group, re-derived by name
+    /// exactly as [`group_rollup`](Self::group_rollup) does (so it holds for a **collapsed**
+    /// group — collapse hides rows, never [`visible_cards`](Self::visible_cards)); an empty
+    /// model is `vec![]`.
     /// Single-service selection stays 1-element, so the per-service dispatch is the
     /// 1-member case of the same call — the client then fans out one wire command per card.
     pub fn selected_targets(&self) -> Vec<&CardModel> {
@@ -4172,7 +4203,7 @@ mod tests {
     }
 
     fn five() -> DashboardModel {
-        DashboardModel::seed(
+        let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
@@ -4182,7 +4213,18 @@ mod tests {
                 CardModel::seed("standup_prep", "daily·09:00", false),
                 CardModel::seed("rebuild_docs", "fswatch·docs/", false),
             ],
-        )
+        );
+        // Stamp a real group so the seed renders as one `📜 afkd.conf` header over its five
+        // members (the shape the selection/filter suite indexes over). A bare
+        // `CardModel::seed` leaves `group` empty, which now means the top level (`group
+        // none`) — a top-level row has no header, so leaving it empty would drop the row-0
+        // header this suite's index math assumes. Production cards always carry a group; an
+        // unstamped seed is a test artifact.
+        for card in &mut m.cards {
+            card.group = "afkd.conf".to_string();
+        }
+        m.select_initial();
+        m
     }
 
     /// Three services across two groups, seeded **out** of group order — `s1`/`s2` in
@@ -4218,9 +4260,11 @@ mod tests {
             }, VisibleRow::Service {
                 card: s1,
                 last: false,
+                top_level: false,
             }, VisibleRow::Service {
                 card: s2,
                 last: true,
+                top_level: false,
             }, VisibleRow::Group {
                 name: "workers.conf",
                 members: 1,
@@ -4228,6 +4272,7 @@ mod tests {
             }, VisibleRow::Service {
                 card: s3,
                 last: true,
+                top_level: false,
             }] => {
                 assert_eq!(s1.name, "s1");
                 assert_eq!(s2.name, "s2");
@@ -4238,15 +4283,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_group_cards_bucket_into_a_trailing_ungrouped_group() {
+    fn empty_group_cards_render_as_top_level_rows() {
+        // ADR-0066 amendment: a card with an empty group (`group none`) is a top-level peer
+        // row — a bare `VisibleRow::Service { top_level: true }` with NO header above it, and
+        // no synthetic `(ungrouped)` group anywhere in the tree.
         let mut m = grouped();
-        m.cards.push(CardModel::seed("loose", "manual", false)); // group == ""
+        m.cards.push(CardModel::seed("loose", "manual", false)); // group == "" (top level)
         let rows = m.visible_rows();
         match rows.last() {
-            Some(VisibleRow::Service { card, last: true }) => assert_eq!(card.name, "loose"),
-            other => panic!("the ungrouped card is not last: {other:?}"),
+            Some(VisibleRow::Service {
+                card,
+                top_level: true,
+                ..
+            }) => assert_eq!(card.name, "loose"),
+            other => panic!("the top-level card is not last: {other:?}"),
         }
-        // The bucket header just before it is the empty-keyed group.
+        // Only the two real groups appear as headers; no empty-keyed bucket survives.
         let groups: Vec<&str> = rows
             .iter()
             .filter_map(|r| match r {
@@ -4254,7 +4306,77 @@ mod tests {
                 VisibleRow::Service { .. } => None,
             })
             .collect();
-        assert_eq!(groups, ["web.conf", "workers.conf", ""]);
+        assert_eq!(groups, ["web.conf", "workers.conf"]);
+    }
+
+    #[test]
+    fn top_level_row_sits_between_two_group_headers_in_config_order() {
+        // ADR-0066 amendment: a `group none` service takes its own first-appearance slot, so
+        // one written BETWEEN two grouped services lands between their headers — not hoisted
+        // to the top or sunk to the bottom.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("loose", "manual", false),
+                CardModel::seed("b", "manual", false),
+            ],
+        );
+        m.cards[0].group = "A".to_string();
+        m.cards[1].group = String::new(); // top level, written second
+        m.cards[2].group = "B".to_string();
+        m.select_initial();
+        let rows = m.visible_rows();
+        // Header A, its member a, the top-level loose, header B, its member b.
+        match rows.as_slice() {
+            [VisibleRow::Group { name: "A", .. }, VisibleRow::Service { card: a, .. }, VisibleRow::Service {
+                card: loose,
+                top_level: true,
+                ..
+            }, VisibleRow::Group { name: "B", .. }, VisibleRow::Service { card: b, .. }] => {
+                assert_eq!(a.name, "a");
+                assert_eq!(loose.name, "loose");
+                assert_eq!(b.name, "b");
+            }
+            other => panic!("unexpected tree shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn collapse_keys_are_inert_on_a_top_level_row() {
+        // ADR-0066 amendment: a top-level row has no parent group to fold — `enter`/`h`/`←`
+        // on it are no-ops and never touch the collapse set (nor fold the group above it).
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("a", "manual", false),
+                CardModel::seed("loose", "manual", false),
+            ],
+        );
+        m.cards[0].group = "A".to_string();
+        m.cards[1].group = String::new(); // top level
+        m.select_initial();
+        // Select the top-level row (header A row 0, member a row 1, loose row 2).
+        m.ui.select_to(2);
+        assert!(matches!(
+            m.visible_rows()[2],
+            VisibleRow::Service {
+                top_level: true,
+                ..
+            }
+        ));
+        for intent in [UiIntent::ToggleCollapse, UiIntent::GroupCollapse] {
+            m.apply_intent(intent);
+        }
+        assert!(
+            m.ui.collapsed.is_empty(),
+            "a top-level row must never enter the collapse set: {:?}",
+            m.ui.collapsed
+        );
+        // The selection stayed on the top-level row (no jump to header A).
+        assert_eq!(m.selected_index(), 2);
     }
 
     #[test]
@@ -4514,8 +4636,8 @@ mod tests {
     #[test]
     fn selection_defaults_to_the_first_service() {
         // A fresh dashboard boots on the first *service* row (row 1, after the leading
-        // `(ungrouped)` header), so it is immediately actionable (ADR-0066 adds group rows
-        // to navigate into; it does not move where the cursor starts).
+        // `afkd.conf` group header), so it is immediately actionable (ADR-0066 adds group
+        // rows to navigate into; it does not move where the cursor starts).
         let m = five();
         assert_eq!(m.selected_index(), 1);
         assert_eq!(m.selected_card().unwrap().name, "deploy_stage");
@@ -4607,7 +4729,7 @@ mod tests {
         let names: Vec<_> = m.visible_cards().map(|c| c.name.clone()).collect();
         assert_eq!(names, vec!["poll_inbox"]);
         assert_eq!(m.selected_card().unwrap().name, "poll_inbox");
-        // The one visible service sits at row 1, under the `(ungrouped)` header.
+        // The one visible service sits at row 1, under the `afkd.conf` header.
         assert_eq!(m.selected_index(), 1);
     }
 
@@ -4691,7 +4813,7 @@ mod tests {
     fn selected_exposes_the_raw_unclamped_index() {
         // The raw `selected()` accessor tracks the moves directly (the render-safe read is
         // `selected_index`, which clamps to the visible set). Boot selects the first service
-        // row (row 1, after the leading `(ungrouped)` header, ADR-0066), so two downs land
+        // row (row 1, after the leading `afkd.conf` header, ADR-0066), so two downs land
         // on row 3.
         let mut m = five();
         m.apply_intent(UiIntent::SelectDown);
@@ -4789,8 +4911,8 @@ mod tests {
     #[test]
     fn visible_count_counts_rows_group_headers_included() {
         // `visible_count()` is the selection domain — the flattened tree rows, not the
-        // service count (ADR-0066). The `five()` seed is all empty-group, so it buckets into
-        // one leading `(ungrouped)` header: five services + one header = six rows.
+        // service count (ADR-0066). The `five()` seed stamps one `afkd.conf` group, so it
+        // renders one leading header: five services + one header = six rows.
         let mut m = five();
         assert_eq!(m.visible_count(), m.visible_rows().len());
         assert_eq!(m.visible_count(), m.visible_cards().count() + 1);
@@ -4843,7 +4965,11 @@ mod tests {
                 name: "workers.conf",
                 members: 1,
                 collapsed: false,
-            }, VisibleRow::Service { card, last: true }] => {
+            }, VisibleRow::Service {
+                card,
+                last: true,
+                top_level: false,
+            }] => {
                 assert_eq!(card.name, "s3");
             }
             other => panic!("unexpected tree shape: {other:?}"),
@@ -4865,7 +4991,11 @@ mod tests {
                 name: "web.conf",
                 members: 1,
                 collapsed: false,
-            }, VisibleRow::Service { card, last: true }] => {
+            }, VisibleRow::Service {
+                card,
+                last: true,
+                top_level: false,
+            }] => {
                 assert_eq!(card.name, "s1");
             }
             other => panic!("unexpected tree shape: {other:?}"),

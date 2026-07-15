@@ -310,11 +310,7 @@ pub fn list_view(
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
                     // `#` column that used to hold it is gone) — `⊟ 📜 web.conf`.
-                    service: format!(
-                        "{chevron} {} {}",
-                        group_icon(name),
-                        group_display_name(name)
-                    ),
+                    service: format!("{chevron} {} {}", group_icon(name), name),
                     // A group header's footer reads the whole `service` cell, not this.
                     name: String::new(),
                     trigger: format!("{members} {svc_word}"),
@@ -340,7 +336,11 @@ pub fn list_view(
                     },
                 }
             }
-            VisibleRow::Service { card, last } => {
+            VisibleRow::Service {
+                card,
+                last,
+                top_level,
+            } => {
                 let runs = card.fires.to_string();
                 // The Errors cell is the bare failure count: a healthy service reads a calm
                 // `0`, never a scary secondary number. afkd's own swallowed trigger
@@ -371,8 +371,13 @@ pub fn list_view(
                 let elapsed = elapsed_cell(card, now);
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the measured
-                // Service cell (`service_col_width`), so it never clips.
-                let connector = if last {
+                // Service cell (`service_col_width`), so it never clips. A **top-level**
+                // (`group none`) row has no parent group, so it carries no connector and no
+                // indent — its icon sits at column 0, a peer of the group headers (ADR-0066
+                // amendment).
+                let connector = if top_level {
+                    ""
+                } else if last {
                     TREE_CONNECTOR_LAST
                 } else {
                     TREE_CONNECTOR_MID
@@ -458,8 +463,9 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
 /// resolution, so it infers: the config layer defaults an otherwise-ungrouped service's
 /// `group` to the basename of its defining file, so a name ending in `.conf` is
 /// file-derived — this is the sole reason the `.conf` suffix is kept on the default group
-/// name, rather than stripped. The synthetic `(ungrouped)` bucket (the empty key) reads
-/// 📦. Both emoji have
+/// name, rather than stripped. A group name is never empty (a `group none` service is a
+/// top-level row, not a header), so the 📦 branch is reached only by a custom, non-`.conf`
+/// group name. Both emoji have
 /// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so
 /// `service_col_width` measures the icon with `unicode-width` and gets a stable width.
 /// Shared with the shell so the inference lives in one place.
@@ -468,17 +474,6 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
         "📜"
     } else {
         "📦"
-    }
-}
-
-/// The display name for a group header: the synthetic empty-key bucket renders
-/// `(ungrouped)`, every real group renders its own name. Shared with the shell so the two
-/// surfaces measure and draw the same string.
-pub(crate) fn group_display_name(name: &str) -> &str {
-    if name.is_empty() {
-        "(ungrouped)"
-    } else {
-        name
     }
 }
 
@@ -756,14 +751,23 @@ mod tests {
     use std::time::Duration;
 
     fn model() -> DashboardModel {
-        DashboardModel::seed(
+        let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "manual", false),
                 CardModel::seed("nightly_docs", "interval·1h", true),
             ],
-        )
+        );
+        // Stamp a real group so the seed renders as one `📜 afkd.conf` header over its two
+        // members. A bare `CardModel::seed` leaves `group` empty, which now means the top
+        // level (`group none`) — an unstamped seed would drop the leading header these tests
+        // pin. Production cards always carry a group.
+        for card in &mut m.cards {
+            card.group = "afkd.conf".to_string();
+        }
+        m.select_initial();
+        m
     }
 
     fn view(m: &DashboardModel, now: Instant) -> ListView {
@@ -773,8 +777,8 @@ mod tests {
     }
 
     /// The **service** rows of a view, in order — skipping the group header(s) the tree
-    /// always leads with (ADR-0066). Bare empty-group seeds all bucket into one leading
-    /// `(ungrouped)` header, so content assertions read `service_rows(&v)[i]` rather than
+    /// always leads with (ADR-0066). The stamped `model()`/`grouped()` seeds render one
+    /// leading group header, so content assertions read `service_rows(&v)[i]` rather than
     /// `v.rows[i]` (which would land on the header). Absolute-position assertions that pin
     /// a specific row offset or the header itself stay on `v.rows`.
     fn service_rows(v: &ListView) -> Vec<&Row> {
@@ -911,8 +915,8 @@ mod tests {
     fn one_row_per_service_with_each_field() {
         let m = model();
         let v = view(&m, m.started);
-        // Two empty-group services bucket under one leading `(ungrouped)` header, so three
-        // rows: the header then the two connector-indented services.
+        // Two services under one leading `📜 afkd.conf` header, so three rows: the header
+        // then the two connector-indented services.
         assert_eq!(v.rows.len(), 3);
         let sr = service_rows(&v);
         assert_eq!(sr[0].service, "├─ 🔹 deploy_stage");
@@ -994,11 +998,12 @@ mod tests {
 
     #[test]
     fn group_icon_is_scroll_for_conf_and_package_otherwise() {
-        // A file-derived group (`.conf` suffix) renders 📜; a custom group renders 📦;
-        // the synthetic empty bucket renders `📦 (ungrouped)`.
+        // A file-derived group (`.conf` suffix) renders 📜; a custom group renders 📦.
+        // An empty-group (`group none`) card produces NO group cell — it is a top-level row
+        // (ADR-0066 amendment), so only the two real groups appear as headers.
         let mut m = grouped();
         m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
-        m.cards.push(CardModel::seed("loose", "manual", false)); // empty group
+        m.cards.push(CardModel::seed("loose", "manual", false)); // empty group ⇒ top level
         let v = view(&m, m.started);
         let group_cells: Vec<&str> = v
             .rows
@@ -1006,10 +1011,30 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Group { .. }))
             .map(|r| r.service.as_str())
             .collect();
-        assert_eq!(
-            group_cells,
-            ["⊟ 📜 web.conf", "⊟ 📦 selfdev", "⊟ 📦 (ungrouped)"]
-        );
+        assert_eq!(group_cells, ["⊟ 📜 web.conf", "⊟ 📦 selfdev"]);
+    }
+
+    #[test]
+    fn top_level_row_has_no_connector_and_sits_at_column_zero() {
+        // ADR-0066 amendment: a `group none` card renders as a peer of the group headers —
+        // its icon at column 0, no `├─`/`└─` connector and no indent, drawn like a header's
+        // `icon name`. Its row kind stays `Service`, so it takes the service footer, not the
+        // group one.
+        use unicode_width::UnicodeWidthStr;
+        let mut m = grouped();
+        m.cards.push(CardModel::seed("loose", "manual", false)); // top level
+        let v = view(&m, m.started);
+        let top = v.rows.last().expect("a last row");
+        assert_eq!(top.service, "🔹 loose");
+        assert!(matches!(top.kind, RowKind::Service { .. }));
+        // The icon sits at column 0 — the same column a group header's icon-relative name
+        // math starts from, with no connector eating the first three cells.
+        let header_icon_col = v.rows[0]
+            .service
+            .find("📜")
+            .map(|b| UnicodeWidthStr::width(&v.rows[0].service[..b]));
+        assert_eq!(header_icon_col, Some(2)); // `⊟ ` then the icon
+        assert_eq!(top.service.find("🔹"), Some(0)); // no prefix before the icon
     }
 
     #[test]
@@ -1250,8 +1275,9 @@ mod tests {
             .collect();
         let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         let v = view(&m, m.started);
-        // 40 services all bucket into one leading `(ungrouped)` header, so 41 rows total.
-        assert_eq!(v.rows.len(), 41);
+        // 40 empty-group (`group none`) services each render as a top-level row, with no
+        // group header — so 40 rows, one per service.
+        assert_eq!(v.rows.len(), 40);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 40);
     }
@@ -1522,7 +1548,7 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         let v = view(&m, m.started);
-        // The one match sits under the `(ungrouped)` header: header + one service row.
+        // The one match sits under the `afkd.conf` header: header + one service row.
         assert_eq!(v.rows.len(), 2);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 1);
@@ -2365,7 +2391,7 @@ mod tests {
         // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
         let mut m = model();
         // Sanity: the same model shows a selection while not quitting (the boot selection is
-        // the first service row, row 1, under the `(ungrouped)` header).
+        // the first service row, row 1, under the `afkd.conf` header).
         assert_eq!(view(&m, m.started).selected, Some(1));
         m.begin_quitting();
         assert_eq!(view(&m, m.started).selected, None);

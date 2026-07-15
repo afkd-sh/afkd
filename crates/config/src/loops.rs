@@ -55,7 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{Item, RawConst, RawForEach, RawMap};
+use crate::grammar::{Item, RawConst, RawForEach, RawGroup, RawMap};
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::{Located, RawConfig};
 use crate::report::Finding;
@@ -469,7 +469,10 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             if let Some(name) = &mut svc.sandbox {
                 interp(name, binding);
             }
-            if let Some(g) = &mut svc.group {
+            // Only a `Named` group interpolates; the `none` sentinel and an absent key
+            // are inert (ADR-0066 amendment) — a `map`/`foreach` binding can never
+            // produce the top-level sentinel.
+            if let RawGroup::Named(g) = &mut svc.group {
                 interp(g, binding);
             }
             if let Some(i) = &mut svc.icon {

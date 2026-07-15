@@ -182,10 +182,13 @@ pub enum ServiceEvent {
         trigger_detail: String,
         /// Whether the new service applies an `in_sandbox` scope (the indicator).
         confined: bool,
-        /// The dashboard group (ADR-0066) — buckets the new card on first render.
+        /// The dashboard group (ADR-0066) — buckets the new card on first render. Carrying
+        /// the real group (not `""`) is what keeps a reload-added service under its true
+        /// header instead of hoisting it to the top level (the `group none` opt-out, ADR-0066
+        /// amendment).
         group: String,
-        /// The service icon — paints the service cell (parity with `Changed`; the
-        /// added card is otherwise dropped into the synthetic "(ungrouped)" bucket).
+        /// The service icon — paints the service cell (parity with `Changed`; without it the
+        /// added card would fall back to the 🔹 default).
         icon: String,
     },
     /// A surviving service whose wire metadata drifted across a reload (the reconcile

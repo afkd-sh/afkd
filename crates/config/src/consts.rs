@@ -64,6 +64,7 @@ use std::path::{Path, PathBuf};
 
 use crate::env::EnvLookup;
 use crate::error::ConfigError;
+use crate::grammar::RawGroup;
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::RawConfig;
 use crate::report::Finding;
@@ -926,8 +927,10 @@ fn substitute_tree(
             subst_scalar(name, resolver, names, &site, errors);
         }
         // The `group NAME` bucket (ADR-0066) is an interpolable scalar, so a
-        // `group "@PREFIX-x"` resolves its `@CONST` like any other value.
-        if let Some(g) = &mut svc.group {
+        // `group "@PREFIX-x"` resolves its `@CONST` like any other value. Only a
+        // `Named` value interpolates; the `none` sentinel and an absent key are inert,
+        // so interpolation can never produce the sentinel (ADR-0066 amendment).
+        if let RawGroup::Named(g) = &mut svc.group {
             let site = Site {
                 file: file.clone(),
                 line: def_line,

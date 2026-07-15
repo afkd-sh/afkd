@@ -1533,8 +1533,8 @@ mod tests {
         assert_eq!(fresh.trigger_detail, "interval · every 1h");
         assert!(fresh.confined, "the sandbox flag crossed");
         // The added service's group/icon crossed the `Added` seam — it renders under
-        // its declared group (not the synthetic "(ungrouped)" bucket) without a client
-        // restart, and its icon paints in place.
+        // its declared group (never hoisted to the top level, ADR-0066 amendment) without a
+        // client restart, and its icon paints in place.
         assert_eq!(
             fresh.group, "fresh.conf",
             "the added service lands under its declared group"
