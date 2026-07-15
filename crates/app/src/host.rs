@@ -559,6 +559,7 @@ impl SocketHost {
                     entry.confined = svc.confined;
                     entry.group = svc.group;
                     entry.icon = svc.icon;
+                    entry.is_poller = svc.is_poller;
                 }
                 None => inner.services.push(svc),
             }
@@ -663,6 +664,7 @@ impl BroadcastReporter {
                     icon: String::new(),
                     orphan: false,
                     next_ms: None,
+                    is_poller: false,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -1531,6 +1533,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1567,6 +1570,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1788,6 +1792,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1820,6 +1825,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1919,6 +1925,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -1977,6 +1984,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             });
         }
         let full = ServiceState {
@@ -1990,6 +1998,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2046,6 +2055,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2107,6 +2117,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             });
         }
 
@@ -2499,6 +2510,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));

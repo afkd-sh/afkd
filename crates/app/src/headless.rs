@@ -647,7 +647,29 @@ fn service_state(
         // The next-fire countdown is live state, not a config seed: the drive loop reports
         // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
         next_ms: None,
+        // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
+        // decided here at the seed and rides the wire — the tui never learns a kind exists.
+        is_poller: is_poller(&svc.trigger.kind),
     }
+}
+
+/// Whether a trigger `kind` is a **poller** — a loop that *checks* an upstream on a
+/// cadence and reports the countdown to its next check, as opposed to a scheduler that
+/// fires at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`:
+/// the seven vendor trigger kinds (trello, and the issue/review pairs of gitea/gitlab/
+/// github). Referenced by their imported consts, not string literals, so a vendor kind
+/// rename flows through automatically. Feeds [`ServiceState::is_poller`], which drives the
+/// tui's `~` sigil on the `Next` cell (ADR-0070 §4b). The built-in schedulers
+/// (interval/daily/hourly/monthly) and the fire-on-event kinds (fswatch/webhook/none)
+/// are **not** pollers.
+fn is_poller(kind: &str) -> bool {
+    kind == afkd_trello::TRIGGER_KIND
+        || kind == afkd_gitea::ISSUE_TRIGGER_KIND
+        || kind == afkd_gitea::PR_REVIEW_TRIGGER_KIND
+        || kind == afkd_gitlab::ISSUE_TRIGGER_KIND
+        || kind == afkd_gitlab::MR_REVIEW_TRIGGER_KIND
+        || kind == afkd_github::ISSUE_TRIGGER_KIND
+        || kind == afkd_github::PR_REVIEW_TRIGGER_KIND
 }
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
@@ -1183,6 +1205,61 @@ mod tests {
     }
 
     #[test]
+    fn service_state_stamps_the_poller_bit_from_the_trigger_kind() {
+        // The seed path sets `is_poller` from the trigger kind (ADR-0070 §4b): a `trello`
+        // service crosses the wire with `is_poller: true`, an `interval` scheduler with
+        // `false` — so the tui marks the `~` sigil without ever learning a kind exists.
+        let config = load_src(
+            r#"
+            service poll { trigger trello { board "b" } run { run_cmd "true" } }
+            service tick { trigger interval { every "1s" } run { run_cmd "true" } }
+            "#,
+        );
+        let registry = sandbox_registry(&config.sandboxes);
+        let state = |name: &str| {
+            let svc = config.services.iter().find(|s| s.name == name).unwrap();
+            service_state(&config, svc, &registry)
+        };
+        assert!(
+            state("poll").is_poller,
+            "a trello poller crosses is_poller=true"
+        );
+        assert!(
+            !state("tick").is_poller,
+            "an interval scheduler crosses is_poller=false"
+        );
+    }
+
+    #[test]
+    fn is_poller_is_true_for_exactly_the_vendor_poll_kinds() {
+        // ADR-0070 §4b: the seven `drive_poll_loop`-driven vendor kinds are pollers (their
+        // `Next` carries the `~` sigil); the built-in schedulers and fire-on-event kinds are
+        // not. Pins the set so a scheduler never sprouts a `~` and a poller never loses one.
+        for kind in [
+            afkd_trello::TRIGGER_KIND,
+            afkd_gitea::ISSUE_TRIGGER_KIND,
+            afkd_gitea::PR_REVIEW_TRIGGER_KIND,
+            afkd_gitlab::ISSUE_TRIGGER_KIND,
+            afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
+            afkd_github::ISSUE_TRIGGER_KIND,
+            afkd_github::PR_REVIEW_TRIGGER_KIND,
+        ] {
+            assert!(is_poller(kind), "{kind} is a poller");
+        }
+        for kind in [
+            INTERVAL_KIND,
+            DAILY_KIND,
+            HOURLY_KIND,
+            MONTHLY_KIND,
+            FSWATCH_KIND,
+            crate::NONE_KIND,
+            crate::WEBHOOK_KIND,
+        ] {
+            assert!(!is_poller(kind), "{kind} is not a poller");
+        }
+    }
+
+    #[test]
     fn wire_meta_treats_an_icon_recolour_as_a_drift() {
         // An icon recolour is a `Changed` metadata drift (not an orphan+re-add): `wire_meta`
         // carries `icon`, so two `ServiceState`s differing only in it compare unequal and the
@@ -1199,6 +1276,7 @@ mod tests {
             icon: "🔹".into(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),

@@ -790,6 +790,7 @@ fn apply_frame<F>(
                         confined: svc.confined,
                         group: svc.group,
                         icon: svc.icon,
+                        is_poller: svc.is_poller,
                     },
                     now,
                 );
@@ -803,6 +804,7 @@ fn apply_frame<F>(
                         confined: svc.confined,
                         group: svc.group,
                         icon: svc.icon,
+                        is_poller: svc.is_poller,
                     },
                     now,
                 );
@@ -1050,6 +1052,18 @@ fn seed_from_snapshot(
             // both light it — not only a client attached at the reload instant.
             card.orphan = svc.orphan;
             card.badge = badge_from_state(&svc.state);
+            // The poller bit rides the wire (ADR-0070 §4b): mirror it onto the card so the
+            // `Next` cell prepends `~` for a poller. Set directly (like the badge), not via a
+            // fold, so it survives the seed.
+            card.is_poller = svc.is_poller;
+            // Anchor the next-fire deadline on the client's own monotonic clock: the wire
+            // carried the remaining `next_ms`, so `now + next_ms` re-anchors it locally and
+            // the `Next` cell counts down skew-free (ADR-0070 §2) — re-derived fresh on each
+            // re-attach. Placed after the direct badge set (not routed through `enter`, which
+            // clears it), so the seeded deadline survives; `None` on the wire leaves it blank.
+            card.next_fire_at = svc
+                .next_ms
+                .and_then(|ms| now.checked_add(Duration::from_millis(ms)));
             // Seed the in-flight marker for a fire already running at attach, back-dated to
             // its real start (`now − busy_ms`) so the Elapsed column counts up from the
             // moment the fire began — not from when `top` connects. An older daemon sends no
@@ -1506,6 +1520,7 @@ mod tests {
                     icon: "📁".into(),
                     orphan: false,
                     next_ms: None,
+                    is_poller: false,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1518,6 +1533,7 @@ mod tests {
                     icon: "🎯".into(),
                     orphan: false,
                     next_ms: None,
+                    is_poller: false,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1762,6 +1778,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1790,6 +1807,7 @@ mod tests {
                 icon: "🚀".into(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             },
             ServiceState {
                 name: "worker".into(),
@@ -1802,6 +1820,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             },
         ];
         let model = seed_from_snapshot(
@@ -1862,6 +1881,79 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_snapshot_anchors_the_next_fire_deadline_and_poller_bit() {
+        // ADR-0070: the wire's remaining `next_ms` re-anchors to a **local** deadline
+        // (`now + next_ms`) so the `Next` cell counts down skew-free, and the additive
+        // `is_poller` bit rides onto the card to drive the `~` sigil. An armed **poller**
+        // with a countdown renders `~<token>` end-to-end (short of a PTY); an armed
+        // scheduler with no countdown leaves the deadline `None` → a blank `Next`.
+        let services = vec![
+            ServiceState {
+                name: "poll".into(),
+                state: "armed".into(),
+                trigger_label: "trello 1m".into(),
+                trigger_detail: "trello · board b".into(),
+                confined: false,
+                busy_ms: 0,
+                group: String::new(),
+                icon: String::new(),
+                orphan: false,
+                next_ms: Some(40_000),
+                is_poller: true,
+            },
+            ServiceState {
+                name: "tick".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: String::new(),
+                icon: String::new(),
+                orphan: false,
+                next_ms: None,
+                is_poller: false,
+            },
+        ];
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let poll = &model.cards[0];
+        assert!(
+            poll.is_poller,
+            "the poller bit crosses the wire onto the card"
+        );
+        // The deadline is anchored ~40s ahead on the client's own clock (a small render-time
+        // slack for the seed's `Instant::now`).
+        let remaining = poll
+            .next_fire_at
+            .expect("an armed poller carries a next-check deadline")
+            .saturating_duration_since(model.started);
+        assert!(
+            remaining >= Duration::from_secs(39) && remaining <= Duration::from_secs(41),
+            "the next-fire deadline anchors ~40s ahead, got {remaining:?}"
+        );
+        let tick = &model.cards[1];
+        assert!(!tick.is_poller);
+        assert_eq!(tick.next_fire_at, None, "no next_ms ⇒ no local deadline");
+
+        // Render both through the pure layout: the poller's `Next` is the `~`-marked
+        // countdown, the scheduler's is blank — the whole chain (wire → seed → render).
+        let view = afkd_tui::list_view(&model, model.started);
+        let cell = |name: &str| {
+            view.rows
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.next.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            cell("poll"),
+            "~40s",
+            "the poller renders a ~-marked countdown"
+        );
+        assert_eq!(cell("tick"), "", "a scheduler with no countdown is blank");
+    }
+
+    #[test]
     fn seed_from_snapshot_lights_the_orphan_sigil() {
         // The orphan bit rides the snapshot, so `seed_from_snapshot` seeds it onto the
         // card. Both the cold attach and the reconnect rebuild flow through this one fn,
@@ -1879,6 +1971,7 @@ mod tests {
                 icon: String::new(),
                 orphan: true,
                 next_ms: None,
+                is_poller: false,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -1891,6 +1984,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             },
         ];
         let model = seed_from_snapshot(
@@ -1923,6 +2017,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1950,6 +2045,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }
     }
 
@@ -2454,6 +2550,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2603,6 +2700,7 @@ mod tests {
             icon: String::new(),
             orphan: false,
             next_ms: None,
+            is_poller: false,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

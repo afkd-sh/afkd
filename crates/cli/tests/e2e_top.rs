@@ -167,6 +167,80 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// ADR-0070 Proof-3: the `Next` countdown, end-to-end over the wire. A daemon runs one
+/// autostart `interval { every 5s }` scheduler `svc`; the client attaches and the snapshot
+/// seeds a **bare** next-fire countdown (`\d+s`, no leading `~` — proving `is_poller = false`
+/// crosses for a scheduler and `next_ms` is read into the client model). The countdown ticks
+/// off the client's own 1 Hz heartbeat (no live wire frame), then the service fires and the
+/// cell **clears to blank** — the daemon publishes the fresh next-fire only onto its snapshot
+/// map, never as a live frame (`host::service_next_fire`), so an already-attached client's
+/// countdown does not repopulate after a fire; blank is the honest steady state until a
+/// re-attach. Exercises the whole chain: daemon `service_next_fire` → snapshot `next_ms` →
+/// client seed → `next_cell` render → `enter`'s clear-on-fire. (The per-second descent and the
+/// poller `~` are left to the deterministic unit tests, per the plan — descent is timing-flaky
+/// over a PTY and the `~` render + its wire crossing are unit- and headless-proven.)
+#[test]
+fn top_renders_a_next_countdown_that_clears_when_the_service_fires() {
+    // A 5 s interval fires `true` instantly, so its armed window is ~5 s (ample to attach and
+    // read the countdown) and the fire lands well within the 10 s budget. The label reads
+    // `interval 5s`; a client attaching after boot always sees a *sub-5 s* remaining, so the
+    // countdown tokens {4s,3s,2s,1s} never collide with the label's `5s`.
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 5s }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Whether the svc row (Idle) currently shows a bare sub-5 s countdown in its `Next` cell.
+    // Includes the deadline-reached `0s` so the "cleared" check below waits for a *truly*
+    // blank cell (or a Busy fire), never mistaking a ticking `0s` for a cleared one — on an
+    // Idle screen only the `Next` cell can read `0s` (Runs/Errors are `0`, Elapsed is blank).
+    let has_countdown = |s: &str| {
+        s.contains("svc")
+            && s.contains("Idle")
+            && ["4s", "3s", "2s", "1s", "0s"].iter().any(|t| s.contains(t))
+    };
+
+    // Armed: the snapshot-seeded countdown renders as a bare token (no poller `~`).
+    assert!(
+        tui.wait_until(BUDGET, |s| has_countdown(s) && !s.contains('~')),
+        "the svc row never rendered a bare Next countdown while armed; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Fires (within the interval) → `enter(Busy)`/`enter(Idle)` clear the client's deadline,
+    // and no live next-fire frame repopulates it, so the countdown clears and stays blank. The
+    // countdown vanishing is uniquely the fire in this scenario (nothing else empties it).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && !has_countdown(s)),
+        "the svc Next countdown never cleared after the fire; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// ADR-0068: a run-tree leaf's own output shows beneath it, end-to-end over the wire.
 /// A daemon runs a short-interval service whose `on_trigger` runs two commands — a sibling
 /// that prints `SIBLINGOUT` and succeeds, then one that prints `FAILOUT` and **fails**. A

@@ -166,6 +166,10 @@ pub enum ServiceEvent {
         /// The service icon — paints the service cell (parity with `Changed`; without it the
         /// added card would fall back to the 🔹 default).
         icon: String,
+        /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried so a
+        /// reload-added poller renders the `~` sigil on its `Next` cell, parity with `group`/
+        /// `icon`.
+        is_poller: bool,
     },
     /// A surviving service whose wire metadata drifted across a reload (the reconcile
     /// "changed" case): overwrite the existing card's trigger label/detail, sandbox
@@ -185,6 +189,9 @@ pub enum ServiceEvent {
         /// The fresh service icon — repaints the service cell in place (a recolour is a
         /// `Changed`, not an orphan+re-add, since the icon is cosmetic, not identity).
         icon: String,
+        /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
+        /// re-stamps it so the `~` sigil tracks a scheduler↔poller reconfigure in place.
+        is_poller: bool,
     },
     /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
     /// card orphan; its running badge is left untouched.

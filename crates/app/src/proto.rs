@@ -453,6 +453,15 @@ pub struct ServiceState {
     /// (no field) still decodes; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
+    /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
+    /// a cadence — trello/gitea/gitlab/github) rather than a **scheduler** that fires at a
+    /// promised time (interval/daily/…). Drives the `~` sigil the tui prepends to the
+    /// `Next` cell (ADR-0070 §4b): a poller's `Next` is the time to its next *check*, not a
+    /// promised fire. Decided app-side from the trigger kind so the tui stays kind-blind.
+    /// `#[serde(default)]` so an older daemon's snapshot (no field) still decodes to
+    /// `false`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub is_poller: bool,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -948,6 +957,7 @@ mod tests {
                     icon: String::new(),
                     orphan: false,
                     next_ms: None,
+                    is_poller: false,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -960,6 +970,7 @@ mod tests {
                     icon: String::new(),
                     orphan: true,
                     next_ms: None,
+                    is_poller: false,
                 },
             ],
             quitting: false,
@@ -997,6 +1008,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -1009,6 +1021,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: None,
+                is_poller: false,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1047,8 +1060,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`/`icon`/`orphan`) — which a client seeds its
-        // dashboard from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`) — which a client seeds
+        // its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1061,13 +1074,14 @@ mod tests {
                 icon: "🔹".into(),
                 orphan: true,
                 next_ms: None,
+                is_poller: false,
             }],
             quitting: false,
             uptime_ms: 3_600_000,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false}],"quitting":false,"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1105,6 +1119,7 @@ mod tests {
                 icon: String::new(),
                 orphan: false,
                 next_ms: Some(3_600_000),
+                is_poller: false,
             }],
             quitting: false,
             uptime_ms: 0,
@@ -1141,6 +1156,7 @@ mod tests {
                     icon: String::new(),
                     orphan: false,
                     next_ms: None,
+                    is_poller: false,
                 }],
                 quitting: false,
                 uptime_ms: 0,

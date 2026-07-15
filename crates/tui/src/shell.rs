@@ -286,6 +286,14 @@ const STATE_COL_WIDTH: u16 = 11;
 const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Runs` column width (the bare fire total).
 const RUNS_COL_WIDTH: u16 = 6;
+/// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
+/// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
+/// (4 — ratatui does not auto-fit headers), the widest bare single-unit scheduler value
+/// (`59s`/`59m`/`23h`/`365d`, ≤ 4), **and** the widest `~`-prefixed poller value (`~59m` at
+/// 4 — pollers count in minutes, never days). The leading `~` is budgeted (+1 cell); `6`
+/// keeps the `Runs`/`Elapsed` slack. A `Constraint::Length` cell truncates without an
+/// ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
+const NEXT_COL_WIDTH: u16 = 6;
 /// The `Elapsed` column width (`"elapsed"` is 7 chars, fits).
 const ELAPSED_COL_WIDTH: u16 = 8;
 
@@ -338,6 +346,7 @@ fn column_width(col: Column) -> Option<u16> {
         Column::Trigger => Some(TRIGGER_COL_WIDTH),
         Column::Runs => Some(RUNS_COL_WIDTH),
         Column::Errors => Some(FAILS_COL_WIDTH),
+        Column::Next => Some(NEXT_COL_WIDTH),
         Column::Elapsed => Some(ELAPSED_COL_WIDTH),
     }
 }
@@ -1234,6 +1243,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
         Column::Errors => Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
+        Column::Next => Cell::from(row.next.as_str()),
         Column::Elapsed => Cell::from(row.elapsed.as_str()),
     }
 }
@@ -3098,6 +3108,39 @@ mod tests {
     }
 
     #[test]
+    fn next_cell_fits_its_column() {
+        use crate::layout::format_next;
+        use unicode_width::UnicodeWidthStr;
+
+        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
+        // `Next` countdown can render — **both** the bare scheduler form and the `~`-prefixed
+        // poller form — must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the
+        // whole failure mode of the column, ADR-0070). The width is format-**derived**, not
+        // content-derived, so it never reflows as the countdown descends `10m → 9m → 59s`.
+        // Cover the boundary of every unit plus a long-interval upper bound.
+        let bounds = [0u64, 59, 60, 59 * 60, 3600, 23 * 3600, 86_400, 365 * 86_400];
+        for secs in bounds {
+            let bare = format_next(Duration::from_secs(secs));
+            let poller = format!("~{bare}");
+            assert!(
+                UnicodeWidthStr::width(bare.as_str()) as u16 <= NEXT_COL_WIDTH,
+                "the bare Next cell {bare:?} must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
+            );
+            assert!(
+                UnicodeWidthStr::width(poller.as_str()) as u16 <= NEXT_COL_WIDTH,
+                "the ~-prefixed poller cell {poller:?} must fit NEXT_COL_WIDTH \
+                 ({NEXT_COL_WIDTH}) — the leading sigil is budgeted",
+            );
+        }
+        // The `Next` header must itself fit, or the title clips instead of the values.
+        assert!(
+            Column::Next.label().chars().count() as u16 <= NEXT_COL_WIDTH,
+            "the {:?} header must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
+            Column::Next.label(),
+        );
+    }
+
+    #[test]
     fn selection_marker_is_ascii_width_one() {
         // The marker glyph (without its trailing space) is a single ASCII byte and is
         // NOT the busy state glyph `▶` — the marker-side analogue of the glyph pin.
@@ -3209,14 +3252,14 @@ mod tests {
 
     #[test]
     fn wide_terminal_keeps_every_column() {
-        // Above the boundary every column is visible: the full six-column set (ADR-0070,
-        // Activity gone), with `Service` as the flex sink. The render tests below pin the
-        // edge-to-edge layout in bytes.
+        // Above the boundary every column is visible: the full seven-column set (ADR-0070,
+        // Activity gone, `Next` added), with `Service` as the flex sink. The render tests
+        // below pin the edge-to-edge layout in bytes.
         assert!(
             visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER),
             "one cell above the boundary every column is visible"
         );
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 6);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
     }
 
     fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
@@ -3254,19 +3297,20 @@ mod tests {
                 Column::Service,
                 Column::State,
                 Column::Trigger,
+                Column::Next,
                 Column::Elapsed,
             ]),
-            "at the boundary the list is `Service State Trigger Elapsed`"
+            "at the boundary the list is `Service State Trigger Next Elapsed`"
         );
         assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
-        assert_eq!(column_count(NARROW_MAX_WIDTH), 4);
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 6);
+        assert_eq!(column_count(NARROW_MAX_WIDTH), 5);
+        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
 
         // Then the header the table actually draws. The service is `svc`, so no body text
         // can spell `Runs` or `Errors` and pass the check by accident.
         let m = one_service_model();
         let narrow = header_row(&m, NARROW_MAX_WIDTH);
-        for label in ["Service", "State", "Trigger", "Elapsed"] {
+        for label in ["Service", "State", "Trigger", "Next", "Elapsed"] {
             assert!(
                 narrow.contains(label),
                 "{label:?} renders at 86: {narrow:?}"

@@ -34,18 +34,24 @@ pub enum Column {
     /// The bare failure count — still backed by the `fails` identifiers throughout
     /// (`Row::fails`, `FAILS_COL_WIDTH`); only the *label* is `Errors` (ADR-0030).
     Errors,
+    /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
+    /// coarse duration for a scheduler, `~`-prefixed for a poller (ADR-0070). Blank in
+    /// every other case (running, stopped, crashed, no-schedule idle, group header): the
+    /// complement of [`Elapsed`](Column::Elapsed), so exactly one timing cell is live per row.
+    Next,
     /// The elapsed time of the in-flight fire.
     Elapsed,
 }
 
 /// The list columns in render order — the one source the header, the widths, the row
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
-pub(crate) const COLUMN_ORDER: [Column; 6] = [
+pub(crate) const COLUMN_ORDER: [Column; 7] = [
     Column::Service,
     Column::State,
     Column::Trigger,
     Column::Runs,
     Column::Errors,
+    Column::Next,
     Column::Elapsed,
 ];
 
@@ -101,6 +107,7 @@ impl Column {
             Column::Trigger => "Trigger",
             Column::Runs => "Runs",
             Column::Errors => "Errors",
+            Column::Next => "Next",
             Column::Elapsed => "Elapsed",
         }
     }
@@ -131,6 +138,12 @@ pub struct Row {
     /// (red when `> 0`) without re-parsing the string. Colour lives in the shell
     /// (ADR-0024 boundary): the neutral `Row` carries only `String`/`u64`, never a hue.
     pub fail_count: u64,
+    /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
+    /// next check (ADR-0070), `~`-prefixed for a poller, empty in every other case. The
+    /// complement of [`elapsed`](Self::elapsed) — a row is either running (Elapsed, no Next)
+    /// or parked (Next, no Elapsed) — so exactly one timing cell is live. Pre-rendered from
+    /// the card's local `next_fire_at` deadline against the front-end clock.
+    pub next: String,
     /// The `elapsed` cell: the time elapsed in the current in-flight fire for a busy
     /// service, empty when not busy. It is honestly *elapsed*, not next-fire timing — the
     /// seam is clock-free (the front-end owns the clock).
@@ -302,6 +315,11 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     runs: rollup.runs.to_string(),
                     fails: rollup.fails.to_string(),
                     fail_count: rollup.fails,
+                    // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
+                    // countdown is a number that belongs to no member (the `1b1ac8d`
+                    // aggregate lesson) — the earliest-firing member is a future change, not a
+                    // freebie here.
+                    next: String::new(),
                     elapsed: rollup.oldest_in_flight_since.map_or(String::new(), |s| {
                         format_elapsed(now.saturating_duration_since(s))
                     }),
@@ -335,6 +353,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // empty elapsed cell.
                 let badge = card.badge;
                 let elapsed = elapsed_cell(card, now);
+                let next = next_cell(card, now);
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the measured
                 // Service cell (`service_col_width`), so it never clips. A **top-level**
@@ -355,6 +374,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     runs,
                     fails,
                     fail_count: card.fail,
+                    next,
                     elapsed,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
@@ -404,6 +424,52 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.in_flight_since {
         Some(since) => format_elapsed(now.saturating_duration_since(since)),
         None => String::new(),
+    }
+}
+
+/// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
+/// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
+/// [`next_fire_at`](crate::model::CardModel::next_fire_at) deadline — the complementary
+/// timing rule (§5), made explicit here and belt-and-suspenders with `enter` clearing the
+/// deadline off-`Idle`. A **poller** gets the ADR §4b leading `~` (its `Next` is a *check*,
+/// not a promised fire); a scheduler renders the bare countdown. Every other case — running,
+/// stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`, which never report a
+/// next fire) — renders blank, never a `—`. The countdown ticks for free off the shell's
+/// 1 Hz heartbeat repaint (the same `now` that ticks [`elapsed_cell`]).
+fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
+    match card.next_fire_at {
+        Some(deadline) if card.badge == Badge::Idle => {
+            let token = format_next(deadline.saturating_duration_since(now));
+            if card.is_poller {
+                format!("~{token}")
+            } else {
+                token
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Format a next-fire countdown as **single-unit coarse** text: the one largest whole
+/// unit, seconds only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. Deliberately
+/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 0s"`): a countdown
+/// that shows a seconds field jitters every tick (`9m 0s → 8m 59s`), whereas the coarse
+/// single unit is glanceable and low-jitter (ADR-0070 §3) and, being content-narrow, keeps
+/// the column from reflowing as it descends `10m → 9m → 59s`. A long-interval next-fire
+/// reads `365d`; a poller's `~`-prefix is budgeted by the column width, not this string.
+///
+/// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test so the
+/// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
+pub(crate) fn format_next(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
     }
 }
 
@@ -1242,11 +1308,117 @@ mod tests {
     #[test]
     fn columns_are_the_adr_target_order() {
         // Labels are Title Case; the Activity column is gone (ADR-0070), Service is now
-        // the flex sink.
+        // the flex sink, `Next` sits between Errors and Elapsed.
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Runs", "Errors", "Elapsed"]
+            ["Service", "State", "Trigger", "Runs", "Errors", "Next", "Elapsed"]
         );
+    }
+
+    /// A one-card model whose single service is a top-level (`group none`) row, so the
+    /// service row is `v.rows[0]` — the fixture for the `Next`-cell tests, which set the
+    /// card's badge / `next_fire_at` / `is_poller` by hand (the same posture as the
+    /// `in_flight_since` tests above).
+    fn next_model(badge: Badge) -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "interval 30m", false)],
+        );
+        m.cards[0].badge = badge;
+        m
+    }
+
+    /// The `next` cell of the lone service row.
+    fn next_of(m: &DashboardModel, now: Instant) -> String {
+        let v = view(m, now);
+        service_rows(&v)[0].next.clone()
+    }
+
+    #[test]
+    fn armed_scheduler_renders_a_bare_countdown() {
+        // ADR-0070 Proof-1: an Idle scheduler with a next-fire deadline renders the bare
+        // single-unit countdown (no `~`), ticking off the front-end clock.
+        let mut m = next_model(Badge::Idle);
+        let now = Instant::now();
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(12 * 60));
+        m.cards[0].is_poller = false;
+        assert_eq!(next_of(&m, now), "12m");
+    }
+
+    #[test]
+    fn armed_poller_renders_a_tilde_countdown() {
+        // ADR-0070 §4b: an Idle **poller**'s `Next` is the time to its next *check*, marked
+        // with a leading `~` — the one case that distinguishes a poll from a promised fire.
+        let mut m = next_model(Badge::Idle);
+        let now = Instant::now();
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(40));
+        m.cards[0].is_poller = true;
+        assert_eq!(next_of(&m, now), "~40s");
+    }
+
+    #[test]
+    fn a_running_service_has_a_blank_next_and_a_live_elapsed() {
+        // The complementary rule (§5): a busy row shows Elapsed and a blank `Next`, even if a
+        // stale deadline lingers — `next_cell` gates on `Badge::Idle`, so exactly one timing
+        // cell is live.
+        let mut m = next_model(Badge::Busy);
+        let now = Instant::now();
+        m.cards[0].in_flight_since = Some(now);
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(600)); // stale, must not show
+        let v = view(&m, now + Duration::from_secs(5));
+        let row = service_rows(&v)[0];
+        assert_eq!(row.next, "", "a running row's Next is blank");
+        assert_ne!(row.elapsed, "", "a running row's Elapsed ticks");
+    }
+
+    #[test]
+    fn stopped_and_crashed_services_render_a_blank_next() {
+        // Stopped/crashed carry no next-fire deadline (the model clears it off-Idle), so
+        // their `Next` is blank — never a `—`.
+        for badge in [Badge::Stopped, Badge::Crashed] {
+            let mut m = next_model(badge);
+            m.cards[0].next_fire_at = None;
+            assert_eq!(next_of(&m, m.started), "", "{badge:?} renders a blank Next");
+        }
+    }
+
+    #[test]
+    fn a_no_schedule_idle_service_renders_a_blank_next() {
+        // A `watch`/`webhook`/`none` service never reports a next fire ⇒ `next_fire_at ==
+        // None`, so an Idle-but-unscheduled row is blank. One case covers all three — the
+        // render is kind-blind (it reads only the deadline + poller bit).
+        let mut m = next_model(Badge::Idle);
+        m.cards[0].next_fire_at = None;
+        assert_eq!(next_of(&m, m.started), "");
+    }
+
+    #[test]
+    fn a_group_header_renders_a_blank_next() {
+        // ADR-0070 §4: a group header's `Next` is blank — no min-of-members aggregate (the
+        // `1b1ac8d` lesson). Even with an armed member below it, the header cell is empty.
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(300));
+        let v = view(&m, m.started);
+        assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
+        assert_eq!(v.rows[0].next, "", "the group header's Next is blank");
+    }
+
+    #[test]
+    fn format_next_is_single_unit_coarse() {
+        // ADR-0070 §3: one largest whole unit, seconds only under a minute — the low-jitter,
+        // non-reflowing shape (`10m → 9m → 59s`), distinct from the two-unit `format_elapsed`.
+        let s = |secs| format_next(Duration::from_secs(secs));
+        assert_eq!(s(0), "0s");
+        assert_eq!(s(59), "59s");
+        assert_eq!(s(60), "1m");
+        assert_eq!(s(90), "1m"); // truncates, no seconds field to jitter
+        assert_eq!(s(59 * 60), "59m");
+        assert_eq!(s(3600), "1h");
+        assert_eq!(s(23 * 3600), "23h");
+        assert_eq!(s(86_400), "1d");
+        assert_eq!(s(365 * 86_400), "365d");
     }
 
     #[test]

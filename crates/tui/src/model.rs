@@ -300,6 +300,16 @@ pub struct CardModel {
     /// Cumulative agent run cost (USD) for this service this session, summed from each
     /// [`ServiceEvent::AgentFinished`]'s confirmed cost.
     pub cost_total: f64,
+    /// The client's local **next-fire deadline** (ADR-0070): when this parked service is
+    /// expected to fire (a scheduler) or next check (a poller). Converted from the wire's
+    /// remaining `next_ms` to a local [`Instant`] at the seed point, so the `Next` cell counts
+    /// down against the client's own monotonic clock — re-anchored on each (re)attach, skew-free
+    /// by construction (the sibling of [`in_flight_since`](Self::in_flight_since)).
+    pub next_fire_at: Option<Instant>,
+    /// Whether this service's trigger is a **poller** (ADR-0070 §4b), mirroring the wire
+    /// bit — gates the `~` sigil the `Next` cell prepends. A plain bool, so the pure render
+    /// layer needs zero trigger-kind knowledge.
+    pub is_poller: bool,
 }
 
 impl CardModel {
@@ -312,6 +322,12 @@ impl CardModel {
         if self.badge != badge {
             self.badge = badge;
             self.state_entered_at = Some(at);
+            // The seeded next-fire deadline is only authoritative for the parked-`Idle`
+            // state it was snapshotted in (ADR-0070): any real transition — a fire
+            // (Idle→Busy), a stop, a crash — invalidates it, so clear it here. A re-armed
+            // Idle service then reads a blank `Next` (honest "unknown until reattach")
+            // rather than a stuck `0s`; the next attach snapshot re-anchors it.
+            self.next_fire_at = None;
         }
     }
 
@@ -351,6 +367,10 @@ impl CardModel {
             tokens_total: 0,
             turns_total: 0,
             cost_total: 0.0,
+            // The next-fire deadline and poller bit are stamped post-seed from the snapshot
+            // (`seed_from_snapshot`) / the `Added`/`Changed` fold; a bare seed has neither.
+            next_fire_at: None,
+            is_poller: false,
         }
     }
 
@@ -2522,6 +2542,7 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                is_poller,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
                 // badge to `Stopped` so it renders `stopped` and `s` (can_start) works —
@@ -2533,6 +2554,7 @@ impl DashboardModel {
                 // group without a client restart — parity with the `Changed` path.
                 card.group = group;
                 card.icon = icon;
+                card.is_poller = is_poller;
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
                 card.started_at = Some(at);
@@ -2546,6 +2568,7 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
                     // Overwrite only the config-derived metadata; a regroup moves the card
@@ -2559,6 +2582,7 @@ impl DashboardModel {
                     card.confined = confined;
                     card.group = group;
                     card.icon = icon;
+                    card.is_poller = is_poller;
                 }
             }
             ServiceEvent::Orphaned { service } => {
@@ -3708,6 +3732,41 @@ mod tests {
     }
 
     #[test]
+    fn a_transition_off_idle_clears_the_next_fire_deadline() {
+        // ADR-0070: the seeded next-fire deadline is authoritative only for the parked-Idle
+        // snapshot it rode in on, so any real badge change (here a fire, Idle→Busy) clears
+        // it — a fired-then-re-armed card then reads a blank `Next` (unknown until reattach),
+        // never a stuck `0s`. A no-op re-apply must NOT clear it.
+        let mut m = model();
+        let t = Instant::now();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            t,
+        );
+        let deadline = t + Duration::from_secs(600);
+        m.card_mut("svc").unwrap().next_fire_at = Some(deadline);
+        // A no-op transition (re-arm onto Idle) leaves the deadline intact.
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            t,
+        );
+        assert_eq!(card(&m, "svc").next_fire_at, Some(deadline));
+        // A real transition off Idle (a fire begins) clears it.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            t,
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Busy);
+        assert_eq!(card(&m, "svc").next_fire_at, None);
+    }
+
+    #[test]
     fn step_entered_updates_the_breadcrumb() {
         let mut m = model();
         m.apply(
@@ -3974,6 +4033,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                is_poller: false,
             },
             t + Duration::from_secs(1),
         );
@@ -4004,6 +4064,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                is_poller: false,
             },
             m.started,
         );
@@ -4654,6 +4715,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                is_poller: false,
             },
             Instant::now(),
         );
@@ -4689,6 +4751,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                is_poller: false,
             },
             Instant::now(),
         );
@@ -5947,6 +6010,7 @@ mod tests {
                 confined: true,
                 group: "grp".into(),
                 icon: "📁".into(),
+                is_poller: false,
             },
             Instant::now(),
         );
