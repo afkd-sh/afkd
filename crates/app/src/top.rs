@@ -712,7 +712,8 @@ where
 /// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash — and a
 /// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
 /// ADR-0060 split): each `added` service becomes a card with its full trigger label +
-/// sandbox flag, each `orphaned` lights the `!` sigil, each `adopted` clears it. Every
+/// sandbox flag, each `orphaned` lights the `!` sigil, each `adopted` clears it, and each
+/// `dropped` (removed + not running) has its card pulled from the dashboard. Every
 /// other frame (snapshot / command / unknown meta / unknown) is ignored.
 fn apply_frame<F>(
     frame: Frame,
@@ -751,6 +752,7 @@ fn apply_frame<F>(
             changed,
             orphaned,
             adopted,
+            dropped,
         }) => {
             let now = Instant::now();
             model.flash(message, now);
@@ -791,6 +793,12 @@ fn apply_frame<F>(
             }
             for service in adopted {
                 model.apply(ServiceEvent::Adopted { service }, now);
+            }
+            // A dropped service (removed + not running) has its card pulled entirely; the
+            // names are disjoint from added/changed/orphaned/adopted, so loop order is
+            // immaterial.
+            for service in dropped {
+                model.apply(ServiceEvent::Dropped { service }, now);
             }
         }
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
@@ -1464,7 +1472,11 @@ mod tests {
         // re-adopted name clears it.
         let mut web = card("web", Badge::Idle);
         web.group = "old".into();
-        let mut model = model_with(vec![web, card("gone", Badge::Idle)]);
+        let mut model = model_with(vec![
+            web,
+            card("gone", Badge::Idle),
+            card("ghost", Badge::Idle),
+        ]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
@@ -1493,6 +1505,7 @@ mod tests {
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
+                dropped: vec!["ghost".into()],
             }),
             &mut model,
             &sink_for,
@@ -1536,6 +1549,11 @@ mod tests {
             .find(|c| c.name == "gone")
             .expect("orphan card");
         assert!(gone.orphan, "the orphaned service is flagged");
+        // The removed-and-not-running service had its card pulled entirely.
+        assert!(
+            !model.cards.iter().any(|c| c.name == "ghost"),
+            "the dropped service's card is gone from the dashboard"
+        );
 
         // A later reload re-adopts it: the orphan flag clears.
         apply_frame(
@@ -1545,6 +1563,7 @@ mod tests {
                 changed: Vec::new(),
                 orphaned: Vec::new(),
                 adopted: vec!["gone".into()],
+                dropped: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -1590,7 +1609,8 @@ mod tests {
             | ServiceEvent::Added { .. }
             | ServiceEvent::Changed { .. }
             | ServiceEvent::Orphaned { .. }
-            | ServiceEvent::Adopted { .. } => {}
+            | ServiceEvent::Adopted { .. }
+            | ServiceEvent::Dropped { .. } => {}
         }
     }
 

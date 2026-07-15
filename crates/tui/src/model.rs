@@ -2344,6 +2344,14 @@ impl DashboardModel {
                     card.orphan = false;
                 }
             }
+            ServiceEvent::Dropped { service } => {
+                // Removed and not running: pull the card entirely (ADR-0028). Selection
+                // is an index re-clamped lazily on read (mirrors group-collapse hiding
+                // rows), so the drop touches no selection bookkeeping. An absent service
+                // is a natural no-op (retain removes nothing), mirroring the
+                // `Orphaned`/`Changed` absent-card tolerance.
+                self.cards.retain(|c| c.name != service);
+            }
         }
     }
 
@@ -5791,6 +5799,31 @@ mod tests {
             Instant::now(),
         );
         assert!(!card(&m, "svc").orphan, "adopted re-binds → orphan cleared");
+    }
+
+    #[test]
+    fn dropped_removes_the_card_and_an_absent_name_is_a_noop() {
+        let mut m = model();
+        assert_eq!(m.cards.len(), 1);
+        // A `Dropped` for an absent name folds to nothing (mirrors Orphaned/Changed).
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "nobody".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(m.cards.len(), 1, "an absent drop is a no-op");
+        // The dropped service's card is pulled entirely.
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            !m.cards.iter().any(|c| c.name == "svc"),
+            "dropped pulls the card"
+        );
     }
 
     #[test]

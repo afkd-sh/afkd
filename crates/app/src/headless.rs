@@ -547,6 +547,7 @@ fn headless_reload(
                 .collect();
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
+            let dropped = result.dropped.clone();
 
             let changes = result.added.len()
                 + result.stale.len()
@@ -565,7 +566,7 @@ fn headless_reload(
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
             if let Some(host) = host {
-                host.broadcast_reload_result(msg, added, changed, orphaned, adopted);
+                host.broadcast_reload_result(msg, added, changed, orphaned, adopted, dropped);
             }
         }
     }

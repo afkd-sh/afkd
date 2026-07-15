@@ -214,6 +214,13 @@ pub enum ServiceEvent {
         /// The re-bound service's name.
         service: String,
     },
+    /// A removed-and-not-running service (the reconcile "dropped" case): remove its
+    /// card from the dashboard entirely (ADR-0028) — a no-longer-configured service
+    /// with dead controls is a lie, not a status.
+    Dropped {
+        /// The dropped service's name.
+        service: String,
+    },
 }
 
 /// The [`Reporter`] the app attaches: every engine call is transcribed to a

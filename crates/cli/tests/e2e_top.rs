@@ -600,6 +600,116 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
 }
 
+/// `Ctrl-R` **drops** a removed-and-not-running service: its row vanishes from a live client
+/// (the `dropped` verdict half) **and** stays gone for a client that attaches *after* the
+/// reload (the snapshot-prune half — the daemon retains the dropped name out of its seed
+/// registry, so a re-seed cannot resurrect the ghost). A daemon runs an autostart `keep`
+/// plus a parked (`autostart false`, never armed ⇒ not running ⇒ *dropped*, not *orphaned*)
+/// `ghost`. The load-bearing assertion is the **late second attach** to the *same* daemon:
+/// the daemon's registry is what a re-seed reads, and a naive live-event-only fix leaves the
+/// ghost there. (A daemon *restart* is ghost-free by construction — the new daemon seeds its
+/// registry from the post-edit config — so the trailing restart-reconnect is an end-to-end
+/// consistency check, not the prune guard.)
+#[test]
+fn top_ctrl_r_drops_a_removed_stopped_service() {
+    let dir = dir_with_config(
+        r#"
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service ghost {
+          autostart false
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon1 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("keep") && s.contains("ghost")),
+        "the client never rendered both services; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Rewrite the config to drop `ghost` (keeping `keep`), then reload. `ghost` is parked
+    // (not running), so it is dropped — not orphaned — and its row is pulled from the client.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config without service ghost");
+
+    tui.send(b"\x12");
+    // The live half: the dropped service's row vanishes while `keep` survives.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("keep") && !s.contains("ghost")),
+        "Ctrl-R never dropped the removed-and-stopped service's row; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The snapshot-prune half (load-bearing): a *second* client attaching to the SAME daemon
+    // after the reload seeds from the daemon's registry — which the prune emptied of `ghost`.
+    // Without the retain this re-seeds the ghost row straight back (the exact regression a
+    // live-event-only fix leaks).
+    let late = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        late.wait_until(BUDGET, |s| s.contains("keep") && !s.contains("ghost")),
+        "a late attach re-seeded the pruned-away ghost row; last screen:\n{}",
+        late.screen()
+    );
+    late.send(b"q");
+    assert_eq!(
+        late.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the late client detaches with exit 0"
+    );
+
+    // End-to-end consistency: drain the daemon away, let the first client show its
+    // reconnecting overlay, restart the daemon, and confirm the reconnect still shows `keep`
+    // and never `ghost`.
+    signal_child(&daemon1, libc::SIGINT);
+    let out1 = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("reconnecting")),
+        "the client never showed the reconnecting overlay; last screen:\n{}",
+        tui.screen()
+    );
+
+    let daemon2 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never re-bound the control socket"
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("keep")
+            && !s.contains("ghost")
+            && !s.contains("reconnecting")),
+        "the client never re-attached ghost-free after the restart; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon2);
+}
+
 /// A daemon runs one autostart `interval { every 1h }` service `svc` under `group alpha`;
 /// the client attaches and renders `svc` beneath the `alpha` header. The on-disk config is
 /// rewritten to `group omega`, and `Ctrl-R` is sent: the reconcile carries `svc`'s fresh

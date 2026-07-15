@@ -368,6 +368,12 @@ pub enum Meta {
         /// reconcile "adopted" delta): each clears the orphan sigil. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adopted: Vec<String>,
+        /// The removed-and-not-running services (the reconcile "dropped" delta):
+        /// each has its card pruned from the dashboard entirely (ADR-0028) — no
+        /// live badge, no controls aimed at a name the config no longer defines.
+        /// Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<String>,
     },
     /// An unrecognised meta tag — decoded to this catch-all rather than failing
     /// the frame, so a new daemon's `Meta` variant does not break an older
@@ -388,6 +394,7 @@ impl Meta {
             changed: Vec::new(),
             orphaned: Vec::new(),
             adopted: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 }
@@ -963,7 +970,7 @@ mod tests {
         assert_eq!(from_line::<Frame>(&bare_line).unwrap(), bare);
         // An applied reload carries its per-service verdicts: an added service with
         // its full seed metadata, a changed service with its fresh metadata, plus
-        // orphaned/adopted names.
+        // orphaned/adopted/dropped names.
         let rich = Frame::Meta(Meta::Reloaded {
             message: "config reloaded (3 change(s) applied)".into(),
             added: vec![ServiceState {
@@ -988,6 +995,7 @@ mod tests {
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
+            dropped: vec!["ghost".into()],
         });
         assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
     }
@@ -1004,11 +1012,16 @@ mod tests {
             changed: Vec::new(),
             orphaned: vec!["worker".into()],
             adopted: Vec::new(),
+            dropped: Vec::new(),
         });
         let line = to_line(&no_changed);
         assert!(
             !line.contains("changed"),
             "an empty `changed` must not be serialized; got {line}"
+        );
+        assert!(
+            !line.contains("dropped"),
+            "an empty `dropped` must not be serialized; got {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_changed);
     }

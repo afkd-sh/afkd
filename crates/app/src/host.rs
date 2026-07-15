@@ -495,8 +495,11 @@ impl SocketHost {
     /// only the metadata fields, never the live `state`/`busy_ms` — so a late attach
     /// reads the new group without a client's in-flight fire being clobbered.
     /// `orphaned`/`adopted` touch no snapshot state (orphan is a client-model flag with
-    /// no `ServiceState` field). Best-effort fan-out, pruning a full or gone client on a
-    /// failed `try_send`.
+    /// no `ServiceState` field). The `dropped` names (removed-and-not-running services)
+    /// ride the frame *and* are **retained out** of the seed registry under the same
+    /// lock — so a *late attach* / reconnect no longer re-seeds the ghost row a
+    /// live-event-only fix would leave behind. Best-effort fan-out, pruning a full or
+    /// gone client on a failed `try_send`.
     pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
@@ -504,6 +507,7 @@ impl SocketHost {
         changed: Vec<ServiceState>,
         orphaned: Vec<String>,
         adopted: Vec<String>,
+        dropped: Vec<String>,
     ) {
         let line = format!(
             "{}\n",
@@ -513,6 +517,7 @@ impl SocketHost {
                 changed: changed.clone(),
                 orphaned,
                 adopted,
+                dropped: dropped.clone(),
             }))
         );
         let mut inner = lock(&self.shared);
@@ -540,6 +545,12 @@ impl SocketHost {
                 }
                 None => inner.services.push(svc),
             }
+        }
+        // Prune each dropped service from the seed registry so a late attach / reconnect
+        // agrees with the live view — the snapshot half of the fix. A name is never both
+        // added/changed and dropped, so this retain runs after the upserts safely.
+        if !dropped.is_empty() {
+            inner.services.retain(|s| !dropped.contains(&s.name));
         }
         inner
             .clients
@@ -1846,6 +1857,7 @@ mod tests {
             Vec::new(),
             vec!["gone".into()],
             vec!["back".into()],
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -1855,6 +1867,7 @@ mod tests {
                 changed: Vec::new(),
                 orphaned: vec!["gone".into()],
                 adopted: vec!["back".into()],
+                dropped: Vec::new(),
             })
         );
 
@@ -1911,6 +1924,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         let inner = lock(&host.shared);
         let workers: Vec<&ServiceState> = inner
@@ -1964,6 +1978,7 @@ mod tests {
             vec![changed.clone()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -1973,6 +1988,7 @@ mod tests {
                 changed: vec![changed],
                 orphaned: Vec::new(),
                 adopted: Vec::new(),
+                dropped: Vec::new(),
             }),
             "the broadcast frame carries the changed service's fresh metadata"
         );
@@ -1989,6 +2005,60 @@ mod tests {
         assert!(web.confined, "the new sandbox flag merged in");
         assert_eq!(web.state, "busy", "the live coarse state is preserved");
         assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
+        drop(inner);
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_prunes_a_dropped_service_from_the_snapshot_and_frame() {
+        // A `dropped` service (removed and not running) is retained out of the seed
+        // registry under the broadcast lock *and* rides the frame, so both a live client
+        // and a late attach agree the ghost row is gone.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let mut a = TestClient::connect(&path);
+        a.attach();
+
+        // Seed a `ghost` entry as a boot/live snapshot would have.
+        {
+            let mut inner = lock(&host.shared);
+            inner.services.push(ServiceState {
+                name: "ghost".into(),
+                state: "idle".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "ghost.conf".into(),
+                icon: String::new(),
+            });
+        }
+
+        host.broadcast_reload_result(
+            "config reloaded (1 change(s) applied)".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["ghost".into()],
+        );
+        assert_eq!(
+            a.read::<Frame>(),
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded (1 change(s) applied)".into(),
+                added: Vec::new(),
+                changed: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+                dropped: vec!["ghost".into()],
+            }),
+            "the broadcast frame carries the dropped name"
+        );
+
+        let inner = lock(&host.shared);
+        assert!(
+            !inner.services.iter().any(|s| s.name == "ghost"),
+            "the dropped service is pruned from the seed registry"
+        );
         drop(inner);
         drop(host);
     }
