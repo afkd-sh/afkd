@@ -2294,12 +2294,19 @@ impl DashboardModel {
                 trigger_label,
                 trigger_detail,
                 confined,
+                group,
+                icon,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
                 // badge to `Stopped` so it renders `stopped` and `s` (can_start) works —
                 // a `Starting` card could not be started.
                 let mut card = CardModel::seed(service, trigger_label, confined);
                 card.trigger_detail = trigger_detail;
+                // Stamp the config-derived group/icon post-seed (the seed leaves them
+                // empty by design) so a reload-added card renders under its declared
+                // group without a client restart — parity with the `Changed` path.
+                card.group = group;
+                card.icon = icon;
                 // A bare seed starts at the floor; a card added after a resize adopts the
                 // current high-water depth so it stays a comparable time series with its
                 // peers (ADR-0036), not a stale 256.
@@ -3336,6 +3343,8 @@ mod tests {
                 trigger_label: "none".into(),
                 trigger_detail: "none".into(),
                 confined: false,
+                group: String::new(),
+                icon: String::new(),
             },
             Instant::now(),
         );
@@ -5737,6 +5746,8 @@ mod tests {
                 trigger_label: "interval 5s".into(),
                 trigger_detail: "interval · every 5s".into(),
                 confined: true,
+                group: "grp".into(),
+                icon: "📁".into(),
             },
             Instant::now(),
         );
@@ -5749,6 +5760,10 @@ mod tests {
         assert_eq!(c.trigger_label, "interval 5s");
         assert_eq!(c.trigger_detail, "interval · every 5s");
         assert!(c.confined);
+        // The reducer stamps the config-derived group/icon post-seed (parity with
+        // `Changed`), so a reload-added card renders under its declared group.
+        assert_eq!(c.group, "grp");
+        assert_eq!(c.icon, "📁");
         assert!(
             c.badge.can_start(),
             "an added (stopped) card can be started"

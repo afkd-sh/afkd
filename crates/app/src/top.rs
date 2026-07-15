@@ -771,6 +771,8 @@ fn apply_frame<F>(
                         trigger_label: svc.trigger_label,
                         trigger_detail: svc.trigger_detail,
                         confined: svc.confined,
+                        group: svc.group,
+                        icon: svc.icon,
                     },
                     now,
                 );
@@ -1495,7 +1497,7 @@ mod tests {
                     confined: true,
                     busy_ms: 0,
                     group: "fresh.conf".into(),
-                    icon: String::new(),
+                    icon: "📁".into(),
                     orphan: false,
                 }],
                 changed: vec![ServiceState {
@@ -1530,6 +1532,14 @@ mod tests {
         assert_eq!(fresh.trigger_label, "interval 1h");
         assert_eq!(fresh.trigger_detail, "interval · every 1h");
         assert!(fresh.confined, "the sandbox flag crossed");
+        // The added service's group/icon crossed the `Added` seam — it renders under
+        // its declared group (not the synthetic "(ungrouped)" bucket) without a client
+        // restart, and its icon paints in place.
+        assert_eq!(
+            fresh.group, "fresh.conf",
+            "the added service lands under its declared group"
+        );
+        assert_eq!(fresh.icon, "📁", "the added service's icon crossed");
         // The changed service's card metadata was overwritten in place: the regroup moved
         // it to `new` and its fresh trigger label/detail + sandbox flag landed.
         let web = model
