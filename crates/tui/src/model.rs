@@ -2486,7 +2486,10 @@ impl DashboardModel {
                     // Per-agent-run usage (orthogonal to the fire boundary): accumulate
                     // only the values the provider envelope confirmed, so an unconfirmed
                     // field adds nothing rather than a fabricated 0. A fire that runs
-                    // several agents folds in one event each. Session-only.
+                    // several agents folds in one event each. These add *on top of* the
+                    // per-service baseline `seed_from_snapshot` stamps from the daemon
+                    // snapshot: the daemon broadcasts a finish only after the
+                    // client registered, so a post-attach finish is counted exactly once.
                     if let Some(t) = tokens {
                         card.tokens_total += t;
                     }
@@ -3893,6 +3896,32 @@ mod tests {
         assert_eq!(card(&m, "svc").tokens_total, 0);
         assert_eq!(card(&m, "svc").turns_total, 0);
         assert!((card(&m, "svc").cost_total - 0.03).abs() < 1e-9);
+    }
+
+    #[test]
+    fn agent_finished_adds_to_a_daemon_seeded_baseline_without_reset() {
+        // A card seeded from the daemon snapshot with a non-zero
+        // baseline (what `seed_from_snapshot` stamps on attach) folds a *post-attach*
+        // `AgentFinished` on top of that baseline — it neither resets to the delta nor
+        // double-counts. The daemon broadcasts a finish only after the client registered
+        // (host `emit`'s lock), so a live fold is always additive.
+        let mut seeded = CardModel::seed("svc", "interval 30s", false);
+        seeded.tokens_total = 500;
+        seeded.cost_total = 0.25;
+        seeded.turns_total = 4;
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![seeded]);
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "svc".into(),
+                turns: Some(1),
+                tokens: Some(100),
+                cost: Some(0.05),
+            },
+            m.started,
+        );
+        assert_eq!(card(&m, "svc").tokens_total, 600, "seed 500 + live 100");
+        assert_eq!(card(&m, "svc").turns_total, 5, "seed 4 + live 1");
+        assert!((card(&m, "svc").cost_total - 0.30).abs() < 1e-9);
     }
 
     #[test]

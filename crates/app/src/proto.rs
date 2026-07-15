@@ -462,6 +462,24 @@ pub struct ServiceState {
     /// `false`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub is_poller: bool,
+    /// The service's **cumulative** tokens consumed across the daemon's whole session
+    /// (every finished agent fire, not just those since a client attached). Lets a late
+    /// attach or a reconnect seed the header `tok`/`$` and the info-view per-service usage
+    /// from the daemon's real totals, rather than a client-side zero that resets on each
+    /// re-attach. `#[serde(default)]` so an older daemon's snapshot (no
+    /// field) still decodes to `0`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub tokens: u64,
+    /// The service's cumulative run cost in USD across the session, the `$` twin of
+    /// [`tokens`](Self::tokens). `#[serde(default)]` so an older daemon's snapshot decodes
+    /// to `0.0`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub cost: f64,
+    /// The service's cumulative agent turn count across the session, the twin of
+    /// [`tokens`](Self::tokens). `#[serde(default)]` so an older daemon's snapshot decodes
+    /// to `0`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub turns: u64,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -958,6 +976,9 @@ mod tests {
                     orphan: false,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -971,6 +992,9 @@ mod tests {
                     orphan: true,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 },
             ],
             quitting: false,
@@ -1009,6 +1033,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -1022,6 +1049,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1060,8 +1090,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`) — which a client seeds
-        // its dashboard from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`/`tokens`/`cost`/`turns`)
+        // — which a client seeds its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1075,13 +1105,16 @@ mod tests {
                 orphan: true,
                 next_ms: None,
                 is_poller: false,
+                tokens: 20_078,
+                cost: 0.05,
+                turns: 3,
             }],
             quitting: false,
             uptime_ms: 3_600_000,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3}],"quitting":false,"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1120,6 +1153,9 @@ mod tests {
                 orphan: false,
                 next_ms: Some(3_600_000),
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             }],
             quitting: false,
             uptime_ms: 0,
@@ -1136,8 +1172,10 @@ mod tests {
     fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
         // seed fields default (empty strings, `false`, `busy_ms` `0`, `group` `""`,
-        // `orphan` `false`) — the additive `#[serde(default)]` forward-compat rule,
-        // missing-field direction. A snapshot line with no top-level `uptime_ms` likewise
+        // `orphan` `false`, and the cumulative usage `tokens`/`cost`/`turns` all `0` —
+        // today's degraded-but-not-broken client behaviour) — the additive
+        // `#[serde(default)]` forward-compat rule, missing-field direction. A snapshot line
+        // with no top-level `uptime_ms` likewise
         // decodes `0`, so the header falls back to the attach instant (no crash) — the same
         // additive discipline, no `PROTO_VERSION` bump.
         let line =
@@ -1157,6 +1195,9 @@ mod tests {
                     orphan: false,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 }],
                 quitting: false,
                 uptime_ms: 0,

@@ -1056,6 +1056,16 @@ fn seed_from_snapshot(
             // `Next` cell prepends `~` for a poller. Set directly (like the badge), not via a
             // fold, so it survives the seed.
             card.is_poller = svc.is_poller;
+            // Seed the cumulative usage from the daemon's per-service totals,
+            // so the header `tok`/`$` and the info-view per-service usage reflect the daemon's
+            // real session spend at attach — not a client-side zero. Re-derived fresh on every
+            // re-attach, so a reconnect re-stamps to the daemon's now-larger totals instead of
+            // resetting to 0. The live `AgentFinished` fold (`model.rs`) adds post-attach
+            // finishes on top; the daemon only broadcasts a finish *after* the client
+            // registered (host `emit`'s lock), so no double-count.
+            card.tokens_total = svc.tokens;
+            card.cost_total = svc.cost;
+            card.turns_total = svc.turns;
             // Anchor the next-fire deadline on the client's own monotonic clock: the wire
             // carried the remaining `next_ms`, so `now + next_ms` re-anchors it locally and
             // the `Next` cell counts down skew-free (ADR-0070 §2) — re-derived fresh on each
@@ -1521,6 +1531,9 @@ mod tests {
                     orphan: false,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1534,6 +1547,9 @@ mod tests {
                     orphan: false,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1779,6 +1795,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1808,6 +1827,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
             ServiceState {
                 name: "worker".into(),
@@ -1821,6 +1843,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -1900,6 +1925,9 @@ mod tests {
                 orphan: false,
                 next_ms: Some(40_000),
                 is_poller: true,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
             ServiceState {
                 name: "tick".into(),
@@ -1913,6 +1941,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
         ];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
@@ -1972,6 +2003,9 @@ mod tests {
                 orphan: true,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -1985,6 +2019,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             },
         ];
         let model = seed_from_snapshot(
@@ -2018,6 +2055,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -2046,6 +2086,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }
     }
 
@@ -2139,6 +2182,89 @@ mod tests {
         assert!(
             up >= Duration::from_secs(1800) && up < Duration::from_secs(1800 + 60),
             "up equals the daemon-measured duration, offset-free; got {up:?}"
+        );
+    }
+
+    /// One seed service carrying cumulative usage — enough to drive the header `tok`/`$`
+    /// and the per-service (info-view) usage seed.
+    fn usage_seed_service(name: &str, tokens: u64, cost: f64, turns: u64) -> ServiceState {
+        ServiceState {
+            name: name.into(),
+            state: "armed".into(),
+            trigger_label: "interval 30s".into(),
+            trigger_detail: "interval · every 30s".into(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+            orphan: false,
+            next_ms: None,
+            is_poller: false,
+            tokens,
+            cost,
+            turns,
+        }
+    }
+
+    #[test]
+    fn seed_from_snapshot_seeds_daemon_usage_per_service_and_in_the_header() {
+        // A client attaching to a daemon that has already spent tokens/cost reads
+        // the daemon's cumulative usage immediately — before any post-attach fire finishes.
+        // The header aggregates across cards (`total_tokens`/`total_cost`), AND each card
+        // carries its own snapshot usage (the info view is per-service), not just the sum.
+        let services = vec![
+            usage_seed_service("web", 20_000, 0.05, 3),
+            usage_seed_service("worker", 1_000, 0.01, 2),
+        ];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+        );
+        // The header sums the daemon's per-service totals.
+        assert_eq!(
+            model.total_tokens(),
+            21_000,
+            "header tokens sum the daemon's"
+        );
+        assert!(
+            (model.total_cost() - 0.06).abs() < 1e-9,
+            "header cost sums the daemon's; got {}",
+            model.total_cost()
+        );
+        // Per-service: each card is seeded from its own entry, not the aggregate.
+        let web = &model.cards[0];
+        assert_eq!(web.tokens_total, 20_000);
+        assert!((web.cost_total - 0.05).abs() < 1e-9);
+        assert_eq!(web.turns_total, 3);
+        let worker = &model.cards[1];
+        assert_eq!(worker.tokens_total, 1_000);
+        assert!((worker.cost_total - 0.01).abs() < 1e-9);
+        assert_eq!(worker.turns_total, 2);
+    }
+
+    #[test]
+    fn reseeding_on_reconnect_does_not_reset_the_usage() {
+        // `seed_from_snapshot` IS the reconnect reseed path. Seed once at 100 tokens,
+        // then reseed at the daemon's now-larger 500 — the header re-stamps to 500, NOT back
+        // to 0 (the reported reset-on-reconnect bug) and NOT summed to 600 (no double-count).
+        let target = Target::Uds("/tmp/sock".into());
+        let first = vec![usage_seed_service("web", 100, 0.10, 1)];
+        let model = seed_from_snapshot(&first, "9.9.9", &target, false, 0);
+        assert_eq!(model.total_tokens(), 100, "the initial attach reads 100");
+        let second = vec![usage_seed_service("web", 500, 0.50, 5)];
+        let model = seed_from_snapshot(&second, "9.9.9", &target, false, 0);
+        assert_eq!(
+            model.total_tokens(),
+            500,
+            "a reconnect re-seeds to the daemon's now-larger total, not 0 and not 600"
+        );
+        assert!(
+            (model.total_cost() - 0.50).abs() < 1e-9,
+            "cost likewise re-seeds, not resets; got {}",
+            model.total_cost()
         );
     }
 
@@ -2551,6 +2677,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2701,6 +2830,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

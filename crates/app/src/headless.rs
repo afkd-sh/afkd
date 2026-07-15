@@ -650,6 +650,11 @@ fn service_state(
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
         is_poller: is_poller(&svc.trigger.kind),
+        // Cumulative usage starts at zero and is folded onto the entry as agent fires
+        // finish (host `emit`); the snapshot then carries the running total.
+        tokens: 0,
+        cost: 0.0,
+        turns: 0,
     }
 }
 
@@ -1277,6 +1282,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),

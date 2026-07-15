@@ -645,8 +645,37 @@ impl BroadcastReporter {
     /// `try_send`. The line is built **before** the lock; only the non-blocking
     /// state-insert + `try_send` fan-out happen while it is held.
     fn emit(&self, service: &str, state: Option<&str>, event: Event) {
+        // Extract the cumulative-usage delta before `event` moves into the frame, so it can
+        // be folded under the *same* lock that broadcasts (below). `emit`'s lock also guards
+        // the attach handler's snapshot build, so a concurrent attach is serialized against
+        // this fold: it either sees the delta in the snapshot (and, not yet registered,
+        // misses the broadcast) or registers first (and receives the broadcast, its snapshot
+        // lacking the delta) — the client counts each finish exactly once.
+        let usage = match &event {
+            Event::AgentFinished {
+                turns,
+                tokens,
+                cost,
+                ..
+            } => Some((
+                turns.unwrap_or(0) as u64,
+                tokens.unwrap_or(0),
+                cost.unwrap_or(0.0),
+            )),
+            _ => None,
+        };
         let line = format!("{}\n", proto::to_line(&Frame::Event(event)));
         let mut inner = lock(&self.shared);
+        if let Some((turns, tokens, cost)) = usage {
+            // Accumulate onto the seed entry (the preceding `busy` state event created it via
+            // the append path below), leaving the coarse `state` untouched — usage folds
+            // independently of the state machine.
+            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == service) {
+                entry.turns += turns;
+                entry.tokens += tokens;
+                entry.cost += cost;
+            }
+        }
         if let Some(state) = state {
             // Fold onto the matching entry's coarse state, leaving its immutable seed
             // metadata intact. A reload-added service the seed never saw is appended
@@ -665,6 +694,9 @@ impl BroadcastReporter {
                     orphan: false,
                     next_ms: None,
                     is_poller: false,
+                    tokens: 0,
+                    cost: 0.0,
+                    turns: 0,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -1534,6 +1566,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1571,6 +1606,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1793,6 +1831,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1826,6 +1867,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1885,6 +1929,39 @@ mod tests {
     }
 
     #[test]
+    fn agent_finished_accumulates_cumulative_usage_into_the_snapshot() {
+        // The daemon's per-service cumulative usage (tokens/cost/turns) folds onto the
+        // registry entry as each agent fire finishes (host `emit`, under the broadcast
+        // lock), so a late attach's snapshot carries the running session total — the seam
+        // that lets `afkd top` seed the header `tok`/`$` from the daemon's real spend
+        // rather than a client-side zero that resets on reconnect.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        // Two confirmed fires accumulate; a `None` envelope (unconfirmed usage) adds nothing.
+        observer.agent_finished("web", Some(3), Some(20_000), Some(0.05));
+        observer.agent_finished("web", Some(2), Some(1_000), Some(0.01));
+        observer.agent_finished("web", None, None, None);
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                let web = &services[0];
+                assert_eq!(web.tokens, 21_000, "tokens are the running session sum");
+                assert_eq!(web.turns, 5, "turns are the running session sum");
+                assert!(
+                    (web.cost - 0.06).abs() < 1e-9,
+                    "cost sums with f64 tolerance; got {}",
+                    web.cost
+                );
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
     fn a_reload_outcome_fans_out_to_every_client() {
         // A reload outcome reaches every attached client as a `Meta::Reloaded` flash
         // (ADR-0060: `Ctrl-R` lands in the client footer), carrying the finished text.
@@ -1926,6 +2003,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -1985,6 +2065,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             });
         }
         let full = ServiceState {
@@ -1999,6 +2082,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2056,6 +2142,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2118,6 +2207,9 @@ mod tests {
                 orphan: false,
                 next_ms: None,
                 is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
             });
         }
 
@@ -2511,6 +2603,9 @@ mod tests {
             orphan: false,
             next_ms: None,
             is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
