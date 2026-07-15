@@ -7,7 +7,7 @@
 //! per-kind icon and per-status glyph maps, the OUT/TOOK/ST metadata rail (ADR-0068), and
 //! the cursor-anchored viewport window are plain data over a service's
 //! [`TraceTree`](crate::tracetree::TraceTree) and the
-//! [`UiState`](crate::model::UiState)'s node-id collapse set + cursor, so the whole thing
+//! [`UiState`](crate::model::UiState)'s node-id collapse override map + cursor, so the whole thing
 //! is unit-tested without a terminal (mirroring [`crate::logview`] for the log view and
 //! [`crate::layout`] for the list view). The civil `now` the *ticking* TOOK of a running
 //! node is measured against is threaded in as **data** (like `now: Instant` for the list),
@@ -22,7 +22,7 @@
 //! collapsing never buries a failure — and surfaces a **recovered** marker when its subtree
 //! failed but the run itself came back green.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use afkd_engine::logclock::StampTime;
@@ -255,13 +255,60 @@ pub(crate) fn more_text(n: usize) -> String {
     format!("… {n} more")
 }
 
-/// Flatten `tree` into its renderable row sequence (ADR-0068), honouring the node-id
-/// `collapsed` set and marking the `cursor` row. **One** DFS pre-order walk over
-/// [`roots`](TraceTree::roots), iterative (an explicit stack, so a deep run never
-/// overflows) — a collapsed node (in `collapsed` **and** with children) emits its own row
+/// Whether a node kind is **collapsed by default** in the run tree (ADR-0068 amendment).
+/// An `Agent`'s tool-call subtree is deep detail you opt into, so an agent lands folded; the
+/// `sandbox ▸ workflow ▸ agent` skeleton (every other kind) lands expanded. This is the
+/// per-kind default the [`overrides`](is_row_collapsed) map inverts: absent from the map, a
+/// node reads this default; present, it reads the user's stored choice.
+pub(crate) fn collapse_default(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Agent)
+}
+
+/// Whether `node`'s subtree holds a failure — a light iterative walk that early-returns on
+/// the first `Failed`/`Killed` descendant (ADR-0068 amendment). Cheaper than
+/// [`subtree_worst`], which also computes the worst status; here only the *presence* of a
+/// failure matters (it auto-expands a default-collapsed agent so a `✗` is never hidden).
+fn subtree_has_failure(tree: &TraceTree, node: &Node) -> bool {
+    let mut stack: Vec<u64> = node.children.clone();
+    while let Some(id) = stack.pop() {
+        if let Some(child) = tree.get(id) {
+            if matches!(child.status, NodeStatus::Failed | NodeStatus::Killed) {
+                return true;
+            }
+            stack.extend(child.children.iter().copied());
+        }
+    }
+    false
+}
+
+/// Whether `node`'s row renders **collapsed** (ADR-0068 amendment). Precedence:
+/// `override > failing-subtree > per-kind default`. A leaf (no children) never collapses. An
+/// explicit user [`override`](overrides) (`id → collapsed?`) wins in either direction. Absent
+/// an override a node reads its [`collapse_default`], except a default-collapsed agent whose
+/// subtree failed auto-expands so the `✗` is reachable — the `&&` short-circuits so the
+/// failure walk runs *only* for the sole default-collapsed kind (Agent), never for an
+/// already-expanded kind.
+pub fn is_row_collapsed(tree: &TraceTree, node: &Node, overrides: &BTreeMap<u64, bool>) -> bool {
+    if node.children.is_empty() {
+        return false;
+    }
+    match overrides.get(&node.id) {
+        Some(&collapsed) => collapsed,
+        None => collapse_default(node.kind) && !subtree_has_failure(tree, node),
+    }
+}
+
+/// Flatten `tree` into its renderable row sequence (ADR-0068), honouring the per-kind
+/// collapse default + user `overrides` (see [`is_row_collapsed`]) and marking the `cursor`
+/// row. **One** DFS pre-order walk over [`roots`](TraceTree::roots), iterative (an explicit
+/// stack, so a deep run never overflows) — a collapsed node (with children) emits its own row
 /// and skips its subtree, so the collapsed subtree is exactly one row. The row count this
 /// produces is the single source of truth both the scroll clamp and the renderer read.
-pub fn flatten(tree: &TraceTree, collapsed: &BTreeSet<u64>, cursor: Option<u64>) -> Vec<TreeRow> {
+pub fn flatten(
+    tree: &TraceTree,
+    overrides: &BTreeMap<u64, bool>,
+    cursor: Option<u64>,
+) -> Vec<TreeRow> {
     // A pending node: its id, its own connector, and the ancestor guides above it.
     struct Frame {
         id: u64,
@@ -285,7 +332,7 @@ pub fn flatten(tree: &TraceTree, collapsed: &BTreeSet<u64>, cursor: Option<u64>)
             continue;
         };
         let has_children = !node.children.is_empty();
-        let is_collapsed = has_children && collapsed.contains(&frame.id);
+        let is_collapsed = is_row_collapsed(tree, node, overrides);
         let (status, recovered) = display_status(tree, node, is_collapsed);
         let label = if node.detail.is_empty() {
             node.label.clone()
@@ -776,8 +823,28 @@ mod tests {
         tree
     }
 
-    fn none() -> BTreeSet<u64> {
+    fn none() -> BTreeMap<u64, bool> {
+        BTreeMap::new()
+    }
+
+    /// An empty **body-expanded** set (the [`with_bodies`] arg — a distinct concern from the
+    /// collapse [`none`] map).
+    fn no_bodies() -> BTreeSet<u64> {
         BTreeSet::new()
+    }
+
+    /// An `Opened` for node `id` under `parent` of an explicit `kind`, labelled `label`.
+    fn opened_kind(id: u64, parent: Option<u64>, kind: NodeKind, label: &str) -> TraceEvent {
+        TraceEvent::Opened {
+            node: EngineTraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        }
     }
 
     #[test]
@@ -820,7 +887,7 @@ mod tests {
         // Collapsing the root of a 3-node chain yields a single row for the subtree.
         let tree = chain();
         let mut collapsed = none();
-        collapsed.insert(1);
+        collapsed.insert(1, true);
         let rows = flatten(&tree, &collapsed, None);
         assert_eq!(rows.len(), 1, "the whole subtree folds to one row");
         assert_eq!(rows[0].id, 1);
@@ -848,8 +915,10 @@ mod tests {
         tree.apply(opened(1, None, "root"));
         tree.apply(opened(2, Some(1), "step"));
         tree.apply(closed(2, EngineNodeStatus::Failed));
+        // An explicit override collapses this `Cmd` root even though its subtree failed —
+        // override wins over the failure auto-expand (precedence `override > failure`).
         let mut collapsed = none();
-        collapsed.insert(1);
+        collapsed.insert(1, true);
         let rows = flatten(&tree, &collapsed, None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, NodeStatus::Failed);
@@ -870,7 +939,7 @@ mod tests {
         tree.apply(closed(1, EngineNodeStatus::Ok));
 
         let mut collapsed = none();
-        collapsed.insert(1);
+        collapsed.insert(1, true);
         let rows = flatten(&tree, &collapsed, None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].status, NodeStatus::Ok);
@@ -886,6 +955,61 @@ mod tests {
         assert_eq!(root.status, NodeStatus::Ok);
         assert!(!root.recovered);
         assert_eq!(status_glyph(root.status, root.recovered), "✓\u{fe0e}");
+    }
+
+    #[test]
+    fn an_agent_collapses_by_default() {
+        // An `Agent` with a tool child lands collapsed under an empty override map — the
+        // agent row reads collapsed and its child is hidden (one row for the subtree).
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Agent, "builder"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Tool, "Bash"));
+        let rows = flatten(&tree, &none(), None);
+        assert_eq!(rows.len(), 1, "the agent's tool subtree is hidden");
+        assert_eq!(rows[0].id, 1);
+        assert_eq!(rows[0].chevron, Some(true), "the agent reads collapsed");
+    }
+
+    #[test]
+    fn the_sandbox_workflow_agent_skeleton_is_expanded_by_default() {
+        // `Sandbox ▸ Workflow ▸ Agent ▸ Tool` under an empty map shows the sandbox and
+        // workflow expanded (chevron `false`) and the agent present but collapsed — the tool
+        // child is hidden, so the skeleton is exactly the three container rows + the agent.
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Sandbox, "sandbox"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow, "wf"));
+        tree.apply(opened_kind(3, Some(2), NodeKind::Agent, "agent"));
+        tree.apply(opened_kind(4, Some(3), NodeKind::Tool, "Bash"));
+        let rows = flatten(&tree, &none(), None);
+        let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![1, 2, 3], "sandbox, workflow, agent — no tool row");
+        assert_eq!(rows[0].chevron, Some(false), "sandbox expanded");
+        assert_eq!(rows[1].chevron, Some(false), "workflow expanded");
+        assert_eq!(rows[2].chevron, Some(true), "agent collapsed");
+    }
+
+    #[test]
+    fn a_failing_agent_auto_expands_and_an_override_collapses_it() {
+        // An agent whose subtree failed auto-expands under an empty map (find the `✗`
+        // fast), and an explicit override collapses it anyway — the collapsed agent still
+        // rolls the failure up onto its own row (`✗` never buried).
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Agent, "builder"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Tool, "Bash"));
+        tree.apply(closed(2, EngineNodeStatus::Failed));
+        // Empty map: the failing agent auto-expands, so its failed child row is present.
+        let rows = flatten(&tree, &none(), None);
+        assert_eq!(rows.len(), 2, "the failing agent is auto-expanded");
+        assert_eq!(rows[0].chevron, Some(false), "agent expanded to show the ✗");
+        assert_eq!(rows[1].id, 2);
+        assert_eq!(rows[1].status, NodeStatus::Failed);
+        // Override wins over the failure: collapse the agent, and the `✗` rolls up.
+        let mut collapsed = none();
+        collapsed.insert(1, true);
+        let rows = flatten(&tree, &collapsed, None);
+        assert_eq!(rows.len(), 1, "the override folds the failing agent");
+        assert_eq!(rows[0].chevron, Some(true));
+        assert_eq!(rows[0].status, NodeStatus::Failed, "the ✗ is rolled up");
     }
 
     #[test]
@@ -1280,7 +1404,7 @@ mod tests {
             log_lines.iter().map(|(n, t)| (*n, t.as_str())).collect();
         let ring = ring_of(&borrowed);
 
-        let rows = with_bodies(node_rows, &ring, &none());
+        let rows = with_bodies(node_rows, &ring, &no_bodies());
         // One node row + 5 lines + 1 elision = 7.
         assert_eq!(rows.len(), 7);
         assert!(matches!(rows[0], TreeVisibleRow::Node(_)));
@@ -1322,10 +1446,10 @@ mod tests {
         let node_rows = flatten(&tree, &none(), None);
         let ring = ring_of(&[(Some(1), "wf line"), (Some(2), "leaf line")]);
         // Nothing expanded: no body rows at all.
-        let rows = with_bodies(node_rows.clone(), &ring, &none());
+        let rows = with_bodies(node_rows.clone(), &ring, &no_bodies());
         assert!(rows.iter().all(|r| matches!(r, TreeVisibleRow::Node(_))));
         // Expanding the Ok leaf reveals its body; the container still has none.
-        let mut expanded = none();
+        let mut expanded = no_bodies();
         expanded.insert(2);
         let rows = with_bodies(node_rows, &ring, &expanded);
         let bodies: Vec<_> = rows

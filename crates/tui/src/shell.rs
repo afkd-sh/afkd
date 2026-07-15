@@ -4844,6 +4844,78 @@ mod tests {
         );
     }
 
+    #[test]
+    fn render_tree_lands_with_agents_collapsed_and_the_skeleton_expanded() {
+        // A `wf ▸ agent ▸ tool` tree opens with the workflow's
+        // expanded `⊟`, the agent's collapsed `⊞`, and NO tool row — the deep tool detail is
+        // hidden behind the closed agent. Expanding the agent then paints the tool.
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        use ratatui::backend::TestBackend;
+
+        let stamp = StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp,
+        };
+        m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
+        m.apply_trace("svc", open(2, Some(1), NodeKind::Agent, "builder"));
+        m.apply_trace("svc", open(3, Some(2), NodeKind::Tool, "Bash-the-tool"));
+        m.apply_intent(UiIntent::TreeOpen);
+
+        let render = |m: &DashboardModel| {
+            let view = treeview::tree_view(m, 20, stamp, 60).expect("a tree view");
+            let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+            terminal
+                .draw(|frame| render_tree(frame, &view, true))
+                .unwrap();
+            whole_buf(terminal.backend().buffer(), 60, 24)
+        };
+
+        let screen = render(&m);
+        assert!(
+            screen.contains('⊟'),
+            "the workflow renders expanded: {screen}"
+        );
+        assert!(
+            screen.contains('⊞'),
+            "the agent renders collapsed by default: {screen}"
+        );
+        assert!(
+            !screen.contains("Bash-the-tool"),
+            "the agent's tool detail is hidden until expanded: {screen}"
+        );
+
+        // Step onto the agent and expand it — its tool now paints.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::TreeExpand);
+        let screen = render(&m);
+        assert!(
+            screen.contains("Bash-the-tool"),
+            "expanding the agent reveals its tool: {screen}"
+        );
+    }
+
     /// A fixed civil `now` for the run-tree rail render tests.
     fn tree_stamp() -> afkd_engine::logclock::StampTime {
         afkd_engine::logclock::StampTime {

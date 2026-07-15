@@ -5,7 +5,7 @@
 //! the whole model is a deterministic fold over [`ServiceEvent`]s and is
 //! unit-tested without a terminal.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::event::ServiceEvent;
@@ -937,13 +937,18 @@ pub struct UiState {
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
     collapsed: BTreeSet<String>,
-    /// The set of **collapsed** node ids in the run-tree view (ADR-0068): the
-    /// node-id-keyed twin of [`collapsed`](Self::collapsed) (which keys the list view's
-    /// groups by name). A node **absent** from the set is expanded, so a fresh state (an
-    /// empty set) is fully expanded. Per-session and client-side; cleared each time the
-    /// tree view is (re)entered ([`enter_tree_view`](DashboardModel::enter_tree_view)), so
-    /// it never bleeds one service's node ids onto another's tree (ids are per-service).
-    tree_collapsed: BTreeSet<u64>,
+    /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
+    /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
+    /// `Agent` is collapsed (its tool subtree is opt-in detail), everything else expanded —
+    /// and a default-collapsed agent whose subtree failed auto-expands so a `✗` is never
+    /// hidden ([`treeview::is_row_collapsed`]). An entry is the user's own choice in either
+    /// direction (`true` = collapsed-anyway, `false` = expanded-anyway), which wins over both
+    /// the default and the failure auto-expand — so once you open an agent it stays open
+    /// across streaming frames. Per-session and client-side; cleared each time the tree view
+    /// is (re)entered ([`enter_tree_view`](DashboardModel::enter_tree_view)) so it lands at
+    /// the defaults and never bleeds one service's node ids onto another's (ids are
+    /// per-service).
+    tree_overrides: BTreeMap<u64, bool>,
     /// The run-tree cursor (ADR-0068): the **node id** the selection sits on, so it stays
     /// on the same node when rows are inserted above it (never a row index). `None` when
     /// the tree is empty or no node is selected.
@@ -961,7 +966,7 @@ pub struct UiState {
     /// `Tool` leaf in this set shows its own output beneath it. A `Failed`/`Killed` leaf
     /// shows its body unconditionally (auto-expand) — so `shown = failed || in-set` —
     /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
-    /// tree view, like [`tree_collapsed`](Self::tree_collapsed).
+    /// tree view, like [`tree_overrides`](Self::tree_overrides).
     tree_body_expanded: BTreeSet<u64>,
 }
 
@@ -1590,12 +1595,12 @@ impl DashboardModel {
     }
 
     /// The run tree flattened to its **node** rows (ADR-0068): one row per visible node,
-    /// honouring the collapse set + cursor. The cursor navigation (move/collapse/expand,
-    /// re-settle) walks these — body rows are never selectable (decision 5). Empty outside
-    /// the tree view / for an unknown service.
+    /// honouring the per-kind collapse default + user overrides + cursor. The cursor
+    /// navigation (move/collapse/expand, re-settle) walks these — body rows are never
+    /// selectable (decision 5). Empty outside the tree view / for an unknown service.
     pub fn tree_node_rows(&self) -> Vec<TreeRow> {
         self.tree_card().map_or_else(Vec::new, |card| {
-            treeview::flatten(&card.trace, &self.ui.tree_collapsed, self.ui.tree_cursor)
+            treeview::flatten(&card.trace, &self.ui.tree_overrides, self.ui.tree_cursor)
         })
     }
 
@@ -1863,14 +1868,15 @@ impl DashboardModel {
     }
 
     /// Open the run-tree view for the **selected** service (`e`, ADR-0068): enter
-    /// `Tree{selected}`, reset the collapse set + scroll, and land the cursor on the first
-    /// root. A no-op when nothing is selected (mirrors [`toggle_log_view`](Self::toggle_log_view)).
-    /// The collapse set is cleared on every (re)enter so one service's node ids never bleed
-    /// onto another's tree (ids are per-service).
+    /// `Tree{selected}`, reset the collapse overrides + scroll, and land the cursor on the
+    /// first root. A no-op when nothing is selected (mirrors [`toggle_log_view`](Self::toggle_log_view)).
+    /// The overrides are cleared on every (re)enter so the tree opens at its per-kind defaults
+    /// (agents collapsed, the skeleton expanded) and one service's node ids never bleed onto
+    /// another's tree (ids are per-service).
     fn enter_tree_view(&mut self) {
         if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
             self.ui.view = ViewMode::Tree { service: name };
-            self.ui.tree_collapsed.clear();
+            self.ui.tree_overrides.clear();
             self.ui.tree_body_expanded.clear();
             self.ui.tree_scroll_top = 0;
             self.ui.tree_cursor = self
@@ -1928,17 +1934,21 @@ impl DashboardModel {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let Some((has_children, is_leaf)) = self
-            .tree_card()
-            .and_then(|card| card.trace.get(id))
-            .map(|node| (!node.children.is_empty(), body_capable(node.kind)))
-        else {
+        let Some((has_children, is_leaf, effective)) = self.tree_card().and_then(|card| {
+            let node = card.trace.get(id)?;
+            let effective = treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
+            Some((
+                !node.children.is_empty(),
+                body_capable(node.kind),
+                effective,
+            ))
+        }) else {
             return;
         };
         if has_children {
-            if !self.ui.tree_collapsed.remove(&id) {
-                self.ui.tree_collapsed.insert(id);
-            }
+            // Flip the *effective* state, so `Enter` always visually toggles — including
+            // collapsing an auto-expanded failing agent or one open by default.
+            self.ui.tree_overrides.insert(id, !effective);
         } else if is_leaf {
             if !self.ui.tree_body_expanded.remove(&id) {
                 self.ui.tree_body_expanded.insert(id);
@@ -1957,21 +1967,20 @@ impl DashboardModel {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let Some((has_children, is_leaf, parent)) = self
-            .tree_card()
-            .and_then(|card| card.trace.get(id))
-            .map(|node| {
-                (
-                    !node.children.is_empty(),
-                    body_capable(node.kind),
-                    node.parent,
-                )
-            })
-        else {
+        let Some((has_children, is_leaf, parent, effective)) = self.tree_card().and_then(|card| {
+            let node = card.trace.get(id)?;
+            let effective = treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
+            Some((
+                !node.children.is_empty(),
+                body_capable(node.kind),
+                node.parent,
+                effective,
+            ))
+        }) else {
             return;
         };
-        if has_children && !self.ui.tree_collapsed.contains(&id) {
-            self.ui.tree_collapsed.insert(id);
+        if has_children && !effective {
+            self.ui.tree_overrides.insert(id, true);
         } else if is_leaf && self.ui.tree_body_expanded.remove(&id) {
             // `h` on a body-expanded leaf hides its body (before stepping to the parent).
         } else if let Some(parent) = parent {
@@ -1987,21 +1996,20 @@ impl DashboardModel {
         let Some(id) = self.ui.tree_cursor else {
             return;
         };
-        let Some((first_child, is_collapsed, is_leaf)) = self
-            .tree_card()
-            .and_then(|card| card.trace.get(id))
-            .map(|node| {
-                (
-                    node.children.first().copied(),
-                    self.ui.tree_collapsed.contains(&id),
-                    body_capable(node.kind),
-                )
-            })
-        else {
+        let Some((first_child, is_collapsed, is_leaf)) = self.tree_card().and_then(|card| {
+            let node = card.trace.get(id)?;
+            let is_collapsed =
+                treeview::is_row_collapsed(&card.trace, node, &self.ui.tree_overrides);
+            Some((
+                node.children.first().copied(),
+                is_collapsed,
+                body_capable(node.kind),
+            ))
+        }) else {
             return;
         };
         if is_collapsed {
-            self.ui.tree_collapsed.remove(&id);
+            self.ui.tree_overrides.insert(id, false);
         } else if let Some(child) = first_child {
             self.ui.tree_cursor = Some(child);
         } else if is_leaf {
@@ -2030,31 +2038,44 @@ impl DashboardModel {
         self.ui.log_scroll = LogScroll::freeze_at(top);
     }
 
-    /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set, then re-settle.
+    /// Expand every run-tree node (`E`, ADR-0068): record an **expanded** override on every
+    /// parent, then re-settle. `E` must override the per-kind default (a default-collapsed
+    /// agent opens too), so it writes explicit `false` overrides rather than clearing the
+    /// map — a clear would leave agents at their collapsed default.
     fn tree_expand_all(&mut self) {
-        self.ui.tree_collapsed.clear();
+        for id in self.tree_parent_ids() {
+            self.ui.tree_overrides.insert(id, false);
+        }
         self.resettle_tree_cursor();
     }
 
-    /// Collapse every run-tree parent (`A`, ADR-0068): insert every node id that has
-    /// children (walked from the roots), then re-settle the cursor onto the nearest visible
-    /// row (a deep cursor is now hidden under a collapsed ancestor).
+    /// Collapse every run-tree parent (`A`, ADR-0068): record a **collapsed** override on every
+    /// node with children, then re-settle the cursor onto the nearest visible row (a deep
+    /// cursor is now hidden under a collapsed ancestor).
     fn tree_collapse_all(&mut self) {
+        for id in self.tree_parent_ids() {
+            self.ui.tree_overrides.insert(id, true);
+        }
+        self.resettle_tree_cursor();
+    }
+
+    /// Every run-tree node id with children (walked from the roots) — the parents `E`/`A`
+    /// write an override onto (a leaf has nothing to collapse).
+    fn tree_parent_ids(&self) -> Vec<u64> {
         let Some(card) = self.tree_card() else {
-            return;
+            return Vec::new();
         };
         let mut stack: Vec<u64> = card.trace.roots().to_vec();
-        let mut with_children = Vec::new();
+        let mut parents = Vec::new();
         while let Some(id) = stack.pop() {
             if let Some(node) = card.trace.get(id) {
                 if !node.children.is_empty() {
-                    with_children.push(id);
+                    parents.push(id);
                     stack.extend(node.children.iter().copied());
                 }
             }
         }
-        self.ui.tree_collapsed.extend(with_children);
-        self.resettle_tree_cursor();
+        parents
     }
 
     /// Re-settle the run-tree cursor + scroll after a collapse mutation (ADR-0068): if the
@@ -2578,6 +2599,32 @@ mod tests {
         );
     }
 
+    /// Fold an `Opened` for `service`'s run tree of an explicit `kind` (node `id` under
+    /// `parent`) — the collapse-default tests need `Agent`/`Workflow` nodes, not the plain
+    /// `Cmd` [`topen`] builds.
+    fn topen_kind(
+        m: &mut DashboardModel,
+        service: &str,
+        id: u64,
+        parent: Option<u64>,
+        kind: afkd_engine::trace::NodeKind,
+        label: &str,
+    ) {
+        m.apply_trace(
+            service,
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+    }
+
     /// Fold a `Closed` for `service`'s run tree node `id` with `status` (a `Cmd` leaf).
     fn tclose(
         m: &mut DashboardModel,
@@ -2650,7 +2697,7 @@ mod tests {
         // The clamp source and the render source are the one flatten — counts are equal.
         let render = crate::treeview::flatten(
             &card(&m, "svc").trace,
-            &m.ui.tree_collapsed,
+            &m.ui.tree_overrides,
             m.ui.tree_cursor,
         );
         assert_eq!(
@@ -2671,7 +2718,11 @@ mod tests {
         assert_eq!(m.tree_rows().len(), 1);
         // A fresh child folds in under the collapsed root while the view is open.
         topen(&mut m, "svc", 3, Some(1), "late-child");
-        assert!(m.ui.tree_collapsed.contains(&1), "the node stays collapsed");
+        assert_eq!(
+            m.ui.tree_overrides.get(&1),
+            Some(&true),
+            "the node stays collapsed"
+        );
         assert_eq!(m.tree_rows().len(), 1, "the new child stays hidden");
     }
 
@@ -2715,8 +2766,9 @@ mod tests {
         m.apply_intent(UiIntent::TreeCollapse);
         assert_eq!(m.ui.tree_cursor, Some(1), "h on a leaf → parent");
         m.apply_intent(UiIntent::TreeCollapse);
-        assert!(
-            m.ui.tree_collapsed.contains(&1),
+        assert_eq!(
+            m.ui.tree_overrides.get(&1),
+            Some(&true),
             "h on the expanded parent collapses it"
         );
         assert_eq!(
@@ -2725,8 +2777,9 @@ mod tests {
             "the cursor stays on the collapsed node"
         );
         m.apply_intent(UiIntent::TreeExpand);
-        assert!(
-            !m.ui.tree_collapsed.contains(&1),
+        assert_eq!(
+            m.ui.tree_overrides.get(&1),
+            Some(&false),
             "l on the collapsed parent expands it"
         );
     }
@@ -2741,10 +2794,12 @@ mod tests {
         topen(&mut m, "svc", 3, Some(2), "grandchild");
         m.apply_intent(UiIntent::TreeOpen);
         m.apply_intent(UiIntent::TreeCollapseAll);
-        assert!(m.ui.tree_collapsed.contains(&1) && m.ui.tree_collapsed.contains(&2));
+        assert_eq!(m.ui.tree_overrides.get(&1), Some(&true));
+        assert_eq!(m.ui.tree_overrides.get(&2), Some(&true));
         assert_eq!(m.tree_rows().len(), 1, "collapse-all shows only the root");
         m.apply_intent(UiIntent::TreeExpandAll);
-        assert!(m.ui.tree_collapsed.is_empty());
+        // `E` records explicit expanded overrides (not a clear), so every row is back.
+        assert_eq!(m.ui.tree_overrides.get(&1), Some(&false));
         assert_eq!(m.tree_rows().len(), 3, "expand-all restores every row");
         // A deep cursor hidden by a collapse-all falls back to the first visible row.
         m.ui.tree_cursor = Some(3);
@@ -2923,13 +2978,147 @@ mod tests {
         topen(&mut m, "svc", 2, Some(1), "child");
         m.apply_intent(UiIntent::TreeOpen);
         m.apply_intent(UiIntent::TreeToggleCollapse);
-        assert!(m.ui.tree_collapsed.contains(&1));
+        assert!(m.ui.tree_overrides.contains_key(&1));
         m.apply_intent(UiIntent::TreeExit);
         m.apply_intent(UiIntent::TreeOpen);
         assert!(
-            m.ui.tree_collapsed.is_empty(),
-            "re-entering resets the collapse set"
+            m.ui.tree_overrides.is_empty(),
+            "re-entering resets the collapse overrides"
         );
+    }
+
+    /// The visible **node** row ids of a service's tree, in order.
+    fn node_ids(m: &DashboardModel) -> Vec<u64> {
+        m.tree_node_rows().iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn an_agent_lands_collapsed_and_expands_on_demand() {
+        // A `Workflow ▸ Agent ▸ Tool·Tool` tree opens with the agent collapsed —
+        // no tool rows — and expanding the agent reveals them.
+        use afkd_engine::trace::NodeKind;
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
+        topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
+        topen_kind(&mut m, "svc", 4, Some(2), NodeKind::Tool, "Edit");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(
+            node_ids(&m),
+            vec![1, 2],
+            "workflow + collapsed agent, no tools"
+        );
+        // Step onto the agent and expand it.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        m.apply_intent(UiIntent::TreeExpand);
+        assert_eq!(node_ids(&m), vec![1, 2, 3, 4], "the tools appear on expand");
+    }
+
+    #[test]
+    fn a_streaming_agent_arrives_collapsed() {
+        // An agent opened *after* the view is up arrives collapsed by default too — no
+        // per-frame seeding, the default falls out of the kind.
+        use afkd_engine::trace::NodeKind;
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "agent-1");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(node_ids(&m), vec![1, 2]);
+        // A fresh agent (and its tool) stream in under the workflow.
+        topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Agent, "agent-2");
+        topen_kind(&mut m, "svc", 4, Some(3), NodeKind::Tool, "Bash");
+        assert_eq!(
+            node_ids(&m),
+            vec![1, 2, 3],
+            "the new agent is collapsed, its tool hidden"
+        );
+        assert!(
+            m.ui.tree_overrides.is_empty(),
+            "no override was seeded — the default did the work"
+        );
+    }
+
+    #[test]
+    fn user_intent_persists_across_streaming_frames() {
+        // An agent the user expanded stays expanded when a further frame streams in; and
+        // a workflow the user collapsed stays collapsed across a frame too.
+        use afkd_engine::trace::NodeKind;
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
+        topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown); // onto the agent
+        m.apply_intent(UiIntent::TreeExpand); // open it
+        assert_eq!(m.ui.tree_overrides.get(&2), Some(&false));
+        // A further tool streams under the open agent — it must not re-collapse.
+        topen_kind(&mut m, "svc", 4, Some(2), NodeKind::Tool, "Edit");
+        assert_eq!(
+            m.ui.tree_overrides.get(&2),
+            Some(&false),
+            "the agent stays open"
+        );
+        assert_eq!(node_ids(&m), vec![1, 2, 3, 4], "its tools stay shown");
+
+        // Twin: a workflow the user manually collapsed stays collapsed across a frame.
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Sandbox, "sandbox");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Agent, "agent");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown); // onto the workflow
+        m.apply_intent(UiIntent::TreeCollapse); // collapse it
+        assert_eq!(m.ui.tree_overrides.get(&2), Some(&true));
+        topen_kind(&mut m, "svc", 4, Some(2), NodeKind::Agent, "agent-2");
+        assert_eq!(
+            m.ui.tree_overrides.get(&2),
+            Some(&true),
+            "the workflow stays collapsed"
+        );
+        assert_eq!(node_ids(&m), vec![1, 2], "the streamed agent stays hidden");
+    }
+
+    #[test]
+    fn expand_all_and_collapse_all_override_the_agent_default() {
+        // `E` reveals a default-collapsed agent's tools (overrides the default), and `A`
+        // folds every parent to the root row.
+        use afkd_engine::trace::NodeKind;
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
+        topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(
+            node_ids(&m),
+            vec![1, 2],
+            "the agent is collapsed by default"
+        );
+        m.apply_intent(UiIntent::TreeExpandAll);
+        assert_eq!(
+            node_ids(&m),
+            vec![1, 2, 3],
+            "E overrides the agent default and reveals the tool"
+        );
+        m.apply_intent(UiIntent::TreeCollapseAll);
+        assert_eq!(node_ids(&m), vec![1], "A folds every parent to the root");
+    }
+
+    #[test]
+    fn the_clamp_count_equals_the_render_count_with_an_agent_expanded() {
+        // With a default-collapsed agent opened, the scroll-clamp source
+        // (`tree_rows().len()`) is the very walk the renderer draws — the single walk holds.
+        use afkd_engine::trace::NodeKind;
+        let mut m = model();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
+        topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::TreeExpand); // open the agent
+        assert_eq!(m.tree_rows().len(), 3, "workflow + agent + tool");
+        let view = crate::treeview::tree_view(&m, 10, tstamp(), 80).unwrap();
+        assert_eq!(view.rows.len(), m.tree_rows().len());
     }
 
     #[test]
