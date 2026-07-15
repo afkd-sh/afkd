@@ -441,12 +441,16 @@ pub enum UiIntent {
     FilterConfirm,
     /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
     FilterClear,
-    /// Toggle the log view for the **selected** service (`o`): enter `Log{name}` from
-    /// the list, or return to the list from the log view (ADR-0027). A no-op in the
-    /// list view when no service is selected.
+    /// Leave the log view (`o` in the log view, ADR-0027): a whole-service open (from the
+    /// list) is no longer bound to `o` — since ADR-0068's amendment the list `o` opens the
+    /// run tree, and the log is a drill-down from it — so this only fires *inside* the log
+    /// view to pop back to wherever it was opened from (the tree, or the list). A no-op in
+    /// the list view.
     LogToggle,
-    /// Leave the log view back to the list (`Esc` in the log view); a no-op in the
-    /// list view (the list's own `Esc` is the filter-clear intent).
+    /// Leave the log view back to its origin (`Esc` in the log view): to the run **tree** the
+    /// log drilled down from, else the list (ADR-0068 amendment; the origin is tracked by
+    /// [`UiState::log_from_tree`]). A no-op in the list view (the list's own `Esc` is the
+    /// filter-clear intent).
     LogExit,
     /// Scroll the log view up one line (`i`/`↑`), toward older lines — disengages
     /// follow. A no-op outside the log view.
@@ -500,9 +504,11 @@ pub enum UiIntent {
     /// [`GroupCollapse`](UiIntent::GroupCollapse). On a service row it moves the selection
     /// onto the (already-expanded) parent header rather than acting as a silent no-op.
     GroupExpand,
-    /// Open the run-tree view for the **selected** service (`e`, ADR-0068): enter
-    /// `Tree{name}` from the list. A no-op when no service is selected (mirrors
-    /// [`LogToggle`](UiIntent::LogToggle)).
+    /// Open the run-tree view for the **selected** service (`o`, ADR-0068 amendment): enter
+    /// `Tree{name}` from the list. The tree is the **default** run view — drilling into a
+    /// service from the list lands here, and the flat log is a drill-down reached from a tree
+    /// node ([`TreeOpenLogAtNode`](UiIntent::TreeOpenLogAtNode)). A no-op when no service is
+    /// selected.
     TreeOpen,
     /// Leave the run-tree view back to the list (`Esc` in the tree view); a no-op
     /// elsewhere (ADR-0068).
@@ -522,8 +528,10 @@ pub enum UiIntent {
     /// `Cmd`/`Tool` leaf's body, else step the cursor to its first child. A no-op outside
     /// the tree.
     TreeExpand,
-    /// Open the log view anchored at the run-tree cursor node's first output line (`o`,
-    /// ADR-0068) — not at the tail. A no-op outside the tree.
+    /// Drill from the run tree into the flat log (`o`, ADR-0068): with a cursor, open the log
+    /// anchored at that node's first output line (not the tail); with **no** cursor (an
+    /// empty/thin tree) open the whole-service log following the tail, so an empty tree is
+    /// never a dead-end. `o`/`Esc` in the log pops back to the tree. A no-op outside the tree.
     TreeOpenLogAtNode,
     /// Jump the run-tree cursor to the first visible row (`g`, ADR-0068): also disengages
     /// follow (a manual move). A no-op outside the tree.
@@ -1019,6 +1027,14 @@ pub struct UiState {
     /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
     /// tree view, like [`tree_overrides`](Self::tree_overrides).
     tree_body_expanded: BTreeSet<u64>,
+    /// Whether the log view was opened as a drill-down **from the run tree** (ADR-0068
+    /// amendment: the tree is the default run view, the log a drill-down from it). Set `true`
+    /// by [`open_log_at_node`](DashboardModel::open_log_at_node) (tree `o`), `false` by every
+    /// whole-service open ([`toggle_log_view`](DashboardModel::toggle_log_view)). Read by
+    /// [`exit_log_view`](DashboardModel::exit_log_view) to route `o`/`Esc` back to the tree it
+    /// came from (cursor intact) rather than the list. Per-session, client-side; reset
+    /// implicitly on every log open.
+    log_from_tree: bool,
 }
 
 impl UiState {
@@ -1046,6 +1062,12 @@ impl UiState {
     /// The run-tree view's scroll/follow state (ADR-0068).
     pub fn tree_scroll(&self) -> &TreeScroll {
         &self.tree_scroll
+    }
+
+    /// Whether the log view was opened as a drill-down from the run tree (ADR-0068
+    /// amendment): drives the log footer's back-route wording and `exit_log_view`'s target.
+    pub fn log_from_tree(&self) -> bool {
+        self.log_from_tree
     }
 
     /// The selected index clamped to a visible set of `visible` rows: the last row
@@ -1877,12 +1899,22 @@ impl DashboardModel {
         } else if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
             self.ui.view = ViewMode::Log { service: name };
             self.ui.log_scroll = LogScroll::default();
+            self.ui.log_from_tree = false;
         }
     }
 
-    /// Return to the list view (`o`/`Esc` in the log view); a no-op when already in the
-    /// list.
+    /// Leave the log view (`o`/`Esc`), routing back to where the log was opened from
+    /// (ADR-0068 amendment): to the run **tree** it drilled down from when
+    /// [`log_from_tree`](UiState::log_from_tree) is set (the tree cursor/overrides are
+    /// preserved — [`open_log_at_node`](Self::open_log_at_node) never clears them), else back
+    /// to the **list**. A no-op when already outside the log view.
     fn exit_log_view(&mut self) {
+        if self.ui.log_from_tree {
+            if let Some(service) = self.ui.view.log_service().map(str::to_owned) {
+                self.ui.view = ViewMode::Tree { service };
+                return;
+            }
+        }
         self.ui.view = ViewMode::List;
     }
 
@@ -2131,23 +2163,32 @@ impl DashboardModel {
         }
     }
 
-    /// Open the log view anchored at the run-tree cursor's node (`o`, ADR-0068): switch to
-    /// `Log{service}` frozen at the physical row of that node's first output line, so the
-    /// reader lands on the leaf's output — not at the tail. A node with no output in the ring
-    /// (evicted, or none captured) anchors at the top. A no-op with no cursor / no tree.
+    /// Open the log view from the run tree (`o`, ADR-0068): the tree's drill-down into the
+    /// flat log, marked [`log_from_tree`](UiState::log_from_tree) so `o`/`Esc` pop back to the
+    /// tree. With a cursor, switch to `Log{service}` frozen at the physical row of that node's
+    /// first output line, so the reader lands on the leaf's output — not at the tail (a node
+    /// with no output in the ring anchors at the top). With **no** cursor (an empty/thin tree),
+    /// open the **whole-service** log following the tail — the empty-tree escape to the flat
+    /// log. A no-op with no tree.
     fn open_log_at_node(&mut self) {
-        let Some(id) = self.ui.tree_cursor else {
+        let Some(card) = self.tree_card() else {
             return;
         };
-        let Some((service, top)) = self.tree_card().map(|card| {
-            let top = crate::logview::first_row_of_node(&card.log, self.ui.log_content_width, id)
-                .unwrap_or(0);
-            (card.name.clone(), top)
-        }) else {
-            return;
-        };
-        self.ui.view = ViewMode::Log { service };
-        self.ui.log_scroll = LogScroll::freeze_at(top);
+        let service = card.name.clone();
+        match self.ui.tree_cursor {
+            Some(id) => {
+                let top =
+                    crate::logview::first_row_of_node(&card.log, self.ui.log_content_width, id)
+                        .unwrap_or(0);
+                self.ui.view = ViewMode::Log { service };
+                self.ui.log_scroll = LogScroll::freeze_at(top);
+            }
+            None => {
+                self.ui.view = ViewMode::Log { service };
+                self.ui.log_scroll = LogScroll::default();
+            }
+        }
+        self.ui.log_from_tree = true;
     }
 
     /// Expand every run-tree node (`E`, ADR-0068): record an **expanded** override on every
@@ -3443,6 +3484,110 @@ mod tests {
         // container line (1) → node 2's line at row 2.
         assert_eq!(*m.ui.log_scroll(), LogScroll::Frozen { top: 2 });
         assert!(!m.ui.log_scroll().is_following(), "anchored, not tailing");
+    }
+
+    #[test]
+    fn drill_from_the_list_lands_in_the_tree_not_the_log() {
+        // Opening a service's detail from the list lands in the run **tree** — the
+        // flat log is never the default landing, only reached by the explicit tree `o`.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
+            "the list drill lands in the tree, not the log",
+        );
+        assert!(
+            !m.ui.view().is_log(),
+            "the flat log is not the default landing"
+        );
+        // The flat log is only reached by the explicit tree `o` (a drill-down).
+        m.apply_intent(UiIntent::TreeOpenLogAtNode);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
+            "the tree `o` reaches the log",
+        );
+        assert!(
+            m.ui.log_from_tree(),
+            "the log knows it was drilled from the tree"
+        );
+    }
+
+    #[test]
+    fn log_from_a_tree_node_pops_back_to_the_tree_with_the_cursor_intact() {
+        // `o` on node 2 opens that node's log; `Esc`/`o` returns to the tree with the
+        // cursor exactly where it was (the tree cursor/overrides are never cleared by the
+        // drill).
+        let mut m = model();
+        m.set_log_content_width(80);
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown); // cursor on node 2
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        m.apply_intent(UiIntent::TreeOpenLogAtNode);
+        assert!(matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"));
+        assert!(m.ui.log_from_tree(), "drilled from the tree");
+        // `Esc` pops back to the tree it came from — not the list — cursor preserved.
+        m.apply_intent(UiIntent::LogExit);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
+            "Esc returns to the tree, not the list",
+        );
+        assert_eq!(m.ui.tree_cursor, Some(2), "the cursor is where it was left");
+        // `o` (the toggle) pops the same way.
+        m.apply_intent(UiIntent::TreeOpenLogAtNode);
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"));
+        assert_eq!(m.ui.tree_cursor, Some(2));
+    }
+
+    #[test]
+    fn an_empty_tree_still_reaches_the_flat_log_and_pops_back() {
+        // A service with no trace opens an empty tree (no cursor); `o` still reaches the
+        // whole-service flat log (following the tail) — no dead-end — and `Esc` pops back to
+        // the (empty) tree, never stranding the reader.
+        let mut m = model();
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
+            "an empty trace still opens the tree",
+        );
+        assert_eq!(m.ui.tree_cursor, None, "an empty tree has no cursor");
+        m.apply_intent(UiIntent::TreeOpenLogAtNode);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
+            "the empty-tree `o` escapes to the whole-service log",
+        );
+        assert!(
+            m.ui.log_scroll().is_following(),
+            "the whole-service log follows the tail",
+        );
+        assert!(m.ui.log_from_tree(), "still a tree drill-down");
+        m.apply_intent(UiIntent::LogExit);
+        assert!(
+            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
+            "Esc pops back to the tree — no dead-end",
+        );
+    }
+
+    #[test]
+    fn a_whole_service_log_exit_returns_to_the_list() {
+        // Decision 4's `false` branch is reachable, not dead: the `LogToggle` intent opens a
+        // whole-service log straight from the list (`log_from_tree` false), so `LogExit`
+        // returns to the **list**, not a tree.
+        let mut m = model();
+        m.apply_intent(UiIntent::LogToggle);
+        assert!(matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"));
+        assert!(
+            !m.ui.log_from_tree(),
+            "a whole-service open is not from the tree"
+        );
+        m.apply_intent(UiIntent::LogExit);
+        assert!(
+            matches!(m.ui.view(), ViewMode::List),
+            "Esc returns to the list"
+        );
     }
 
     #[test]

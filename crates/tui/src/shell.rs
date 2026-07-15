@@ -524,8 +524,12 @@ impl Shell {
         // 0 rather than underflowing.
         let size = self.terminal.size()?;
         let following = model.ui.log_scroll().is_following();
-        let footer_h =
-            footer_rows(&logview::footer(following), size.width, size.height).len() as u16;
+        let footer_h = footer_rows(
+            &logview::footer(following, model.ui.log_from_tree()),
+            size.width,
+            size.height,
+        )
+        .len() as u16;
         let body_h = log_body_height(size.height, footer_h);
         let content_w = log_content_width(size.width);
         model.set_log_viewport(body_h);
@@ -1710,9 +1714,10 @@ fn translate_info_key(key: KeyEvent) -> Control {
 /// reload, `k`/`↑` and `j`/`↓` move the cursor, `Enter`/`Space` toggle collapse, `h`/`←`
 /// collapse (else step to parent), `l`/`→` expand (else step to first child), `g` top,
 /// `f` toggle follow, `G` follow the frontier, `E`/`A` expand-all/collapse-all, `?` help.
-/// Everything else is inert. The
-/// open key (`e`) lives in [`translate_list_key`]; inside the tree it is inert (`Esc` is
-/// the only way back). Emits pure [`UiIntent`]s the caller applies to the model.
+/// `o` drills into the flat log (at the cursor node, or the whole-service log when the tree
+/// is empty — the empty-tree escape). Everything else is inert. The tree is the **default**
+/// run view — the open key (`o`) lives in [`translate_list_key`]. Emits pure [`UiIntent`]s
+/// the caller applies to the model.
 fn translate_tree_key(key: KeyEvent) -> Control {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
@@ -1741,7 +1746,8 @@ fn translate_tree_key(key: KeyEvent) -> Control {
     }
 }
 
-/// Log-view keys (ADR-0027): `o`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
+/// Log-view keys (ADR-0027): `o`/`Esc` back to the **tree** the log drilled down from (or
+/// the list, ADR-0068 amendment), `q`/Ctrl-C quit, `Ctrl-R`
 /// reload, `k`/`↑` and `j`/`↓` scroll a line, `Ctrl-U`/`Ctrl-D` half-page,
 /// `PageUp`/`PageDown` page, `g`/`G` top/bottom, `f` toggle follow, `?` help. Everything
 /// else is inert. Note `i` is **not** bound here — it does not scroll (the old `i`-scroll
@@ -1761,7 +1767,8 @@ fn translate_log_key(key: KeyEvent) -> Control {
         // Ctrl-R reloads the config globally, live in every base view.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         KeyCode::Char('q') => Control::Quit,
-        // Back to the list: both the toggle key (`o`, ADR-0066 moved it off `l`) and Esc.
+        // Back to the origin — the tree the log drilled down from, else the list (both the
+        // toggle key `o`, ADR-0066 moved it off `l`, and Esc; routed by `log_from_tree`).
         KeyCode::Char('o') => Control::Intent(UiIntent::LogToggle),
         KeyCode::Esc => Control::Intent(UiIntent::LogExit),
         // Scroll: k/up older, j/down newer (`i` deliberately does NOT scroll).
@@ -1785,8 +1792,9 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// collapse/expand it directionally (ADR-0066), `/` to begin filtering, Esc to
 /// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
 /// unconditionally here (the app gates/resolves them by the selected service's state);
-/// `o` opens the selected service's log view (ADR-0027, moved off `l`) and `i` opens its
-/// info/detail view (ADR-0030).
+/// `o` drills into the selected service's run tree — the default run view (ADR-0068
+/// amendment; the flat log is a drill-down from a tree node, the old `e` open retired) —
+/// and `i` opens its info/detail view (ADR-0030).
 ///
 /// Quit is a single key (`q`/`Ctrl-C`). Reload is `Ctrl-R` (global, also live in the
 /// log/info tables); the bare `r` restarts the selected service — both list-mode only.
@@ -1805,13 +1813,12 @@ fn translate_list_key(key: KeyEvent) -> Control {
         KeyCode::Char('t') => Control::FireSelected,
         // r = restart the selected service (ADR-0028).
         KeyCode::Char('r') => Control::RestartSelected,
-        // o = open the selected service's log view (ADR-0027; moved off `l`, which the
-        // tree now claims for expand).
-        KeyCode::Char('o') => Control::Intent(UiIntent::LogToggle),
+        // o = drill into the selected service's run tree — the default run view since the
+        // ADR-0068 amendment (the flat log is a drill-down reached from a tree node; the old
+        // peer `e` open is retired). Unconditional: `TreeOpen` needs no trace.
+        KeyCode::Char('o') => Control::Intent(UiIntent::TreeOpen),
         // i = open the selected service's info/detail view (ADR-0030).
         KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
-        // e = open the selected service's run-tree view ("events", ADR-0068).
-        KeyCode::Char('e') => Control::Intent(UiIntent::TreeOpen),
         KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
         KeyCode::Down | KeyCode::Char('j') => Control::Intent(UiIntent::SelectDown),
         // g/G jump to the first/last visible row.
@@ -2170,8 +2177,9 @@ mod tests {
         assert_eq!(list(key('t')), Control::FireSelected);
         assert_eq!(list(key('r')), Control::RestartSelected);
         assert_eq!(list(ctrl('r')), Control::Reload);
-        // `o` opens the log view now (ADR-0066 moved it off `l`); `l`/`→` expand a group.
-        assert_eq!(list(key('o')), Control::Intent(UiIntent::LogToggle));
+        // `o` drills into the run tree now — the default run view (ADR-0068 amendment);
+        // `l`/`→` expand a group.
+        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
         assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
         assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
         assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
@@ -2207,10 +2215,12 @@ mod tests {
     }
 
     #[test]
-    fn e_opens_the_tree_view_from_the_list_and_is_inert_inside_it() {
-        // ADR-0068: `e` ("events") opens the run-tree view from the list; inside the
-        // tree it is inert — `Esc` is the only way back (`e` is not a toggle-back like `o`).
-        assert_eq!(list(key('e')), Control::Intent(UiIntent::TreeOpen));
+    fn o_opens_the_tree_view_from_the_list_and_e_is_retired() {
+        // ADR-0068 amendment: `o` drills into the run tree — the default run view —
+        // from the list. The old peer `e` open is retired: inert in both the list and the
+        // tree (`Esc` is the only way back out of the tree).
+        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
+        assert_eq!(list(key('e')), Control::Continue);
         assert_eq!(treeview(key('e')), Control::Continue);
         // `Esc` returns to the list.
         assert_eq!(
@@ -2294,10 +2304,11 @@ mod tests {
     }
 
     #[test]
-    fn o_opens_the_log_view_from_the_list() {
-        // ADR-0027/ADR-0066: `o` ("output") in the list view toggles into the selected
-        // service's log; `l` no longer opens a log — it expands the selected group.
-        assert_eq!(list(key('o')), Control::Intent(UiIntent::LogToggle));
+    fn o_opens_the_tree_view_from_the_list() {
+        // ADR-0068 amendment: `o` in the list view drills into the selected service's run
+        // tree — the default run view (the flat log is a drill-down from a tree node); `l`
+        // still expands the selected group.
+        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
         assert_eq!(list(key('l')), Control::Intent(UiIntent::GroupExpand));
     }
 
@@ -2305,7 +2316,8 @@ mod tests {
     fn log_view_keys_map_to_log_intents() {
         // ADR-0027 log-view key table, after the overhaul: k/j (not i) scroll, Ctrl-U/D
         // half-page, PgUp/PgDn page, g/G top/bottom, f follow, ? help — no `i`.
-        // `o` toggles back to the list (ADR-0066 moved it off `l`); `l` is now inert here.
+        // `o` pops back to the origin — the tree or the list (ADR-0068 amendment, routed by
+        // `log_from_tree`); `l` is now inert here.
         assert_eq!(logview(key('o')), Control::Intent(UiIntent::LogToggle));
         assert_eq!(logview(key('l')), Control::Continue);
         assert_eq!(
@@ -2680,7 +2692,7 @@ mod tests {
         // Every hint token lands intact on exactly one line — no line breaks inside a hint.
         for hint in [
             "[ctrl-r] reload",
-            "[o] log",
+            "[o] tree",
             "[i] info",
             "[/] find",
             "[?] help",
@@ -3023,7 +3035,7 @@ mod tests {
         // row so the drawn body and the viewport agree.
         use ratatui::backend::TestBackend;
         let (w, h) = (80u16, 24u16);
-        let footer = crate::logview::footer(true);
+        let footer = crate::logview::footer(true, false);
         let rows = footer_rows(&footer, w, h);
         assert_eq!(rows.len(), 2, "the log legend wraps to two rows at 80 cols");
         assert_eq!(

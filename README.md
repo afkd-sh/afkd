@@ -270,7 +270,7 @@ prints that transcript to your terminal as before.
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |
-| `o`         | Open the log view (`Esc` leaves it)                |
+| `o`         | Open the selected run's tree (`o` on a node drills into its log, `Esc` back) |
 | `i`         | Open the info / detail view                        |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |
@@ -280,11 +280,13 @@ A service declared `group none` renders at the top level of the tree, in no buck
 the collapse keys (`Enter` / `Space` / `h` / `l`) are inert on it — it has no group
 to fold.
 
-The per-service run-tree view (`e` to enter, `Esc` to leave) **follows the live
-frontier**: as a run opens nodes it auto-scrolls to keep the deepest active node in
-view. `f` toggles follow, `G` jumps to the frontier and follows, any manual move
-(`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state — the same
-discipline as the log view's follow mode.
+The per-service run-tree view is the **default** run view (`o` to enter from the list,
+`Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls
+to keep the deepest active node in view. `f` toggles follow, `G` jumps to the frontier
+and follows, any manual move (`j` / `k` / `g`) disengages, and a `●` / `○` in the footer
+shows the state — the same discipline as the log view's follow mode. The flat log is a
+**drill-down** from the tree: `o` on a node opens that node's raw output (an empty tree's
+`o` opens the whole-service log), and `o` / `Esc` in the log pops back to the tree.
 
 ---
 

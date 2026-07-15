@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.197"
+version = "0.1.198"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"

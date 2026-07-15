@@ -92,8 +92,8 @@ fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
 /// client opens on a `⊞ 📜 afkd.conf` header with its members hidden — most render/control
 /// cases need the members visible. Waiting for the collapsed chevron confirms the attach
 /// rendered, then `l` (GroupExpand) on the boot-selected header opens it. A case that drives
-/// a per-service key (`o`/`i`/`e`/`t`, or a footer that names the selected service) follows
-/// with `j` to step off the header onto the first member.
+/// a per-service key (`o`/`i`/`t`, or a footer that names the selected service) follows
+/// with `j` to step off the header onto the first member (`o` drills into the run tree).
 fn attach_and_expand(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
     assert!(
@@ -170,7 +170,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// ADR-0068: a run-tree leaf's own output shows beneath it, end-to-end over the wire.
 /// A daemon runs a short-interval service whose `on_trigger` runs two commands — a sibling
 /// that prints `SIBLINGOUT` and succeeds, then one that prints `FAILOUT` and **fails**. A
-/// client attaches, opens the run tree (`e`), and the failing `Cmd` leaf **auto-expands**
+/// client attaches, opens the run tree (`o`), and the failing `Cmd` leaf **auto-expands**
 /// with its own output (`FAILOUT`) beneath it — while the sibling's `SIBLINGOUT` is **not**
 /// shown (an `Ok` leaf keeps its body folded). This drives the full production wire path:
 /// the child firehose fanned out tagged with its node (ADR-0068 §0), the trace tree folded,
@@ -203,9 +203,9 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member, then open its run-tree view (`e`).
+    // Step off the group header onto the svc member, then open its run-tree view (`o`).
     tui.send(b"j");
-    tui.send(b"e");
+    tui.send(b"o");
     // A fire's trace + tagged child output cross the wire; the failing `Cmd` leaf
     // auto-expands and shows its own output line beneath it.
     assert!(
@@ -217,6 +217,88 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
     assert!(
         !tui.screen().contains("SIBLINGOUT"),
         "a sibling node's output must not show under the failing leaf; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
+/// drill-down from it, observed over the wire. A daemon fires a short-interval service that
+/// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the
+/// **tree** — proven by the tree-only footer `[o] log` (which no other view shows). `o` on
+/// the failing leaf drills into the flat log — proven by the log footer's `[o/esc] tree`
+/// back-route (naming the tree it came from) with `FAILOUT` in the body. `Esc` pops back to
+/// the tree (`[o] log` again). The footers are the load-bearing discriminator: they differ
+/// by construction, so the assertion cannot confuse the two surfaces even when both show the
+/// same command text.
+#[test]
+fn top_drills_list_to_tree_to_log_and_back() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 200ms }
+          run { run_cmd "echo FAI''LOUT; false" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the client never rendered the svc row; last screen:\n{}",
+        tui.screen()
+    );
+    // Step onto the svc member, then `o` — the default drill lands in the run **tree**, not
+    // the flat log. The tree-only footer `[o] log` is the discriminator.
+    tui.send(b"j");
+    tui.send(b"o");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("[o] log")),
+        "`o` from the list never landed in the tree (no `[o] log` footer); last screen:\n{}",
+        tui.screen()
+    );
+
+    // `o` on the failing leaf drills into its flat log — the log footer's `[o/esc] tree`
+    // back-route names the tree it came from, and `FAILOUT` shows in the body.
+    tui.send(b"o");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("[o/esc] tree")
+            && s.contains("FAILOUT")),
+        "`o` on the leaf never drilled into the log (no `[o/esc] tree` footer + FAILOUT); \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // `Esc` pops back to the tree it came from — the `[o] log` footer returns.
+    tui.send(b"\x1b");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("[o] log")
+            && !s.contains("[o/esc] tree")),
+        "`Esc` never popped back to the tree; last screen:\n{}",
         tui.screen()
     );
 
@@ -1511,11 +1593,14 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
     detach_and_drain(tui, daemon);
 }
 
-/// The per-service **log view** over the wire (from `interactive_log_view_opens_and_renders_
-/// the_service_log`): `l` is a client-**local** `UiIntent::LogToggle` (no daemon round-trip)
-/// that flips the dashboard into a titled `afkd › svc` pane with the log-view legend
-/// (`[f] follow`) in its footer — chrome the list never shows. A second `l` toggles back to
-/// the list (whose `Service` column header the log view lacks).
+/// The per-service **flat log** as a drill-down from the run tree over the wire (ADR-0068
+/// amendment). The service never fires (`interval 1h`), so its tree is **empty** — the
+/// empty-tree escape: list `o` opens the (empty) tree, and a second `o` opens the
+/// whole-service log following the tail. The log is a titled `afkd › svc` pane with the
+/// log-view legend (`[f] follow`) in its footer — chrome the list never shows — and its
+/// back-route names the tree it drilled from (`[o/esc] tree`). `o` pops back to the tree,
+/// then `Esc` to the list (whose `Service` column header the log/tree panes lack). All
+/// client-local `UiIntent`s, no daemon round-trip.
 #[test]
 fn top_log_view_opens_and_renders_the_service_log() {
     let dir = dir_with_config(
@@ -1544,24 +1629,46 @@ fn top_log_view_opens_and_renders_the_service_log() {
     );
     tui.send(b"j");
 
-    // `o` ("output") opens the log view (ADR-0066 moved it off `l`, which the tree now
-    // claims for expand): its footer legend (`[f] follow`) is unique to this pane, and the
-    // title bar reads `afkd › svc`.
+    // `o` drills into the run tree (the default run view). It never fires, so the tree is
+    // empty — its footer names the escape to the log (`[o] log`).
     tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("[f] follow")),
-        "the log view never rendered its `afkd › svc` title + `[f] follow` footer; \
+            && s.contains("[o] log")),
+        "the run tree never rendered its `afkd › svc` title + `[o] log` footer; \
          last screen:\n{}",
         tui.screen()
     );
 
-    // `o` again toggles back to the list — the `Service` column header returns.
+    // A second `o` escapes the empty tree into the whole-service log: its `[f] follow`
+    // legend is unique to this pane, and its back-route names the tree (`[o/esc] tree`).
     tui.send(b"o");
     assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("[f] follow")
+            && s.contains("[o/esc] tree")),
+        "the flat log never rendered its `[f] follow` + `[o/esc] tree` footer; \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    // `o` pops back to the tree, then `Esc` returns to the list — the `Service` header
+    // returns and the run-view chrome is gone. (Both the tree and log footers carry
+    // `[f] follow`, so the tree-only `[o] log` / log-only `[o/esc] tree` are the
+    // discriminators.)
+    tui.send(b"o");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("[o] log")
+            && !s.contains("[o/esc] tree")),
+        "the log never popped back to the tree; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"\x1b");
+    assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")
-            && !s.contains("[f] follow")),
-        "the log view never toggled back to the list; last screen:\n{}",
+            && !s.contains("[f] follow")
+            && !s.contains("[o] log")),
+        "the tree never returned to the list; last screen:\n{}",
         tui.screen()
     );
 
@@ -1570,8 +1677,9 @@ fn top_log_view_opens_and_renders_the_service_log() {
 
 /// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
 /// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
-/// over the control wire. `e` ("events") is a client-**local** `UiIntent::TreeOpen` that
-/// flips the dashboard into the collapsible run tree; the painted screen then carries the
+/// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that
+/// flips the dashboard into the collapsible run tree — the default run view; the painted
+/// screen then carries the
 /// `└─` connector, the `⊟`/`⊞` chevron, and the failing node's `✗` status glyph — chrome
 /// no other view shows. The tree fills forward (live-only attach), so the short interval +
 /// `wait_until` covers the attach-before-fire race.
@@ -1596,7 +1704,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `e` lands on a
+    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
     // rendered, selected service.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
@@ -1605,9 +1713,9 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     );
     tui.send(b"j");
 
-    // `e` opens the run-tree view; a real fire folds `wf greet → ⚙ false(Failed)` over the
+    // `o` opens the run-tree view; a real fire folds `wf greet → ⚙ false(Failed)` over the
     // wire, so the tree redraws with the connector, a chevron, and the failing `✗`.
-    tui.send(b"e");
+    tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
             && s.contains("└─")
@@ -1632,7 +1740,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
 /// **Observed end to end**: a silent command's `OUT` cell is a real `0 ln`, not the old `─`.
 /// A service fires a workflow whose one command (`true`) prints nothing and succeeds, so a
 /// real trace folds `wf silent → ⚙ true(Ok)` over the wire. Once the client opens the run
-/// tree (`e`), the painted `⚙ true` row carries `0 ln` under `OUT` (it ran, it was silent) —
+/// tree (`o`), the painted `⚙ true` row carries `0 ln` under `OUT` (it ran, it was silent) —
 /// the em dash that used to mimic a value is gone. The unit tests pin every kind/status cell;
 /// this proves the real-zero path paints across the whole chain.
 #[test]
@@ -1656,7 +1764,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `e` lands on a
+    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
     // rendered, selected service.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
@@ -1665,9 +1773,9 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
     );
     tui.send(b"j");
 
-    // `e` opens the run tree; a real fire folds `wf silent → ⚙ true(Ok)` over the wire, so the
+    // `o` opens the run tree; a real fire folds `wf silent → ⚙ true(Ok)` over the wire, so the
     // tree redraws with the silent command's `OUT` reading a real `0 ln` (never `─`).
-    tui.send(b"e");
+    tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("0 ln")),
         "the run tree never rendered a silent command's `0 ln` OUT cell; last screen:\n{}",
@@ -2132,7 +2240,7 @@ fn stub_claude_cost_dir(cost: f64) -> tempfile::TempDir {
 /// rendered over a real PTY client against a real daemon. A service fires a workflow whose
 /// one `run_agent` invokes a PATH-stubbed `claude` that reports `total_cost_usd`; the engine
 /// rolls that cost onto the enclosing workflow node, so once the client opens the run tree
-/// (`e`) the painted screen carries a `$`-prefixed cost on the workflow row. The rail is
+/// (`o`) the painted screen carries a `$`-prefixed cost on the workflow row. The rail is
 /// right-flushed, so the `ST` glyph (`✓`) of every closed row lands on **one** screen
 /// column — asserted directly against the vt100 grid, the alignment the trimmed screen text
 /// cannot show. The `TestBackend` unit tests cover the width/shed/elide cases; this proves
@@ -2162,7 +2270,7 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `e` lands on a
+    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
     // rendered, selected service.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
@@ -2171,9 +2279,9 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
     );
     tui.send(b"j");
 
-    // `e` opens the run tree; a real fire folds `wf → 🤖 poster` over the wire with the
+    // `o` opens the run tree; a real fire folds `wf → 🤖 poster` over the wire with the
     // agent's rolled-up cost, so the tree redraws with a `$`-prefixed OUT cell.
-    tui.send(b"e");
+    tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("$0.")),
         "the run tree never rendered a `$`-prefixed cost on the rail; last screen:\n{}",

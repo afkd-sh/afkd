@@ -628,7 +628,7 @@ fn footer(
             }
             hints.extend([
                 "[ctrl-r] reload",
-                "[o] log",
+                "[o] tree",
                 "[i] info",
                 "[/] find",
                 "[?] help",
@@ -656,7 +656,7 @@ fn footer(
         None => {
             let globals = [
                 "[ctrl-r] reload",
-                "[o] log",
+                "[o] tree",
                 "[i] info",
                 "[/] find",
                 "[?] help",
@@ -1498,8 +1498,9 @@ mod tests {
         assert!(v.footer.contains("quit"));
         assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
         assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
-        // ADR-0030: `[i] info` rides alongside `[o] log` in the contextual footer.
-        assert!(v.footer.contains("[o] log"), "got {:?}", v.footer);
+        // ADR-0030/ADR-0068: `[i] info` rides alongside `[o] tree` (the default run view) in
+        // the contextual footer.
+        assert!(v.footer.contains("[o] tree"), "got {:?}", v.footer);
         assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
         // Each hint wraps its key in `[…]` now, and a compound key is one unit
         // (`[ctrl-r]`, never `[ctrl]-r`).
@@ -1608,7 +1609,7 @@ mod tests {
         assert!(v.footer.contains("[x] stop"));
         assert!(!v.footer.contains("[s] start"));
         assert!(!v.footer.contains("(s)"));
-        assert!(v.footer.contains("[o] log"));
+        assert!(v.footer.contains("[o] tree"));
         assert!(v.footer.contains("[/] find"));
         assert!(v.footer.contains("[q] quit"));
     }
@@ -1891,8 +1892,8 @@ mod tests {
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
         assert!(ev.footer.contains("[q] quit"));
-        // ADR-0030: the no-selection footer also advertises `[o] log` and `[i] info`.
-        assert!(ev.footer.contains("[o] log"), "got {:?}", ev.footer);
+        // ADR-0030/ADR-0068: the no-selection footer also advertises `[o] tree` and `[i] info`.
+        assert!(ev.footer.contains("[o] tree"), "got {:?}", ev.footer);
         assert!(ev.footer.contains("[i] info"), "got {:?}", ev.footer);
         // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
         // stop, and restart all need a selection, so none appear in any form.

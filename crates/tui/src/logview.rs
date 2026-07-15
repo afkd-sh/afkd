@@ -106,7 +106,7 @@ pub fn log_view(
     );
 
     let scrollbar = scrollbar(total, viewport, top);
-    let footer = footer(scroll.is_following());
+    let footer = footer(scroll.is_following(), model.ui.log_from_tree());
 
     Some(LogView {
         title,
@@ -147,8 +147,10 @@ pub fn scrollbar(total: usize, viewport: usize, top: usize) -> Option<Scrollbar>
 
 /// The log-view footer (ADR-0027): the keybindings with a follow indicator (`●` lit
 /// when following). The footer is purely the key legend so it stays stable across
-/// states (a fault is already hinted in the title-bar badge).
-pub(crate) fn footer(following: bool) -> String {
+/// states (a fault is already hinted in the title-bar badge). `back_to_tree` names the
+/// `o`/`Esc` route: `tree` when the log was drilled into from the run tree (ADR-0068
+/// amendment, the default path), else the plain `back` to the list.
+pub(crate) fn footer(following: bool, back_to_tree: bool) -> String {
     // Only `f` is the key, so only it sits inside the brackets + white; the live `●`/`○`
     // follow glyph stays in the label, outside the brackets, free to change with state.
     let follow = if following {
@@ -156,8 +158,13 @@ pub(crate) fn footer(following: bool) -> String {
     } else {
         "[f] follow ○"
     };
+    let back = if back_to_tree {
+        "[o/esc] tree"
+    } else {
+        "[o/esc] back"
+    };
     format!(
-        "[o/esc] back  [k/j or ↑↓] scroll  [ctrl-u/d] ½page  [pgup/pgdn] page  [g/G] top/bot  {follow}  [?] help  [q] quit"
+        "{back}  [k/j or ↑↓] scroll  [ctrl-u/d] ½page  [pgup/pgdn] page  [g/G] top/bot  {follow}  [?] help  [q] quit"
     )
 }
 
@@ -750,6 +757,24 @@ mod tests {
         m.apply_intent(UiIntent::LogFollowToggle);
         let v = log_view(&m, m.started, 10, 70).unwrap();
         assert!(v.footer.contains("[f] follow ○"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn footer_names_the_back_route_by_provenance() {
+        // The back hint advertises where `o`/`Esc` returns to — the run **tree** when the
+        // log was drilled into from it, else the plain `back` to the list.
+        assert!(
+            footer(false, true).contains("[o/esc] tree"),
+            "drilled from the tree names the tree route",
+        );
+        assert!(
+            !footer(false, true).contains("[o/esc] back"),
+            "the tree route replaces the plain back hint",
+        );
+        assert!(
+            footer(false, false).contains("[o/esc] back"),
+            "a whole-service log keeps the plain back-to-list hint",
+        );
     }
 
     #[test]

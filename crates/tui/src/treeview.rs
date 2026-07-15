@@ -746,7 +746,7 @@ pub(crate) fn footer(following: bool) -> String {
         "[f] follow ○"
     };
     format!(
-        "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] output  \
+        "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] log  \
          [E/A] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
     )
 }
@@ -1166,7 +1166,7 @@ mod tests {
             "[j/k] move",
             "[enter] toggle",
             "[h/l] collapse/expand",
-            "[o] output",
+            "[o] log",
             "[E/A] expand/collapse all",
             "[g/G] top/frontier",
             "[f] follow",
