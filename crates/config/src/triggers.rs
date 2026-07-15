@@ -1,4 +1,4 @@
-//! Parse + validate the **core** host-native trigger settings (`watch`/`daily`/
+//! Parse + validate the **core** host-native trigger settings (`fswatch`/`daily`/
 //! `hourly`/`monthly`) from the generic settings tree (ADR-0016 §3/§7, ADR-0048).
 //!
 //! These are core triggers, not vendor providers, so — like `interval`'s defaults —
@@ -6,12 +6,12 @@
 //! This module reads the ADR-0007 generic [`SettingsTree`] through the typed
 //! accessors and the `reject_unknown` whitelist, validating the time-of-day
 //! (`"HH:MM"`), minute-past-the-hour (`":MM"`), `days`/`events` flag-list, and
-//! `watch` path/glob/duration formats, and returns plain typed values (minutes since
-//! midnight, a `0..=6` Monday-first weekday set, an optional window; for `watch` the
+//! `fswatch` path/glob/duration formats, and returns plain typed values (minutes since
+//! midnight, a `0..=6` Monday-first weekday set, an optional window; for `fswatch` the
 //! relative path/glob/ignore string-lists, the event-kind set, and a debounce
 //! duration). It is **hermetic** (load-time, no I/O) and **names no tz library or
 //! file-watch library**: the zone name and the watched paths are carried through as
-//! opaque strings for the system adapter to resolve — in particular, **`watch` does
+//! opaque strings for the system adapter to resolve — in particular, **`fswatch` does
 //! not touch the filesystem here** (the absent-root check is an arm-time concern in
 //! the trigger wiring, not this hermetic validate; ADR-0016 §9, see the app layer).
 //!
@@ -35,9 +35,9 @@ const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
 /// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
 const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
 
-/// The settings keys a `watch` trigger recognizes (ADR-0016 §3). Note there is **no
+/// The settings keys a `fswatch` trigger recognizes (ADR-0016 §3). Note there is **no
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
-const WATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
+const FSWATCH_KEYS: &[&str] = &["paths", "events", "glob", "ignore", "debounce"];
 
 /// The settings keys a `none` trigger recognizes: **none**. A `none` service has no
 /// native trigger source — it fires only on the operator's `t` key, so it carries no
@@ -56,9 +56,9 @@ const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
 /// so the declaration is written out here, beside the other built-ins' key vocabulary.
 pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 
-/// The `watch` trigger's duration-typed keys: the `debounce` window
-/// [`watch_config`] reads. The other four `watch` keys are path/glob/event lists.
-pub const WATCH_DURATION_KEYS: &[&str] = &["debounce"];
+/// The `fswatch` trigger's duration-typed keys: the `debounce` window
+/// [`fswatch_config`] reads. The other four `fswatch` keys are path/glob/event lists.
+pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 
 /// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
 const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
@@ -220,7 +220,7 @@ impl MonthlyConfig {
     }
 }
 
-/// The coarse event kinds a `watch` trigger fires on (ADR-0016 §3) — the
+/// The coarse event kinds a `fswatch` trigger fires on (ADR-0016 §3) — the
 /// `create`/`modify`/`delete` taxonomy the engine maps to its own `EventKind`.
 /// Opaque to config beyond the token set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +233,7 @@ pub enum EventKindToken {
     Delete,
 }
 
-/// A validated `watch` trigger configuration (ADR-0016 §3): watch a set of paths
+/// A validated `fswatch` trigger configuration (ADR-0016 §3): watch a set of paths
 /// (relative to the service root), filter by event kind and path glob (default
 /// everything at any depth), exclude by ignore glob, and collapse a burst over a
 /// trailing `debounce` window.
@@ -263,14 +263,14 @@ impl WatchConfig {
     pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
 }
 
-/// Validate a `watch` trigger's settings into a [`WatchConfig`], or report the first
+/// Validate a `fswatch` trigger's settings into a [`WatchConfig`], or report the first
 /// bad setting (ADR-0016 §7). `paths` is required and non-empty (a watch over no
 /// path is a fault); `events` is an optional flag-list of `create modify delete`;
 /// `glob`/`ignore` are optional string-lists; `debounce` is an optional duration
 /// (default `500ms`). **Hermetic**: no path is touched — the absent-root check lives
 /// at arm time (ADR-0016 §9), not in this load-time validate.
-pub fn watch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
-    settings.reject_unknown(WATCH_KEYS)?;
+pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
+    settings.reject_unknown(FSWATCH_KEYS)?;
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths", settings.block_line())?;
     let debounce = match settings.opt_scalar("debounce") {
@@ -731,7 +731,7 @@ fn parse_days(settings: &SettingsTree) -> Result<Vec<u8>, SettingsError> {
 }
 
 /// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no fire
-/// time, or a `watch` over no path, is a fault, not a default. `block_line` locates
+/// time, or a `fswatch` over no path, is a fault, not a default. `block_line` locates
 /// the fault at the trigger block's opening brace when the key is absent (never `0`).
 fn require_non_empty<T>(list: &[T], key: &str, block_line: usize) -> Result<(), SettingsError> {
     if list.is_empty() {
@@ -823,12 +823,14 @@ mod tests {
 
     /// A duration declaration names a key its trigger actually recognizes, so a renamed key
     /// cannot leave a stale declaration behind. `interval` has no whitelist (its `every` is
-    /// read inline by the app's factory), so only `watch` can be checked from here — the
+    /// read inline by the app's factory), so only `fswatch` can be checked from here — the
     /// vendor crates run the same test against their own `ALLOWED_KEYS`.
     #[test]
     fn watch_declares_a_duration_key_it_recognizes() {
-        assert_eq!(WATCH_DURATION_KEYS, ["debounce"]);
-        assert!(WATCH_DURATION_KEYS.iter().all(|k| WATCH_KEYS.contains(k)));
+        assert_eq!(FSWATCH_DURATION_KEYS, ["debounce"]);
+        assert!(FSWATCH_DURATION_KEYS
+            .iter()
+            .all(|k| FSWATCH_KEYS.contains(k)));
         assert_eq!(INTERVAL_DURATION_KEYS, ["every"]);
     }
 
@@ -1365,7 +1367,7 @@ mod tests {
 
     #[test]
     fn watch_reads_paths_events_glob_ignore_and_debounce() {
-        let cfg = watch_config(&tree(vec![
+        let cfg = fswatch_config(&tree(vec![
             list("paths", &["content", "assets", "config.toml"]),
             list("events", &["create", "modify", "delete"]),
             list("glob", &["**/*.md", "**/*.scss"]),
@@ -1391,7 +1393,7 @@ mod tests {
     fn watch_defaults_events_glob_ignore_and_debounce() {
         // Only `paths` given: events/glob/ignore default empty (= all/everything/none)
         // and debounce defaults to 500ms.
-        let cfg = watch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
+        let cfg = fswatch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
         assert_eq!(cfg.paths, vec!["content"]);
         assert!(cfg.events.is_empty());
         assert!(cfg.glob.is_empty());
@@ -1401,14 +1403,14 @@ mod tests {
 
     #[test]
     fn watch_requires_paths() {
-        let err = watch_config(&tree(vec![scalar("debounce", "1s")])).unwrap_err();
+        let err = fswatch_config(&tree(vec![scalar("debounce", "1s")])).unwrap_err();
         assert_eq!(err.key, "paths");
         assert!(err.problem.contains("required"), "{}", err.problem);
     }
 
     #[test]
     fn watch_rejects_a_bad_event_kind() {
-        let err = watch_config(&tree(vec![
+        let err = fswatch_config(&tree(vec![
             scalar("paths", "content"),
             list("events", &["create", "touch"]),
         ]))
@@ -1419,7 +1421,7 @@ mod tests {
 
     #[test]
     fn watch_dedupes_repeated_events() {
-        let cfg = watch_config(&tree(vec![
+        let cfg = fswatch_config(&tree(vec![
             scalar("paths", "content"),
             list("events", &["modify", "modify", "create"]),
         ]))
@@ -1432,7 +1434,7 @@ mod tests {
 
     #[test]
     fn watch_rejects_a_bad_debounce() {
-        let err = watch_config(&tree(vec![
+        let err = fswatch_config(&tree(vec![
             scalar("paths", "content"),
             scalar("debounce", "soon"),
         ]))
@@ -1443,7 +1445,7 @@ mod tests {
 
     #[test]
     fn watch_rejects_an_unknown_key() {
-        let err = watch_config(&tree(vec![
+        let err = fswatch_config(&tree(vec![
             scalar("paths", "content"),
             scalar("recursive", "true"),
         ]))
@@ -1549,7 +1551,7 @@ mod tests {
 
     #[test]
     fn all_three_event_kinds_map() {
-        let cfg = watch_config(&tree(vec![
+        let cfg = fswatch_config(&tree(vec![
             scalar("paths", "."),
             list("events", EVENT_TOKENS),
         ]))

@@ -46,8 +46,8 @@ use crate::status::StatusHandle;
 use crate::{
     behaves_the_same, build_first, build_reload, outcome_of, reconcile, sandbox_registry,
     status_file_path, uses_in_sandbox, ConfigOfRecord, DaemonLog, FirstBuild, InstanceLock,
-    LogFormat, Outcome, ReloadBuild, DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND,
-    WATCH_KIND,
+    LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND,
+    MONTHLY_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -658,7 +658,7 @@ fn trigger_detail(service: &Service) -> String {
         ]
     } else if kind == MONTHLY_KIND {
         &[("day", true), ("at", true), ("timezone", false)]
-    } else if kind == WATCH_KIND {
+    } else if kind == FSWATCH_KIND {
         &[
             ("paths", true),
             ("events", true),
@@ -1027,9 +1027,9 @@ mod tests {
         );
         assert_eq!(
             detail_of(
-                r#"watch { paths "docs/"; events "modify"; glob "**/*.md"; debounce "500ms" }"#
+                r#"fswatch { paths "docs/"; events "modify"; glob "**/*.md"; debounce "500ms" }"#
             ),
-            "watch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
+            "fswatch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
         );
         assert_eq!(
             detail_of(

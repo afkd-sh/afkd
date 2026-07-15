@@ -970,13 +970,14 @@ fn a_declared_duration_key_respelled_does_not_drift() {
         "a different cadence is still drift"
     );
 
-    // Not `interval`-only: `watch` declares `debounce`, so the seam bites there too. `1s`
+    // Not `interval`-only: `fswatch` declares `debounce`, so the seam bites there too. `1s`
     // and `1000ms` are the same window.
-    let watch = "service a { trigger watch { paths \".\"; debounce 1s } run { run_cmd \"x\" } }\n";
+    let watch =
+        "service a { trigger fswatch { paths \".\"; debounce 1s } run { run_cmd \"x\" } }\n";
     assert_eq!(
         drift(watch, &watch.replace("debounce 1s", "debounce 1000ms")),
         Vec::<String>::new(),
-        "a declared `watch` duration respelled is not drift"
+        "a declared `fswatch` duration respelled is not drift"
     );
 }
 
@@ -1173,13 +1174,13 @@ mod gen {
     /// distinct *values*, not three spellings of one.
     pub const TIMEOUTS: [&str; 3] = ["1m", "2m", "3m"];
 
-    /// A trigger kind and the settings key that rides it — a `watch` never spells `every`.
+    /// A trigger kind and the settings key that rides it — a `fswatch` never spells `every`.
     /// Both keys take a duration scalar, so [`TRIGGER_VALUES`] is shared between them.
     ///
     /// The loader validates neither: the core is vendor-blind (ADR-0006 §5), the per-kind
     /// key whitelists belong to the app's trigger factories, and this matrix builds no
     /// trigger. Should that ever change, `trigger_kind` breaks loudly in `load_src`.
-    pub const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("watch", "debounce")];
+    pub const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("fswatch", "debounce")];
 
     /// A trigger setting's value: a duration its provider **declares**, so the reload
     /// compares it by value. `an_undeclared_key_that_looks_like_a_duration_still_drifts` is
@@ -3462,7 +3463,7 @@ mod props {
     /// "Every construct" is meant literally: all six wrappers appear, mixed and nested
     /// three deep, both `if` shapes are present (with and without an `else`), the two
     /// workflows call each other in a cycle, and every semantic field a [`Mutation`] can
-    /// perturb is written out — a `watch` trigger beside an `interval` one, `autostart false`
+    /// perturb is written out — a `fswatch` trigger beside an `interval` one, `autostart false`
     /// beside the default, a two-binding `env` block, a skills list, and a non-default
     /// `timeout`/`worker` kind.
     ///
@@ -3650,7 +3651,7 @@ mod props {
         assert_eq!(first.services[0].env.len(), 2);
         assert_eq!(first.services[0].trigger.kind, "interval");
         assert!(first.services[0].autostart);
-        assert_eq!(first.services[1].trigger.kind, "watch");
+        assert_eq!(first.services[1].trigger.kind, "fswatch");
         assert_eq!(first.services[1].env.len(), 1);
         assert!(!first.services[1].autostart);
         assert_eq!(first.agents[0].skills, ["sk0", "sk1"]);

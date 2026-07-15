@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use afkd_config::{
-    daily_config, hourly_config, monthly_config, none_config, watch_config, webhook_config, Agent,
-    ConfigError, ConfigWarning, DurationSpec, EventKindToken, OrdinalDayToken, OrdinalToken,
+    daily_config, fswatch_config, hourly_config, monthly_config, none_config, webhook_config,
+    Agent, ConfigError, ConfigWarning, DurationSpec, EventKindToken, OrdinalDayToken, OrdinalToken,
     SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
@@ -42,7 +42,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 use afkd_trello::{TrelloClient, TrelloTrigger};
 
 use crate::{
-    DAILY_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WATCH_KIND, WEBHOOK_KIND,
+    DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND, NONE_KIND, WEBHOOK_KIND,
 };
 
 /// Builds a worker provider for the agents of one `worker_kind`: validates each
@@ -164,7 +164,7 @@ impl ProviderRegistry {
         triggers.insert(DAILY_KIND, daily_trigger_factory);
         triggers.insert(HOURLY_KIND, hourly_trigger_factory);
         triggers.insert(MONTHLY_KIND, monthly_trigger_factory);
-        triggers.insert(WATCH_KIND, watch_trigger_factory);
+        triggers.insert(FSWATCH_KIND, fswatch_trigger_factory);
         triggers.insert(WEBHOOK_KIND, webhook_trigger_factory);
         triggers.insert(NONE_KIND, none_trigger_factory);
         triggers.insert(afkd_trello::TRIGGER_KIND, trello_trigger_factory);
@@ -229,7 +229,7 @@ impl ProviderRegistry {
 /// tables in step.
 const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
     (INTERVAL_KIND, afkd_config::INTERVAL_DURATION_KEYS),
-    (WATCH_KIND, afkd_config::WATCH_DURATION_KEYS),
+    (FSWATCH_KIND, afkd_config::FSWATCH_DURATION_KEYS),
     // The four wall-clock/inbound built-ins carry times of day, weekday tokens, a listen
     // address and a secret id — no duration among them.
     (DAILY_KIND, &[]),
@@ -455,7 +455,7 @@ fn monthly_trigger_factory(
     })
 }
 
-/// The built-in `watch` filesystem trigger's factory (ADR-0016 §3/§6/§7): validate
+/// The built-in `fswatch` filesystem trigger's factory (ADR-0016 §3/§6/§7): validate
 /// the `paths`/`events`/`glob`/`ignore`/`debounce` settings through the config layer,
 /// lower the event tokens to the engine's [`EventKind`], anchor the glob/ignore
 /// filter at the resolved watched roots (each `paths` entry) so `glob` is relative
@@ -469,12 +469,12 @@ fn monthly_trigger_factory(
 /// `validate` hermetic (ADR-0010). The debounce quiet window is timed on the same
 /// real [`SystemClock`] the supervisor waits on (handed in as an `Arc` the debounce
 /// timer thread shares).
-fn watch_trigger_factory(
+fn fswatch_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    let cfg = watch_config(settings).map_err(|e| invalid_setting(WATCH_KIND, e))?;
+    let cfg = fswatch_config(settings).map_err(|e| invalid_setting(FSWATCH_KIND, e))?;
     // The watched roots: each configured path resolved against the service root.
     let roots: Vec<PathBuf> = cfg.paths.iter().map(|p| ctx.root.join(p)).collect();
     // Anchor the glob/ignore filter at the same resolved roots the adapter watches,
@@ -1524,7 +1524,7 @@ mod tests {
             },
         ]);
         let built =
-            watch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
+            fswatch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
 
         let runner = Arc::new(CountingSteps::new());
         let stop = StopToken::new();

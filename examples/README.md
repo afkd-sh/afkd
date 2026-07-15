@@ -22,7 +22,7 @@ Two kinds of example live here:
 | [`02-interval-job.conf`](gallery/02-interval-job.conf) | `trigger interval { every 1h }` — fire on a fixed interval; afkd as a plain scheduler. |
 | [`03-daily-schedule.conf`](gallery/03-daily-schedule.conf) | `trigger daily { at … ; days … ; timezone … }` — wall-clock times on chosen weekdays. |
 | [`04-hourly-window.conf`](gallery/04-hourly-window.conf) | `trigger hourly { at ":MM" ; between … }` — minutes past the hour, inside an active window. |
-| [`05-watch-rebuild.conf`](gallery/05-watch-rebuild.conf) | `trigger watch { paths ; events ; glob ; ignore ; debounce }` — react to filesystem changes. |
+| [`05-watch-rebuild.conf`](gallery/05-watch-rebuild.conf) | `trigger fswatch { paths ; events ; glob ; ignore ; debounce }` — react to filesystem changes. |
 | [`06-sandbox.conf`](gallery/06-sandbox.conf) | A reusable `sandbox` policy applied two ways: an `in_sandbox NAME { … }` region and the whole-service `sandbox NAME` property. |
 | [`07-worktree.conf`](gallery/07-worktree.conf) | `in_worktree <rev> { times N { … ; if run_cmd "cmd" { break } } }` — isolated worktree with a retry loop. |
 | [`08-service-lifecycle.conf`](gallery/08-service-lifecycle.conf) | `init` / `run` / `cleanup` — setup once, run per fire, tear down defensively. |

@@ -279,7 +279,7 @@ pub(crate) fn read_value(cur: &mut Cursor) -> String {
 pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
     let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
     let n: u64 = num.parse().ok()?;
-    // `ms` is the only sub-second unit (the `watch` debounce, ADR-0016 §3 `500ms`);
+    // `ms` is the only sub-second unit (the `fswatch` debounce, ADR-0016 §3 `500ms`);
     // `s`/`m`/`h` stay whole-second. Checked before `m` so `ms` is not read as `m`.
     // `checked_mul` keeps an absurd-but-parseable count (e.g. `10000000000000000h`) from
     // overflowing the second total — an un-representable duration reads as invalid
@@ -586,7 +586,7 @@ mod tests {
         assert!(!compound(r#"is_file "p" { break"#));
     }
 
-    /// The `ms` (millisecond) suffix the `watch` debounce needs (ADR-0016 §3
+    /// The `ms` (millisecond) suffix the `fswatch` debounce needs (ADR-0016 §3
     /// `500ms`) parses to a sub-second [`Duration`]; the whole-second `s`/`m`/`h`
     /// units are unaffected (no existing config uses `ms`), and a bare `m` still
     /// reads as minutes (the `ms` arm is checked first so it is not swallowed).

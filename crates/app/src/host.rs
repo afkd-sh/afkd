@@ -1891,8 +1891,8 @@ mod tests {
         let full = ServiceState {
             name: "worker".into(),
             state: "starting".into(),
-            trigger_label: "watch".into(),
-            trigger_detail: "watch · paths src".into(),
+            trigger_label: "fswatch".into(),
+            trigger_detail: "fswatch · paths src".into(),
             confined: true,
             busy_ms: 0,
             group: "worker.conf".into(),

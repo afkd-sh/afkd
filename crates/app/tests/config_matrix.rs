@@ -55,7 +55,7 @@ fn a_multi_service_config_plans_each_service_in_order() {
         }
         service watcher {
           root "/c"
-          trigger watch { paths "src" events modify }
+          trigger fswatch { paths "src" events modify }
           on_trigger { run_cmd "true" }
         }
         "#,
@@ -68,7 +68,7 @@ fn a_multi_service_config_plans_each_service_in_order() {
     assert_eq!(plan[0].working_location, Path::new("/a"));
     assert_eq!(plan[1].trigger_kind, "gitea");
     assert_eq!(plan[1].working_location, Path::new("/b"));
-    assert_eq!(plan[2].trigger_kind, "watch");
+    assert_eq!(plan[2].trigger_kind, "fswatch");
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn validate_accepts_a_realistic_vendor_plus_clock_plus_watch_mix() {
         }
         service watcher {
           root "/repo"
-          trigger watch { paths "src" events create modify }
+          trigger fswatch { paths "src" events create modify }
           on_trigger { run_cmd "true" }
         }
         "#,

@@ -4163,7 +4163,7 @@ mod tests {
                 CardModel::seed("nightly_docs", "interval·1h", false),
                 CardModel::seed("poll_inbox", "hourly·:15", false),
                 CardModel::seed("standup_prep", "daily·09:00", false),
-                CardModel::seed("rebuild_docs", "watch·docs/", false),
+                CardModel::seed("rebuild_docs", "fswatch·docs/", false),
             ],
         )
     }

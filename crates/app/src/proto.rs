@@ -935,8 +935,8 @@ mod tests {
                 ServiceState {
                     name: "worker".into(),
                     state: "busy".into(),
-                    trigger_label: "watch".into(),
-                    trigger_detail: "watch · paths src".into(),
+                    trigger_label: "fswatch".into(),
+                    trigger_detail: "fswatch · paths src".into(),
                     confined: false,
                     busy_ms: 4200,
                     group: "workers.conf".into(),

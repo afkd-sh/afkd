@@ -169,10 +169,10 @@ const HOURLY_KIND: &str = "hourly";
 /// vendor — registered next to [`INTERVAL_KIND`].
 const MONTHLY_KIND: &str = "monthly";
 
-/// The built-in `watch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
+/// The built-in `fswatch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`]. The watch *library* lives only in
-/// `afkd-system`; this name is the engine-native `watch`.
-const WATCH_KIND: &str = "watch";
+/// `afkd-system`; this name matches the engine-native `FsWatch` seam.
+const FSWATCH_KIND: &str = "fswatch";
 
 /// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that fires when an
 /// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
@@ -2615,7 +2615,7 @@ mod tests {
         ExpectedConfig {
             file: "afkd.conf",
             disposition: Disposition::Standalone(&[
-                "trello", "interval", "daily", "hourly", "watch",
+                "trello", "interval", "daily", "hourly", "fswatch",
             ]),
         },
         ExpectedConfig {
@@ -2642,7 +2642,7 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/05-watch-rebuild.conf",
-            disposition: Disposition::Standalone(&["watch"]),
+            disposition: Disposition::Standalone(&["fswatch"]),
         },
         ExpectedConfig {
             file: "gallery/06-sandbox.conf",
@@ -2662,7 +2662,7 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/10-shared-workflow.conf",
-            disposition: Disposition::Standalone(&["daily", "watch"]),
+            disposition: Disposition::Standalone(&["daily", "fswatch"]),
         },
         ExpectedConfig {
             file: "gallery/11-gitea-workflow.conf",
@@ -2708,7 +2708,7 @@ mod tests {
         },
         ExpectedConfig {
             file: "gallery/20-self-update.conf",
-            disposition: Disposition::Standalone(&["interval", "watch"]),
+            disposition: Disposition::Standalone(&["interval", "fswatch"]),
         },
         ExpectedConfig {
             file: "gallery/21-webhook-doorbell.conf",
@@ -2882,7 +2882,7 @@ mod tests {
                     validate(&path).unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
 
                     // (2b) Trigger kind per service, in declaration order. An
-                    // `interval` silently parsed as `watch`, or a dropped/extra
+                    // `interval` silently parsed as `fswatch`, or a dropped/extra
                     // service, fails here.
                     let kinds: Vec<String> =
                         service_plan(&config).map(|d| d.trigger_kind).collect();
@@ -4574,13 +4574,13 @@ mod tests {
 
     #[test]
     fn build_services_wires_a_watch_trigger() {
-        // A valid `watch` service constructs through the same `build_services` path
+        // A valid `fswatch` service constructs through the same `build_services` path
         // (FS-free: the lazy source defers the OS watch to arm time, so this builds
         // even though the watched root may be absent on the building host).
         let cfg = load_src(
             r#"service docs {
                 root "/tmp/afkd-watch-example"
-                trigger watch { paths "content"; events modify; debounce 200ms }
+                trigger fswatch { paths "content"; events modify; debounce 200ms }
                 on_trigger { run_cmd "true" }
             }"#,
         );
@@ -4596,14 +4596,14 @@ mod tests {
         // An unknown `events` token is an InvalidSetting tagged to the watch kind —
         // the same provider-validation path the other triggers take.
         let cfg = load_src(
-            r#"service r { root "/tmp"; trigger watch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
+            r#"service r { root "/tmp"; trigger fswatch { paths "x"; events touch } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a bad watch event kind to fail validation");
         };
         assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == WATCH_KIND && key == "events"),
+            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == FSWATCH_KIND && key == "events"),
             "{err:?}"
         );
     }
@@ -4612,14 +4612,14 @@ mod tests {
     fn build_services_rejects_a_watch_without_paths() {
         // `paths` is required for watch; its absence is an InvalidSetting.
         let cfg = load_src(
-            r#"service r { root "/tmp"; trigger watch { debounce 1s } on_trigger { run_cmd "true" } }"#,
+            r#"service r { root "/tmp"; trigger fswatch { debounce 1s } on_trigger { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
         let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
             panic!("expected a missing watch `paths` to fail validation");
         };
         assert!(
-            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == WATCH_KIND && key == "paths"),
+            matches!(err, ConfigError::InvalidSetting { ref kind, ref key, .. } if kind == FSWATCH_KIND && key == "paths"),
             "{err:?}"
         );
     }

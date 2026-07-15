@@ -6638,7 +6638,7 @@ workflow w { in_sandbox s { break } }"#,
     /// recognized or rejected at the config layer).
     #[test]
     fn j94_j95_trigger_settings_parse_vendor_blind() {
-        for kind in ["interval", "daily", "hourly", "watch"] {
+        for kind in ["interval", "daily", "hourly", "fswatch"] {
             let cfg = load(&format!("service s {{ trigger {kind} {{ every 1h }} }}")).unwrap();
             assert_eq!(cfg.services[0].trigger.kind, kind);
         }

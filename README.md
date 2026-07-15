@@ -89,7 +89,7 @@ event. `afkd top` renders the *same* events in a live TUI, trimmed for the termi
 ## Status
 
 Working today: the config pipeline, the supervisor, every trigger kind
-(`interval`/`hourly`/`daily`/`monthly`, `watch`, `webhook`, `none`, and the
+(`interval`/`hourly`/`daily`/`monthly`, `fswatch`, `webhook`, `none`, and the
 `trello`/`gitea`/`gitlab`/`github` work sources), the `afkd top` TUI (local and
 over TCP), worktrees, `if`/`else` control flow, detached background processes,
 and the headless daemon (signals, JSON logs, status file, stale-claim reaper).
@@ -147,13 +147,13 @@ afkd doctor   path/to/your.conf     # validate + probe host; exit 3 = host not r
 Each is a trimmed excerpt; the [`examples/gallery/`](examples/gallery/) has the
 full, runnable version linked beside it.
 
-**Rebuild docs the moment a file changes** — a `watch` trigger is an edit/save
+**Rebuild docs the moment a file changes** — a `fswatch` trigger is an edit/save
 loop instead of a clock ([`05-watch-rebuild.conf`](examples/gallery/05-watch-rebuild.conf)):
 
 ```conf
 service rebuild_docs {
   work_dir "/path/to/repo"
-  trigger watch {
+  trigger fswatch {
     paths    "docs" "README.md"     # watched roots, relative to the service root
     events   create modify
     glob     "**/*.md"              # markdown at any depth
@@ -207,7 +207,7 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 
 - **[Configuration / DSL reference](docs/configuration.md)** — the complete
   vocabulary: services, lifecycle hooks, every trigger kind — time-based
-  (`interval`, `daily`, `hourly`, `monthly`), filesystem (`watch`), inbound
+  (`interval`, `daily`, `hourly`, `monthly`), filesystem (`fswatch`), inbound
   (`webhook`), on-demand (`none`), and work-source (`trello`, `gitea`, `gitlab`,
   `github`) — agent/worker fields, workflow steps, constants, sandboxes,
   environment, and skills.

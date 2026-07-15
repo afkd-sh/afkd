@@ -324,7 +324,7 @@ The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 service rebuild_docs {
   work_dir "/path/to/repo"
 
-  trigger watch {
+  trigger fswatch {
     paths  "docs" "README.md"
     glob   "**/*.md"
   }
@@ -351,7 +351,7 @@ service rebuild_docs {
 
 ## Triggers
 
-There are nine trigger kinds. `interval`, `daily`, `hourly`, `monthly`, `watch`,
+There are nine trigger kinds. `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
 and `none` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
 **provider** triggers. Exactly one trigger per service.
 
@@ -480,7 +480,7 @@ trigger monthly {
 }
 ```
 
-### `watch`
+### `fswatch`
 
 Fires when files change under one or more paths. Depth is the glob's job
 (`*.md` is top-level, `**/*.md` is any depth) — there is **no** `recursive` key.
@@ -498,7 +498,7 @@ Fires when files change under one or more paths. Depth is the glob's job
 a single fire once the tree has been quiet for `debounce`** (default `500ms`).
 
 ```conf
-trigger watch {
+trigger fswatch {
   paths    "docs" "README.md"
   events   create modify
   glob     "**/*.md"

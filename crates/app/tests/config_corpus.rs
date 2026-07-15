@@ -35,7 +35,7 @@ const REGISTERED_TRIGGER_KINDS: [&str; 7] = [
     "interval",
     "daily",
     "hourly",
-    "watch",
+    "fswatch",
     "trello",
     "gitea",
     "gitea_pr_review",

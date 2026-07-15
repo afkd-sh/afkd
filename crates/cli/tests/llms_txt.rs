@@ -155,7 +155,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "daily",
             "hourly",
             "monthly",
-            "watch",
+            "fswatch",
             "none",
             "trello",
             "gitea",
@@ -170,7 +170,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // worker kinds (`afkd_claude::WORKER_KIND`).
     ("factories.rs: registered worker kinds", &["claude"]),
     // `crates/config/src/triggers.rs` `DAILY_KEYS` / `HOURLY_KEYS` / `MONTHLY_KEYS`
-    // / `WATCH_KEYS`. `NONE_KEYS` is empty. `interval` reads `every` with no
+    // / `FSWATCH_KEYS`. `NONE_KEYS` is empty. `interval` reads `every` with no
     // whitelist at all (see the doc's note).
     (
         "triggers.rs: core trigger keys",

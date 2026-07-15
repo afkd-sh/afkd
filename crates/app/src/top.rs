@@ -1747,8 +1747,8 @@ mod tests {
             ServiceState {
                 name: "worker".into(),
                 state: "busy".into(),
-                trigger_label: "watch".into(),
-                trigger_detail: "watch · paths src".into(),
+                trigger_label: "fswatch".into(),
+                trigger_detail: "fswatch · paths src".into(),
                 confined: false,
                 busy_ms: 5_000,
                 group: "workers.conf".into(),
@@ -1789,7 +1789,7 @@ mod tests {
         assert_eq!(web.in_flight_since, None);
         let worker = &model.cards[1];
         assert_eq!(worker.name, "worker");
-        assert_eq!(worker.trigger_detail, "watch · paths src");
+        assert_eq!(worker.trigger_detail, "fswatch · paths src");
         assert_eq!(worker.group, "workers.conf");
         assert!(!worker.confined);
         assert_eq!(worker.badge, Badge::Busy);

@@ -290,7 +290,7 @@ twice in a block is an error. Values are literal (§3).
 Exactly one per service. Thirteen kinds are registered; naming any other is a
 config error with a "did you mean …?" hint.
 
-Core: `interval`, `daily`, `hourly`, `monthly`, `watch`, `none`.
+Core: `interval`, `daily`, `hourly`, `monthly`, `fswatch`, `none`.
 Work-source: `trello`, `gitea`, `gitea_pr_review`, `github`, `github_pr_review`,
 `gitlab`, `gitlab_mr_review`.
 
@@ -402,7 +402,7 @@ service reconcile {
 }
 ```
 
-### `watch`
+### `fswatch`
 
 | Key        | Type                        | Required | Default             |
 |------------|-----------------------------|----------|---------------------|
@@ -420,7 +420,7 @@ burst of changes collapses into one fire once the tree has been quiet for
 ```conf
 service rebuild_docs {
   work_dir "/srv/repo"
-  trigger watch {
+  trigger fswatch {
     paths    "docs" "README.md"
     events   create modify
     glob     "**/*.md"

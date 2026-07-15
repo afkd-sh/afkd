@@ -205,7 +205,7 @@ mod tests {
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "interval 30s", false),
-                CardModel::seed("nightly_docs", "watch·docs/", true),
+                CardModel::seed("nightly_docs", "fswatch·docs/", true),
             ],
         )
     }
@@ -619,12 +619,12 @@ mod tests {
         // `trigger_detail` exactly, whatever the app put there.
         let mut m = five();
         m.cards[0].trigger_detail =
-            "watch · paths docs/ · events modify · glob **/*.md".to_string();
+            "fswatch · paths docs/ · events modify · glob **/*.md".to_string();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Trigger"),
-            "watch · paths docs/ · events modify · glob **/*.md"
+            "fswatch · paths docs/ · events modify · glob **/*.md"
         );
     }
 }

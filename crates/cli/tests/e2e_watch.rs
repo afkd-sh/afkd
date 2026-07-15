@@ -1,4 +1,4 @@
-//! End-to-end **watch trigger** test: a service armed with `trigger watch` fires
+//! End-to-end **watch trigger** test: a service armed with `trigger fswatch` fires
 //! its `on_trigger` when a watched path changes, producing observable side
 //! effects — proven through the whole binary (config → watcher → supervisor →
 //! interpreter → spawn), complementing the engine-seam `FakeFsWatch` tests.
@@ -28,7 +28,7 @@ fn watch_trigger_fires_when_a_watched_path_changes() {
     let dir = dir_with_config(
         r#"
         service worker {
-          trigger watch {
+          trigger fswatch {
             paths    "watched"
             events   create modify
             debounce 50ms
@@ -87,7 +87,7 @@ fn watch_trigger_fires_on_modify_of_an_existing_file() {
     let dir = dir_with_config(
         r#"
         service worker {
-          trigger watch {
+          trigger fswatch {
             paths    "watched"
             events   modify
             debounce 50ms
@@ -143,7 +143,7 @@ fn watch_trigger_ignores_changes_outside_the_watched_paths() {
     let dir = dir_with_config(
         r#"
         service worker {
-          trigger watch {
+          trigger fswatch {
             paths    "watched"
             events   create modify
             debounce 50ms

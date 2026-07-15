@@ -194,10 +194,10 @@ mod tests {
 
     #[test]
     fn an_unknown_kind_declares_nothing() {
-        // A `watch` trigger is not in `TestSchema`, so its `debounce` keeps its spelling —
+        // A `fswatch` trigger is not in `TestSchema`, so its `debounce` keeps its spelling —
         // today's byte-compare, reached by the `&[]` arm rather than by omission.
         let src = |debounce: &str| {
-            format!("service a {{ trigger watch {{ paths \".\"; debounce {debounce} }}; run {{ run_cmd \"x\" }} }}\n")
+            format!("service a {{ trigger fswatch {{ paths \".\"; debounce {debounce} }}; run {{ run_cmd \"x\" }} }}\n")
         };
         let one = canonical(&src("1s"));
         assert_eq!(
