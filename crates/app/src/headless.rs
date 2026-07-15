@@ -80,12 +80,6 @@ pub fn run_headless(
     // the shared `build_first`/`reconcile`/`outcome_of` seams (unit-tested); the
     // `cli` e2e suite covers the headless run path end-to-end.
 
-    // Migrate any pre-rename per-home state files to their de-stuttered names before
-    // anything reads them (ADR-0059/0060): the old `afkd.lock`/`afkd.status.json`/
-    // `afkd.sock` are unlinked (rebuilt this start), while `afkd.claims.json` is renamed
-    // so the claim journal below loads its frozen crash-victim set intact.
-    crate::migrate_legacy_state_files();
-
     // Open the daemon log (ADR-0065): rotate `~/.afkd/daemon.log` to `daemon.log.old` and
     // begin a fresh one, honoring `--log-format`. This is afkd's own transcript — start,
     // exit (always), signals, reloads, daemon-level lifecycle, client attach/detach — so a

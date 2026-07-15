@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn fold_tracks_fires_failures_and_state() {
         let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("afkd.status.json");
+        let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.afkd/afkd.conf"),

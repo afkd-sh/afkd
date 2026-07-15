@@ -1437,7 +1437,7 @@ mod tests {
         tempfile::TempDir,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
         // Seed default metadata + the `stopped` coarse state, mirroring how the old
         // name-only seed presented; tests needing real metadata build their own.
@@ -1473,7 +1473,7 @@ mod tests {
         tempfile::TempDir,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
         let states: Vec<ServiceState> = seed
             .iter()
@@ -1628,7 +1628,7 @@ mod tests {
     #[test]
     fn stale_socket_is_rebound() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         // A leftover plain file at the path (a crashed daemon's stale socket).
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
@@ -1694,7 +1694,7 @@ mod tests {
         // A seed carrying real dashboard fields (trigger label/detail + sandbox flag)
         // is replayed intact, so a client can render a full card without the config.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let seed = vec![ServiceState {
             name: "web".into(),
@@ -1724,7 +1724,7 @@ mod tests {
         // Folding a live event mutates only the coarse state; the immutable seed
         // metadata (trigger label/detail, sandbox flag) survives untouched.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let seed = vec![ServiceState {
             name: "web".into(),
@@ -2181,7 +2181,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let reloads = Arc::new(AtomicUsize::new(0));
         let trigger = {
@@ -2233,7 +2233,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
         let reloads = Arc::new(AtomicUsize::new(0));
         let trigger = {
@@ -2271,7 +2271,7 @@ mod tests {
         ));
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
@@ -2319,7 +2319,7 @@ mod tests {
         ));
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
@@ -3072,7 +3072,7 @@ mod tests {
     #[test]
     fn uds_still_ignores_a_supplied_password() {
         let (host, _addr, _rx, dir) = started_tcp("hunter2", &["web"]);
-        let uds = dir.path().join("afkd.sock");
+        let uds = dir.path().join("sock");
         let mut client = TestClient::connect(&uds);
         client.hello_with_password(PROTO_VERSION, "irrelevant");
         let welcome: Handshake = client.read();

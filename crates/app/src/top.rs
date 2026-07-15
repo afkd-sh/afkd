@@ -1293,7 +1293,7 @@ mod tests {
 
     /// A model whose selection sits on row 0, for the control-gating tests.
     fn model_with(cards: Vec<CardModel>) -> DashboardModel {
-        DashboardModel::seed("afkd.sock", Instant::now(), cards)
+        DashboardModel::seed("sock", Instant::now(), cards)
     }
 
     #[test]
@@ -1755,17 +1755,12 @@ mod tests {
                 icon: String::new(),
             },
         ];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/afkd.sock".into()),
-            false,
-        );
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), false);
         assert_eq!(model.cards.len(), 2);
         // A non-draining daemon seeds `Running`, not `Quitting`.
         assert!(!model.is_quitting());
         assert_eq!(
-            model.config_path, "/tmp/afkd.sock",
+            model.config_path, "/tmp/sock",
             "header labelled with the endpoint"
         );
         // The daemon's wire version lands on the model (distinct from the client build), so
@@ -1823,12 +1818,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
         }];
-        let model = seed_from_snapshot(
-            &services,
-            "9.9.9",
-            &Target::Uds("/tmp/afkd.sock".into()),
-            true,
-        );
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/sock".into()), true);
         assert!(
             model.is_quitting(),
             "a snapshot with quitting=true seeds the model into Quitting"
@@ -2371,7 +2361,7 @@ mod tests {
     ) {
         use afkd_engine::control::control_channel;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.sock");
+        let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
         let seed = vec![ServiceState {
             name: "web".into(),

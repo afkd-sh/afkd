@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn in_flight_returns_the_frozen_startup_victims_not_this_run_claims() {
         let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("afkd.claims.json");
+        let path = dir.path().join("claims.json");
         // Seed a previous run's leftover: `svc` was mid-fire on `r#1` when it crashed.
         std::fs::write(&path, r#"{"svc":["acme/r#1"]}"#).expect("seed");
 

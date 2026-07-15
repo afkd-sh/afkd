@@ -149,13 +149,12 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
 }
 
 /// ADR-0059 — the stale-claim reaper, end-to-end through the headless binary. A
-/// previous run's crash left issue #7 claimed (a journal entry at the pre-rename
-/// `~/.afkd/afkd.claims.json`); on startup the daemon **migrates** that file to
-/// `~/.afkd/claims.json` — rename, never unlink, so the frozen crash-victim set
-/// survives — then the gitea trigger releases the claim on the forge (remove
+/// previous run's crash left issue #7 claimed (a journal entry a prior run persisted at
+/// `~/.afkd/claims.json`); on startup the daemon reads that journal — its frozen
+/// crash-victim set — then the gitea trigger releases the claim on the forge (remove
 /// `afkd/claimed` by id + clear assignees) so it is retried. The poll returns no *new*
-/// eligible issue, so the ONLY forge writes are the reap's. Seeding the OLD name and
-/// reading back the MIGRATED one proves rename-not-unlink through the real binary.
+/// eligible issue, so the ONLY forge writes are the reap's. Seeding a persisted journal
+/// and reading it back cleared proves the reaper end-to-end through the real binary.
 #[test]
 fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     // The forge: bot user, an empty eligible list (nothing new to claim), the claimed
@@ -172,12 +171,12 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
         .start();
     let dir = dir_for_gitea(&forge, "", GUARDED_BODY);
 
-    // Seed a crash victim at the PRE-RENAME name: the service `worker` was mid-fire on
-    // `acme/widgets#7`. The daemon migrates `afkd.claims.json` → `claims.json` on start,
-    // so the reaper reads the renamed file — proving rename-not-unlink end-to-end.
+    // Seed the persisted journal a previous run left: the service `worker` was mid-fire on
+    // `acme/widgets#7` when it crashed. The daemon loads `claims.json` on start and freezes
+    // its entries as the crash-victim set, so the reaper reads this claim.
     write_sibling(
         dir.path(),
-        "afkd.claims.json",
+        "claims.json",
         r#"{"worker":["acme/widgets#7"]}"#,
     );
 
@@ -200,14 +199,73 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
         forge.saw_body("PATCH", "/issues/7", "assignees"),
         "the reap also clears the assignees"
     );
-    // The journal entry is cleared after the release (so it is not reaped again). Read the
-    // MIGRATED `claims.json` — the daemon renamed the seeded `afkd.claims.json` on start.
+    // The journal entry is cleared after the release (so it is not reaped again). Read back
+    // `claims.json` — the daemon rewrote the persisted journal once the claim was released.
     let journal =
         std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
     assert!(
         !journal.contains("widgets#7"),
         "the reaped claim is cleared from the journal: {journal}"
     );
+}
+
+/// No migration: a home holding all four pre-rename `afkd.*` state files is left
+/// **untouched** on start — the daemon does not know the old names exist. It creates its
+/// own de-stuttered `lock` / `sock` / `status.json` / `claims.json` beside them (proven
+/// through a real claim, which materialises `claims.json`), and the four `afkd.*` files
+/// keep their original bytes. This is the direct witness that `run_headless` renames or
+/// unlinks nothing at start (the migration was the only such touch, now gone).
+#[test]
+fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
+    let forge = forge_with(ELIGIBLE);
+    let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
+
+    // Seed the four pre-rename names (the current name carrying the redundant `afkd.`
+    // prefix) with distinctive sentinel bytes. If any migration survived it would
+    // rename/unlink one of these; a fresh start must leave them all be.
+    let new_names = ["lock", "status.json", "sock", "claims.json"];
+    let legacy: Vec<(String, String)> = new_names
+        .iter()
+        .map(|name| (format!("afkd.{name}"), format!("LEGACY-{name}")))
+        .collect();
+    for (name, sentinel) in &legacy {
+        write_sibling(dir.path(), name, sentinel);
+    }
+
+    // Run: wait for the daemon to bind its own (new-named) socket while live, then for the
+    // claim's marker — the claim's `flush` is what materialises the new `claims.json`.
+    let child = spawn_headless(dir.path(), &[]);
+    let afkd = dir.path().join(".afkd");
+    let bound = wait_for(&afkd.join("sock"), Duration::from_secs(10));
+    let fired = wait_for(&dir.path().join("out.txt"), Duration::from_secs(10));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        bound,
+        "the daemon must create its own `.afkd/sock`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        fired,
+        "the eligible issue must be claimed and run; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The four pre-rename files survive verbatim — afkd deleted or renamed nothing.
+    for (name, sentinel) in &legacy {
+        assert_eq!(
+            &std::fs::read_to_string(afkd.join(name)).unwrap_or_default(),
+            sentinel,
+            "the pre-rename `{name}` must be left byte-for-byte untouched"
+        );
+    }
+    // ...and the daemon built its own de-stuttered family beside them.
+    for name in ["lock", "status.json", "claims.json"] {
+        assert!(
+            afkd.join(name).exists(),
+            "the daemon must create its own `{name}` beside the legacy files"
+        );
+    }
 }
 
 /// The **vendor** half of ADR-0050 §4 (as amended): a `CallerPrepared` trigger's

@@ -118,23 +118,6 @@ pub(crate) const DAEMON_LOG_FILENAME: &str = "daemon.log";
 /// current life and the one before it are always on disk and the log cannot grow unbounded.
 pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 
-/// The pre-rename run-lock name, `~/.afkd/afkd.lock`, migrated away (unlinked) on
-/// start (ADR-0059). See [`crate::migrate_legacy_state_files`].
-pub(crate) const LEGACY_RUN_LOCK_FILENAME: &str = "afkd.lock";
-
-/// The pre-rename status-snapshot name, `~/.afkd/afkd.status.json`, migrated away
-/// (unlinked) on start (ADR-0059). See [`crate::migrate_legacy_state_files`].
-pub(crate) const LEGACY_STATUS_FILENAME: &str = "afkd.status.json";
-
-/// The pre-rename claim-journal name, `~/.afkd/afkd.claims.json`, migrated on start
-/// (ADR-0059). Unlike its siblings it is **renamed, not unlinked** — it carries the
-/// frozen crash-victim set. See [`crate::migrate_legacy_state_files`].
-pub(crate) const LEGACY_CLAIM_JOURNAL_FILENAME: &str = "afkd.claims.json";
-
-/// The pre-rename control-socket name, `~/.afkd/afkd.sock`, migrated away (unlinked)
-/// on start (ADR-0060). See [`crate::migrate_legacy_state_files`].
-pub(crate) const LEGACY_SOCKET_FILENAME: &str = "afkd.sock";
-
 /// The bare `skills` leaf under the user's home — search root 2 (ADR-0017 §5):
 /// the user's personal, machine-local skills, at `~/.afkd/skills`. Joined onto
 /// `$HOME` **beneath** [`AFKD_HOME_SUBDIR`], which holds the lone home-relative
