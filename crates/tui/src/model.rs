@@ -857,7 +857,7 @@ impl LogScroll {
 /// The **pure** scroll state of the run-tree view (ADR-0068), the tree twin of
 /// [`LogScroll`] and the same **sum type** that makes the invalid state unrepresentable:
 /// the view is either [`Following`](TreeScroll::Following) the live **frontier** (the
-/// deepest active node, tracked as it opens — no stored offset to go stale) or
+/// newest-opened node — greatest id — tracked as it opens; no stored offset to go stale) or
 /// [`Frozen`](TreeScroll::Frozen) at a specific top row. The old `{top, follow}` pair
 /// could encode a meaningless "following with a stale top"; this cannot. The frontier
 /// resolution + clamp math live on the model (they read the flattened walk), so this
@@ -1670,26 +1670,52 @@ impl DashboardModel {
         }
     }
 
-    /// The run-tree **frontier** (ADR-0068): the `(row_index, node_id)` of the last
-    /// visible **`Running`** node row in the interleaved walk — the growing edge follow
-    /// mode tracks. Reading the row's *display* status means a still-running subtree hidden
-    /// under a collapsed agent keeps that agent's header as the frontier, so collapse never
-    /// loses the anchor. When nothing is running (a completed run) it falls back to the
-    /// **last** visible node row, so a fresh following tree opens anchored static at the
-    /// bottom. `None` only for an empty tree. Read by the [`tree_scroll_top`](Self::tree_scroll_top)
-    /// resolver and the `f`/`G` follow keys.
+    /// The run-tree **frontier** (ADR-0068): the `(row_index, node_id)` of the
+    /// **newest-opened** node — the growing edge follow mode tracks. Trace ids are monotonic
+    /// in open order (the per-service allocator), so the newest-opened node is the one with
+    /// the **greatest id**, resolved live off [`TraceTree::newest`] each frame regardless of
+    /// `Running` status: follow rides an agent's newest tool-call as it opens, holds there
+    /// when it closes (no snap-back to the still-running agent), and advances to the next
+    /// node when one opens. When that node is hidden under a **collapsed** ancestor it is not
+    /// a visible row — the frontier walks up its `parent` chain to the **nearest visible
+    /// ancestor** (the collapsed row), never an unrelated sibling. `None` only for an empty
+    /// tree. Read by the [`tree_scroll_top`](Self::tree_scroll_top) resolver and the `f`/`G`
+    /// follow keys.
     fn tree_frontier(&self, rows: &[treeview::TreeVisibleRow]) -> Option<(usize, u64)> {
-        let mut last_node = None;
-        let mut last_running = None;
-        for (i, row) in rows.iter().enumerate() {
-            if let treeview::TreeVisibleRow::Node(node) = row {
-                last_node = Some((i, node.id));
-                if node.status == crate::tracetree::NodeStatus::Running {
-                    last_running = Some((i, node.id));
+        // Row index of every *visible* node, keyed by id — the walk resolves against this.
+        let visible: std::collections::HashMap<u64, usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| match row {
+                treeview::TreeVisibleRow::Node(node) => Some((node.id, i)),
+                _ => None,
+            })
+            .collect();
+        let tree = &self.tree_card()?.trace;
+        // Walk up from the newest-opened node to the first ancestor that is a visible row.
+        // A retained node's ancestors are all retained (eviction removes whole roots) and a
+        // root is always visible, so the walk terminates on a visible ancestor.
+        let mut id = tree.newest()?;
+        loop {
+            if let Some(&row) = visible.get(&id) {
+                return Some((row, id));
+            }
+            match tree.get(id).and_then(|n| n.parent) {
+                Some(parent) => id = parent,
+                // Unreachable given the invariant above; fall back to the last visible node
+                // row so a non-empty tree never resolves to `None`.
+                None => {
+                    return rows
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find_map(|(i, row)| match row {
+                            treeview::TreeVisibleRow::Node(node) => Some((i, node.id)),
+                            _ => None,
+                        });
                 }
             }
         }
-        last_running.or(last_node)
     }
 
     /// Stamp the run-tree view's viewport height (visible rows), called by the shell each
@@ -3203,6 +3229,178 @@ mod tests {
         );
         m.apply_intent(UiIntent::TreeFollowToggle);
         assert!(m.ui.tree_scroll().is_following(), "a second f re-engages");
+    }
+
+    /// The frontier id `tree_frontier` resolves for `m`'s current tree rows (test-only).
+    fn frontier_id(m: &DashboardModel) -> u64 {
+        m.tree_frontier(&m.tree_rows()).unwrap().1
+    }
+
+    #[test]
+    fn follow_rides_the_newest_tool_not_the_expanded_agent() {
+        // An expanded agent's newly-opened tool-call becomes the frontier and the view
+        // scrolls to it — follow does not stick on the still-running agent.
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
+        topen_kind(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            afkd_engine::trace::NodeKind::Agent,
+            "agent",
+        );
+        topen(&mut m, "svc", 3, Some(2), "tool-3");
+        tclose(&mut m, "svc", 3, afkd_engine::trace::NodeStatus::Ok);
+        topen(&mut m, "svc", 4, Some(2), "tool-4");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.ui.tree_overrides.insert(2, false); // expand the (default-collapsed) agent
+        m.set_tree_viewport(4);
+        assert_eq!(
+            frontier_id(&m),
+            4,
+            "the frontier rides the newest tool, not the agent"
+        );
+        assert_ne!(frontier_id(&m), 2, "follow does not stick on the agent");
+        let row = node_row(&m, 4);
+        let (top, vp) = (m.tree_scroll_top(), 4);
+        assert!(
+            row >= top && row < top + vp,
+            "the newest tool (row {row}) is inside the window [{top}, {})",
+            top + vp
+        );
+    }
+
+    #[test]
+    fn follow_stays_on_a_closed_tool_with_no_snap_back() {
+        // When the newest tool closes and no newer node has opened, the frontier stays
+        // on that tool — it does not snap back up to the still-running agent.
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
+        topen_kind(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            afkd_engine::trace::NodeKind::Agent,
+            "agent",
+        );
+        topen(&mut m, "svc", 3, Some(2), "tool-3");
+        tclose(&mut m, "svc", 3, afkd_engine::trace::NodeStatus::Ok);
+        m.apply_intent(UiIntent::TreeOpen);
+        m.ui.tree_overrides.insert(2, false); // expand the agent
+        m.set_tree_viewport(4);
+        assert_eq!(
+            frontier_id(&m),
+            3,
+            "the frontier holds on the closed tool (the greatest id)"
+        );
+        assert_ne!(
+            frontier_id(&m),
+            2,
+            "no snap-back to the still-running agent"
+        );
+    }
+
+    #[test]
+    fn follow_advances_when_a_node_ends_and_the_next_opens() {
+        // When the agent ends and the workflow opens the next node, follow advances to
+        // it (its id is greater).
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
+        topen_kind(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            afkd_engine::trace::NodeKind::Agent,
+            "agent",
+        );
+        topen(&mut m, "svc", 3, Some(2), "tool-3");
+        tclose(&mut m, "svc", 3, afkd_engine::trace::NodeStatus::Ok);
+        tclose(&mut m, "svc", 2, afkd_engine::trace::NodeStatus::Ok); // the agent ends
+        topen(&mut m, "svc", 4, Some(1), "next-node");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.ui.tree_overrides.insert(2, false); // expand the agent
+        m.set_tree_viewport(4);
+        assert_eq!(
+            frontier_id(&m),
+            4,
+            "the frontier advances to the next node the workflow opens"
+        );
+    }
+
+    #[test]
+    fn follow_anchors_on_the_collapsed_ancestor_not_a_sibling() {
+        // The newest node hidden under a collapsed agent anchors on that agent (the
+        // nearest visible ancestor), never on an expanded sibling's visible tool.
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
+        // Agent A, collapsed, with hidden tools.
+        topen_kind(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            afkd_engine::trace::NodeKind::Agent,
+            "agent-A",
+        );
+        topen(&mut m, "svc", 3, Some(2), "a-tool-3");
+        topen(&mut m, "svc", 4, Some(2), "a-tool-4");
+        // Agent B, expanded, with a visible tool.
+        topen_kind(
+            &mut m,
+            "svc",
+            5,
+            Some(1),
+            afkd_engine::trace::NodeKind::Agent,
+            "agent-B",
+        );
+        topen(&mut m, "svc", 6, Some(5), "b-tool-6");
+        // The newest node opens under the collapsed A — the greatest id, but hidden.
+        topen(&mut m, "svc", 7, Some(2), "a-tool-7");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.ui.tree_overrides.insert(2, true); // collapse agent A
+        m.ui.tree_overrides.insert(5, false); // expand agent B
+        m.set_tree_viewport(6);
+        assert_eq!(
+            frontier_id(&m),
+            2,
+            "the frontier anchors on the collapsed ancestor of the newest node"
+        );
+        assert_ne!(
+            frontier_id(&m),
+            6,
+            "never an unrelated sibling's visible tool"
+        );
     }
 
     #[test]

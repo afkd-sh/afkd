@@ -3669,6 +3669,10 @@ mod tests {
         // Open the tree view (svc is boot-selected at row 0).
         m.apply_intent(UiIntent::TreeOpen);
         assert!(m.is_tree_view(), "`e` opened the run-tree view");
+        // Stamp the viewport the follow resolver reads (the shell does this each frame); the
+        // frontier is the newest node, so an unstamped (height-1) viewport would scroll the
+        // root off.
+        m.set_tree_viewport(20);
 
         let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view in the tree mode");
         let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();

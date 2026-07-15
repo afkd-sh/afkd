@@ -147,6 +147,14 @@ impl TraceTree {
         self.nodes.get(&id)
     }
 
+    /// The greatest retained node id, or `None` for an empty tree. Ids are monotonic in
+    /// open order (the per-service allocator, ADR-0068) and eviction drops whole oldest
+    /// roots without reassigning ids, so the greatest key is the **newest-opened** node
+    /// still retained — the growing edge follow mode anchors on.
+    pub fn newest(&self) -> Option<u64> {
+        self.nodes.keys().next_back().copied()
+    }
+
     /// The number of retained nodes.
     pub fn len(&self) -> usize {
         self.nodes.len()
@@ -415,6 +423,21 @@ mod tests {
             NodeStatus::Running,
             "the fresh fire's root stays Running"
         );
+    }
+
+    #[test]
+    fn newest_is_the_greatest_retained_id() {
+        // The frontier anchor (ADR-0068): ids are monotonic in open order, so `newest` is
+        // the last-opened node regardless of close order or tree shape.
+        let mut tree = TraceTree::default();
+        assert_eq!(tree.newest(), None, "an empty tree has no newest node");
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "a"));
+        tree.apply(opened(3, Some(1), "b"));
+        assert_eq!(tree.newest(), Some(3), "the last-opened node");
+        // Closing a node does not change which id is newest.
+        tree.apply(closed(3));
+        assert_eq!(tree.newest(), Some(3), "a close leaves the id retained");
     }
 
     #[test]
