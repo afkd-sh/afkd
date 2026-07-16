@@ -205,6 +205,16 @@ pub struct LastFire {
     pub duration: Duration,
 }
 
+/// How many recent activity lines a service's **peek** (the service-tree third expand level)
+/// shows inline beneath it: the newest ~5 trace/narration nodes, oldest→newest. A named
+/// constant, not a magic literal — the cap by construction (there is no `… N more` row; the
+/// `o` log and `e` run tree are the overflow path).
+pub(crate) const PEEK_LINES: usize = 5;
+
+/// The single dim placeholder row a peeked service with **no** recent activity shows, so an
+/// expanded idle/parked service reads as a deliberate `idle` rather than a broken empty gap.
+pub(crate) const PEEK_IDLE: &str = "idle";
+
 /// One service's card in the dashboard.
 #[derive(Debug, Clone)]
 pub struct CardModel {
@@ -270,6 +280,16 @@ pub struct CardModel {
     /// first trace event; refills forward on a reconnect (live-only attach). The
     /// renderer reads it.
     pub trace: TraceTree,
+    /// The heartbeat-throttled snapshot of this service's most-recent activity, shown inline
+    /// when the service's **peek** is expanded (the service-tree third expand level): the last
+    /// [`PEEK_LINES`] trace nodes formatted `<kind-glyph> <label>`, oldest→newest, untruncated
+    /// (the layout width-budgets each line). Written **only** by
+    /// [`refresh_peek`](DashboardModel::refresh_peek) (once per second off the client
+    /// heartbeat, and once on toggle-open), never by the per-line `apply_trace`/`apply_log`
+    /// folds — so a busy service does not repaint the tree on every activity event. Empty for a
+    /// service whose peek is closed, or whose trace holds nothing (the layout then emits the
+    /// single dim [`PEEK_IDLE`] row).
+    pub peek: Vec<String>,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
@@ -367,6 +387,9 @@ impl CardModel {
             busy_total: Duration::ZERO,
             log: LogRing::default(),
             trace: TraceTree::default(),
+            // The peek snapshot is populated on demand by `refresh_peek` (heartbeat /
+            // toggle-open); a bare seed holds none.
+            peek: Vec::new(),
             orphan: false,
             // The timing anchors are stamped to the launch/add instant by
             // `DashboardModel::seed` / the `Added` fold; a bare seed has none yet.
@@ -597,6 +620,26 @@ pub enum VisibleRow<'a> {
         /// Whether this service is in **no** bucket (`group none`): drawn at the top level
         /// as a peer of the group headers, with no connector and no indent.
         top_level: bool,
+    },
+    /// A **non-selectable** activity-peek row emitted beneath an expanded service: one line of
+    /// its recent trace/narration (`<kind-glyph> <label>`), or the dim [`PEEK_IDLE`]
+    /// placeholder when the service has no activity. The cursor skips these
+    /// ([`is_selectable`]); [`top_level`](Self::Peek::top_level)/[`last`](Self::Peek::last)
+    /// carry the parent service's tree position so the renderer indents the peek one level
+    /// under it (blank/continuation guide + body bar).
+    ///
+    /// [`is_selectable`]: DashboardModel::is_selectable
+    Peek {
+        /// The activity line to render (already `<kind-glyph> <label>` or [`PEEK_IDLE`]),
+        /// borrowed from the parent card's cached [`peek`](CardModel::peek) snapshot.
+        text: &'a str,
+        /// Whether the parent service is a top-level (`group none`) row (no connector): the
+        /// peek then indents by just the body bar, not a group guide + body bar.
+        top_level: bool,
+        /// Whether the parent service is the **last** visible member of its group — so the
+        /// renderer drops the group's `│` continuation guide (blank) to the left of the peek's
+        /// body bar. Moot when [`top_level`](Self::Peek::top_level).
+        last: bool,
     },
 }
 
@@ -948,6 +991,32 @@ fn full_page(viewport: usize) -> usize {
     viewport.max(1)
 }
 
+/// Whether a flattened list row is a **selectable** selection target: a group header or a
+/// service, but **not** an activity peek ([`VisibleRow::Peek`]) — the cursor jumps over peek
+/// rows to the next service/group. The single predicate behind the index-domain skip
+/// ([`nearest_selectable`]).
+fn is_selectable(row: &VisibleRow) -> bool {
+    matches!(row, VisibleRow::Group { .. } | VisibleRow::Service { .. })
+}
+
+/// The index of the nearest **selectable** row to `from` in `rows`, searching the preferred
+/// direction first (`prefer_down`), then the other, and finally returning `from` itself when no
+/// selectable row exists (an all-peek list is impossible — a peek always follows a service — so
+/// this fallback is only reached by an empty/degenerate input). The index-domain expression of
+/// the run-tree body-row skip: the list cursor is an index over [`visible_rows`], not a node id,
+/// so a non-selectable row must be stepped over explicitly rather than carrying no id.
+///
+/// [`visible_rows`]: DashboardModel::visible_rows
+fn nearest_selectable(rows: &[VisibleRow], from: usize, prefer_down: bool) -> usize {
+    if is_selectable(&rows[from]) {
+        return from;
+    }
+    let down = ((from + 1)..rows.len()).find(|&i| is_selectable(&rows[i]));
+    let up = (0..from).rev().find(|&i| is_selectable(&rows[i]));
+    let (first, second) = if prefer_down { (down, up) } else { (up, down) };
+    first.or(second).unwrap_or(from)
+}
+
 /// Whether a node kind is a body-capable **leaf** (`Cmd`/`Tool`, ADR-0068) — the kinds whose
 /// own output the run-tree can reveal beneath them. A `Workflow`/`Agent`/other kind expands
 /// to its children, never a body.
@@ -991,6 +1060,14 @@ pub struct UiState {
     /// Held here beside [`log_viewport`](Self::log_viewport) so the pure core has the
     /// render geometry without owning a terminal.
     log_content_width: usize,
+    /// The most recent list-view **content width** (display columns the flex `Service` column
+    /// occupies), stamped by the shell each frame via
+    /// [`DashboardModel::set_list_content_width`]. The activity-peek renderer reads it as the
+    /// truncation budget so each peek line ends in `…` **inside** the Service column rather than
+    /// being clipped by ratatui without an ellipsis. The list twin of
+    /// [`log_content_width`](Self::log_content_width); `0` (before the first draw) budgets to
+    /// nothing (the layout saturates).
+    list_content_width: usize,
     /// Whether the `?` help overlay is open. A capturing overlay drawn on top of the
     /// current base view; defaults closed.
     help_open: bool,
@@ -1013,6 +1090,15 @@ pub struct UiState {
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
     expanded: BTreeSet<String>,
+    /// The set of service names whose **activity peek** is expanded (the third expand level):
+    /// each such service shows up to [`PEEK_LINES`] non-selectable activity rows beneath it.
+    /// Mirrors [`expanded`](Self::expanded)'s model — per-session, client-side, never
+    /// persisted or on the wire; a service **absent** is closed (the default), so a fresh
+    /// `UiState` boots with every peek closed and a re-attach (which reseeds wholesale) boots
+    /// closed too. A collapsed group hides its members' rows *and* their peek rows, but the set
+    /// persists, so re-expanding the group restores the peeks. Mutated only through
+    /// [`toggle_peek`](Self::toggle_peek); queried through [`is_peeked`](Self::is_peeked).
+    peeked: BTreeSet<String>,
     /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
     /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
     /// `Agent` is collapsed (its tool subtree is opt-in detail), everything else expanded —
@@ -1165,6 +1251,21 @@ impl UiState {
     fn toggle_collapse(&mut self, name: String) {
         if !self.expanded.remove(&name) {
             self.expanded.insert(name);
+        }
+    }
+
+    /// Whether the service `name`'s activity peek is expanded (the third expand level). A
+    /// service absent from the [`peeked`](Self::peeked) set is closed (the default).
+    fn is_peeked(&self, name: &str) -> bool {
+        self.peeked.contains(name)
+    }
+
+    /// Toggle the service `name`'s activity peek: a present (open) peek is removed (close), an
+    /// absent (closed) one is inserted (open). The peek twin of
+    /// [`toggle_collapse`](Self::toggle_collapse).
+    fn toggle_peek(&mut self, name: String) {
+        if !self.peeked.remove(&name) {
+            self.peeked.insert(name);
         }
     }
 
@@ -1598,11 +1699,14 @@ impl DashboardModel {
         let mut rows = Vec::new();
         for entry in entries {
             match entry {
-                Entry::Top(card) => rows.push(VisibleRow::Service {
-                    card,
-                    last: true,
-                    top_level: true,
-                }),
+                Entry::Top(card) => {
+                    rows.push(VisibleRow::Service {
+                        card,
+                        last: true,
+                        top_level: true,
+                    });
+                    self.push_peek_rows(&mut rows, card, true, true);
+                }
                 Entry::Group(name, members) => {
                     let collapsed = !all_expanded && self.ui.is_collapsed(name);
                     rows.push(VisibleRow::Group {
@@ -1618,12 +1722,48 @@ impl DashboardModel {
                                 last: i == last,
                                 top_level: false,
                             });
+                            self.push_peek_rows(&mut rows, card, false, i == last);
                         }
                     }
                 }
             }
         }
         rows
+    }
+
+    /// Emit the activity-peek rows for `card` beneath its just-pushed service row, when the
+    /// service's peek is expanded (the third expand level). A peeked service with cached
+    /// activity emits one non-selectable [`VisibleRow::Peek`] per line (its heartbeat-throttled
+    /// [`peek`](CardModel::peek) snapshot); a peeked service with no activity emits the single
+    /// dim [`PEEK_IDLE`] placeholder, never an empty gap. A service whose peek is closed emits
+    /// nothing. Called from [`build_rows`](Self::build_rows) at both service-push sites so the
+    /// flatten stays the sole authority over the visible-row sequence (the clamp==render
+    /// invariant). `top_level`/`last` carry the parent's tree position for the renderer's indent.
+    fn push_peek_rows<'a>(
+        &'a self,
+        rows: &mut Vec<VisibleRow<'a>>,
+        card: &'a CardModel,
+        top_level: bool,
+        last: bool,
+    ) {
+        if !self.ui.is_peeked(&card.name) {
+            return;
+        }
+        if card.peek.is_empty() {
+            rows.push(VisibleRow::Peek {
+                text: PEEK_IDLE,
+                top_level,
+                last,
+            });
+        } else {
+            for line in &card.peek {
+                rows.push(VisibleRow::Peek {
+                    text: line.as_str(),
+                    top_level,
+                    last,
+                });
+            }
+        }
     }
 
     /// Fold the **visible** members of the group named `name` into a [`GroupRollup`]
@@ -1675,7 +1815,16 @@ impl DashboardModel {
     /// The single selection accessor external callers (layout/footer) route through;
     /// clamping during select ops stays internal to [`apply_intent`].
     pub fn selected_index(&self) -> usize {
-        self.ui.selected.min(self.visible_count().saturating_sub(1))
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return 0;
+        }
+        let sel = self.ui.selected.min(rows.len() - 1);
+        // Snap onto the nearest **selectable** row (peek rows are non-selectable): inert for an
+        // all-selectable list (returns the clamped index unchanged), but a safety net when a
+        // heartbeat peek-refresh shifts rows under a resting cursor. Prefer upward — a peek
+        // "belongs" to the service above it.
+        nearest_selectable(&rows, sel, false)
     }
 
     /// Whether the user is mid-typing a filter (the shell routes keystrokes to it
@@ -1714,7 +1863,9 @@ impl DashboardModel {
                 .visible_cards()
                 .filter(|c| c.group.as_str() == name)
                 .collect(),
-            None => vec![],
+            // `selected_index` never resolves to a non-selectable peek row; an empty model
+            // (or the unreachable peek) targets nothing.
+            None | Some(VisibleRow::Peek { .. }) => vec![],
         }
     }
 
@@ -1748,6 +1899,21 @@ impl DashboardModel {
     /// The wrap/eviction math reads this; exposed for the shell's frame geometry tests.
     pub fn log_content_width(&self) -> usize {
         self.ui.log_content_width
+    }
+
+    /// Stamp the list view's content width (display columns the flex `Service` column
+    /// occupies), called by the shell each frame before [`list_view`](crate::layout::list_view)
+    /// so the activity-peek renderer budgets each line's `…` truncation against the real column
+    /// width (the list twin of [`set_log_content_width`](Self::set_log_content_width)). The
+    /// model holds no terminal; this is the data hand-off.
+    pub fn set_list_content_width(&mut self, width: usize) {
+        self.ui.list_content_width = width;
+    }
+
+    /// The last list-view content width the shell stamped (`0` before the first draw). The
+    /// activity-peek truncation reads this; exposed for the shell's frame geometry tests.
+    pub fn list_content_width(&self) -> usize {
+        self.ui.list_content_width
     }
 
     /// Whether the dashboard is currently showing a service's log view (ADR-0027). The
@@ -1905,16 +2071,35 @@ impl DashboardModel {
         let lines = self.log_line_count();
         let viewport = self.ui.log_viewport;
         match intent {
-            UiIntent::SelectUp => self.ui.select_up(visible),
-            UiIntent::SelectDown => self.ui.select_down(visible),
-            UiIntent::SelectFirst => self.ui.select_first(),
-            UiIntent::SelectLast => self.ui.select_last(visible),
-            UiIntent::SelectHalfPageUp => self
-                .ui
-                .select_half_up(half_page(self.ui.list_viewport), visible),
-            UiIntent::SelectHalfPageDown => self
-                .ui
-                .select_half_down(half_page(self.ui.list_viewport), visible),
+            // Each list selection step takes its raw index move, then settles onto the nearest
+            // selectable row (biased in the travel direction) so the cursor jumps over any
+            // activity-peek rows to the next service/group.
+            UiIntent::SelectUp => {
+                self.ui.select_up(visible);
+                self.settle_selection(false);
+            }
+            UiIntent::SelectDown => {
+                self.ui.select_down(visible);
+                self.settle_selection(true);
+            }
+            UiIntent::SelectFirst => {
+                self.ui.select_first();
+                self.settle_selection(true);
+            }
+            UiIntent::SelectLast => {
+                self.ui.select_last(visible);
+                self.settle_selection(false);
+            }
+            UiIntent::SelectHalfPageUp => {
+                self.ui
+                    .select_half_up(half_page(self.ui.list_viewport), visible);
+                self.settle_selection(false);
+            }
+            UiIntent::SelectHalfPageDown => {
+                self.ui
+                    .select_half_down(half_page(self.ui.list_viewport), visible);
+                self.settle_selection(true);
+            }
             UiIntent::FilterBegin => self.ui.filter.begin(),
             UiIntent::FilterPush(c) => self.ui.filter.push(c),
             UiIntent::FilterPop => self.ui.filter.pop(),
@@ -2107,11 +2292,44 @@ impl DashboardModel {
     /// a no-op when the selected row is a service. The group name is cloned to a `String`
     /// to end the immutable borrow of `visible_rows()` before mutating `self.ui`.
     fn toggle_selected_collapse(&mut self) {
-        let name = match self.visible_rows().into_iter().nth(self.selected_index()) {
-            Some(VisibleRow::Group { name, .. }) => name.to_string(),
+        // The one `enter`/`space` handler, dispatched on the selected row kind: a **group**
+        // header toggles its collapse (ADR-0066); a **service** toggles its activity peek (the
+        // third expand level), then refreshes it so the newly-opened peek populates immediately
+        // rather than after the next ≤1 s heartbeat. Resolve an owned target first so the
+        // `visible_rows()` borrow ends before `self.ui`/`refresh_peek` mutate.
+        enum Target {
+            Group(String),
+            Service(String),
+        }
+        let target = match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Group { name, .. }) => Target::Group(name.to_string()),
+            Some(VisibleRow::Service { card, .. }) => Target::Service(card.name.clone()),
             _ => return,
         };
-        self.ui.toggle_collapse(name);
+        match target {
+            Target::Group(name) => self.ui.toggle_collapse(name),
+            Target::Service(name) => {
+                self.ui.toggle_peek(name);
+                self.refresh_peek();
+            }
+        }
+    }
+
+    /// Snap the selection onto the nearest selectable row after a raw index step, so `j`/`k`
+    /// (and the page/first/last jumps) step **over** the non-selectable activity-peek rows to
+    /// the next service/group. `prefer_down` biases the search in the travel direction (a
+    /// downward move that lands in a peek block continues down to the next service), falling
+    /// back the other way at an edge (a `G` onto a peeked last service snaps back up to it).
+    /// Inert for an all-selectable list — the raw index is already selectable, so this is a
+    /// no-op there.
+    fn settle_selection(&mut self, prefer_down: bool) {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            self.ui.selected = 0;
+            return;
+        }
+        let sel = self.ui.selected.min(rows.len() - 1);
+        self.ui.selected = nearest_selectable(&rows, sel, prefer_down);
     }
 
     /// Resolve the collapse/expand target for the directional keys (`h`/`l`/`←`/`→`,
@@ -2128,6 +2346,8 @@ impl DashboardModel {
         let group = match rows.get(sel)? {
             VisibleRow::Group { name, .. } => return Some(((*name).to_string(), sel)),
             VisibleRow::Service { card, .. } => card.group.as_str(),
+            // `selected_index` never rests on a peek row, so this is unreachable in practice.
+            VisibleRow::Peek { .. } => return None,
         };
         rows.iter().enumerate().find_map(|(idx, row)| match row {
             VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_string(), idx)),
@@ -2166,7 +2386,7 @@ impl DashboardModel {
             .into_iter()
             .filter_map(|row| match row {
                 VisibleRow::Group { name, .. } => Some(name.to_string()),
-                VisibleRow::Service { .. } => None,
+                VisibleRow::Service { .. } | VisibleRow::Peek { .. } => None,
             })
             .collect();
         for name in names {
@@ -2198,7 +2418,8 @@ impl DashboardModel {
                 let group = (!top_level).then(|| card.group.clone());
                 (group, Some(card.name.clone()))
             }
-            None => (None, None),
+            // `selected_index` never rests on a peek row; an empty set anchors on nothing.
+            None | Some(VisibleRow::Peek { .. }) => (None, None),
         }
     }
 
@@ -2649,6 +2870,29 @@ impl DashboardModel {
     pub fn apply_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
+        }
+    }
+
+    /// Recompute every peeked service's cached activity snapshot ([`CardModel::peek`]) from its
+    /// run tree — the **heartbeat-throttled** update behind the service-tree peek. The client
+    /// calls this once per second off its 1 Hz heartbeat (and once on toggle-open, for instant
+    /// feedback), so a busy service folding many `apply_trace` events between heartbeats yields
+    /// exactly **one** peek recompute, not one per event: the per-line folds never touch
+    /// `peek`, only this does. Each peeked service's snapshot is the newest [`PEEK_LINES`] trace
+    /// nodes formatted `<kind-glyph> <label>` (oldest→newest); a service whose peek is closed
+    /// has its snapshot cleared, so it never carries stale lines into a later re-open.
+    pub fn refresh_peek(&mut self) {
+        for card in &mut self.cards {
+            if self.ui.is_peeked(&card.name) {
+                card.peek = card
+                    .trace
+                    .recent(PEEK_LINES)
+                    .into_iter()
+                    .map(|node| format!("{} {}", treeview::kind_glyph(node.kind), node.label))
+                    .collect();
+            } else {
+                card.peek.clear();
+            }
         }
     }
 
@@ -4939,7 +5183,7 @@ mod tests {
             .iter()
             .filter_map(|r| match r {
                 VisibleRow::Group { name, .. } => Some(*name),
-                VisibleRow::Service { .. } => None,
+                VisibleRow::Service { .. } | VisibleRow::Peek { .. } => None,
             })
             .collect();
         assert_eq!(groups, ["web.conf", "workers.conf"]);
@@ -5155,16 +5399,178 @@ mod tests {
     }
 
     #[test]
-    fn toggle_collapse_is_a_no_op_on_a_service_row() {
-        // Decision-3: the collapse intent only acts on a group row. Selecting a service and
-        // pressing it leaves the tree unchanged.
-        let mut m = grouped();
+    fn toggle_on_a_service_row_peeks_it_not_the_group() {
+        // The `enter`/`space` handler is row-kind-dispatched: on a **service** row it toggles
+        // that service's activity peek (the third expand level), never the group. s1 has no
+        // activity, so opening its peek adds the single dim `idle` placeholder row; the group
+        // `expanded` set is untouched, and the selection stays on s1 (peek rows sit below it,
+        // non-selectable).
+        let mut m = grouped(); // [G web (expanded), s1, s2, G workers, s3]
         m.apply_intent(UiIntent::SelectFirst);
         m.apply_intent(UiIntent::SelectDown); // s1, a service row
         assert_eq!(m.selected_card().unwrap().name, "s1");
         let before = m.visible_rows().len();
         m.apply_intent(UiIntent::ToggleCollapse);
-        assert_eq!(m.visible_rows().len(), before, "no group toggled");
+        assert_eq!(
+            m.visible_rows().len(),
+            before + 1,
+            "s1's `idle` peek row appears"
+        );
+        assert_eq!(
+            m.selected_card().unwrap().name,
+            "s1",
+            "the selection stays on the peeked service"
+        );
+        // Toggling again closes the peek — back to the prior row count.
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(m.visible_rows().len(), before, "the peek closed");
+    }
+
+    /// A single top-level (`group none`) service, for the activity-peek tests — row 0 is the
+    /// service itself (no group header), so `select_initial` lands on it and `ToggleCollapse`
+    /// peeks it.
+    fn peekable() -> DashboardModel {
+        DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        )
+    }
+
+    /// The peek-row texts of `m`'s current flatten, in order.
+    fn peek_texts(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .iter()
+            .filter_map(|r| match r {
+                VisibleRow::Peek { text, .. } => Some((*text).to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn peek_shows_last_n_activity_lines_not_raw_stdout() {
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Cmd, "tools/bcx");
+        topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Fs, "Cargo.toml");
+        topen_kind(&mut m, "svc", 4, Some(1), NodeKind::Tool, "Bash: cat");
+        topen_kind(&mut m, "svc", 5, Some(1), NodeKind::Agent, "builder");
+        topen_kind(&mut m, "svc", 6, Some(1), NodeKind::Cmd, "cargo test");
+        topen_kind(&mut m, "svc", 7, Some(1), NodeKind::Tool, "Edit");
+        // A raw stdout line tagged to a node — it must NOT leak into the peek.
+        tpush(&mut m, "svc", Some(4), "half a git diff fragment");
+
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // peek svc (toggles + refreshes)
+
+        let g = treeview::kind_glyph;
+        let expected = vec![
+            format!("{} Cargo.toml", g(NodeKind::Fs)),
+            format!("{} Bash: cat", g(NodeKind::Tool)),
+            format!("{} builder", g(NodeKind::Agent)),
+            format!("{} cargo test", g(NodeKind::Cmd)),
+            format!("{} Edit", g(NodeKind::Tool)),
+        ];
+        assert_eq!(
+            peek_texts(&m),
+            expected,
+            "the newest {PEEK_LINES} activity lines, oldest→newest"
+        );
+        assert!(
+            peek_texts(&m).iter().all(|p| !p.contains("git diff")),
+            "raw stdout never leaks into the peek"
+        );
+    }
+
+    #[test]
+    fn peek_rows_are_non_selectable_cursor_skips_them() {
+        // `j`/`k` jump over an expanded service's peek rows to the next service/group, and
+        // the cursor never resolves onto a peek row.
+        let mut m = grouped(); // [G web, s1, s2, G workers, s3]
+        topen(&mut m, "s1", 1, None, "a");
+        topen(&mut m, "s1", 2, None, "b");
+        topen(&mut m, "s1", 3, None, "c");
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        m.apply_intent(UiIntent::ToggleCollapse); // peek s1 (3 rows below it)
+
+        // Down skips the three peek rows straight to s2.
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "s2");
+        // Up skips back over them to s1.
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        // The resting cursor is always a selectable (service/group) row, never a peek.
+        let rows = m.visible_rows();
+        assert!(matches!(
+            rows[m.selected_index()],
+            VisibleRow::Service { .. } | VisibleRow::Group { .. }
+        ));
+    }
+
+    #[test]
+    fn peek_refreshes_on_heartbeat_not_per_event() {
+        // Folding many activity events between heartbeats leaves the cached peek
+        // unchanged (zero recomputes per event); one `refresh_peek` (the 1 Hz heartbeat) then
+        // reflects them all — exactly one recompute per refresh.
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Cmd, "first");
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // open + refresh once
+        let baseline = m.cards[0].peek.clone();
+        assert_eq!(baseline.len(), 1);
+
+        // Nineteen more activity events, no heartbeat between them.
+        for id in 2..=20u64 {
+            topen_kind(&mut m, "svc", id, None, NodeKind::Cmd, &format!("n{id}"));
+        }
+        assert_eq!(
+            m.cards[0].peek, baseline,
+            "the peek snapshot does not move per activity event"
+        );
+
+        // One heartbeat refresh folds the backlog into a single recompute.
+        m.refresh_peek();
+        assert_eq!(m.cards[0].peek.len(), PEEK_LINES);
+        assert_eq!(
+            m.cards[0].peek.last().unwrap(),
+            &format!("{} n20", treeview::kind_glyph(NodeKind::Cmd)),
+            "the refreshed peek reflects the newest event"
+        );
+    }
+
+    #[test]
+    fn idle_service_peek_shows_the_idle_placeholder() {
+        // Expanding a service with no activity shows exactly one dim `idle` row, never an
+        // empty gap or a crash.
+        let mut m = peekable(); // svc has an empty trace
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse);
+        assert_eq!(peek_texts(&m), vec![PEEK_IDLE.to_string()]);
+    }
+
+    #[test]
+    fn peek_rows_keep_the_clamp_equals_render_row_identity() {
+        // Peek rows are just more `VisibleRow`s in the one flatten, so the selection
+        // domain (`visible_count`) still equals the rendered row count with peeks present.
+        let mut m = grouped();
+        topen(&mut m, "s1", 1, None, "a");
+        topen(&mut m, "s1", 2, None, "b");
+        let base = m.visible_count();
+        assert_eq!(base, m.visible_rows().len());
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1
+        m.apply_intent(UiIntent::ToggleCollapse); // peek s1 → +2 rows
+        assert_eq!(m.visible_count(), base + 2);
+        assert_eq!(
+            m.visible_count(),
+            m.visible_rows().len(),
+            "the count identity holds with peek rows present"
+        );
     }
 
     #[test]
@@ -5347,7 +5753,7 @@ mod tests {
             .visible_rows()
             .iter()
             .map(|r| match r {
-                VisibleRow::Group { .. } => None,
+                VisibleRow::Group { .. } | VisibleRow::Peek { .. } => None,
                 VisibleRow::Service { card, .. } => Some(card.name.clone()),
             })
             .collect();

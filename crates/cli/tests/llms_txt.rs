@@ -322,7 +322,11 @@ const NON_KEY_TOKENS: &[&str] = &[
     // TUI keys the doc names (`crates/tui/src/help.rs`). `s` is above as a unit.
     "t",
     "r",
-    "x", // Markdown fence info strings the doc talks about.
+    "x",
+    "o",     // `o` opens the run tree from the dashboard
+    "enter", // `enter`/`space` collapse a group or peek a service's activity
+    "space",
+    // Markdown fence info strings the doc talks about.
     "conf",
     "text", // Metasyntax: `times <n>` and a `foreach k v…` loop variable.
     "n",

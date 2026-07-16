@@ -36,7 +36,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("↑/k  ↓/j", "move selection"),
             Hint::key("ctrl-u/d", "half page up / down"),
             Hint::key("g/G", "first / last"),
-            Hint::key("enter/spc", "collapse/expand group"),
+            Hint::key("enter/spc", "collapse group / peek service activity"),
             Hint::key("h/←", "collapse group"),
             Hint::key("l/→", "expand group"),
             Hint::key("E/C", "expand all / collapse all groups"),
@@ -123,8 +123,9 @@ mod tests {
             "!",
             "orphan",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
-            // the enter/space toggle plus the directional `h`/`l` rows.
-            "collapse/expand group",
+            // the enter/space toggle (which also peeks a service's activity) plus the
+            // directional `h`/`l` rows.
+            "collapse group / peek service activity",
             "collapse group",
             "expand group",
             // The bulk-fold row (`E`/`C`) the list view now binds.

@@ -701,6 +701,13 @@ where
 
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
+        // Refresh each expanded service's activity peek on the 1 Hz heartbeat only (the
+        // service-tree third expand level): the per-line `apply_trace`/`apply_log` folds grow
+        // the run tree but never touch the peek snapshot, so a busy service does not repaint the
+        // tree per event — the peek recomputes at most once per wall-second.
+        if heartbeat {
+            model.refresh_peek();
+        }
         let log_visible = got_line && model.is_log_view();
         if pending_redraw || folded_frame || log_visible || heartbeat {
             let _ = shell.draw(model, now);

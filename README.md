@@ -274,7 +274,7 @@ prints that transcript to your terminal as before.
 | `g` / `G`   | Jump to the first / last service                   |
 | `Ctrl-U` / `Ctrl-D` | Move half a page (also the log and run tree)|
 | `1`–`9`     | Jump to a service by number                        |
-| `Enter` / `Space` | Collapse / expand the selected group         |
+| `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
 | `l` / `→`   | Expand the group                                   |
 | `E` / `C`   | Expand all / collapse all groups                   |
@@ -289,8 +289,15 @@ prints that transcript to your terminal as before.
 | `q`         | Quit (detach; the daemon keeps running)            |
 
 A service declared `group none` renders at the top level of the tree, in no bucket;
-the collapse keys (`Enter` / `Space` / `h` / `l`) are inert on it — it has no group
-to fold.
+`h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
+peeks it, exactly like a grouped service.
+
+The dashboard tree is a **third expand level** deep: a group folds to hide its members,
+and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
+last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —
+non-selectable rows the cursor jumps over, refreshed once a second. It is the ambient
+glance: for the full picture, `o` opens the run tree and its `o` drills into the log's
+whole scrollback.
 
 The per-service run-tree view is the **default** run view (`o` to enter from the list,
 `Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls

@@ -182,6 +182,12 @@ pub enum RowKind {
         /// aggregate). The whole line keeps the neutral group style regardless.
         crashed: bool,
     },
+    /// A **non-selectable** activity-peek row (the service-tree third expand level): a single
+    /// dim, indented line of recent trace/narration shown beneath an expanded service. It
+    /// carries no badge, no orphan sigil, and is never the selected row — the shell renders its
+    /// [`service`](Row::service) cell (gutter + width-truncated text) dim and leaves every other
+    /// cell empty.
+    Peek,
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -385,6 +391,32 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     },
                 }
             }
+            VisibleRow::Peek {
+                text,
+                top_level,
+                last,
+            } => {
+                // The peek line sits inside the flex Service column: gutter (indent one level
+                // under the service) + the activity text, budget-truncated with `…` against the
+                // stamped list content width so it never clips past the ellipsis. Every other
+                // cell is empty — a peek carries no state/counts/timing.
+                use unicode_width::UnicodeWidthStr;
+                let gutter = peek_gutter(top_level, last);
+                let budget = model
+                    .list_content_width()
+                    .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
+                Row {
+                    service: format!("{gutter}{}", crate::treeview::truncate_width(text, budget)),
+                    name: String::new(),
+                    trigger: String::new(),
+                    runs: String::new(),
+                    fails: String::new(),
+                    fail_count: 0,
+                    next: String::new(),
+                    elapsed: String::new(),
+                    kind: RowKind::Peek,
+                }
+            }
         })
         .collect();
 
@@ -508,6 +540,23 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
         "📜"
     } else {
         "📦"
+    }
+}
+
+/// The indent gutter prefixing an activity-peek row (the service-tree third expand level),
+/// drawn one level under its parent service so the peek reads as *its* detail. For a
+/// **grouped** member it is the group guide — a `│  ` continuation while a sibling member
+/// follows below (`!last`), else three blanks — then the `▏ ` body bar; for a **top-level**
+/// (`group none`) service, just the body bar (no group column exists to continue). Built from
+/// the same tree glyph consts the service connectors use, so a peek indents exactly where a
+/// child row would (the run-tree body-row indent rule, applied one level up in the list).
+fn peek_gutter(top_level: bool, last: bool) -> String {
+    if top_level {
+        TREE_BODY_BAR.to_string()
+    } else if last {
+        format!("{TREE_GUIDE_BLANK}{TREE_BODY_BAR}")
+    } else {
+        format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
     }
 }
 
@@ -695,8 +744,13 @@ fn footer(
             hints
         }
         // No selection: start/stop/restart need a selection, so they are omitted; the
-        // remaining keys are all global.
-        None => {
+        // remaining keys are all global. A peek row is never the selected row (the cursor skips
+        // it), so a `Some(Peek)` here is unreachable — it falls back to this global footer.
+        None
+        | Some(Row {
+            kind: RowKind::Peek,
+            ..
+        }) => {
             let mut hints = vec![
                 Hint::key("ctrl-r", "reload"),
                 Hint::key("o", "tree"),
@@ -857,7 +911,7 @@ mod tests {
     fn badge_of(row: &Row) -> Badge {
         match row.kind {
             RowKind::Service { badge, .. } => badge,
-            RowKind::Group { .. } => panic!("group header row has no badge"),
+            RowKind::Group { .. } | RowKind::Peek => panic!("row has no badge"),
         }
     }
 
@@ -866,7 +920,7 @@ mod tests {
     fn orphan_of(row: &Row) -> bool {
         match row.kind {
             RowKind::Service { orphan, .. } => orphan,
-            RowKind::Group { .. } => panic!("group header row has no orphan flag"),
+            RowKind::Group { .. } | RowKind::Peek => panic!("row has no orphan flag"),
         }
     }
 
@@ -2921,5 +2975,110 @@ mod tests {
             "3d 4h"
         );
         assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1d 0h");
+    }
+
+    /// Open the activity peek on a single top-level (`group none`) service carrying one trace
+    /// node labelled `label`, returning the model ready to lay out.
+    fn peeked_service(label: &str) -> DashboardModel {
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)], // empty group ⇒ top-level row
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        m.select_initial(); // row 0 — the top-level service
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        m
+    }
+
+    #[test]
+    fn peek_line_truncates_with_an_ellipsis_inside_the_service_column() {
+        // A peek line longer than the stamped list content width truncates with `…`
+        // **inside** the Service cell (rather than clipping past the ellipsis), and every other
+        // cell of a peek row is empty (no state/counts/timing).
+        use unicode_width::UnicodeWidthStr;
+        let mut m = peeked_service("a-very-long-command-line-that-overruns-the-narrow-column");
+        m.set_list_content_width(14); // a tight budget forces truncation
+        let v = list_view(&m, Instant::now());
+        let peek = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Peek))
+            .expect("an expanded service emits a peek row");
+        assert!(
+            peek.service.ends_with('…'),
+            "the peek line truncates with an ellipsis: {:?}",
+            peek.service
+        );
+        assert!(
+            UnicodeWidthStr::width(peek.service.as_str()) <= 14,
+            "the truncated line stays within the stamped budget: {:?}",
+            peek.service
+        );
+        // A peek carries no state/trigger/counts/timing.
+        assert!(
+            peek.trigger.is_empty()
+                && peek.runs.is_empty()
+                && peek.fails.is_empty()
+                && peek.next.is_empty()
+                && peek.elapsed.is_empty(),
+            "a peek row carries only its Service cell"
+        );
+    }
+
+    #[test]
+    fn peek_row_is_indented_one_level_under_its_service() {
+        // The peek's Service cell leads with the body-bar gutter (a top-level service, so no
+        // group guide precedes it), so it reads as detail nested under the service above it.
+        let m = peeked_service("bcx");
+        let v = list_view(&m, Instant::now());
+        let peek = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Peek))
+            .unwrap();
+        assert!(
+            peek.service.starts_with(TREE_BODY_BAR),
+            "a top-level service's peek indents by just the body bar: {:?}",
+            peek.service
+        );
+    }
+
+    #[test]
+    fn peek_gutter_nests_under_grouped_and_top_level_services() {
+        // A top-level service's peek indents by the body bar alone; a grouped member's peek
+        // leads with the group guide (continuation `│  ` while a sibling follows, else blanks)
+        // then the body bar — one level under where the service's `├─`/`└─` connector sits.
+        assert_eq!(peek_gutter(true, true), TREE_BODY_BAR);
+        assert_eq!(
+            peek_gutter(false, false),
+            format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
+        );
+        assert_eq!(
+            peek_gutter(false, true),
+            format!("{TREE_GUIDE_BLANK}{TREE_BODY_BAR}")
+        );
     }
 }

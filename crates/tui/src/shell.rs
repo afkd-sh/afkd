@@ -376,10 +376,30 @@ fn column_constraint(col: Column) -> Constraint {
 
 /// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
 /// (the highlight symbol is always reserved — the list always carries a selection). The
-/// marker is ASCII, so its byte length equals its cell width. Test-only: the render
-/// reserves the gutter through ratatui's `highlight_spacing`, not this const.
-#[cfg(test)]
+/// marker is ASCII, so its byte length equals its cell width. The render reserves the gutter
+/// through ratatui's `highlight_spacing`; [`service_col_width`] reads this const to subtract
+/// the same reserve when it computes the flex `Service` column's width.
 const SELECTION_MARKER_WIDTH: u16 = SELECTION_MARKER.len() as u16;
+
+/// The display width the flex `Service` column occupies at terminal width `term_w` — the
+/// activity-peek truncation budget. Mirrors ratatui's own `Table` layout exactly (verified
+/// against `get_columns_widths`): the highlight gutter ([`SELECTION_MARKER_WIDTH`]) is carved
+/// off first, then the fixed columns' `Length`s and the `(n-1)` inter-column
+/// [`COLUMN_SPACING`] gaps, and the lone `Constraint::Min` `Service` column absorbs whatever is
+/// left. Purely a function of `term_w` (through [`visible_columns`]/[`column_width`]), so the
+/// budgeted width and the drawn width read one source. Saturating, so a tiny terminal floors to
+/// 0 (the peek then truncates to a bare `…`) rather than underflowing. **Pure** — unit-tested
+/// without a terminal.
+fn service_col_width(term_w: u16) -> usize {
+    let cols: Vec<Column> = visible_columns(term_w).collect();
+    let n = cols.len() as u16;
+    let fixed: u16 = cols.iter().filter_map(|c| column_width(*c)).sum();
+    let spacing = COLUMN_SPACING * n.saturating_sub(1);
+    (term_w as usize)
+        .saturating_sub(SELECTION_MARKER_WIDTH as usize)
+        .saturating_sub(fixed as usize)
+        .saturating_sub(spacing as usize)
+}
 
 /// The floor for the `Service` flex column (`Constraint::Min`). It must hold the
 /// `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
@@ -449,6 +469,10 @@ impl Shell {
     fn draw_list(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
         let size = self.terminal.size()?;
         let term_w = size.width;
+        // Stamp the flex `Service` column width before laying out, so the activity-peek renderer
+        // budgets each line's `…` truncation against the real column width (mirrors `draw_log`'s
+        // `set_log_content_width`). Pure column math, so the budget and the drawn width agree.
+        model.set_list_content_width(service_col_width(term_w));
         let view = list_view(model, now);
         // Stamp the list body height so the half-page selection step (`Ctrl-U`/`Ctrl-D`) knows
         // how far half a screen is (mirrors `draw_log`/`draw_tree`). The footer height comes
@@ -1351,7 +1375,8 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         Column::State => match row.kind {
             RowKind::Service { badge, .. } => badge_cell(badge, color),
             RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, color),
-            RowKind::Group { crashed: false, .. } => Cell::from(""),
+            // A group with no crash, and every peek row, carry no state badge.
+            RowKind::Group { crashed: false, .. } | RowKind::Peek => Cell::from(""),
         },
         // A service cell carries the name (tree-connector-prefixed) plus a single trailing
         // ADR-0028 reconcile sigil (`!` orphan) when set — bound directly to the name with no
@@ -1366,7 +1391,10 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
                 }
                 Cell::from(Line::from(service))
             }
-            RowKind::Group { .. } => Cell::from(row.service.as_str()),
+            // A group cell and a peek cell both carry their pre-rendered `service` string raw
+            // (no orphan sigil): the group its icon-prefixed name, the peek its gutter +
+            // width-truncated activity line.
+            RowKind::Group { .. } | RowKind::Peek => Cell::from(row.service.as_str()),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
@@ -1391,6 +1419,9 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, color),
         RowKind::Group { .. } => row_style(selected, color),
+        // A peek row is never the selected row (the cursor skips it), so it always takes the
+        // dim unselected style — the ambient glance reads quieter than the services above it.
+        RowKind::Peek => row_style(false, color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
@@ -1781,8 +1812,10 @@ fn translate_list_key(key: KeyEvent) -> Control {
         // live bottom. `g` is uniformly first/top across all three views.
         KeyCode::Char('g') => Control::Intent(UiIntent::SelectFirst),
         KeyCode::Char('G') => Control::Intent(UiIntent::SelectLast),
-        // Enter/Space toggle the selected group's collapse state (ADR-0066); a no-op on a
-        // service row (`selected_card()` is `Some` there, so the model ignores it).
+        // Enter/Space is row-kind-dispatched by the model (`toggle_selected_collapse`): on a
+        // **group** header it toggles the group's collapse state (ADR-0066); on a **service**
+        // row it toggles that service's activity peek — the third expand level, showing its last
+        // few trace/narration lines inline beneath it.
         KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::ToggleCollapse),
         // h/← collapse, l/→ expand the selected group (ADR-0066). On a service row these
         // resolve to its parent group and the selection follows to the header — see
@@ -3966,6 +3999,82 @@ mod tests {
             .draw(|frame| render_list(frame, &view, w, state, RunState::Running, color))
             .unwrap();
         terminal
+    }
+
+    #[test]
+    fn service_col_width_matches_the_flex_service_column() {
+        // The peek truncation budget must equal what ratatui gives the lone `Constraint::Min`
+        // Service column: `term − highlight-gutter − Σ fixed lengths − (n−1)·spacing`. Pinned
+        // at a wide width (all 7 columns) and a narrow one (Runs/Errors dropped ⇒ 5 columns),
+        // so a future column change is loud rather than a silent budget drift.
+        assert_eq!(visible_columns(120).count(), 7);
+        // 120 − 2 (gutter) − 53 (11+16+6+6+6+8 fixed) − 6 (6 gaps) = 59.
+        assert_eq!(service_col_width(120), 59);
+        assert_eq!(visible_columns(80).count(), 5);
+        // 80 − 2 − 41 (11+16+6+8) − 4 (4 gaps) = 33.
+        assert_eq!(service_col_width(80), 33);
+    }
+
+    #[test]
+    fn a_peeked_service_renders_a_dim_indented_activity_line() {
+        // The service-tree third expand level, observed end-to-end through the real list
+        // render: an expanded service's activity peek paints a dim, body-bar-indented line
+        // carrying its trace label (`⚙ tools/bcx`), beneath the service and skipped by the
+        // cursor (it is never the `> `-marked selected row).
+        use crate::model::{CardModel, DashboardModel};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)], // top-level (group none)
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "tools/bcx".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        m.select_initial(); // row 0 — the service
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        let (w, h) = (120u16, 12u16);
+        // Stamp the flex Service width exactly as `draw_list` does, so the peek renders its real
+        // (untruncated-at-this-width) line rather than a bare `…`.
+        m.set_list_content_width(service_col_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let py = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
+            .expect("the peek's activity line renders");
+        // The peek is not the selected row: no `> ` marker on it (the cursor rests on the
+        // service above).
+        assert!(
+            !row_text(buf, py, w).contains(SELECTION_MARKER.trim()),
+            "the peek row carries no selection marker: {:?}",
+            row_text(buf, py, w)
+        );
+        // A cell within the peek line is dim (the ambient-glance style).
+        let sx = first_glyph_col(buf, py, w, "/").expect("the `/` of tools/bcx renders");
+        assert!(
+            cell_mod(buf, sx, py).contains(Modifier::DIM),
+            "the peek line renders dim: {:?}",
+            row_text(buf, py, w)
+        );
     }
 
     #[test]

@@ -155,6 +155,18 @@ impl TraceTree {
         self.nodes.keys().next_back().copied()
     }
 
+    /// The newest `n` retained nodes in **chronological** order (oldest→newest) — the
+    /// rolling activity window the service-tree peek reads. Ids are monotonic in open order
+    /// (the per-service allocator, ADR-0068), so the greatest keys are the most
+    /// recently-opened nodes: take them off the tail of the id-ordered map, then re-reverse so
+    /// the caller reads them top-to-bottom oldest→newest. Fewer than `n` nodes yields all of
+    /// them; an empty tree yields an empty vector.
+    pub fn recent(&self, n: usize) -> Vec<&Node> {
+        let mut recent: Vec<&Node> = self.nodes.values().rev().take(n).collect();
+        recent.reverse();
+        recent
+    }
+
     /// The number of retained nodes.
     pub fn len(&self) -> usize {
         self.nodes.len()
@@ -498,6 +510,32 @@ mod tests {
         // Every child still resolves — nothing was half-evicted.
         let root = tree.get(1).expect("live root");
         assert_eq!(root.children.len(), TRACE_TREE_CAPACITY + 99);
+    }
+
+    #[test]
+    fn recent_returns_the_newest_n_oldest_first() {
+        // The peek window: `recent(n)` keeps the newest `n` opened nodes, returned
+        // chronologically (oldest→newest) so the caller renders them top-to-bottom.
+        let mut tree = TraceTree::default();
+        for id in 1..=7u64 {
+            tree.apply(opened(id, None, &format!("node-{id}")));
+        }
+        let recent = tree.recent(3);
+        let labels: Vec<&str> = recent.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["node-5", "node-6", "node-7"],
+            "the newest 3, oldest→newest"
+        );
+
+        // Fewer nodes than asked for yields all of them, still oldest→newest.
+        let mut small = TraceTree::default();
+        small.apply(opened(1, None, "only"));
+        assert_eq!(small.recent(5).len(), 1);
+        assert_eq!(small.recent(5)[0].label, "only");
+
+        // An empty tree yields nothing.
+        assert!(TraceTree::default().recent(5).is_empty());
     }
 
     #[test]
