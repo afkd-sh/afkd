@@ -1398,6 +1398,9 @@ fn handle_connection(
     let auth_label = match auth_used {
         Auth::None => "none",
         Auth::Password => "password",
+        // Unreachable in practice — the daemon computes `auth_used` locally from
+        // `AuthPolicy`, never from a decode — but the match must stay exhaustive.
+        Auth::Unknown => "unknown",
     };
 
     // 3. Register + seed. Spawn the writer thread, enqueue the `Welcome` (naming the auth

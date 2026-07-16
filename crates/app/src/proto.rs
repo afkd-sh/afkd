@@ -121,6 +121,10 @@ pub enum Auth {
     None,
     /// A shared password gated the connection (TCP).
     Password,
+    /// An unrecognised auth mechanism — a newer daemon's additive value decodes
+    /// here rather than faulting the enclosing `Welcome` frame (§3 skew rule).
+    #[serde(other)]
+    Unknown,
 }
 
 // --- Streaming family (phase 2, `type`-tagged) --------------------------------
@@ -565,6 +569,10 @@ pub enum LogStream {
     Stdout,
     /// The child's standard error (also the supervisor's fault diagnostics).
     Stderr,
+    /// An unrecognised stream — a newer daemon's additive value decodes here
+    /// rather than faulting the enclosing `Log` frame (§3 skew rule).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One log line crossing the wire (ADR-0063 §1): the thin transcription the
@@ -1423,6 +1431,44 @@ mod tests {
         assert_eq!(
             from_line::<Frame>(r#"{"type":"command","command":"nuke","service":"x"}"#).unwrap(),
             Frame::Command(Command::Unknown)
+        );
+    }
+
+    #[test]
+    fn unknown_auth_decodes_to_the_catch_all() {
+        // A newer daemon's unknown `auth` mechanism does not break an older client:
+        // the whole `Welcome` frame still decodes, with `auth: Auth::Unknown`, rather
+        // than faulting on the bare string (§3 skew rule).
+        let welcome = from_line::<Handshake>(
+            r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"biometric"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            welcome,
+            Handshake::Welcome {
+                proto: 1,
+                daemon: "0.1.0".into(),
+                auth: Auth::Unknown,
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_log_stream_decodes_to_the_catch_all() {
+        // A newer daemon's unknown `stream` does not break an older client: the whole
+        // `Log` frame still decodes, with `stream: LogStream::Unknown`, rather than
+        // faulting on the bare string (§3 skew rule).
+        let frame =
+            from_line::<Frame>(r#"{"type":"log","service":"a","stream":"trace","line":"x"}"#)
+                .unwrap();
+        assert_eq!(
+            frame,
+            Frame::Log(Log {
+                service: "a".into(),
+                stream: LogStream::Unknown,
+                line: "x".into(),
+                node: None,
+            })
         );
     }
 

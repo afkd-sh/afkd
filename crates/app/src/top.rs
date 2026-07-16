@@ -1357,6 +1357,9 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
     match stream {
         LogStream::Stdout => EngineLogStream::Stdout,
         LogStream::Stderr => EngineLogStream::Stderr,
+        // An unrecognised future stream is not an error; keep the line visible on
+        // the neutral (non-`Stderr`) channel rather than dropping it (§3 skew rule).
+        LogStream::Unknown => EngineLogStream::Stdout,
     }
 }
 
