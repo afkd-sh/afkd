@@ -3352,6 +3352,59 @@ mod tests {
     }
 
     #[test]
+    fn backfill_then_same_generation_live_leaves_two_roots() {
+        // ADR-0068 on-attach backfill: a client backfills a completed run from disk
+        // (ids 1–3, all closed) into a card's tree, then the *same generation* daemon fires a
+        // fresh run live (ids 4–6). Because the live ids continue past the backfilled ones,
+        // both runs coexist: two roots, six nodes, and `newest`/the frontier track the live
+        // edge — the live stream extends the tree, no duplicate/mis-nested node.
+        let mut m = model();
+        // Backfilled completed run.
+        topen(&mut m, "svc", 1, None, "wf-a");
+        topen(&mut m, "svc", 2, Some(1), "a1");
+        topen(&mut m, "svc", 3, Some(1), "a2");
+        for id in [2, 3, 1] {
+            tclose(&mut m, "svc", id, afkd_engine::trace::NodeStatus::Ok);
+        }
+        // A fresh same-generation live fire (ids continue upward).
+        topen(&mut m, "svc", 4, None, "wf-b");
+        topen(&mut m, "svc", 5, Some(4), "b1");
+        topen(&mut m, "svc", 6, Some(4), "b2");
+
+        let tree = &card(&m, "svc").trace;
+        assert_eq!(tree.roots(), &[1, 4], "both runs' roots coexist");
+        assert_eq!(
+            tree.len(),
+            6,
+            "the live run extended the tree, nothing clobbered"
+        );
+        assert_eq!(tree.newest(), Some(6), "the frontier tracks the live edge");
+    }
+
+    #[test]
+    fn backfill_log_then_live_no_double_lines() {
+        // Backfilled run.log lines fold into the ring first, then live lines
+        // append after — no duplicate, no doubling. The ring reads backfilled ++ live in
+        // order (a flat transcript has no ids, so a post-restart run's live lines are simply
+        // different lines appended after the tail).
+        let mut m = model();
+        tpush(&mut m, "svc", None, "[svc] backfilled-1");
+        tpush(&mut m, "svc", None, "[svc] backfilled-2");
+        tpush(&mut m, "svc", None, "[svc] live-1");
+
+        let lines: Vec<&str> = card(&m, "svc")
+            .log
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            vec!["[svc] backfilled-1", "[svc] backfilled-2", "[svc] live-1"],
+            "backfilled lines, then live, in order with no duplicate"
+        );
+    }
+
+    #[test]
     fn e_enters_and_esc_exits_the_tree_view() {
         // `TreeOpen` enters `Tree{svc}` with the cursor on the first root; `TreeExit`
         // returns to the list.

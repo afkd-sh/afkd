@@ -1,0 +1,356 @@
+//! The on-attach run backfill (ADR-0068/ADR-0063): a **local** `afkd top` client reads the
+//! daemon's own persisted `~/.afkd/runs/<service>/<latest-run>/{trace.jsonl,run.log}` and
+//! folds each service's latest completed run into its card's run tree, activity peek, and log
+//! view **before** live events stream in.
+//!
+//! The daemon keeps no in-memory ring (ADR-0068 decision 5); the durable per-run files are
+//! the only source, so a run that fired while no client watched is still recoverable. This is
+//! a pure client-side disk read that **reuses the existing readers/folds**: the trace path is
+//! [`tracefile::read_trace_events`] + [`DashboardModel::apply_trace`] (the same fold the live
+//! `Frame::Trace` client runs), and the log path is [`logfile::tail_run_log`] +
+//! [`DashboardModel::apply_log`] — no parallel tree/log logic.
+//!
+//! **Only a not-busy service is backfilled** (its latest run is closed): its `run.log` is
+//! final and will never re-stream, and its `trace.jsonl` is complete, so the backfilled
+//! content and the live stream never overlap — no doubled log line, no duplicate in-progress
+//! trace node, by construction. A service firing at attach owns its current run via the live
+//! stream exactly as today. The remaining hazard — a daemon restart resetting the per-service
+//! trace-id counter so a fresh live fire re-uses a backfilled run's ids — is handled inside
+//! the tree fold itself (`TraceTree::open`'s reset-on-reopen), not here.
+//!
+//! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
+//! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
+//! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
+
+use std::path::{Path, PathBuf};
+
+use afkd_engine::log::LogStream;
+use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY};
+
+use crate::logfile::{self, RUN_LOG_FILE};
+use crate::proto::ServiceState;
+use crate::tracefile::{self, TRACE_FILE};
+use crate::RUNS_SUBDIR;
+
+/// Fold each not-busy service's latest persisted run into `model` from the daemon's
+/// `~/.afkd/runs` on disk (ADR-0068). Called on the initial local attach and every local
+/// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
+/// consumes any wire frame — so backfilled content precedes live content in both the tree
+/// (lower ids first) and the ring (older stamps first). `home` is `None` when no home anchor
+/// is set, which backfills nothing.
+pub(crate) fn backfill_latest_runs(
+    model: &mut DashboardModel,
+    services: &[ServiceState],
+    home: Option<&Path>,
+) {
+    let Some(home) = home else {
+        return;
+    };
+    let runs_base = home.join(RUNS_SUBDIR);
+    for svc in services {
+        // A service firing at attach owns its current run via the live stream; only a
+        // not-busy service's latest run is closed and safe to backfill (no overlap with the
+        // live stream, so no doubled log line / duplicate in-progress trace node).
+        if svc.busy_ms != 0 {
+            continue;
+        }
+        let Some(run_dir) = latest_run_dir(&runs_base.join(&svc.name)) else {
+            continue;
+        };
+        // Trace → the run tree (which feeds the activity peek transitively), reusing the
+        // offline reader and the live fold.
+        for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
+            model.apply_trace(&svc.name, event);
+        }
+        // Log → the scrollback ring, reusing the tail reader and the live fold. The stamp is
+        // split off for correct time rendering; the `[service]`/narration tag stays as the
+        // persisted transcript wrote it (re-running it through the live sink would re-time /
+        // re-stamp it).
+        for (stamp, line) in logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY) {
+            model.apply_log(LogLine {
+                service: svc.name.clone(),
+                stream: LogStream::Stdout,
+                stamp,
+                line,
+                node: None,
+            });
+        }
+    }
+}
+
+/// The latest run sub-directory under a service's `~/.afkd/runs/<service>/`, or `None` when
+/// the dir is missing / empty / holds no sub-directory. Ordered by the dir's **modification
+/// time** (newest wins), tie-broken by name — *not* by the run-name string, because the run
+/// grammar's optional `-<ms>` conflict segment sits *before* the kind suffix
+/// (`crate::engine::runname`), so within one second a conflict name (`…-128-m`) sorts
+/// *before* the earlier natural name (`…-m`): lexical order is not chronological there. mtime
+/// is: the run that wrote last (its `trace.jsonl`/`run.log`) is the newest, which also skips a
+/// same-second **abandoned** empty run dir (minted but never written) in favour of the real
+/// one. Best-effort: an unreadable dir or entry is skipped, never a fault.
+fn latest_run_dir(service_runs: &Path) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = None;
+    for entry in std::fs::read_dir(service_runs).ok()?.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let name = entry.file_name();
+        let newer = best
+            .as_ref()
+            .is_none_or(|(bt, bn, _)| (mtime, &name) > (*bt, bn));
+        if newer {
+            best = Some((mtime, name, entry.path()));
+        }
+    }
+    best.map(|(_, _, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use afkd_engine::log::JsonlTraceSink;
+    use afkd_engine::logclock::StampTime;
+    use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode, TraceSink};
+    use afkd_tui::CardModel;
+
+    /// A fixed civil stamp for the fixtures.
+    fn stamp() -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        }
+    }
+
+    /// A single-card model whose one service is not-busy — the shape a cold local attach
+    /// seeds before the backfill folds into it.
+    fn model_with_card(service: &str) -> DashboardModel {
+        let card = CardModel::seed(service.to_string(), "interval 1h", false);
+        DashboardModel::seed("/sock", std::time::Instant::now(), vec![card])
+    }
+
+    /// A not-busy [`ServiceState`] for `service`.
+    fn service_state(service: &str, busy_ms: u64) -> ServiceState {
+        ServiceState {
+            name: service.to_string(),
+            state: "idle".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: String::new(),
+            confined: false,
+            busy_ms,
+            group: String::new(),
+            icon: String::new(),
+            orphan: false,
+            stale: false,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            next_ms: None,
+        }
+    }
+
+    /// Write a `trace.jsonl` for a `wf` root with one `cmd` child (both closed Ok) through the
+    /// **real** `JsonlTraceSink` writer — so the round-trip proves the backfill reader equals
+    /// the wire fold, and returns the run dir it wrote under.
+    fn write_run(home: &Path, service: &str, run: &str) -> PathBuf {
+        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        std::fs::create_dir_all(&run_dir).expect("mkdir run");
+
+        let sink = JsonlTraceSink::new();
+        let target = run_dir.join(TRACE_FILE);
+        sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        let opened = |id: u64, parent: Option<u64>, label: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        };
+        let closed = |id: u64| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: Some(OutSize::Lines(0)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        for ev in [
+            opened(1, None, "wf"),
+            opened(2, Some(1), "true"),
+            closed(2),
+            closed(1),
+        ] {
+            sink.emit(ev);
+        }
+        sink.clear();
+
+        // A run.log beside it: two stamped physical lines.
+        let log =
+            format!("260714 09:30:15.250 [{service}] hello\n260714 09:30:15.251 [{service}] bye\n");
+        std::fs::write(run_dir.join(RUN_LOG_FILE), log).expect("write log");
+        run_dir
+    }
+
+    #[test]
+    fn backfills_the_latest_run_tree_and_log() {
+        // A not-busy service's latest run folds into its card's tree (via the real
+        // writer's round-trip, proving the reader equals the wire fold) and its log ring.
+        let home = tempfile::tempdir().expect("tempdir");
+        write_run(home.path(), "web", "260714-093015");
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert_eq!(card.trace.len(), 2, "wf root + one cmd child folded");
+        assert_eq!(card.trace.roots(), &[1]);
+        assert_eq!(card.trace.get(2).expect("child").label, "true");
+        // The peek's data source is seeded.
+        assert!(!card.trace.recent(5).is_empty());
+        // The log ring holds both tailed lines, oldest→newest, tag intact.
+        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(lines, vec!["[web] hello", "[web] bye"]);
+    }
+
+    #[test]
+    fn a_busy_service_is_skipped() {
+        // Decision 2: a service firing at attach (busy_ms != 0) owns its run via the live
+        // stream, so its latest run is not backfilled — the tree and log stay empty.
+        let home = tempfile::tempdir().expect("tempdir");
+        write_run(home.path(), "web", "260714-093015");
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert!(card.trace.is_empty(), "a busy service's tree stays empty");
+        assert_eq!(card.log.len(), 0, "a busy service's log stays empty");
+    }
+
+    /// Stamp `dir`'s modification time (Linux `futimens` on the dir fd) so the mtime-ordered
+    /// selection is deterministic without sleeping — the run grammar's optional `-<ms>` makes
+    /// name order non-chronological, so [`latest_run_dir`] keys on mtime instead.
+    fn set_mtime(dir: &Path, secs_since_epoch: u64) {
+        let f = std::fs::File::open(dir).expect("open dir");
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn latest_run_dir_picks_the_newest_by_mtime_not_name() {
+        // The run grammar's `-<ms>` conflict segment sits before the kind suffix, so a
+        // same-second conflict name sorts *before* the earlier natural name — name order is
+        // not chronological. `latest_run_dir` keys on mtime, so the newest-written run wins
+        // even when its name sorts earlier. Here `…-405-m` (the real run) sorts before `…-m`
+        // lexically, yet is the newer by mtime and must be the one chosen.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().join("web");
+        let natural = base.join("260716-120829-m"); // minted first, abandoned empty
+        let conflict = base.join("260716-120829-405-m"); // minted second, the real run
+        std::fs::create_dir_all(&natural).expect("mkdir natural");
+        std::fs::create_dir_all(&conflict).expect("mkdir conflict");
+        set_mtime(&natural, 1_000);
+        set_mtime(&conflict, 2_000);
+        // A stray file is not a run dir and never wins.
+        std::fs::write(base.join("stray"), "").expect("touch file");
+
+        let latest = latest_run_dir(&base).expect("a run dir");
+        assert_eq!(
+            latest.file_name().unwrap(),
+            "260716-120829-405-m",
+            "the newer-by-mtime run wins, though its name sorts earlier"
+        );
+
+        // Missing / empty dirs yield None.
+        assert!(latest_run_dir(&dir.path().join("absent")).is_none());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).expect("mkdir empty");
+        assert!(latest_run_dir(&empty).is_none());
+    }
+
+    #[test]
+    fn a_later_run_is_the_one_backfilled() {
+        // Latest-run-only (the "what just happened" bound): two runs on disk, the newer one
+        // (by mtime) is the one folded in — even a same-second abandoned empty run dir that
+        // sorts *after* it by name never masks the real run.
+        let home = tempfile::tempdir().expect("tempdir");
+        let older = write_run(home.path(), "web", "260714-090000");
+        let newer = home
+            .path()
+            .join(RUNS_SUBDIR)
+            .join("web")
+            .join("260714-093015");
+        std::fs::create_dir_all(&newer).expect("mkdir");
+        std::fs::write(
+            newer.join(RUN_LOG_FILE),
+            "260714 09:30:15.250 [web] newest-line\n",
+        )
+        .expect("write log");
+        set_mtime(&older, 1_000);
+        set_mtime(&newer, 2_000);
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec!["[web] newest-line"],
+            "only the latest run backfilled"
+        );
+    }
+
+    #[test]
+    fn no_home_and_no_runs_backfill_nothing_without_panic() {
+        // A `None` home, a service with no runs dir, and a truncated trace all degrade
+        // to nothing without panicking.
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], None);
+        assert!(model
+            .cards
+            .iter()
+            .find(|c| c.name == "web")
+            .unwrap()
+            .trace
+            .is_empty());
+
+        let home = tempfile::tempdir().expect("tempdir");
+        // A service with a runs dir but a garbage trace / partial log still never panics.
+        let run_dir = home
+            .path()
+            .join(RUNS_SUBDIR)
+            .join("web")
+            .join("260714-093015");
+        std::fs::create_dir_all(&run_dir).expect("mkdir");
+        std::fs::write(run_dir.join(TRACE_FILE), "!!! not json\n{\"ev\":\"opened\"")
+            .expect("garbage trace");
+        std::fs::write(run_dir.join(RUN_LOG_FILE), "260714 09:30:15.250 [web] tail")
+            .expect("partial log");
+
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        // The garbage trace parsed no complete node; the partial log line came through.
+        assert!(card.trace.is_empty());
+        assert_eq!(
+            card.log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            vec!["[web] tail"]
+        );
+    }
+}

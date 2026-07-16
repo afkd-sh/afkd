@@ -181,6 +181,19 @@ impl TraceTree {
     /// from a prior fire; then the node is inserted, linked to its parent (or re-parented
     /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
     fn open(&mut self, node: EngineTraceNode, at: StampTime) {
+        // Reset-on-reopen (ADR-0068): within one daemon generation the per-service id
+        // allocator is strictly monotonic and never re-mints an id, so an `Opened` for an
+        // id we already hold can only mean the daemon **restarted** and reset its counter
+        // to 1 — the case where a client that seeded this tree from a completed run's
+        // persisted `trace.jsonl` on attach now meets the fresh post-restart fire re-using
+        // the low id range. Clear the stale tree and rebuild from this fresh root so the
+        // re-opened id never double-links (a dup root, an overwritten node, dangling
+        // leftovers). A no-op in all normal operation (an id is never re-opened within a
+        // generation), so every in-generation fold is unaffected.
+        if self.nodes.contains_key(&node.id) {
+            self.nodes.clear();
+            self.roots.clear();
+        }
         // Rule 4: a new root means the previous fire is over. Runs are sequential, so any
         // node still `Running` when a fresh root opens was abandoned mid-flight (its close
         // was lost) — mark it `Unknown`.
@@ -536,6 +549,66 @@ mod tests {
 
         // An empty tree yields nothing.
         assert!(TraceTree::default().recent(5).is_empty());
+    }
+
+    #[test]
+    fn a_reopened_id_resets_the_tree_to_the_fresh_root() {
+        // The cross-restart backfill case (ADR-0068): a client seeds the tree from a
+        // completed run's persisted trace (low ids `{1,2,3}`, all closed), then the daemon
+        // restarts and its per-service id counter resets to 1, so the fresh live fire's root
+        // re-opens id 1. Reset-on-reopen clears the stale run and rebuilds from the live
+        // root: exactly one root, no dangling backfilled nodes, and `newest`/`recent` track
+        // the live run.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "backfilled-root"));
+        tree.apply(opened(2, Some(1), "backfilled-a"));
+        tree.apply(opened(3, Some(1), "backfilled-b"));
+        tree.apply(closed(2));
+        tree.apply(closed(3));
+        tree.apply(closed(1));
+
+        // The fresh post-restart fire re-uses id 1 as its root, then opens a child (id 2).
+        tree.apply(opened(1, None, "live-root"));
+        tree.apply(opened(2, Some(1), "live-a"));
+
+        assert_eq!(
+            tree.roots(),
+            &[1],
+            "no duplicate root — the stale run was cleared"
+        );
+        assert_eq!(tree.len(), 2, "only the live run remains");
+        assert_eq!(tree.get(1).expect("live root").label, "live-root");
+        assert_eq!(tree.get(1).expect("live root").children, vec![2]);
+        assert_eq!(tree.newest(), Some(2), "the frontier tracks the live run");
+        let labels: Vec<&str> = tree.recent(5).iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["live-root", "live-a"],
+            "recent holds only the live run, no stale leftovers"
+        );
+    }
+
+    #[test]
+    fn a_smaller_reopened_run_leaves_no_high_leftovers() {
+        // The other shape: a large backfilled run (ids 1..=5) is superseded by a smaller
+        // post-restart run (root id 1 only). The reset drops the whole stale run, so a high
+        // stale id (5) never lingers in `newest`/`recent` to pollute the frontier.
+        let mut tree = TraceTree::default();
+        for id in 1..=5u64 {
+            let parent = (id > 1).then_some(1);
+            tree.apply(opened(id, parent, &format!("stale-{id}")));
+        }
+        for id in 1..=5u64 {
+            tree.apply(closed(id));
+        }
+
+        tree.apply(opened(1, None, "live-only"));
+
+        assert_eq!(tree.roots(), &[1]);
+        assert_eq!(tree.len(), 1, "the whole stale run was cleared");
+        assert_eq!(tree.newest(), Some(1), "no high stale id lingers");
+        assert_eq!(tree.recent(5).len(), 1);
+        assert_eq!(tree.recent(5)[0].label, "live-only");
     }
 
     #[test]

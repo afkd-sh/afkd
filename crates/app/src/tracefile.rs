@@ -30,8 +30,9 @@ use serde::Deserialize;
 use crate::{home_dir, RUNS_SUBDIR};
 
 /// The fixed per-run trace filename (ADR-0068), mirroring `afkd_system::service`'s reserved
-/// name — the sibling of `run.log` inside each run's scratch dir.
-const TRACE_FILE: &str = "trace.jsonl";
+/// name — the sibling of `run.log` inside each run's scratch dir. `pub(crate)` so the
+/// on-attach backfill ([`crate::backfill`]) names the same file.
+pub(crate) const TRACE_FILE: &str = "trace.jsonl";
 
 /// The render width the offline tree is laid out to. A fixed constant (not the terminal
 /// size) so both the OUT and TOOK rail columns show and the dump is deterministic — an
@@ -75,23 +76,41 @@ impl std::error::Error for TraceReadError {}
 /// loss rules render whatever parsed without panicking.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
     let path = resolve_target(arg, home_dir().as_deref())?;
+    // Read here (not via `read_trace_events`) so a genuine read fault surfaces as `Io`
+    // rather than degrading to an empty tree — the offline reader reports the miss, where
+    // the best-effort backfill silently yields nothing.
     let body = std::fs::read_to_string(&path).map_err(TraceReadError::Io)?;
     let mut tree = TraceTree::default();
     // Track the latest civil `at` seen — the `now` a still-open (truncated/killed) node's
     // TOOK measures against, so a leftover node reads ~0.0s rather than a bogus span. A
     // fully-closed run never reads it (its nodes carry `elapsed_ms`).
     let mut max_at = ZERO_STAMP;
-    for line in body.lines() {
-        if let Some(event) = trace_line_to_engine(line) {
-            if let TraceEvent::Opened { at, .. } = &event {
-                if epoch_key(at) > epoch_key(&max_at) {
-                    max_at = *at;
-                }
+    for event in events_from_body(&body) {
+        if let TraceEvent::Opened { at, .. } = &event {
+            if epoch_key(at) > epoch_key(&max_at) {
+                max_at = *at;
             }
-            tree.apply(event);
         }
+        tree.apply(event);
     }
     Ok(render_offline(&tree, pane_w, max_at))
+}
+
+/// Read and parse a whole `trace.jsonl` into its engine [`TraceEvent`] stream, dropping
+/// malformed / truncated / unknown-`ev` lines. Best-effort: a missing or unreadable
+/// file yields an empty vector, never an error — the on-attach backfill ([`crate::backfill`])
+/// folds whatever parsed and degrades silently otherwise. The offline `render_run_tree`
+/// reader shares the same per-line parse ([`events_from_body`]) but reads separately so it
+/// can distinguish a read fault.
+pub(crate) fn read_trace_events(path: &Path) -> Vec<TraceEvent> {
+    events_from_body(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// Parse every physical line of a `trace.jsonl` body into engine events, dropping the
+/// malformed ones — the single fold both the offline renderer and the on-attach
+/// backfill run, so neither carries a parallel parse loop.
+fn events_from_body(body: &str) -> Vec<TraceEvent> {
+    body.lines().filter_map(trace_line_to_engine).collect()
 }
 
 /// A pure seam — the env read (`home_dir()`) lives in the caller, mirroring
@@ -114,8 +133,9 @@ fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadEr
 }
 
 /// A zeroed civil stamp — the fallback for an unparseable `at` (so the node still renders)
-/// and the seed for the max-`at` scan.
-const ZERO_STAMP: StampTime = StampTime {
+/// and the seed for the max-`at` scan. `pub(crate)` so the log reader ([`crate::logfile`])
+/// shares the exact degradation sentinel for an unparseable `run.log` stamp prefix.
+pub(crate) const ZERO_STAMP: StampTime = StampTime {
     year: 0,
     month: 0,
     day: 0,
@@ -254,8 +274,10 @@ fn out_from_jsonl(out: JsonlOut) -> OutSize {
 /// Parse the 19-byte `yymmdd hh:mm:ss.sss` stamp `StampTime::format` writes back into a
 /// [`StampTime`]. The year is lossy on disk (only `yy`), so it is reconstructed as
 /// `2000 + yy` — immaterial to the render (a closed node reads `elapsed_ms`, not `at`). A
-/// malformed stamp degrades to [`ZERO_STAMP`] so the node still renders.
-fn parse_at(s: &str) -> StampTime {
+/// malformed stamp degrades to [`ZERO_STAMP`] so the node still renders. `pub(crate)`
+/// so the log reader ([`crate::logfile`]) parses a `run.log` line's identical 19-byte stamp
+/// prefix through the same code.
+pub(crate) fn parse_at(s: &str) -> StampTime {
     parse_at_opt(s).unwrap_or(ZERO_STAMP)
 }
 

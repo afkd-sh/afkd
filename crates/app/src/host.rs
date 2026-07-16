@@ -3631,6 +3631,36 @@ mod tests {
         drop(host);
     }
 
+    #[test]
+    fn a_mid_run_attach_sees_no_log_then_fills_forward() {
+        // A line emitted before any client attaches is fanned to nobody and buffered nowhere;
+        // a later attacher seeds from the snapshot (which carries no log) and only sees lines
+        // emitted after it attached. The on-attach backfill that recovers the pre-attach
+        // lines is the client's own disk read (`crate::backfill`), never a daemon buffer.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let sink = log_sink("web", &host);
+        // A line with no client attached: fanned to nobody, kept nowhere on the daemon.
+        sink.write_line(EngineLogStream::Stdout, b"[web] before-attach\n");
+
+        let mut client = TestClient::connect(&path);
+        client.attach(); // reads Welcome + Snapshot; the snapshot carries no log
+
+        // The first frame the late client reads is the next *live* line — the pre-attach one
+        // was never buffered for it.
+        sink.write_line(EngineLogStream::Stdout, b"[web] after-attach\n");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Log(Log {
+                service: "web".into(),
+                stream: LogStream::Stdout,
+                line: "[web] after-attach".into(),
+                node: None,
+            }),
+            "the first frame after attach is the live line, not a buffered backfill"
+        );
+        drop(host);
+    }
+
     /// The on-disk `inner` sink is forwarded to first, before the wire fan-out — proving
     /// `trace.jsonl` is byte-for-byte unchanged even for a service with no attached clients.
     #[test]

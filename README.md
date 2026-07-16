@@ -125,9 +125,12 @@ Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon
 afkd top         # live TUI: per-service status, logs, start/stop, reload
 ```
 
-`afkd top` is **live-only** — a fresh attach opens on an empty run tree. To see a
-**completed** run's tree after the fact, render it offline from the `trace.jsonl`
-every fire persists beside its `run.log` (no daemon needed):
+A local `afkd top` **seeds each service's run tree, activity peek, and log view from
+its latest persisted run** on attach — so a run that fired while nothing was watching,
+and a closed-and-reopened `afkd top`, still show the most recent run (not an empty
+board). Live events extend all three from there. To render an **older** run's tree after
+the fact, read it offline from the `trace.jsonl` every fire persists beside its `run.log`
+(no daemon needed):
 
 ```sh
 afkd trace <service>/<run>          # e.g. afkd trace nightly/260714-093015

@@ -108,6 +108,12 @@ pub use top::{run_top, trace_to_engine};
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 
+/// The on-attach run backfill: a local `afkd top` seeds each service's tree/peek/log from its
+/// latest persisted run on disk (ADR-0068/ADR-0063).
+mod backfill;
+/// The `run.log` tail reader — the log sibling of [`tracefile`], read on a local attach.
+mod logfile;
+
 pub mod proto;
 
 pub use afkd_config;

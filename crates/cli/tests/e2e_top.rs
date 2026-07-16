@@ -317,6 +317,109 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
     );
 }
 
+/// The on-attach backfill end-to-end (ADR-0068/ADR-0063): a `afkd top` client
+/// seeds each service's run tree and log from its **latest persisted run on disk** when it
+/// attaches — so a run that completed while a client was *not* watching is still shown, and a
+/// closed-and-reopened `afkd top` is not blank. A `none`-trigger service `svc` fires once via
+/// `t` (its `run` echoes `COLDOUT` then fails, so the run writes both `trace.jsonl` and
+/// `run.log`). The **firing client detaches**, the run is now history on disk. A **fresh**
+/// client then attaches cold — it never saw the fire live — yet `o` renders the run tree with
+/// the `echo COLD''OUT` leaf (the trace backfilled) and a second `o` drills into the log
+/// showing `COLDOUT` (the run.log backfilled). The two markers are distinct by the shell
+/// quote-concat trick (`COLD''OUT` in the command *label*, `COLDOUT` in the *output*), so the
+/// tree assertion and the log assertion cannot be satisfied by the same source.
+#[test]
+fn top_cold_reopen_seeds_the_latest_run_from_disk() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          run { run_cmd "echo COLD''OUT; false" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // A first client force-fires the `none` service once, then detaches — the run completes
+    // and its trace.jsonl + run.log land on disk, with no client left watching.
+    let firing = attach_and_expand(dir.path());
+    assert!(
+        firing.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        firing.screen()
+    );
+    firing.send(b"j");
+    firing.send(b"t");
+    // Wait until the run has fully landed on disk: its run.log carries the output marker.
+    let runs = dir.path().join(".afkd").join("runs").join("svc");
+    let run_log_has_mark = || {
+        std::fs::read_dir(&runs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path().join("run.log"))
+                    .map(|body| body.contains("COLDOUT"))
+                    .unwrap_or(false)
+            })
+    };
+    let deadline = std::time::Instant::now() + BUDGET;
+    while std::time::Instant::now() < deadline && !run_log_has_mark() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        run_log_has_mark(),
+        "the fired run never persisted its run.log under {}",
+        runs.display()
+    );
+    // Detach the firing client (exit 0); the daemon keeps running, the run is now history.
+    firing.send(b"q");
+    assert_eq!(
+        firing.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the firing client detaches with exit 0"
+    );
+
+    // A fresh client attaches **cold** — it never saw the fire live. Its run tree seeds from
+    // the persisted trace.jsonl: `o` renders the `echo COLD''OUT` leaf.
+    let cold = attach_and_expand(dir.path());
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("svc")),
+        "the cold client never rendered the svc row; last screen:\n{}",
+        cold.screen()
+    );
+    cold.send(b"j");
+    cold.send(b"o");
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("o log") && s.contains("echo COLD")),
+        "the cold-attach run tree never seeded the persisted leaf; last screen:\n{}",
+        cold.screen()
+    );
+    // The output marker is NOT in the trace label (`COLD''OUT` ≠ `COLDOUT`), so its presence
+    // proves the run.log tail seeded, not the trace.
+    assert!(
+        !cold.screen().contains("COLDOUT"),
+        "the output marker must live only in the log, not the tree; last screen:\n{}",
+        cold.screen()
+    );
+
+    // A second `o` drills into the whole-service log — seeded from the persisted run.log.
+    cold.send(b"o");
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("o/Esc tree")
+            && s.contains("COLDOUT")),
+        "the cold-attach log never seeded the persisted run.log output; last screen:\n{}",
+        cold.screen()
+    );
+
+    detach_and_drain(cold, daemon);
+}
+
 /// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
 /// drill-down from it, observed over the wire. A daemon fires a short-interval service that
 /// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the

@@ -31,7 +31,7 @@ scheduling, serialization, logging, and teardown.
 ```text
 afkd [PATH]            supervise the config headlessly (the server/daemon path)
 afkd [PATH] --log-format json   the same run, one JSON object per log line
-afkd top [<ip:port>]   attach the live terminal dashboard to a running daemon
+afkd top [<ip:port>]   attach the dashboard; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this home, per-service

@@ -135,6 +135,15 @@ impl Target {
             Target::Tcp { addr, .. } => addr.clone(),
         }
     }
+
+    /// Whether this endpoint shares the daemon's filesystem — the local UDS. Only a local
+    /// client can read the daemon's persisted `~/.afkd/runs` to seed each service's run tree,
+    /// activity peek, and log view on attach (ADR-0068/ADR-0063); a TCP client has no
+    /// filesystem path, so it keeps today's live-only behaviour (option (a); (b) is a
+    /// remote-client follow-up).
+    fn is_local(&self) -> bool {
+        matches!(self, Target::Uds(_))
+    }
 }
 
 /// The endpoint + stored-password decision `afkd top` makes before connecting, pure and
@@ -463,6 +472,17 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         first.quitting,
         first.daemon_uptime_ms,
     );
+    // On a local attach, seed each not-busy service's run tree, activity peek, and log view
+    // from its latest persisted run on disk (ADR-0068/ADR-0063) — the durable files are the
+    // only source (no daemon ring), read on demand before any live frame folds. A TCP client
+    // has no filesystem path, so it stays live-only.
+    if target.is_local() {
+        crate::backfill::backfill_latest_runs(
+            &mut model,
+            &first.services,
+            crate::home_dir().as_deref(),
+        );
+    }
     let mut shell = match Shell::enter(Arc::new(SystemLogClock::new())) {
         Ok(shell) => shell,
         Err(_) => {
@@ -542,13 +562,14 @@ fn run_session(
                 Reconnect::Quit => return Session::Detached,
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
-                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop. The
-                    // per-card run tree (ADR-0068) does NOT survive this reseed — it is per-card
-                    // data like the log ring, so it is rebuilt empty and refills forward (the
-                    // ADR's live-only attach). Surviving it would risk an id collision if the
-                    // *daemon* restarted and reset its per-service node ids, so fresh-on-attach
-                    // is both the smaller and the sounder choice (proved by
-                    // `seed_from_snapshot_cards_start_with_an_empty_tree`).
+                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop. On a
+                    // local reconnect the per-card run tree and log (ADR-0068/ADR-0063) are no
+                    // longer left empty to refill forward: they reseed from each not-busy
+                    // service's latest persisted run on disk, exactly as the initial attach does
+                    // — so a reconnect shows the latest run, not a blank board. The id-reset
+                    // worry (a restarted daemon resets its per-service node ids, so a fresh live
+                    // fire re-uses a backfilled run's low ids) is now handled by
+                    // `TraceTree::open`'s reset-on-reopen, not by refusing to backfill.
                     *model = seed_from_snapshot(
                         &attached.services,
                         &attached.daemon,
@@ -556,6 +577,13 @@ fn run_session(
                         attached.quitting,
                         attached.daemon_uptime_ms,
                     );
+                    if target.is_local() {
+                        crate::backfill::backfill_latest_runs(
+                            model,
+                            &attached.services,
+                            crate::home_dir().as_deref(),
+                        );
+                    }
                     conn = attached;
                 }
             },
